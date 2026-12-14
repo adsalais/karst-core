@@ -108,7 +108,7 @@ impl Game {
         let (_, chunks, _, bytes) = self.streamer.loaded();
         self.lines = vec![
             format!("FPS {:.0} / {:.1} MS", 1000.0 / self.frame_ms.max(0.01), self.frame_ms),
-            r.pass_ms().map_or("NO GPU PASS TIMERS".into(), |ms| format!("MESH {:.2} POST {:.2}", ms[0], ms[1])),
+            r.pass_ms().map_or("NO GPU PASS TIMERS".into(), |ms| format!("MESH {:.1} LIGHT {:.1}", ms[0], ms[1])),
             format!("TRIS {:.2}M IN {}", self.drawn.triangles as f64 / 1e6, self.drawn.chunks),
             format!("{chunks} CHUNKS {:.0}MB", bytes as f64 / 1e6),
             format!("WAITING {} {}", self.streamer.outstanding(), if self.walk { "WALK" } else { "FLY" }),

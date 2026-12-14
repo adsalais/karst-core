@@ -96,8 +96,8 @@ fn picture(mut game: Game, args: &[String], file: &str) {
         drawn = game.draw(&mut r, 1.0 / 60.0);
     }
     println!("drew {} chunks, {:.2} M triangles", drawn.chunks, drawn.triangles as f64 / 1e6);
-    if let Some([mesh, display]) = r.pass_ms() {
-        println!("the graphics card's time: mesh pass {mesh:.2} ms, display pass {display:.2} ms");
+    if let Some([mesh, light, display]) = r.pass_ms() {
+        println!("the graphics card's time: mesh pass {mesh:.2} ms, light pass {light:.2} ms, display pass {display:.2} ms");
     }
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(file).expect("create the picture's file")), width, height);
     encoder.set_color(png::ColorType::Rgb);

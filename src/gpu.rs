@@ -1,6 +1,10 @@
-//! The graphics card's side: the chunks' meshes and voxels, the pass that
-//! draws them, and the pass that shows the result, in the window or in a
-//! picture, with what is written over it.
+//! The graphics card's side: the chunks' meshes and octrees, and a frame's
+//! three passes. The mesh pass draws what is seen in each pixel (where,
+//! facing which way, made of what) and traces nothing; the light pass sends
+//! the rays through the octrees and gives each pixel its colour (the voxel
+//! view takes its place, and draws the octrees themselves); the display
+//! pass shows the result, in the window or in a picture, with what is
+//! written over it.
 
 use crate::hud::{self, Hud, Screen};
 use crate::mesh::{Mesh, Vertex};
@@ -14,6 +18,11 @@ use winit::window::Window;
 
 /// The picture before anything is written over it.
 const SCENE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// What the mesh pass draws: where each pixel's surface is, from the camera
+/// (cm), with a cell's width there (0: the sky); and which way it faces,
+/// with its material.
+const PLACE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+const FACING: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 #[repr(C)]
@@ -84,8 +93,8 @@ struct Timer {
     /// 0: idle, 1: waiting for the times to come back, 2: they are back.
     state: Arc<AtomicU8>,
     ns_per_tick: f32,
-    /// Milliseconds: the mesh pass, the display pass.
-    ms: [f32; 2],
+    /// Milliseconds: the mesh pass, the light pass (or the voxel view), the display pass.
+    ms: [f32; 3],
 }
 
 /// Where the frames go.
@@ -99,16 +108,15 @@ pub struct Renderer {
     queue: wgpu::Queue,
     target: Target,
     pipeline: wgpu::RenderPipeline,
-    /// The voxel view's.
+    light: wgpu::RenderPipeline,
+    /// The voxel view's, in the light pass's place.
     voxels: wgpu::RenderPipeline,
     globals: wgpu::Buffer,
     bind: wgpu::BindGroup,
     /// The pass that shows the picture: its pipeline, what it is told (`Hud`), and its bindings.
     blit: wgpu::RenderPipeline,
     hud: wgpu::Buffer,
-    blit_bind: wgpu::BindGroup,
-    scene: wgpu::TextureView,
-    depth: wgpu::TextureView,
+    targets: Targets,
     timer: Option<Timer>,
     frame: u32,
     nodes: wgpu::Buffer,
@@ -142,16 +150,40 @@ fn texture(device: &wgpu::Device, label: &str, format: wgpu::TextureFormat, usag
     })
 }
 
-/// What the mesh pass draws into, colour and depth, and the display pass's bindings to the colour.
-fn frame_targets(device: &wgpu::Device, blit: &wgpu::RenderPipeline, hud: &wgpu::Buffer, width: u32, height: u32) -> (wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup) {
-    let scene = texture(device, "scene", SCENE, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, width, height).create_view(&Default::default());
-    let depth = texture(device, "depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT, width, height).create_view(&Default::default());
-    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("blit"),
-        layout: &blit.get_bind_group_layout(0),
-        entries: &[wgpu::BindGroupEntry { binding: 0, resource: hud.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&scene) }],
-    });
-    (scene, depth, bind)
+/// What a frame's passes draw into, and their bindings to one another's results.
+struct Targets {
+    place: wgpu::TextureView,
+    facing: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    scene: wgpu::TextureView,
+    /// The light pass's, to what the mesh pass drew.
+    light_bind: wgpu::BindGroup,
+    /// The display pass's, to the finished picture.
+    blit_bind: wgpu::BindGroup,
+}
+
+impl Targets {
+    fn new(device: &wgpu::Device, light: &wgpu::RenderPipeline, blit: &wgpu::RenderPipeline, hud: &wgpu::Buffer, width: u32, height: u32) -> Targets {
+        let drawn_and_read = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let target = |label, format, usage| texture(device, label, format, usage, width, height).create_view(&Default::default());
+        let (place, facing, scene) = (target("place", PLACE, drawn_and_read), target("facing", FACING, drawn_and_read), target("scene", SCENE, drawn_and_read));
+        let light_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("light"),
+            layout: &light.get_bind_group_layout(1),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&place) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&facing) }],
+        });
+        let blit_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("blit"),
+            layout: &blit.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: hud.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&scene) }],
+        });
+        Targets { place, facing, depth: target("depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), scene, light_bind, blit_bind }
+    }
+}
+
+/// A texture a fragment shader reads pixel by pixel.
+fn read_texture(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None }
 }
 
 fn timestamps<'a>(timer: &'a Option<Timer>, first: u32) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
@@ -225,18 +257,24 @@ impl Renderer {
         let module = shader("mesh", include_str!("shaders/mesh.wgsl"));
         let voxels_module = shader("voxels", include_str!("shaders/voxels.wgsl"));
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("world"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        let voxels = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("voxels"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState { module: &voxels_module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
-            fragment: Some(wgpu::FragmentState { module: &voxels_module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(SCENE.into())] }),
-            primitive: Default::default(),
-            // (It draws no depth, but shares the mesh pass's targets.)
-            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::Always), stencil: Default::default(), bias: Default::default() }),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        // The two that draw the picture, a ray a pixel: the same but for their shader and what they read.
+        let drawn = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("drawn"), entries: &[read_texture(0), read_texture(1)] });
+        let light_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("light"), bind_group_layouts: &[Some(&layout), Some(&drawn)], immediate_size: 0 });
+        let over_the_screen = |label, module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState { module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+                fragment: Some(wgpu::FragmentState { module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(SCENE.into())] }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let light = over_the_screen("light", &shader("light", include_str!("shaders/light.wgsl")), &light_layout);
+        let voxels = over_the_screen("voxels", &voxels_module, &pipeline_layout);
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("mesh"),
             layout: Some(&pipeline_layout),
@@ -249,7 +287,7 @@ impl Renderer {
                     Some(wgpu::VertexBufferLayout { array_stride: size_of::<Instance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4] }),
                 ],
             },
-            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(SCENE.into())] }),
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(PLACE.into()), Some(FACING.into())] }),
             primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
             // (Depth the other way round, from 1 near to 0 at the horizon: precise from a few centimetres to any distance.)
             depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
@@ -285,16 +323,16 @@ impl Renderer {
             cache: None,
         });
         let hud = buffer(&device, "hud", size_of::<Hud>() as u64, wgpu::BufferUsages::UNIFORM);
-        let (scene, depth, blit_bind) = frame_targets(&device, &blit, &hud, width, height);
+        let targets = Targets::new(&device, &light, &blit, &hud, width, height);
         let timer = device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| Timer {
-            set: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("pass timers"), ty: wgpu::QueryType::Timestamp, count: 4 }),
-            resolve: buffer(&device, "timer resolve", 32, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
-            read: buffer(&device, "timer read", 32, wgpu::BufferUsages::MAP_READ),
+            set: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("pass timers"), ty: wgpu::QueryType::Timestamp, count: 6 }),
+            resolve: buffer(&device, "timer resolve", 48, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
+            read: buffer(&device, "timer read", 48, wgpu::BufferUsages::MAP_READ),
             state: Arc::new(AtomicU8::new(0)),
             ns_per_tick: queue.get_timestamp_period(),
-            ms: [0.0; 2],
+            ms: [0.0; 3],
         });
-        Renderer { device, queue, target, pipeline, voxels, globals, bind, blit, hud, blit_bind, scene, depth, timer, frame: 0, nodes, grid, instances, width, height }
+        Renderer { device, queue, target, pipeline, light, voxels, globals, bind, blit, hud, targets, timer, frame: 0, nodes, grid, instances, width, height }
     }
 
     /// The window has changed size.
@@ -306,7 +344,7 @@ impl Renderer {
         (config.width, config.height) = (width, height);
         surface.configure(&self.device, config);
         (self.width, self.height) = (width, height);
-        (self.scene, self.depth, self.blit_bind) = frame_targets(&self.device, &self.blit, &self.hud, width, height);
+        self.targets = Targets::new(&self.device, &self.light, &self.blit, &self.hud, width, height);
     }
 
     /// Puts a mesh on the graphics card. None if it has no triangle.
@@ -331,9 +369,10 @@ impl Renderer {
         self.queue.write_buffer(&self.grid, (l * grid.len()) as u64 * 4, bytemuck::cast_slice(grid));
     }
 
-    /// How long the graphics card spent in the mesh pass and in the display
-    /// pass of the frame last measured (ms), if it can tell.
-    pub fn pass_ms(&self) -> Option<[f32; 2]> {
+    /// How long the graphics card spent in the mesh pass, the light pass
+    /// (or the voxel view) and the display pass of the frame last measured
+    /// (ms), if it can tell.
+    pub fn pass_ms(&self) -> Option<[f32; 3]> {
         self.timer.as_ref().map(|t| t.ms)
     }
 
@@ -430,25 +469,17 @@ impl Renderer {
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
+            // (Cleared to nothing: the sky.)
+            let cleared = |view| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("mesh"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.scene,
-                    depth_slice: None,
-                    resolve_target: None,
-                    // (The sky, as the shader has it after its tone curve.)
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.194, g: 0.286, b: 0.405, a: 1.0 }), store: wgpu::StoreOp::Store },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &self.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+                color_attachments: &[cleared(&self.targets.place), cleared(&self.targets.facing)],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &self.targets.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
                 timestamp_writes: timestamps(&self.timer, 0),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.bind, &[]);
-            if view.voxels {
-                pass.set_pipeline(&self.voxels);
-                pass.draw(0..3, 0..1);
-            }
             pass.set_pipeline(&self.pipeline);
             pass.set_vertex_buffer(1, self.instances.slice(..));
             for (i, mesh) in seen.iter().enumerate() {
@@ -459,22 +490,40 @@ impl Renderer {
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("blit"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &shown, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+                label: Some("light"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.targets.scene, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
                 depth_stencil_attachment: None,
                 timestamp_writes: timestamps(&self.timer, 2),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            pass.set_bind_group(0, &self.bind, &[]);
+            if view.voxels {
+                pass.set_pipeline(&self.voxels);
+            } else {
+                pass.set_pipeline(&self.light);
+                pass.set_bind_group(1, &self.targets.light_bind, &[]);
+            }
+            pass.draw(0..3, 0..1);
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("blit"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &shown, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: None,
+                timestamp_writes: timestamps(&self.timer, 4),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
             pass.set_pipeline(&self.blit);
-            pass.set_bind_group(0, &self.blit_bind, &[]);
+            pass.set_bind_group(0, &self.targets.blit_bind, &[]);
             pass.draw(0..3, 0..1);
         }
         // Ask for this frame's pass times, unless an earlier request is still on its way back.
         let timed = self.timer.as_ref().filter(|t| t.state.load(Ordering::Acquire) == 0);
         if let Some(t) = timed {
-            encoder.resolve_query_set(&t.set, 0..4, &t.resolve, 0);
-            encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.read, 0, 32);
+            encoder.resolve_query_set(&t.set, 0..6, &t.resolve, 0);
+            encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.read, 0, 48);
         }
         self.queue.submit([encoder.finish()]);
         if let Some(t) = timed {

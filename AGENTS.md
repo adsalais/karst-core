@@ -89,8 +89,10 @@ Update this list with each piece.
 - Streaming, a column of chunks at a time, nearest the camera first, and
   a coarser chunk drawn in place of finer ones that have not arrived:
   `stream.rs`.
-- Drawing: `gpu.rs`, `shaders/mesh.wgsl`. The sun's shadows are traced, a
-  ray a pixel through the rings' octrees; the sky's light is a plain tint.
+- Drawing: `gpu.rs`. The mesh pass (`shaders/mesh.wgsl`) draws what is
+  seen in each pixel and traces nothing. The light pass
+  (`shaders/light.wgsl`) traces: a ray a pixel toward the sun, through
+  the rings' octrees; the sky's light is a plain tint.
 - The voxel view (V, `--voxels`): the octrees themselves, a ray a pixel,
   each chunk in its colour: `shaders/voxels.wgsl`. What the passes share
   (the octrees, the ray through them, the light) is in
