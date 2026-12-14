@@ -14,6 +14,15 @@ Everything that divides space divides it in two along each axis:
 - A chunk is a power of two of cells wide, and the tree of its voxels is
   an octree.
 
+The octree is the world, and the only place it is kept. A chunk is its
+octree (`octree.rs`): which of its cells are empty or solid, and in the
+cells the surface passes through, how far the corners are from the surface
+and what it is made of. The land is written into the octrees (`land.rs`);
+the mesh is made from the octrees and from nothing else (`mesh.rs`); the
+rays go through the octrees and are tested against the same surface. No
+second description of the world beside it, and no rule that makes one
+reader see the octree differently from another.
+
 This is not a setting. Do not make the factor a parameter, a constant with
 a name that suggests it could be another number, or an argument; write the
 doubling as what it is (a shift by one, a division by two), in one place
@@ -74,8 +83,9 @@ Update this list with each piece.
 - The land's height (Karst's `natural_height`): `terrain.rs`. Not yet: the
   house's plot, the rivers, the fine relief, the lakes' water.
 - Rings, chunks and their hand-over: `rings.rs`.
-- Meshing a chunk from its density: `mesh.rs`.
-- A chunk's voxels as an octree: `octree.rs`.
+- A chunk as an octree, with the surface in its cells: `octree.rs`. The
+  land written into it: `land.rs`. Its mesh, made from the octrees:
+  `mesh.rs`.
 - Streaming, a column of chunks at a time, nearest the camera first, and
   a coarser chunk drawn in place of finer ones that have not arrived:
   `stream.rs`.
@@ -85,8 +95,9 @@ Update this list with each piece.
   `shaders/blit.wgsl` over the finished picture. `--overlay` and
   `--loading F` put them in a picture.
 - The camera, walking and flying: `game.rs`. The window, the keys and the
-  mouse: `window.rs`. On foot the eye follows the land's height: nothing
-  is collided with yet, boulders are walked through.
+  mouse: `window.rs`. On foot the eye follows the land's height from
+  `terrain.rs`, not the octrees: nothing is collided with yet, boulders
+  are walked through.
 
 Not yet: light that bounces and its denoising, the mesh made simpler, trees
 and foliage, water, weather, felling, edits, collisions.

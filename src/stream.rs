@@ -2,19 +2,25 @@
 //! ring's window of chunks round the camera, as meshes to draw and as voxels
 //! for the rays.
 //!
+//! A chunk is its octree (octree.rs): the land is written into it, and its
+//! mesh is made from it and from the octrees beside it. The octrees are
+//! kept here, shared between the threads, and a copy is sent to the
+//! graphics card for the rays.
+//!
 //! The work is done a column of chunks at a time, on threads of its own,
 //! nearest the camera first. A ring's window follows the camera two chunks
 //! at a time (`rings::window`); the columns that leave it are dropped and
 //! those that enter it are asked for.
 
 use crate::gpu::{ChunkMesh, Draw, Renderer};
-use crate::mesh::{Column, Mesh};
-use crate::octree::{self, Voxels};
+use crate::land;
+use crate::mesh::{self, Mesh};
+use crate::octree::{Tree, Voxels};
 use crate::rings::{self, RINGS, WIDTH, in_window};
 use glam::{DVec3, IVec3};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// In the grid the rays read (`Streamer::grid`), in place of where a
@@ -23,31 +29,51 @@ use std::time::{Duration, Instant};
 pub const EMPTY: u32 = u32::MAX;
 pub const SOLID: u32 = u32::MAX - 1;
 pub const MISSING: u32 = u32::MAX - 2;
-/// How many octree nodes the graphics card has room for, all chunks together.
-pub const NODES: u32 = 16 << 20;
+/// How many numbers of octrees the graphics card has room for, all chunks together.
+pub const NODES: u32 = 96 << 20;
 
 /// A column of chunks: its ring, and which it is along x and z.
 type Key = (usize, i32, i32);
 
-/// What a thread makes of a column: for each chunk the surface passes
-/// through, from chunk `first` up, its mesh and its voxels.
-struct Loaded {
-    key: Key,
+/// A column's chunks, from chunk `first` up: those the surface may pass
+/// through. Under them all is solid, over them empty.
+struct Column {
     first: i32,
-    chunks: Vec<(Mesh, Voxels)>,
+    chunks: Vec<Voxels>,
 }
 
-fn load((l, cx, cz): Key) -> Loaded {
-    let column = Column::new(l, cx, cz);
-    let range = column.chunks();
-    let chunks = range
-        .clone()
-        .map(|cy| {
-            let density = column.density(cy);
-            (density.mesh(), octree::build(|x, y, z| density.solid(x, y, z)))
-        })
-        .collect();
-    Loaded { key: (l, cx, cz), first: *range.start(), chunks }
+impl Column {
+    fn tree(&self, cy: i32) -> Option<&Tree> {
+        self.chunks.get(usize::try_from(cy - self.first).ok()?)?.tree()
+    }
+}
+
+/// The columns' octrees, each made once by the first thread to want it.
+type Land = Mutex<HashMap<Key, Arc<OnceLock<Column>>>>;
+
+fn column(land: &Land, (l, cx, cz): Key) -> Arc<OnceLock<Column>> {
+    let slot = land.lock().unwrap().entry((l, cx, cz)).or_default().clone();
+    slot.get_or_init(|| {
+        let written = land::Column::new(l, cx, cz);
+        let range = written.chunks();
+        Column { first: *range.start(), chunks: range.map(|cy| written.voxels(cy)).collect() }
+    });
+    slot
+}
+
+/// What a thread makes of a column: its octrees, and the mesh of each of its chunks.
+struct Loaded {
+    key: Key,
+    column: Arc<OnceLock<Column>>,
+    meshes: Vec<Mesh>,
+}
+
+fn load(land: &Land, (l, cx, cz): Key) -> Loaded {
+    // The column, and those before it along x, along z and along both: a chunk's mesh joins theirs.
+    let slots: [_; 4] = std::array::from_fn(|n| column(land, (l, cx - (n & 1) as i32, cz - (n >> 1) as i32)));
+    let near = slots.each_ref().map(|slot| slot.get().unwrap());
+    let meshes = (0..near[0].chunks.len() as i32).map(|up| mesh::mesh(std::array::from_fn(|n| near[(n & 1) | (n >> 2) << 1].tree(near[0].first + up - (n >> 1 & 1) as i32)))).collect();
+    Loaded { key: (l, cx, cz), column: slots[0].clone(), meshes }
 }
 
 /// A loaded chunk: its mesh if it has one, and its voxels as the grid has
@@ -73,6 +99,7 @@ struct Queue {
 struct Shared {
     queue: Mutex<Queue>,
     wake: Condvar,
+    land: Land,
 }
 
 /// A thread's work: the waiting column nearest the camera, again and again.
@@ -93,7 +120,7 @@ fn work(shared: Arc<Shared>, done: Sender<Loaded>) {
             let nearest = (0..queue.jobs.len()).min_by(|&a, &b| far(&queue.jobs[a]).total_cmp(&far(&queue.jobs[b]))).unwrap();
             queue.jobs.swap_remove(nearest)
         };
-        if done.send(load(key)).is_err() {
+        if done.send(load(&shared.land, key)).is_err() {
             return;
         }
     }
@@ -147,7 +174,7 @@ pub struct Streamer {
 
 impl Streamer {
     pub fn new() -> Streamer {
-        let shared = Arc::new(Shared { queue: Mutex::new(Queue { jobs: Vec::new(), eye: DVec3::ZERO, quit: false }), wake: Condvar::new() });
+        let shared = Arc::new(Shared { queue: Mutex::new(Queue { jobs: Vec::new(), eye: DVec3::ZERO, quit: false }), wake: Condvar::new(), land: Mutex::new(HashMap::new()) });
         let (send, done) = channel();
         // (One thread is left for drawing.)
         for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get() - 1).max(1) {
@@ -179,6 +206,8 @@ impl Streamer {
                 stays(key)
             });
             queue.jobs.retain(|key| stays(key) || !asked.remove(key));
+            // (The octrees of the columns just before the window stay: the meshes of its first columns join them.)
+            shared.land.lock().unwrap().retain(|&(ring, cx, cz), _| ring != l || (0..4).any(|n| in_window(window, cx + (n & 1), cz + (n >> 1))));
             for z in window.z..window.z + WIDTH {
                 for x in window.x..window.x + WIDTH {
                     if !columns.contains_key(&(l, x, z)) && asked.insert((l, x, z)) {
@@ -196,22 +225,25 @@ impl Streamer {
     pub fn pump(&mut self, r: &Renderer, budget: Duration) {
         let until = Instant::now() + budget;
         while Instant::now() < until
-            && let Ok(Loaded { key, first, chunks }) = self.done.try_recv()
+            && let Ok(Loaded { key, column, meshes }) = self.done.try_recv()
         {
             self.asked.remove(&key);
             // (The camera may have gone on since it was asked for.)
             if !in_window(self.windows[key.0], key.1, key.2) {
                 continue;
             }
-            let chunks = chunks
-                .into_iter()
-                .map(|(mesh, voxels)| {
+            let column = column.get().unwrap();
+            let chunks = column
+                .chunks
+                .iter()
+                .zip(&meshes)
+                .map(|(voxels, mesh)| {
                     let (voxels, nodes) = match voxels {
                         Voxels::Empty => (EMPTY, 0),
                         Voxels::Solid => (SOLID, 0),
-                        Voxels::Tree(tree) => match self.space.take(tree.len() as u32) {
+                        Voxels::Tree(Tree(tree)) => match self.space.take(tree.len() as u32) {
                             Some(at) => {
-                                r.write_nodes(at, &tree);
+                                r.write_nodes(at, tree);
                                 (at, tree.len() as u32)
                             }
                             None => {
@@ -220,10 +252,10 @@ impl Streamer {
                             }
                         },
                     };
-                    Chunk { mesh: r.upload(&mesh), voxels, nodes }
+                    Chunk { mesh: r.upload(mesh), voxels, nodes }
                 })
                 .collect();
-            self.columns.insert(key, Stored { first, chunks });
+            self.columns.insert(key, Stored { first: column.first, chunks });
             self.stale[key.0] = true;
         }
         for l in 0..RINGS {

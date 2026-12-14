@@ -1,20 +1,63 @@
-//! A chunk's voxels as an octree, for rays: which of its cells are solid.
+//! A chunk of the world: an octree, and all there is to know of the chunk.
+//! The land is written into it (land.rs); the mesh is made from it
+//! (mesh.rs), and the rays go through it (shaders/mesh.wgsl).
 //!
-//! A node is one number: in its low byte, which of its eight children hold
-//! anything; in the next, which of those are solid all through; then where
-//! its first child that is neither empty nor all solid is, counted in nodes
-//! from the tree's root. Such children follow one another, in the order of
-//! their bits. A child's bit is 1 for the upper half in x, 2 in y, 4 in z.
-//! The children of the last nodes are the cells themselves.
+//! A cube of the tree is empty, solid all through, or divided in eight.
+//! The smallest cubes are the cells. A cell the surface passes through
+//! holds how far each of its eight corners is from the surface, and what
+//! the surface is made of there: the surface is where that distance,
+//! taken between the corners, is nothing.
+//!
+//! The tree is a list of numbers. The first is how many nodes there are;
+//! then the nodes, the root first; then the surface cells, three numbers
+//! each. A node has in its low byte which of its eight children hold
+//! anything; in the next, which of those are solid all through; and in its
+//! upper half where the first of its other children is: the place of a
+//! node among the nodes, or for a node whose children are cells, of a
+//! surface cell among those. Such children follow one another, in the
+//! order of their bits. A child's bit is 1 for the upper half in x, 2 in
+//! y, 4 in z.
+//!
+//! A surface cell's corners are numbered like a node's children. Each has
+//! ten bits, three corners to a number: the distance in cells, from -1
+//! (inside) to 1, times `UNIT`, plus 512. The material is in the top byte
+//! of the third number.
 
-use crate::rings::CHUNK_BITS;
+use crate::rings::{CHUNK, CHUNK_BITS};
 
-/// What a chunk holds, for the rays.
+/// Lattice points along a chunk's edge: the corners of its cells.
+pub const POINTS: usize = CHUNK as usize + 1;
+/// A cell's width, as corner distances are kept.
+pub const UNIT: f32 = 511.0;
+
+/// The place of lattice point (x, y, z) in a chunk's list of them.
+pub fn at(x: usize, y: usize, z: usize) -> usize {
+    x + POINTS * (z + POINTS * y)
+}
+
+/// A cell the surface passes through.
+pub struct Cell {
+    /// How far each corner is from the surface, in cells: negative inside.
+    pub corners: [f32; 8],
+    pub material: u8,
+}
+
+pub struct Tree(pub Vec<u32>);
+
+/// What a chunk holds.
 pub enum Voxels {
     Empty,
     Solid,
-    /// Its octree: the root first.
-    Tree(Vec<u32>),
+    Tree(Tree),
+}
+
+impl Voxels {
+    pub fn tree(&self) -> Option<&Tree> {
+        match self {
+            Voxels::Tree(tree) => Some(tree),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -24,17 +67,31 @@ enum Fill {
     Mixed,
 }
 
-/// The octree of a chunk whose cell (x, y, z) is solid where `solid` says so.
-pub fn build(solid: impl Fn(usize, usize, usize) -> bool) -> Voxels {
+/// The chunk whose lattice points are `lattice` from the surface (in
+/// `UNIT`s to the cell, negative inside, see `at`), and whose surface in
+/// cell (x, y, z) is made of `material(x, y, z)`.
+pub fn build(lattice: &[i16], material: impl Fn(usize, usize, usize) -> u8) -> Voxels {
+    let width = CHUNK as usize;
+    let place = |i: usize, w: usize| [i % w, i / (w * w), i / w % w];
+    let corners = |[x, y, z]: [usize; 3]| std::array::from_fn(|c| lattice[at(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))]);
     // What every cube holds, level by level: the cells first, then cubes twice as wide, up to the chunk.
-    let width = 1usize << CHUNK_BITS;
-    let mut levels: Vec<Vec<Fill>> = vec![(0..width * width * width).map(|i| if solid(i % width, i / (width * width), i / width % width) { Fill::Solid } else { Fill::Empty }).collect()];
+    let cells = (0..width * width * width)
+        .map(|i| {
+            let corners: [i16; 8] = corners(place(i, width));
+            match corners.iter().filter(|&&d| d < 0).count() {
+                0 => Fill::Empty,
+                8 => Fill::Solid,
+                _ => Fill::Mixed,
+            }
+        })
+        .collect();
+    let mut levels: Vec<Vec<Fill>> = vec![cells];
     for level in 1..=CHUNK_BITS as usize {
         let (w, below) = (width >> level, &levels[level - 1]);
         let fill = (0..w * w * w)
             .map(|i| {
-                let first = child(below, w * 2, [i % w, i / (w * w), i / w % w], 0);
-                if first != Fill::Mixed && (1..8).all(|c| child(below, w * 2, [i % w, i / (w * w), i / w % w], c) == first) { first } else { Fill::Mixed }
+                let first = child(below, w * 2, place(i, w), 0).0;
+                if first != Fill::Mixed && (1..8).all(|c| child(below, w * 2, place(i, w), c).0 == first) { first } else { Fill::Mixed }
             })
             .collect();
         levels.push(fill);
@@ -45,22 +102,27 @@ pub fn build(solid: impl Fn(usize, usize, usize) -> bool) -> Voxels {
         Fill::Mixed => {}
     }
     // The nodes, a level at a time from the root, so that a node's children follow one another.
-    let mut nodes = vec![0u32];
-    let mut row = vec![(0usize, [0usize; 3])];   // the nodes of this level: where in `nodes`, and which cube
+    let (mut nodes, mut cells) = (vec![0u32], Vec::new());
+    let mut row = vec![(0usize, [0usize; 3])]; // the nodes of this level: which node, and which cube
     for level in (1..=CHUNK_BITS as usize).rev() {
         let (w, below) = (width >> (level - 1), &levels[level - 1]);
         let mut next = Vec::new();
         for (node, cube) in row {
-            let mut word = (nodes.len() as u32) << 16;
-            assert!(nodes.len() < 1 << 16, "a chunk's octree has too many nodes for a node's 16 bits");
+            let first = if level == 1 { cells.len() / 3 } else { nodes.len() };
+            assert!(first < 1 << 16, "a chunk's octree has too much in it for a node's 16 bits");
+            let mut word = (first as u32) << 16;
             for c in 0..8 {
                 match child(below, w, cube, c) {
-                    Fill::Empty => {}
-                    Fill::Solid => word |= 0x101 << c,
-                    Fill::Mixed => {
+                    (Fill::Empty, _) => {}
+                    (Fill::Solid, _) => word |= 0x101 << c,
+                    (Fill::Mixed, [x, y, z]) => {
                         word |= 1 << c;
-                        next.push((nodes.len(), [cube[0] * 2 + (c & 1), cube[1] * 2 + (c >> 1 & 1), cube[2] * 2 + (c >> 2)]));
-                        nodes.push(0);
+                        if level == 1 {
+                            cells.extend(pack(corners([x, y, z]), material(x, y, z)));
+                        } else {
+                            next.push((nodes.len(), [x, y, z]));
+                            nodes.push(0);
+                        }
                     }
                 }
             }
@@ -68,46 +130,99 @@ pub fn build(solid: impl Fn(usize, usize, usize) -> bool) -> Voxels {
         }
         row = next;
     }
-    Voxels::Tree(nodes)
+    let mut tree = vec![nodes.len() as u32];
+    tree.extend(nodes);
+    tree.extend(cells);
+    Voxels::Tree(Tree(tree))
 }
 
-/// What child `c` of cube `cube` holds, in a level `w` cubes wide.
-fn child(level: &[Fill], w: usize, cube: [usize; 3], c: usize) -> Fill {
-    level[cube[0] * 2 + (c & 1) + w * (cube[2] * 2 + (c >> 2) + w * (cube[1] * 2 + (c >> 1 & 1)))]
+/// Child `c` of cube `cube`, in a level `w` cubes wide: what it holds, and which cube of that level it is.
+fn child(level: &[Fill], w: usize, cube: [usize; 3], c: usize) -> (Fill, [usize; 3]) {
+    let [x, y, z] = [cube[0] * 2 + (c & 1), cube[1] * 2 + (c >> 1 & 1), cube[2] * 2 + (c >> 2)];
+    (level[x + w * (z + w * y)], [x, y, z])
+}
+
+/// A surface cell as its three numbers.
+fn pack(corners: [i16; 8], material: u8) -> [u32; 3] {
+    let mut words = [0, 0, (material as u32) << 24];
+    for (c, d) in corners.into_iter().enumerate() {
+        words[c / 3] |= ((d + 512) as u32) << (10 * (c % 3));
+    }
+    words
+}
+
+fn unpack(words: &[u32]) -> Cell {
+    Cell { corners: std::array::from_fn(|c| ((words[c / 3] >> (10 * (c % 3)) & 1023) as f32 - 512.0) / UNIT), material: (words[2] >> 24) as u8 }
+}
+
+impl Tree {
+    /// Calls `found` for every cell the surface passes through among the
+    /// cells from `lo` to `hi` (both counted in).
+    pub fn cells(&self, lo: [usize; 3], hi: [usize; 3], found: &mut dyn FnMut([usize; 3], Cell)) {
+        self.walk(0, [0; 3], CHUNK as usize, lo, hi, found);
+    }
+
+    /// The same, in node `node`: the cube `width` cells wide at `corner`.
+    fn walk(&self, node: usize, corner: [usize; 3], width: usize, lo: [usize; 3], hi: [usize; 3], found: &mut dyn FnMut([usize; 3], Cell)) {
+        let word = self.0[1 + node];
+        let (half, first) = (width / 2, (word >> 16) as usize);
+        // (Its children that are neither empty nor solid.)
+        let divided = word & !(word >> 8) & 0xFF;
+        for c in (0..8).filter(|c| divided >> c & 1 == 1) {
+            let at: [usize; 3] = std::array::from_fn(|i| corner[i] + half * (c >> i & 1));
+            if (0..3).any(|i| at[i] > hi[i] || at[i] + half <= lo[i]) {
+                continue;
+            }
+            let which = first + (divided & ((1 << c) - 1)).count_ones() as usize;
+            if half == 1 {
+                let cell = 1 + self.0[0] as usize + 3 * which;
+                found(at, unpack(&self.0[cell..cell + 3]));
+            } else {
+                self.walk(which, at, half, lo, hi, found);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Is the cell solid, by the tree? (As the shader walks it.)
-    fn lookup(nodes: &[u32], x: usize, y: usize, z: usize) -> bool {
-        let mut node = 0;
-        for level in (0..CHUNK_BITS).rev() {
-            let c = (x >> level & 1) | (y >> level & 1) << 1 | (z >> level & 1) << 2;
-            let word = nodes[node];
-            if word >> c & 1 == 0 {
-                return false;
-            }
-            if word >> (8 + c) & 1 == 1 {
-                return true;
-            }
-            let mixed = (word & !(word >> 8)) & 0xFF;
-            node = (word >> 16) as usize + (mixed & ((1 << c) - 1)).count_ones() as usize;
-        }
-        unreachable!("a cell is empty or solid")
-    }
-
     #[test]
-    fn the_tree_says_what_the_cells_are() {
-        let width = 1usize << CHUNK_BITS;
-        // A slope with a hole in it.
-        let solid = |x: usize, y: usize, z: usize| y * 3 < x + z + 20 && (x as i32 - 30).pow(2) + (y as i32 - 12).pow(2) + (z as i32 - 30).pow(2) > 50;
-        let Voxels::Tree(nodes) = build(solid) else { panic!("neither empty nor solid") };
-        for i in 0..width * width * width {
+    fn the_tree_gives_back_what_was_written_into_it() {
+        // A slope with a ball on it, and a material that says which cell it was asked for.
+        let lattice: Vec<i16> = (0..POINTS * POINTS * POINTS)
+            .map(|i| {
+                let (x, y, z) = ((i % POINTS) as f32, (i / (POINTS * POINTS)) as f32, (i / POINTS % POINTS) as f32);
+                let slope = y - (x + z) / 3.0 - 6.3;
+                let ball = ((x - 30.0).powi(2) + (y - 40.0).powi(2) + (z - 30.0).powi(2)).sqrt() - 9.5;
+                (slope.min(ball).clamp(-1.0, 1.0) * UNIT).round() as i16
+            })
+            .collect();
+        let material = |x: usize, y: usize, z: usize| ((x * 7 + y * 3 + z) % 200) as u8;
+        let Voxels::Tree(tree) = build(&lattice, material) else { panic!("neither empty nor solid") };
+        let width = CHUNK as usize;
+        let mut seen = vec![false; width * width * width];
+        tree.cells([0; 3], [width - 1; 3], &mut |[x, y, z], cell| {
+            seen[x + width * (z + width * y)] = true;
+            assert_eq!(cell.material, material(x, y, z));
+            for c in 0..8 {
+                assert_eq!((cell.corners[c] * UNIT).round() as i16, lattice[at(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))], "cell {x} {y} {z}, corner {c}");
+            }
+        });
+        // Every cell with corners on both sides of the surface was given, and no other.
+        for (i, &seen) in seen.iter().enumerate() {
             let (x, y, z) = (i % width, i / (width * width), i / width % width);
-            assert_eq!(lookup(&nodes, x, y, z), solid(x, y, z), "cell {x} {y} {z}");
+            let inside = (0..8).filter(|c| lattice[at(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))] < 0).count();
+            assert_eq!(seen, inside != 0 && inside != 8, "cell {x} {y} {z}");
         }
-        assert!(matches!(build(|_, _, _| false), Voxels::Empty) && matches!(build(|_, _, _| true), Voxels::Solid));
+        // And only those asked for.
+        let mut count = 0;
+        tree.cells([10, 0, 10], [11, width - 1, 11], &mut |at, _| {
+            assert!((10..=11).contains(&at[0]) && (10..=11).contains(&at[2]));
+            count += 1;
+        });
+        assert!(count >= 4);
+        assert!(matches!(build(&vec![5; lattice.len()], material), Voxels::Empty) && matches!(build(&vec![-5; lattice.len()], material), Voxels::Solid));
     }
 }
