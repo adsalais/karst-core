@@ -1,0 +1,161 @@
+//! The land: how high it stands, what lies on it, and what it is made of.
+//!
+//! The heights are Karst's (`natural_height` in its terrain.rs), noise for
+//! noise, so that a view here can be set beside the same view there. All
+//! lengths are in centimetres.
+
+use glam::Vec3;
+
+pub const SEED: u32 = 0x5EED_1234;
+
+/// The height the lakes stand at: land lower than this is lake bed.
+pub const WATER: f32 = 5600.0;
+/// Snow lies above this height.
+pub const SNOW_LINE: f32 = 27000.0;
+
+// Materials (the numbers are Karst's).
+pub const GRASS: u8 = 1;
+pub const ROCK: u8 = 3;
+pub const SAND: u8 = 5;
+pub const SNOW: u8 = 6;
+
+pub fn hash3(x: i32, y: i32, z: i32, seed: u32) -> u32 {
+    let mut h = seed ^ (x as u32).wrapping_mul(0x8da6_b343) ^ (y as u32).wrapping_mul(0xd816_3841) ^ (z as u32).wrapping_mul(0xcb1a_b31f);
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x7feb_352d);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x846c_a68b);
+    h ^= h >> 16;
+    h
+}
+
+fn fade(t: f32) -> f32 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// One of the eight gradients of the 2D noise, by the hash, times (x, y).
+fn grad2(h: u32, x: f32, y: f32) -> f32 {
+    const AXIS: f32 = 1.4142;
+    match h & 7 {
+        0 => x + y,
+        1 => -x + y,
+        2 => x - y,
+        3 => -x - y,
+        4 => AXIS * x,
+        5 => -AXIS * x,
+        6 => AXIS * y,
+        _ => -AXIS * y,
+    }
+}
+
+/// 2D gradient noise with a whole period (cm). Roughly in [-1, 1].
+fn noise(x: i32, z: i32, period: i32, seed: u32) -> f32 {
+    let (xi, zi) = (x.div_euclid(period), z.div_euclid(period));
+    let inv = 1.0 / period as f32;
+    let (fx, fz) = (x.rem_euclid(period) as f32 * inv, z.rem_euclid(period) as f32 * inv);
+    let (u, v) = (fade(fx), fade(fz));
+    let g = |dx: i32, dz: i32| grad2(hash3(xi + dx, zi + dz, 0, seed), fx - dx as f32, fz - dz as f32);
+    lerp(lerp(g(0, 0), g(1, 0), u), lerp(g(0, 1), g(1, 1), u), v) * 0.7
+}
+
+/// `octaves` noises added up, each half as wide and half as strong as the
+/// one before. `shape` is applied to each before it is added.
+fn octaves(x: i32, z: i32, period: i32, octaves: u32, seed: u32, step: u32, shape: fn(f32) -> f32) -> f32 {
+    let (mut sum, mut amp, mut norm, mut p) = (0.0, 1.0, 0.0, period);
+    for i in 0..octaves {
+        sum += shape(noise(x, z, p, seed.wrapping_add(i * step))) * amp;
+        norm += amp;
+        amp *= 0.5;
+        p /= 2;
+    }
+    sum / norm
+}
+
+/// Rolling noise.
+fn fbm(x: i32, z: i32, period: i32, n: u32, seed: u32) -> f32 {
+    octaves(x, z, period, n, seed, 101, |v| v)
+}
+
+/// Noise with sharp crests, for mountain ridges.
+fn ridged(x: i32, z: i32, period: i32, n: u32, seed: u32) -> f32 {
+    octaves(x, z, period, n, seed, 977, |v| (1.0 - v.abs()) * (1.0 - v.abs()))
+}
+
+/// The height of the ground at (x, z).
+pub fn height(x: i32, z: i32) -> f32 {
+    let hills = 7000.0 + fbm(x, z, 40960, 5, SEED) * 7500.0 + fbm(x, z, 6400, 3, SEED ^ 77) * 650.0;
+    let mountains = smoothstep(-0.12, 0.28, fbm(x.wrapping_add(137_000), z.wrapping_sub(42_000), 81920, 3, SEED ^ 0xAB));
+    // Rocky outcrops: sharp ridges a few metres high, in patches, stepped
+    // into ledges about 1.3 m high, like layered rock.
+    let patch = smoothstep(0.05, 0.40, fbm(x.wrapping_add(9_000), z.wrapping_sub(7_000), 12800, 2, SEED ^ 0x0C));
+    let step = (ridged(x, z, 3200, 3, SEED ^ 0x0D) - 0.45).max(0.0) * 900.0 * patch / 130.0;
+    let outcrop = (step.floor() + smoothstep(0.30, 0.70, step - step.floor())) * 130.0;
+    let bumps = noise(x, z, 800, SEED ^ 0x801) * 60.0 + noise(x, z, 400, SEED ^ 0x802) * 24.0;
+    // Above 125 m the land climbs faster and faster: the hills round the
+    // lakes stay hills, and the ranges behind them are mountains.
+    let low = hills + mountains * ridged(x, z, 25600, 5, SEED ^ 0x77) * 13000.0;
+    let high = (low - 12500.0).max(0.0);
+    (low + high * high / 9000.0).clamp(400.0, 42000.0) + outcrop + bumps
+}
+
+/// What the ground is made of where it is `y` high and its surface faces `normal`.
+pub fn ground_material(y: f32, normal: Vec3) -> u8 {
+    if normal.y < 0.72 {
+        ROCK
+    } else if y > SNOW_LINE {
+        SNOW
+    } else if y < WATER + 40.0 {
+        SAND
+    } else {
+        GRASS
+    }
+}
+
+/// A boulder lying on the ground: an ellipsoid.
+#[derive(Clone, Copy)]
+pub struct Boulder {
+    pub centre: Vec3,
+    pub radii: Vec3,
+}
+
+impl Boulder {
+    /// Roughly how far `p` is from its surface (cm), negative inside.
+    pub fn distance(&self, p: Vec3) -> f32 {
+        let q = (p - self.centre) / self.radii;
+        (q.length() - 1.0) * self.radii.min_element()
+    }
+}
+
+/// The boulders that can reach into the box from (x0, z0) to (x1, z1), and
+/// are no smaller than `least` (a shape smaller than a cell is left out).
+/// They lie one to a square of 16 m, in some of the squares.
+pub fn boulders((x0, z0): (i32, i32), (x1, z1): (i32, i32), least: f32) -> Vec<Boulder> {
+    const SQUARE: i32 = 1600;
+    const LARGEST: i32 = 200;
+    let mut out = Vec::new();
+    for gz in (z0 - LARGEST).div_euclid(SQUARE)..=(z1 + LARGEST).div_euclid(SQUARE) {
+        for gx in (x0 - LARGEST).div_euclid(SQUARE)..=(x1 + LARGEST).div_euclid(SQUARE) {
+            let h = hash3(gx, 0, gz, SEED ^ 0xB0);
+            let part = |shift: u32| ((h >> shift) & 255) as f32 / 255.0;
+            let r = 50.0 + 150.0 * part(0) * part(0);
+            if h >> 30 != 0 || r < least {
+                continue;
+            }
+            let x = gx * SQUARE + (part(8) * SQUARE as f32) as i32;
+            let z = gz * SQUARE + (part(16) * SQUARE as f32) as i32;
+            let radii = Vec3::new(r * (0.8 + 0.5 * part(24)), r * 0.65, r);
+            // Sunk into the ground by a third of its height.
+            out.push(Boulder { centre: Vec3::new(x as f32, height(x, z) + radii.y * 0.35, z as f32), radii });
+        }
+    }
+    out
+}

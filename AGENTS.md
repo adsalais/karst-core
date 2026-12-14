@@ -1,0 +1,79 @@
+# Working in this repository
+
+Karst8 is Karst (`../karst`) written again from an empty project, a piece at
+a time, so that nothing is carried over without being read. Karst stays
+beside it as the source to migrate from and the picture to compare with.
+
+## It is an octree, everywhere
+
+Everything that divides space divides it in two along each axis:
+
+- A ring's cells are twice as wide as those of the ring before it: 1 cm,
+  2 cm, 4 cm, and so on (`rings::cell`).
+- A chunk of one ring covers eight chunks of the ring before it.
+- A chunk is a power of two of cells wide, and the tree of its voxels is
+  an octree.
+
+This is not a setting. Do not make the factor a parameter, a constant with
+a name that suggests it could be another number, or an argument; write the
+doubling as what it is (a shift by one, a division by two), in one place
+where that can be done (see "Reuse" below).
+
+Nothing may depend on a ring having a particular cell size. A rule such as
+"twigs are drawn up to 4 cm cells" is written as what it means, by
+comparing the thing's own size with the cell's ("a shape thinner than a
+cell is left out"), so that it holds for every ring, and for rings that do
+not exist yet.
+
+## Keep it simple
+
+- The simplest thing that does the job, first. No option, layer, cache or
+  generality before something needs it and a measurement shows it pays.
+- One way to do each thing. If a second way seems needed, change the first.
+- Short functions with one purpose, named for what they do. A comment says
+  why, not what.
+- Remove what is no longer used, in the same change that stops using it.
+
+## Reuse
+
+- Before writing a function, look for the one that already does it, here
+  first, then in Karst. Each fact about the world (a cell's size, where a
+  ring's window lies, how a position is packed) is worked out in one
+  function, and everything else calls it.
+- The same holds between the program and its shaders: a number both need
+  is sent from the one to the other, not written twice.
+- Migrating from Karst means reading the piece, keeping what it does, and
+  writing it to these rules. Do not bring over a constant, a special case
+  or a comment's measurement without checking that it still holds here.
+
+## Branches and commits
+
+- Every feature and every fix goes in its own branch (`feat/...`,
+  `fix/...`, `perf/...`, `docs/...`), and is committed there. Do not leave
+  finished work uncommitted, and do not mix two unrelated changes in one
+  branch or one commit.
+- Merge to `main` only when asked.
+- Claude is never added to a commit: no `Co-Authored-By: Claude ...` line,
+  no "Generated with Claude Code" line, and Claude is neither author nor
+  committer. The same holds for any other AI model or agent. Its part in
+  the project is recorded in `CONTRIBUTORS.md` and nowhere else.
+
+## Testing
+
+- Always run the program headless: `--screenshot FILE` renders a picture
+  and exits without opening a window. Look at the picture before believing
+  anything measured on it.
+- Only measured numbers go in comments and commit messages.
+
+# What has been migrated
+
+Update this list with each piece.
+
+- The land's height (Karst's `natural_height`): `terrain.rs`. Not yet: the
+  house's plot, the rivers, the fine relief, the lakes' water.
+- Rings, chunks and their hand-over: `rings.rs`.
+- Meshing a chunk from its density: `mesh.rs`.
+- Drawing, with plain sun and sky shading: `gpu.rs`, `shaders/mesh.wgsl`.
+
+Not yet: streaming while the camera moves, the window, the voxel octrees
+and ray traced light, trees and foliage, water, weather, felling, edits.
