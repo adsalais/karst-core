@@ -1,8 +1,9 @@
 //! The graphics card's side: the chunks' meshes in two shared buffers, and
 //! the pass that draws them into a picture.
 
-use crate::mesh::{Mesh, Vertex};
-use crate::rings;
+use crate::mesh::Vertex;
+use crate::rings::{self, RINGS};
+use crate::world::{self, World};
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Mat4, Vec3};
 
@@ -15,6 +16,7 @@ struct Globals {
     view_proj: [[f32; 4]; 4],
     sun: [f32; 4],
     rings: [f32; 4],
+    eye_in_window: [[f32; 4]; RINGS],
 }
 
 /// What the shader is told of a chunk (`VIn` in mesh.wgsl).
@@ -35,6 +37,11 @@ pub struct Draw {
     base_vertex: i32,
 }
 
+/// A list of numbers the fragment shader reads.
+fn storage(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None }, count: None }
+}
+
 pub struct View {
     pub eye: DVec3,
     pub forward: Vec3,
@@ -53,14 +60,16 @@ pub struct Renderer {
     depth: wgpu::TextureView,
     verts: wgpu::Buffer,
     idx: wgpu::Buffer,
+    /// Where the world's rings were loaded round.
+    loaded_round: DVec3,
     width: u32,
     height: u32,
 }
 
 impl Renderer {
-    /// A renderer that draws `meshes` into a picture of `width` by `height`.
-    /// Returns it with a `Draw` for each mesh, in the same order.
-    pub fn new(width: u32, height: u32, meshes: &[(usize, DVec3, Mesh)]) -> (Renderer, Vec<Draw>) {
+    /// A renderer that draws `world` into a picture of `width` by `height`.
+    /// Returns it with a `Draw` for each of the world's meshes, in their order.
+    pub fn new(width: u32, height: u32, world: &World) -> (Renderer, Vec<Draw>) {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -73,16 +82,29 @@ impl Renderer {
 
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("globals"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
-                count: None,
-            }],
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+                storage(1),
+                storage(2),
+            ],
         });
         let globals = device.create_buffer(&wgpu::BufferDescriptor { label: Some("globals"), size: size_of::<Globals>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("globals"), layout: &layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() }] });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("mesh"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/mesh.wgsl").into()) });
+        // (The numbers the shader shares with the program are written into it from here.)
+        let source = format!(
+            "const RINGS: u32 = {RINGS}u;\nconst CHUNK: f32 = {}.0;\nconst CHUNK_BITS: u32 = {}u;\nconst WIDTH: u32 = {}u;\nconst EMPTY: u32 = {}u;\nconst SOLID: u32 = {}u;\n{}",
+            rings::CHUNK,
+            rings::CHUNK_BITS,
+            rings::WIDTH,
+            world::EMPTY,
+            world::SOLID,
+            include_str!("shaders/mesh.wgsl")
+        );
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("mesh"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("mesh"),
             layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("mesh"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 })),
@@ -122,7 +144,7 @@ impl Renderer {
 
         // All the meshes, one after the other, in one buffer of vertices and one of indices.
         let (mut all_verts, mut all_idx, mut draws) = (Vec::<Vertex>::new(), Vec::<u32>::new(), Vec::new());
-        for (ring, corner, mesh) in meshes {
+        for (ring, corner, mesh) in &world.meshes {
             draws.push(Draw { ring: *ring, corner: *corner, first_index: all_idx.len() as u32, indices: mesh.idx.len() as u32, base_vertex: all_verts.len() as i32 });
             all_verts.extend_from_slice(&mesh.verts);
             all_idx.extend_from_slice(&mesh.idx);
@@ -134,7 +156,19 @@ impl Renderer {
         };
         let verts = filled("vertices", bytemuck::cast_slice(&all_verts), wgpu::BufferUsages::VERTEX);
         let idx = filled("indices", bytemuck::cast_slice(&all_idx), wgpu::BufferUsages::INDEX);
-        (Renderer { device, queue, pipeline, globals, bind, colour, depth, verts, idx, width, height }, draws)
+        let nodes = filled("octrees", bytemuck::cast_slice(&world.nodes), wgpu::BufferUsages::STORAGE);
+        let grid = filled("grid", bytemuck::cast_slice(&world.grid), wgpu::BufferUsages::STORAGE);
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("globals"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: nodes.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: grid.as_entire_binding() },
+            ],
+        });
+        let loaded_round = world.centre;
+        (Renderer { device, queue, pipeline, globals, bind, colour, depth, verts, idx, loaded_round, width, height }, draws)
     }
 
     /// Draws the chunks in view, and returns how many those were.
@@ -143,7 +177,12 @@ impl Renderer {
         let proj = Mat4::perspective_infinite_reverse_rh(view.fov_y, aspect, 5.0);
         // (From the camera: positions are sent as distances from it, so that they stay exact far from the world's origin.)
         let view_proj = proj * Mat4::look_to_rh(Vec3::ZERO, view.forward, view.up);
-        let globals = Globals { view_proj: view_proj.to_cols_array_2d(), sun: view.sun.extend(0.0).to_array(), rings: [rings::HAND_OVER, rings::BLEND_FROM, (rings::RINGS - 1) as f32, 0.0] };
+        // Where the eye is in each ring's window, in the ring's cells.
+        let eye_in_window = std::array::from_fn(|l| {
+            let first = rings::window(l, self.loaded_round).as_dvec3() * rings::chunk_size(l) as f64;
+            ((view.eye - first) / rings::cell(l) as f64).as_vec3().extend(0.0).to_array()
+        });
+        let globals = Globals { view_proj: view_proj.to_cols_array_2d(), sun: view.sun.extend(0.0).to_array(), rings: [rings::HAND_OVER, rings::BLEND_FROM, (RINGS - 1) as f32, 0.0], eye_in_window };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
         // The widest angle from the way the camera looks at which anything is seen: a corner of the picture.

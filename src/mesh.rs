@@ -62,13 +62,11 @@ impl Column {
         ((self.low - s) / size).floor() as i32..=((self.high + s) / size).floor() as i32
     }
 
-    /// The surface in chunk `cy` of the column.
-    pub fn mesh(&self, cy: i32) -> Mesh {
+    /// The land's density in chunk `cy` of the column.
+    pub fn density(&self, cy: i32) -> Density {
         let s = rings::cell(self.l) as f32;
         let origin = (IVec3::new(self.cx, cy, self.cz) * CHUNK - 1).as_vec3() * s;
-        // Density at every lattice point: how far above the surface (cm).
         let mut density = vec![0f32; POINTS * POINTS * POINTS];
-        let at = |x: usize, y: usize, z: usize| x + POINTS * (z + POINTS * y);
         for y in 0..POINTS {
             let height = origin.y + y as f32 * s;
             for (i, h) in self.heights.iter().enumerate() {
@@ -95,6 +93,40 @@ impl Column {
                 }
             }
         }
+        Density { origin, s, density, stone }
+    }
+}
+
+/// How far above the land's surface (cm; negative: below it) each lattice
+/// point of a chunk is, and whether the nearest surface there is a boulder's.
+pub struct Density {
+    /// Where the first lattice point is (cm), and a cell's width.
+    origin: Vec3,
+    s: f32,
+    density: Vec<f32>,
+    stone: Vec<bool>,
+}
+
+/// The place of a lattice point in `Density`'s lists.
+fn at(x: usize, y: usize, z: usize) -> usize {
+    x + POINTS * (z + POINTS * y)
+}
+
+impl Density {
+    /// Is the chunk's cell (x, y, z) solid? Only if all its corners are: a
+    /// cell the surface passes through counts as air, so that the voxels of
+    /// every ring lie inside the surface. (Solid from half its corners, a
+    /// cell of a coarse ring stood out of the ground it is part of by up to
+    /// its own width, and a low sun's rays along a slope met those further
+    /// on: the slope was in shadow in ragged squares.)
+    pub fn solid(&self, x: usize, y: usize, z: usize) -> bool {
+        (0..8).all(|c| self.density[at(x + 1 + (c & 1), y + 1 + (c >> 1 & 1), z + 1 + (c >> 2))] <= 0.0)
+    }
+
+    /// The surface in the chunk.
+    pub fn mesh(&self) -> Mesh {
+        let Density { origin, s, density, stone } = self;
+        let (origin, s) = (*origin, *s);
         if density.iter().all(|&d| d > 0.0) || density.iter().all(|&d| d <= 0.0) {
             return Mesh::default();
         }

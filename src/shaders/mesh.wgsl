@@ -6,8 +6,14 @@ struct Globals {
     // x: how far (in cells) a ring hands over to the next, y: the share of
     // that distance at which the next begins to show, z: the last ring.
     rings: vec4<f32>,
+    // Where the eye is in each ring's window, in the ring's cells.
+    eye_in_window: array<vec4<f32>, RINGS>,
 };
 @group(0) @binding(0) var<uniform> globals: Globals;
+// The chunks' octrees, and for every chunk of every ring's window where its
+// octree is (world.rs, octree.rs).
+@group(0) @binding(1) var<storage, read> nodes: array<u32>;
+@group(0) @binding(2) var<storage, read> grid: array<u32>;
 
 struct VIn {
     @location(0) pos: vec3<f32>,     // cells, from the chunk's corner
@@ -47,6 +53,62 @@ fn albedo(material: u32) -> vec3<f32> {
 
 const SKY: vec3<f32> = vec3<f32>(0.30, 0.50, 0.85);
 
+// Does a ray from `start` (cm from the camera) toward `dir` get out of the
+// world without meeting anything solid? It begins in ring `first`, and goes
+// on in the next ring wherever it leaves one's window: the further from
+// where it started, the coarser the voxels it is tested against.
+//
+// At each step it finds the largest empty cube it is in (a whole chunk, or a
+// cube of its octree) and goes to where it leaves it.
+fn reaches_the_sky(start: vec3<f32>, dir: vec3<f32>, first: u32) -> bool {
+    let span = CHUNK * f32(WIDTH);   // a window's width in cells
+    // (Never quite along an axis: no division by nothing.)
+    let step_dir = dir + select(vec3<f32>(0.0), vec3<f32>(1e-6), abs(dir) < vec3<f32>(1e-6));
+    var ring = first;
+    var t = 0.0;
+    for (var i = 0; i < 160; i++) {
+        let cell = f32(1u << ring);
+        let p = (start + dir * t) / cell + globals.eye_in_window[ring].xyz;
+        if (any(p < vec3<f32>(0.0)) || any(p >= vec3<f32>(span))) {
+            ring += 1u;
+            if (ring >= RINGS) {
+                return true;
+            }
+            continue;
+        }
+        let chunk = vec3<u32>(p / CHUNK);
+        let root = grid[(ring * WIDTH + chunk.y) * WIDTH * WIDTH + chunk.z * WIDTH + chunk.x];
+        if (root == SOLID) {
+            return false;
+        }
+        var corner = vec3<f32>(chunk) * CHUNK;
+        var size = CHUNK;
+        if (root != EMPTY) {
+            var node = root;
+            for (var level = 0u; level < CHUNK_BITS; level++) {
+                size *= 0.5;
+                let upper = p >= corner + size;
+                let child = u32(upper.x) | (u32(upper.y) << 1u) | (u32(upper.z) << 2u);
+                corner += select(vec3<f32>(0.0), vec3<f32>(size), upper);
+                let word = nodes[node];
+                if (((word >> child) & 1u) == 0u) {
+                    break;   // an empty cube
+                }
+                if (((word >> (8u + child)) & 1u) == 1u) {
+                    return false;
+                }
+                let mixed = word & ~(word >> 8u) & 0xFFu;
+                node = root + (word >> 16u) + countOneBits(mixed & ((1u << child) - 1u));
+            }
+        }
+        // Out of the empty cube, and a hundredth of a cell beyond.
+        let far_side = corner + select(vec3<f32>(0.0), vec3<f32>(size), step_dir > vec3<f32>(0.0));
+        let out = (far_side - p) / step_dir;
+        t += (max(min(out.x, min(out.y, out.z)), 0.0) + 0.01) * cell;
+    }
+    return true;
+}
+
 @fragment
 fn fs(v: VOut) -> @location(0) vec4<f32> {
     // The hand-over between rings: round the distance both are drawn, and
@@ -71,7 +133,13 @@ fn fs(v: VOut) -> @location(0) vec4<f32> {
     }
     let n = normalize(v.normal);
     let sun = globals.sun.xyz;
-    let light = vec3<f32>(1.0, 0.95, 0.85) * 3.0 * max(dot(n, sun), 0.0) + SKY * (0.5 + 0.5 * n.y);
+    var sunlight = max(dot(n, sun), 0.0);
+    if (sunlight > 0.0) {
+        // (From a cell and a half off the surface: the voxels are not quite where the mesh is.)
+        let cell = v.ring.y;
+        sunlight *= f32(reaches_the_sky(v.rel + n * cell * 1.5, sun, u32(v.ring.x)));
+    }
+    let light = vec3<f32>(1.0, 0.95, 0.85) * 3.0 * sunlight + SKY * (0.5 + 0.5 * n.y);
     var c = albedo(v.material) * light;
     // The blue of distance.
     c = mix(SKY * 1.6, c, exp(-length(v.rel) / 400000.0));

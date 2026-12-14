@@ -73,7 +73,11 @@ Update this list with each piece.
   house's plot, the rivers, the fine relief, the lakes' water.
 - Rings, chunks and their hand-over: `rings.rs`.
 - Meshing a chunk from its density: `mesh.rs`.
-- Drawing, with plain sun and sky shading: `gpu.rs`, `shaders/mesh.wgsl`.
+- A chunk's voxels as an octree: `octree.rs`. What is loaded, as meshes and
+  as voxels: `world.rs`.
+- Drawing: `gpu.rs`, `shaders/mesh.wgsl`. The sun's shadows are traced, a
+  ray a pixel through the rings' octrees; the sky's light is a plain tint.
 
-Not yet: streaming while the camera moves, the window, the voxel octrees
-and ray traced light, trees and foliage, water, weather, felling, edits.
+Not yet: streaming while the camera moves, the window, light that bounces
+and its denoising, the mesh made simpler, trees and foliage, water,
+weather, felling, edits.
