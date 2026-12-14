@@ -1,6 +1,6 @@
-//! What is loaded of the world, and keeping it so as the camera moves: every
-//! ring's window of chunks round the camera, as meshes to draw and as voxels
-//! for the rays.
+//! What is loaded of the world, and keeping it so as the camera moves: of
+//! every ring, the columns of chunks it reaches into (`rings::wanted`), as
+//! meshes to draw and as octrees for the rays.
 //!
 //! A chunk is its octree (octree.rs): the land is written into it, and its
 //! mesh is made from it and from the octrees beside it. The octrees are
@@ -8,15 +8,14 @@
 //! graphics card for the rays.
 //!
 //! The work is done a column of chunks at a time, on threads of its own,
-//! nearest the camera first. A ring's window follows the camera two chunks
-//! at a time (`rings::window`); the columns that leave it are dropped and
-//! those that enter it are asked for.
+//! nearest the camera first. As the camera moves, the columns a ring no
+//! longer keeps are dropped and those it has come to want are asked for.
 
 use crate::gpu::{ChunkMesh, Draw, Renderer};
 use crate::land;
 use crate::mesh::{self, Mesh};
 use crate::octree::{Tree, Voxels};
-use crate::rings::{self, RINGS, WIDTH, in_window};
+use crate::rings::{self, RINGS};
 use glam::{DVec3, IVec3};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -165,8 +164,14 @@ impl Space {
 pub struct Streamer {
     shared: Arc<Shared>,
     done: Receiver<Loaded>,
-    /// Each ring's window: its first chunk.
+    /// How wide a ring's window is (chunks), and each ring's window: its
+    /// first chunk. The grid the rays read is laid out by them.
+    pub width: i32,
     pub windows: [IVec3; RINGS],
+    /// Where the camera was when each ring's columns were last gone through, and the hand-over then.
+    last: [(DVec3, f32); RINGS],
+    eye: DVec3,
+    hand_over: f32,
     columns: HashMap<Key, Stored>,
     /// The columns asked for and not yet received.
     asked: HashSet<Key>,
@@ -178,7 +183,8 @@ pub struct Streamer {
 }
 
 impl Streamer {
-    pub fn new() -> Streamer {
+    /// With windows `width` chunks wide (`rings::width_for`).
+    pub fn new(width: i32) -> Streamer {
         let shared = Arc::new(Shared { queue: Mutex::new(Queue { jobs: Vec::new(), eye: DVec3::ZERO, quit: false }), wake: Condvar::new(), land: Mutex::new(HashMap::new()) });
         let (send, done) = channel();
         // (One thread is left for drawing.)
@@ -186,36 +192,45 @@ impl Streamer {
             let (shared, send) = (shared.clone(), send.clone());
             std::thread::spawn(move || work(shared, send));
         }
-        // (No window yet: the first `set_camera` asks for all of them.)
-        Streamer { shared, done, windows: [IVec3::MAX; RINGS], columns: HashMap::new(), asked: HashSet::new(), space: Space { free: vec![(0, NODES)] }, stale: [true; RINGS], left_out: 0 }
+        // (No window yet: the first `set_camera` asks for everything.)
+        Streamer { shared, done, width, windows: [IVec3::MAX; RINGS], last: [(DVec3::INFINITY, 0.0); RINGS], eye: DVec3::ZERO, hand_over: 0.0, columns: HashMap::new(), asked: HashSet::new(), space: Space { free: vec![(0, NODES)] }, stale: [true; RINGS], left_out: 0 }
     }
 
-    /// Moves the windows to where the camera is: drops the columns that
-    /// have left them and asks for those that have entered.
-    pub fn set_camera(&mut self, eye: DVec3) {
-        let Streamer { shared, windows, columns, asked, space, stale, .. } = self;
+    /// Brings what is loaded to where the camera is, for rings that hand
+    /// over at `hand_over` of their cells: drops the columns no longer
+    /// kept and asks for those now wanted.
+    pub fn set_camera(&mut self, eye: DVec3, hand_over: f32) {
+        let Streamer { shared, width, windows, last, columns, asked, space, stale, .. } = self;
+        let hand_over = hand_over.min(rings::most_in(*width));
+        (self.eye, self.hand_over) = (eye, hand_over);
         let mut queue = shared.queue.lock().unwrap();
         queue.eye = eye;
         for l in 0..RINGS {
-            let window = rings::window(l, eye);
-            if window == windows[l] {
+            let window = rings::window(l, eye, *width);
+            if window != windows[l] {
+                windows[l] = window;
+                stale[l] = true;
+            }
+            // (Gone through again only when the camera has moved an eighth of a chunk: a column is asked for a whole chunk before the ring reaches it.)
+            let moved = (eye - last[l].0).with_y(0.0).length() >= rings::chunk_size(l) as f64 / 8.0;
+            if !moved && last[l].1 == hand_over {
                 continue;
             }
-            windows[l] = window;
-            stale[l] = true;
-            let stays = |&(ring, cx, cz): &Key| ring != l || in_window(window, cx, cz);
+            last[l] = (eye, hand_over);
+            let stays = |&(ring, cx, cz): &Key| ring != l || rings::kept(l, cx, cz, eye, hand_over);
             columns.retain(|key, stored| {
                 if !stays(key) {
                     stored.chunks.iter().filter(|c| c.nodes > 0).for_each(|c| space.give(c.voxels, c.nodes));
+                    stale[l] = true;
                 }
                 stays(key)
             });
             queue.jobs.retain(|key| stays(key) || !asked.remove(key));
-            // (The octrees of the columns just before the window stay: the meshes of its first columns join them.)
-            shared.land.lock().unwrap().retain(|&(ring, cx, cz), _| ring != l || (0..4).any(|n| in_window(window, cx + (n & 1), cz + (n >> 1))));
-            for z in window.z..window.z + WIDTH {
-                for x in window.x..window.x + WIDTH {
-                    if !columns.contains_key(&(l, x, z)) && asked.insert((l, x, z)) {
+            // (The octrees of the columns just before those kept stay too: their meshes join them.)
+            shared.land.lock().unwrap().retain(|&(ring, cx, cz), _| ring != l || (0..4).any(|n| rings::kept(l, cx + (n & 1), cz + (n >> 1), eye, hand_over)));
+            for z in window.z..window.z + *width {
+                for x in window.x..window.x + *width {
+                    if rings::wanted(l, x, z, eye, hand_over) && !columns.contains_key(&(l, x, z)) && asked.insert((l, x, z)) {
                         queue.jobs.push((l, x, z));
                     }
                 }
@@ -234,7 +249,7 @@ impl Streamer {
         {
             self.asked.remove(&key);
             // (The camera may have gone on since it was asked for.)
-            if !in_window(self.windows[key.0], key.1, key.2) {
+            if !rings::kept(key.0, key.1, key.2, self.eye, self.hand_over) {
                 continue;
             }
             let column = column.get().unwrap();
@@ -293,15 +308,16 @@ impl Streamer {
     /// where its octree is among the nodes, or `EMPTY`, `SOLID`, `MISSING`.
     fn grid(&self, l: usize) -> Vec<u32> {
         let window = self.windows[l];
-        let mut grid = vec![MISSING; (WIDTH * WIDTH * WIDTH) as usize];
-        for z in 0..WIDTH {
-            for x in 0..WIDTH {
+        let width = self.width;
+        let mut grid = vec![MISSING; (width * width * width) as usize];
+        for z in 0..width {
+            for x in 0..width {
                 let Some(column) = self.columns.get(&(l, window.x + x, window.z + z)) else { continue };
-                for y in 0..WIDTH {
+                for y in 0..width {
                     // Under the lowest chunk the surface passes through, the column is solid; over the highest, empty.
                     let up = window.y + y - column.first;
                     let word = if up < 0 { SOLID } else { column.chunks.get(up as usize).map_or(EMPTY, |c| c.voxels) };
-                    grid[(x + WIDTH * (z + WIDTH * y)) as usize] = word;
+                    grid[(x + width * (z + width * y)) as usize] = word;
                 }
             }
         }
@@ -309,12 +325,12 @@ impl Streamer {
     }
 
     /// Of a column that is not of the finest ring: are the four columns of
-    /// the ring before that lie in it all there? (Those outside that ring's
-    /// window are not wanted: it hands over before them.)
+    /// the ring before that lie in it all there? (Those that ring does not
+    /// reach do not count: it hands over before them.)
     fn covered(&self, (l, cx, cz): Key) -> bool {
         (0..4).all(|c| {
             let (x, z) = (cx * 2 + (c & 1), cz * 2 + (c >> 1));
-            !in_window(self.windows[l - 1], x, z) || self.columns.contains_key(&(l - 1, x, z))
+            !rings::reached(l - 1, x, z, self.eye, self.hand_over) || self.columns.contains_key(&(l - 1, x, z))
         })
     }
 

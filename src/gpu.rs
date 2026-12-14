@@ -8,7 +8,7 @@
 
 use crate::hud::{self, Hud, Screen};
 use crate::mesh::{Mesh, Vertex};
-use crate::rings::{self, RINGS, WIDTH};
+use crate::rings::{self, RINGS};
 use crate::stream;
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, IVec3, Mat4, Vec3};
@@ -73,6 +73,8 @@ pub struct View {
     pub forward: Vec3,
     pub up: Vec3,
     pub fov_y: f32,
+    /// How far (in its cells) a ring hands over to the next.
+    pub hand_over: f32,
     pub sun: Vec3,
     /// Draw the octrees themselves, not their meshes.
     pub voxels: bool,
@@ -192,8 +194,9 @@ fn timestamps<'a>(timer: &'a Option<Timer>, first: u32) -> Option<wgpu::RenderPa
 
 impl Renderer {
     /// A renderer that draws into `window`, or without one into a picture
-    /// of `width` by `height` (`read_image`).
-    pub fn new(instance: wgpu::Instance, window: Option<Arc<Window>>, width: u32, height: u32) -> Renderer {
+    /// of `width` by `height` (`read_image`). The rings' windows are
+    /// `ring_width` chunks wide.
+    pub fn new(instance: wgpu::Instance, window: Option<Arc<Window>>, width: u32, height: u32, ring_width: i32) -> Renderer {
         let surface = window.map(|w| instance.create_surface(w).expect("create surface"));
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -245,7 +248,7 @@ impl Renderer {
         });
         // (The numbers the shaders share with the program are written into them from here.)
         let shared = format!(
-            "const RINGS: u32 = {RINGS}u;\nconst CHUNK: f32 = {}.0;\nconst CHUNK_BITS: u32 = {}u;\nconst WIDTH: u32 = {WIDTH}u;\nconst EMPTY: u32 = {}u;\nconst SOLID: u32 = {}u;\nconst MISSING: u32 = {}u;\n{}",
+            "const RINGS: u32 = {RINGS}u;\nconst CHUNK: f32 = {}.0;\nconst CHUNK_BITS: u32 = {}u;\nconst WIDTH: u32 = {ring_width}u;\nconst EMPTY: u32 = {}u;\nconst SOLID: u32 = {}u;\nconst MISSING: u32 = {}u;\n{}",
             rings::CHUNK,
             rings::CHUNK_BITS,
             stream::EMPTY,
@@ -298,7 +301,7 @@ impl Renderer {
 
         let globals = buffer(&device, "globals", size_of::<Globals>() as u64, wgpu::BufferUsages::UNIFORM);
         let nodes = buffer(&device, "octrees", stream::NODES as u64 * 4, wgpu::BufferUsages::STORAGE);
-        let grid = buffer(&device, "grid", (RINGS as i32 * WIDTH * WIDTH * WIDTH) as u64 * 4, wgpu::BufferUsages::STORAGE);
+        let grid = buffer(&device, "grid", (RINGS as i32 * ring_width * ring_width * ring_width) as u64 * 4, wgpu::BufferUsages::STORAGE);
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("globals"),
             layout: &layout,
@@ -411,7 +414,7 @@ impl Renderer {
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             sun: view.sun.extend(0.0).to_array(),
-            rings: [rings::HAND_OVER, rings::BLEND_FROM, (RINGS - 1) as f32, 0.0],
+            rings: [view.hand_over, rings::BLEND_FROM, (RINGS - 1) as f32, 0.0],
             eye_in_window,
             window: windows.map(|w| w.extend(0).to_array()),
             forward: view.forward.extend(0.0).to_array(),
@@ -426,7 +429,7 @@ impl Renderer {
         for d in draws.iter().filter(|_| !view.voxels) {
             let size = rings::chunk_size(d.ring) as f32;
             let corner = (d.chunk.as_dvec3() * size as f64 - view.eye).as_vec3();
-            if !d.stands_in && rings::covered_by_finer(d.ring, corner, corner + size) {
+            if !d.stands_in && rings::covered_by_finer(d.ring, corner, corner + size, view.hand_over) {
                 continue;
             }
             // (Round the chunk, a ball: out of view if all of it is further from the way the camera looks than the picture's corner.)

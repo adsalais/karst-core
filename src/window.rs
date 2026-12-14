@@ -1,5 +1,6 @@
 //! The window: the keys and the mouse, and a frame after another.
 
+use crate::Start;
 use crate::game::Game;
 use crate::gpu::Renderer;
 use crate::hud;
@@ -13,10 +14,11 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
-struct App {
+/// The game in its window, once the window is open.
+struct Play {
     game: Game,
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer>,
+    window: Arc<Window>,
+    renderer: Renderer,
     /// The keys held down.
     keys: HashSet<KeyCode>,
     /// The mouse turns the camera.
@@ -27,9 +29,9 @@ struct App {
     last_frame: Instant,
 }
 
-impl App {
+impl Play {
     fn set_grab(&mut self, grab: bool) {
-        let Some(w) = &self.window else { return };
+        let w = &self.window;
         if grab {
             if w.set_cursor_grab(CursorGrabMode::Locked).or_else(|_| w.set_cursor_grab(CursorGrabMode::Confined)).is_err() {
                 // Mouse look still works, the pointer just isn't held inside the window.
@@ -86,28 +88,27 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
+impl Play {
+    /// Opens the window. The rings are made wide enough for the whole
+    /// screen it is on, so that it can be made as large as the screen.
+    fn open(el: &ActiveEventLoop, start: &Start) -> Play {
         let attrs = Window::default_attributes().with_title("karst8").with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
         let window = Arc::new(el.create_window(attrs).expect("create window"));
         let size = window.inner_size();
+        let screen = window.current_monitor().map_or(size.height, |m| m.size().height).max(size.height);
+        let mut game = start.game(screen);
+        (game.readout, game.crosshair) = (true, true);
+        game.set_walk(true);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())));
-        self.renderer = Some(Renderer::new(instance, Some(window.clone()), size.width.max(1), size.height.max(1)));
-        self.window = Some(window);
+        let renderer = Renderer::new(instance, Some(window.clone()), size.width.max(1), size.height.max(1), game.streamer.width);
         println!("{}", hud::KEYS.join("\n").to_lowercase());
+        Play { game, window, renderer, keys: HashSet::new(), grabbed: false, raw_motion: false, last_cursor: None, last_frame: Instant::now() }
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, el: &ActiveEventLoop, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => el.exit(),
-            WindowEvent::Resized(size) => {
-                if let Some(r) = &mut self.renderer {
-                    r.resize(size.width, size.height);
-                }
-            }
+            WindowEvent::Resized(size) => self.renderer.resize(size.width, size.height),
             WindowEvent::Focused(false) => self.keys.clear(),
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
@@ -144,36 +145,55 @@ impl ApplicationHandler for App {
                 let dt = (now - self.last_frame).as_secs_f32();
                 self.last_frame = now;
                 self.update(dt.min(0.1));
-                if let Some(r) = &mut self.renderer {
-                    self.game.draw(r, dt);
-                }
+                self.game.draw(&mut self.renderer, dt);
             }
             _ => {}
         }
     }
 
-    fn device_event(&mut self, _el: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
-        if let DeviceEvent::MouseMotion { delta } = event
-            && self.grabbed
-        {
+    /// The mouse itself has moved.
+    fn mouse_moved(&mut self, dx: f64, dy: f64) {
+        if self.grabbed {
             self.raw_motion = true;
-            self.game.look(delta.0 as f32, delta.1 as f32);
+            self.game.look(dx as f32, dy as f32);
+        }
+    }
+}
+
+struct App {
+    start: Start,
+    play: Option<Play>,
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.play.is_none() {
+            self.play = Some(Play::open(el, &self.start));
+        }
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if let Some(play) = &mut self.play {
+            play.window_event(el, event);
+        }
+    }
+
+    fn device_event(&mut self, _el: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
+        if let (Some(play), DeviceEvent::MouseMotion { delta }) = (&mut self.play, event) {
+            play.mouse_moved(delta.0, delta.1);
         }
     }
 
     fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
-        if let Some(w) = &self.window {
-            w.request_redraw();
+        if let Some(play) = &self.play {
+            play.window.request_redraw();
         }
     }
 }
 
 /// Opens the window and runs until it is closed.
-pub fn run(mut game: Game) {
-    (game.readout, game.crosshair) = (true, true);
-    game.set_walk(true);
+pub fn run(start: Start) {
     let event_loop = EventLoop::new().expect("event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App { game, window: None, renderer: None, keys: HashSet::new(), grabbed: false, raw_motion: false, last_cursor: None, last_frame: Instant::now() };
-    event_loop.run_app(&mut app).expect("run");
+    event_loop.run_app(&mut App { start, play: None }).expect("run");
 }

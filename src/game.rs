@@ -2,11 +2,22 @@
 
 use crate::gpu::{Drawn, Renderer, View};
 use crate::hud::{Loading, Screen};
+use crate::rings;
 use crate::stream::Streamer;
 use crate::terrain;
 use crate::walk::Walker;
 use glam::{DVec3, Vec3};
 use std::time::Duration;
+
+/// The angle the picture shows, top to bottom.
+const FOV_Y: f32 = 70.0 * std::f32::consts::PI / 180.0;
+
+/// How wide a ring's window must be (chunks) for pictures up to `height`
+/// pixels high, with a cell of the next ring `pixels` wide where a ring
+/// hands over.
+pub fn ring_width(height: u32, pixels: f32) -> i32 {
+    rings::width_for(rings::hand_over(FOV_Y, height, pixels))
+}
 
 pub struct Game {
     /// The eye (cm), and where it looks (radians).
@@ -17,6 +28,10 @@ pub struct Game {
     pub sun: (f32, f32),
     /// On foot, or flying.
     pub walk: bool,
+    /// How wide on the screen (pixels) a cell of the next ring is where a ring hands over to it.
+    pixels: f32,
+    /// How far (in its cells) a ring hands over to the next, in the picture last drawn.
+    pub hand_over: f32,
     walker: Walker,
     /// The octrees themselves are drawn, not their meshes.
     pub voxels: bool,
@@ -50,10 +65,11 @@ fn ground(x: f64, z: f64) -> f64 {
 }
 
 impl Game {
-    /// With the eye at x and z (metres) and `above` metres over the ground.
-    pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32)) -> Game {
+    /// With the eye at x and z (metres) and `above` metres over the
+    /// ground, for pictures up to `height` pixels high (see `ring_width`).
+    pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), height: u32, pixels: f32) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
-        Game { eye: DVec3::new(x, ground(x, z) + above * 100.0, z), yaw, pitch, sun, walk: false, walker: Walker::default(), voxels: false, streamer: Streamer::new(), loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
+        Game { eye: DVec3::new(x, ground(x, z) + above * 100.0, z), yaw, pitch, sun, walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, streamer: Streamer::new(ring_width(height, pixels)), loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
     }
 
     /// The ways the camera looks, to its right and up.
@@ -131,6 +147,8 @@ impl Game {
             format!("{:.1} {:.1} {:.1}", self.eye.x / 100.0, self.above_ground() / 100.0, self.eye.z / 100.0),
             format!("DIR {:.2} {:.2}", self.yaw, self.pitch),
             format!("SUN {:.2} {:.2}", self.sun.0, self.sun.1),
+            // How far the finest ring reaches (m), and how many chunks wide a ring's window is.
+            format!("RING {:.2}M / {}", self.hand_over / 100.0, self.streamer.width),
         ];
     }
 
@@ -139,7 +157,9 @@ impl Game {
     pub fn draw(&mut self, r: &mut Renderer, dt: f32) -> Drawn {
         self.frames += 1;
         self.frame_ms += (dt * 1000.0 - self.frame_ms) * if self.frame_ms == 0.0 { 1.0 } else { 0.1 };
-        self.streamer.set_camera(self.eye);
+        // (Never further than the rings' windows have room for: a window made larger than the screen it was opened on.)
+        self.hand_over = rings::hand_over(FOV_Y, r.height, self.pixels).min(rings::most_in(self.streamer.width));
+        self.streamer.set_camera(self.eye, self.hand_over);
         // (While it loads, nearly all of each frame goes to taking in chunks: the world is not drawn until it is all there.)
         self.streamer.pump(r, Duration::from_millis(if self.loading { 40 } else { 4 }));
         let loading = self.loading_screen(dt);
@@ -149,7 +169,7 @@ impl Game {
         let (forward, _, up) = self.basis();
         let (azimuth, elevation) = self.sun;
         let sun = Vec3::new(elevation.cos() * azimuth.sin(), elevation.sin(), elevation.cos() * azimuth.cos());
-        let view = View { eye: self.eye, forward, up, fov_y: 70f32.to_radians(), sun, voxels: self.voxels };
+        let view = View { eye: self.eye, forward, up, fov_y: FOV_Y, hand_over: self.hand_over, sun, voxels: self.voxels };
         let draws = if self.loading { Vec::new() } else { self.streamer.draws() };
         let screen = Screen { crosshair: loading.is_none() && self.held_at.is_none() && self.crosshair, loading, readout: self.readout.then_some(&self.lines[..]) };
         self.drawn = r.render(&view, &self.streamer.windows, &draws, &screen);

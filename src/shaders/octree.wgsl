@@ -5,7 +5,7 @@
 struct Globals {
     view_proj: mat4x4<f32>,
     sun: vec4<f32>,          // xyz: toward the sun
-    // x: how far (in cells) a ring hands over to the next, y: the share of
+    // x: how far (in its cells) a ring hands over to the next, y: the share of
     // that distance at which the next begins to show, z: the last ring.
     rings: vec4<f32>,
     // Where the eye is in each ring's window, in the ring's cells.
@@ -88,8 +88,7 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cubes: bool) 
     hit.cell = NO_CELL;
     var t = 0.0;
     for (var i = 0; i < 512; i++) {
-        let gone = abs(dir * t);
-        while (hit.ring + 1u < RINGS && max(gone.x, max(gone.y, gone.z)) > reach * f32(1u << hit.ring)) {
+        while (hit.ring + 1u < RINGS && t > reach * f32(1u << hit.ring)) {
             hit.ring += 1u;
         }
         let cell = f32(1u << hit.ring);

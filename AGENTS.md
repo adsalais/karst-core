@@ -98,7 +98,12 @@ Update this list with each piece.
 
 - The land's height (Karst's `natural_height`): `terrain.rs`. Not yet: the
   house's plot, the rivers, the fine relief, the lakes' water.
-- Rings, chunks and their hand-over: `rings.rs`.
+- Rings, chunks and their hand-over: `rings.rs`. A ring hands over where
+  the next one's cells are `PIXELS` wide on the screen (`--pixels N` to
+  try another), a distance in a straight line worked out from the
+  picture's height and angle; only the columns a ring reaches into are
+  loaded. A ring's width in chunks follows from that: it is no round
+  number, and nothing may count on it being one.
 - A chunk as an octree, with the surface in its cells: `octree.rs`. The
   land written into it: `land.rs`. Its mesh, made from the octrees:
   `mesh.rs`.

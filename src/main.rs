@@ -14,6 +14,8 @@
 //!   --cam " x,y,z,yaw,pitch"   where from: x and z in metres, y metres above
 //!                              the ground, the angles in radians
 //!   --sun " azimuth,elevation" where the sun stands, in radians
+//!   --pixels N                 a ring hands over to the next where the next one's cells are N
+//!                              pixels wide on the screen (2 if not said): smaller is finer and costs more
 //!
 //! Without a window
 //!   --screenshot FILE          load, write a picture and leave
@@ -51,10 +53,26 @@ fn numbers(args: &[String], name: &str, count: usize) -> Option<Vec<f64>> {
     text.split(',').map(|v| v.trim().parse().ok()).collect::<Option<Vec<f64>>>().filter(|v| v.len() == count)
 }
 
+/// Where and how the game starts, as the command line says.
+pub struct Start {
+    cam: Vec<f64>,
+    sun: Vec<f64>,
+    pixels: f32,
+}
+
+impl Start {
+    /// The game, for pictures up to `height` pixels high.
+    pub fn game(&self, height: u32) -> Game {
+        let (cam, sun) = (&self.cam, &self.sun);
+        Game::new(cam[0], cam[1], cam[2], cam[3] as f32, cam[4] as f32, (sun[0] as f32, sun[1] as f32), height, self.pixels)
+    }
+}
+
 /// Draws without a window: loads, goes forward if asked to, writes the picture.
-fn picture(mut game: Game, args: &[String], file: &str) {
+fn picture(start: Start, args: &[String], file: &str) {
     let (width, height) = (arg(args, "--width").unwrap_or(1280), arg(args, "--height").unwrap_or(720));
-    let mut r = gpu::Renderer::new(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()), None, width, height);
+    let mut game = start.game(height);
+    let mut r = gpu::Renderer::new(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()), None, width, height, game.streamer.width);
     let started = Instant::now();
     while !game.ready() {
         game.draw(&mut r, 0.0);
@@ -70,6 +88,7 @@ fn picture(mut game: Game, args: &[String], file: &str) {
         r.read_image();
     }
     let (columns, chunks, triangles, bytes) = game.streamer.loaded();
+    println!("a ring hands over at {:.0} of its cells ({:.2} m for the finest), in windows {} chunks wide", game.hand_over, game.hand_over / 100.0, game.streamer.width);
     println!("loaded in {:.1} s: {columns} columns, {chunks} chunks, {:.2} M triangles, {:.0} MB on the graphics card", started.elapsed().as_secs_f64(), triangles as f64 / 1e6, bytes as f64 / 1e6);
 
     if let (Some(speed), Some(metres)) = (arg::<f32>(args, "--run"), arg::<f32>(args, "--metres")) {
@@ -93,7 +112,7 @@ fn picture(mut game: Game, args: &[String], file: &str) {
             r.read_image();   // (waits for the frame to be drawn, as a window waits for the screen)
             frames += 1;
             most_waiting = most_waiting.max(game.streamer.outstanding());
-            lagging += game.streamer.draws().iter().any(|d| d.stands_in && rings::shows_in_place_of_finer(d.ring, d.chunk, game.eye)) as usize;
+            lagging += game.streamer.draws().iter().any(|d| d.stands_in) as usize;
             worst = worst.max(last.elapsed().as_secs_f32());
         }
         let took = start.elapsed().as_secs_f32();
@@ -119,9 +138,9 @@ fn main() {
     // (Karst's start: on the slope above the lake.)
     let cam = numbers(&args, "--cam", 5).unwrap_or(vec![-92.0, 1.8, 461.0, -0.62, 0.03]);
     let sun = numbers(&args, "--sun", 2).unwrap_or(vec![-2.2, 0.45]);
-    let game = Game::new(cam[0], cam[1], cam[2], cam[3] as f32, cam[4] as f32, (sun[0] as f32, sun[1] as f32));
+    let start = Start { cam, sun, pixels: arg(&args, "--pixels").unwrap_or(rings::PIXELS) };
     match arg::<String>(&args, "--screenshot") {
-        Some(file) => picture(game, &args, &file),
-        None => window::run(game),
+        Some(file) => picture(start, &args, &file),
+        None => window::run(start),
     }
 }

@@ -39,7 +39,7 @@ fn fs(v: VOut) -> Drawn {
     // The hand-over between rings: round the distance both are drawn, and
     // each pixel takes one of them by a fixed fine pattern whose mix shifts
     // with distance.
-    let far = max(abs(v.rel.x), max(abs(v.rel.y), abs(v.rel.z)));
+    let far = length(v.rel);
     let pattern = fract(52.9829189 * fract(dot(v.clip.xy, vec2<f32>(0.06711056, 0.00583715))));
     let out_at = globals.rings.x * v.ring.y;
     if (v.ring.x < globals.rings.z && pattern < smoothstep(out_at * globals.rings.y, out_at, far)) {
