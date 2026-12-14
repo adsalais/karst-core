@@ -61,7 +61,9 @@ not exist yet.
 ## Testing
 
 - Always run the program headless: `--screenshot FILE` renders a picture
-  and exits without opening a window. Look at the picture before believing
+  and exits without opening a window; `--run M_PER_S --metres M` goes
+  forward first and says how the streaming kept up. Never start the
+  windowed program to check a change. Look at the picture before believing
   anything measured on it.
 - Only measured numbers go in comments and commit messages.
 
@@ -73,11 +75,15 @@ Update this list with each piece.
   house's plot, the rivers, the fine relief, the lakes' water.
 - Rings, chunks and their hand-over: `rings.rs`.
 - Meshing a chunk from its density: `mesh.rs`.
-- A chunk's voxels as an octree: `octree.rs`. What is loaded, as meshes and
-  as voxels: `world.rs`.
+- A chunk's voxels as an octree: `octree.rs`.
+- Streaming, a column of chunks at a time, nearest the camera first, and
+  a coarser chunk drawn in place of finer ones that have not arrived:
+  `stream.rs`.
 - Drawing: `gpu.rs`, `shaders/mesh.wgsl`. The sun's shadows are traced, a
   ray a pixel through the rings' octrees; the sky's light is a plain tint.
+- The camera, walking and flying: `game.rs`. The window, the keys and the
+  mouse: `window.rs`. On foot the eye follows the land's height: nothing
+  is collided with yet, boulders are walked through.
 
-Not yet: streaming while the camera moves, the window, light that bounces
-and its denoising, the mesh made simpler, trees and foliage, water,
-weather, felling, edits.
+Not yet: light that bounces and its denoising, the mesh made simpler, trees
+and foliage, water, weather, felling, edits, collisions.

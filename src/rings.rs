@@ -51,6 +51,22 @@ pub fn window(l: usize, cam: DVec3) -> IVec3 {
     (at - IVec3::splat(WIDTH / 2) + 1).div_euclid(IVec3::splat(2)) * 2
 }
 
+/// Does chunk `chunk` of ring `l` come nearer the camera than where the
+/// ring before hands over to this one? If that ring is not loaded there,
+/// this one is seen in its place.
+pub fn shows_in_place_of_finer(l: usize, chunk: IVec3, cam: DVec3) -> bool {
+    let size = chunk_size(l) as f64;
+    let lo = chunk.as_dvec3() * size - cam;
+    // (How far the box is from the camera along each axis: nothing if the camera is between its sides.)
+    let off = lo.max(-(lo + size)).max(DVec3::ZERO);
+    l > 0 && (off.max_element() as f32) < hand_over(l - 1)
+}
+
+/// Is the column of chunks (cx, cz) in the window whose first chunk is `first`?
+pub fn in_window(first: IVec3, cx: i32, cz: i32) -> bool {
+    (first.x..first.x + WIDTH).contains(&cx) && (first.z..first.z + WIDTH).contains(&cz)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

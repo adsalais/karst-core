@@ -1,0 +1,323 @@
+//! What is loaded of the world, and keeping it so as the camera moves: every
+//! ring's window of chunks round the camera, as meshes to draw and as voxels
+//! for the rays.
+//!
+//! The work is done a column of chunks at a time, on threads of its own,
+//! nearest the camera first. A ring's window follows the camera two chunks
+//! at a time (`rings::window`); the columns that leave it are dropped and
+//! those that enter it are asked for.
+
+use crate::gpu::{ChunkMesh, Draw, Renderer};
+use crate::mesh::{Column, Mesh};
+use crate::octree::{self, Voxels};
+use crate::rings::{self, RINGS, WIDTH, in_window};
+use glam::{DVec3, IVec3};
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+/// In the grid the rays read (`Streamer::grid`), in place of where a
+/// chunk's octree is: a chunk with nothing in it, one that is solid all
+/// through, and one that has not been loaded.
+pub const EMPTY: u32 = u32::MAX;
+pub const SOLID: u32 = u32::MAX - 1;
+pub const MISSING: u32 = u32::MAX - 2;
+/// How many octree nodes the graphics card has room for, all chunks together.
+pub const NODES: u32 = 16 << 20;
+
+/// A column of chunks: its ring, and which it is along x and z.
+type Key = (usize, i32, i32);
+
+/// What a thread makes of a column: for each chunk the surface passes
+/// through, from chunk `first` up, its mesh and its voxels.
+struct Loaded {
+    key: Key,
+    first: i32,
+    chunks: Vec<(Mesh, Voxels)>,
+}
+
+fn load((l, cx, cz): Key) -> Loaded {
+    let column = Column::new(l, cx, cz);
+    let range = column.chunks();
+    let chunks = range
+        .clone()
+        .map(|cy| {
+            let density = column.density(cy);
+            (density.mesh(), octree::build(|x, y, z| density.solid(x, y, z)))
+        })
+        .collect();
+    Loaded { key: (l, cx, cz), first: *range.start(), chunks }
+}
+
+/// A loaded chunk: its mesh if it has one, and its voxels as the grid has
+/// them, with how many nodes its octree takes.
+struct Chunk {
+    mesh: Option<ChunkMesh>,
+    voxels: u32,
+    nodes: u32,
+}
+
+struct Stored {
+    first: i32,
+    chunks: Vec<Chunk>,
+}
+
+/// The columns waiting to be made, and where the camera is.
+struct Queue {
+    jobs: Vec<Key>,
+    eye: DVec3,
+    quit: bool,
+}
+
+struct Shared {
+    queue: Mutex<Queue>,
+    wake: Condvar,
+}
+
+/// A thread's work: the waiting column nearest the camera, again and again.
+fn work(shared: Arc<Shared>, done: Sender<Loaded>) {
+    loop {
+        let key = {
+            let mut queue = shared.queue.lock().unwrap();
+            while queue.jobs.is_empty() && !queue.quit {
+                queue = shared.wake.wait(queue).unwrap();
+            }
+            if queue.quit {
+                return;
+            }
+            let far = |&(l, cx, cz): &Key| {
+                let size = rings::chunk_size(l) as f64;
+                ((cx as f64 + 0.5) * size - queue.eye.x).abs().max(((cz as f64 + 0.5) * size - queue.eye.z).abs())
+            };
+            let nearest = (0..queue.jobs.len()).min_by(|&a, &b| far(&queue.jobs[a]).total_cmp(&far(&queue.jobs[b]))).unwrap();
+            queue.jobs.swap_remove(nearest)
+        };
+        if done.send(load(key)).is_err() {
+            return;
+        }
+    }
+}
+
+/// The free room in the graphics card's list of octree nodes: runs of
+/// (start, length), in order.
+struct Space {
+    free: Vec<(u32, u32)>,
+}
+
+impl Space {
+    /// Room for `len` nodes, if there is a run that long.
+    fn take(&mut self, len: u32) -> Option<u32> {
+        let i = self.free.iter().position(|run| run.1 >= len)?;
+        let start = self.free[i].0;
+        self.free[i] = (start + len, self.free[i].1 - len);
+        if self.free[i].1 == 0 {
+            self.free.remove(i);
+        }
+        Some(start)
+    }
+
+    /// Gives back what `take` gave, joining it to the free runs it touches.
+    fn give(&mut self, start: u32, len: u32) {
+        let i = self.free.partition_point(|run| run.0 < start);
+        self.free.insert(i, (start, len));
+        if i + 1 < self.free.len() && start + len == self.free[i + 1].0 {
+            self.free[i].1 += self.free.remove(i + 1).1;
+        }
+        if i > 0 && self.free[i - 1].0 + self.free[i - 1].1 == start {
+            self.free[i - 1].1 += self.free.remove(i).1;
+        }
+    }
+}
+
+pub struct Streamer {
+    shared: Arc<Shared>,
+    done: Receiver<Loaded>,
+    /// Each ring's window: its first chunk.
+    pub windows: [IVec3; RINGS],
+    columns: HashMap<Key, Stored>,
+    /// The columns asked for and not yet received.
+    asked: HashSet<Key>,
+    space: Space,
+    /// The rings whose grid no longer says what is loaded.
+    stale: [bool; RINGS],
+    /// Octrees that found no room on the graphics card: their chunks cast no shadow.
+    pub left_out: usize,
+}
+
+impl Streamer {
+    pub fn new() -> Streamer {
+        let shared = Arc::new(Shared { queue: Mutex::new(Queue { jobs: Vec::new(), eye: DVec3::ZERO, quit: false }), wake: Condvar::new() });
+        let (send, done) = channel();
+        // (One thread is left for drawing.)
+        for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get() - 1).max(1) {
+            let (shared, send) = (shared.clone(), send.clone());
+            std::thread::spawn(move || work(shared, send));
+        }
+        // (No window yet: the first `set_camera` asks for all of them.)
+        Streamer { shared, done, windows: [IVec3::MAX; RINGS], columns: HashMap::new(), asked: HashSet::new(), space: Space { free: vec![(0, NODES)] }, stale: [true; RINGS], left_out: 0 }
+    }
+
+    /// Moves the windows to where the camera is: drops the columns that
+    /// have left them and asks for those that have entered.
+    pub fn set_camera(&mut self, eye: DVec3) {
+        let Streamer { shared, windows, columns, asked, space, stale, .. } = self;
+        let mut queue = shared.queue.lock().unwrap();
+        queue.eye = eye;
+        for l in 0..RINGS {
+            let window = rings::window(l, eye);
+            if window == windows[l] {
+                continue;
+            }
+            windows[l] = window;
+            stale[l] = true;
+            let stays = |&(ring, cx, cz): &Key| ring != l || in_window(window, cx, cz);
+            columns.retain(|key, stored| {
+                if !stays(key) {
+                    stored.chunks.iter().filter(|c| c.nodes > 0).for_each(|c| space.give(c.voxels, c.nodes));
+                }
+                stays(key)
+            });
+            queue.jobs.retain(|key| stays(key) || !asked.remove(key));
+            for z in window.z..window.z + WIDTH {
+                for x in window.x..window.x + WIDTH {
+                    if !columns.contains_key(&(l, x, z)) && asked.insert((l, x, z)) {
+                        queue.jobs.push((l, x, z));
+                    }
+                }
+            }
+        }
+        drop(queue);
+        shared.wake.notify_all();
+    }
+
+    /// Takes in the columns the threads have made, for at most `budget`,
+    /// and sends the graphics card what has changed.
+    pub fn pump(&mut self, r: &Renderer, budget: Duration) {
+        let until = Instant::now() + budget;
+        while Instant::now() < until
+            && let Ok(Loaded { key, first, chunks }) = self.done.try_recv()
+        {
+            self.asked.remove(&key);
+            // (The camera may have gone on since it was asked for.)
+            if !in_window(self.windows[key.0], key.1, key.2) {
+                continue;
+            }
+            let chunks = chunks
+                .into_iter()
+                .map(|(mesh, voxels)| {
+                    let (voxels, nodes) = match voxels {
+                        Voxels::Empty => (EMPTY, 0),
+                        Voxels::Solid => (SOLID, 0),
+                        Voxels::Tree(tree) => match self.space.take(tree.len() as u32) {
+                            Some(at) => {
+                                r.write_nodes(at, &tree);
+                                (at, tree.len() as u32)
+                            }
+                            None => {
+                                self.left_out += 1;
+                                (EMPTY, 0)
+                            }
+                        },
+                    };
+                    Chunk { mesh: r.upload(&mesh), voxels, nodes }
+                })
+                .collect();
+            self.columns.insert(key, Stored { first, chunks });
+            self.stale[key.0] = true;
+        }
+        for l in 0..RINGS {
+            if std::mem::take(&mut self.stale[l]) {
+                r.write_grid(l, &self.grid(l));
+            }
+        }
+    }
+
+    /// The columns asked for and not yet there.
+    pub fn outstanding(&self) -> usize {
+        self.asked.len()
+    }
+
+    /// For every chunk of ring `l`'s window, x first, then z, then y:
+    /// where its octree is among the nodes, or `EMPTY`, `SOLID`, `MISSING`.
+    fn grid(&self, l: usize) -> Vec<u32> {
+        let window = self.windows[l];
+        let mut grid = vec![MISSING; (WIDTH * WIDTH * WIDTH) as usize];
+        for z in 0..WIDTH {
+            for x in 0..WIDTH {
+                let Some(column) = self.columns.get(&(l, window.x + x, window.z + z)) else { continue };
+                for y in 0..WIDTH {
+                    // Under the lowest chunk the surface passes through, the column is solid; over the highest, empty.
+                    let up = window.y + y - column.first;
+                    let word = if up < 0 { SOLID } else { column.chunks.get(up as usize).map_or(EMPTY, |c| c.voxels) };
+                    grid[(x + WIDTH * (z + WIDTH * y)) as usize] = word;
+                }
+            }
+        }
+        grid
+    }
+
+    /// Of a column that is not of the finest ring: are the four columns of
+    /// the ring before that lie in it all there? (Those outside that ring's
+    /// window are not wanted: it hands over before them.)
+    fn covered(&self, (l, cx, cz): Key) -> bool {
+        (0..4).all(|c| {
+            let (x, z) = (cx * 2 + (c & 1), cz * 2 + (c >> 1));
+            !in_window(self.windows[l - 1], x, z) || self.columns.contains_key(&(l - 1, x, z))
+        })
+    }
+
+    /// The meshes to draw. Where a ring has not all arrived, the next one
+    /// is drawn in its place: a column whose four finer columns are not all
+    /// there stands in for them, and those of them that are there wait.
+    pub fn draws(&self) -> Vec<Draw<'_>> {
+        let mut draws = Vec::new();
+        for (&(l, cx, cz), stored) in &self.columns {
+            let over = (l + 1, cx >> 1, cz >> 1);
+            if l + 1 < RINGS && self.columns.contains_key(&over) && !self.covered(over) {
+                continue;
+            }
+            let stands_in = l > 0 && !self.covered((l, cx, cz));
+            for (i, chunk) in stored.chunks.iter().enumerate() {
+                if let Some(mesh) = &chunk.mesh {
+                    draws.push(Draw { ring: l, chunk: IVec3::new(cx, stored.first + i as i32, cz), stands_in, mesh });
+                }
+            }
+        }
+        draws
+    }
+
+    /// How much is loaded: columns, chunks with a mesh, their triangles,
+    /// and the bytes all of it takes on the graphics card.
+    pub fn loaded(&self) -> (usize, usize, usize, u64) {
+        let meshes = || self.columns.values().flat_map(|s| &s.chunks).filter_map(|c| c.mesh.as_ref());
+        let nodes: u64 = self.columns.values().flat_map(|s| &s.chunks).map(|c| c.nodes as u64).sum();
+        (self.columns.len(), meshes().count(), meshes().map(|m| m.indices as usize / 3).sum(), meshes().map(|m| m.bytes()).sum::<u64>() + nodes * 4)
+    }
+}
+
+impl Drop for Streamer {
+    fn drop(&mut self) {
+        self.shared.queue.lock().unwrap().quit = true;
+        self.shared.wake.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn room_given_back_can_be_taken_again() {
+        let mut space = Space { free: vec![(0, 100)] };
+        let (a, b, c) = (space.take(30).unwrap(), space.take(30).unwrap(), space.take(40).unwrap());
+        assert_eq!((a, b, c), (0, 30, 60));
+        assert!(space.take(1).is_none());
+        space.give(a, 30);
+        space.give(c, 40);
+        assert!(space.take(50).is_none(), "the two free runs do not touch");
+        space.give(b, 30);
+        assert_eq!(space.free, vec![(0, 100)]);
+        assert_eq!(space.take(100), Some(0));
+    }
+}

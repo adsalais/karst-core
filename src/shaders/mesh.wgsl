@@ -19,7 +19,7 @@ struct VIn {
     @location(0) pos: vec3<f32>,     // cells, from the chunk's corner
     @location(1) normal: vec4<f32>,  // w: the material / 127
     @location(2) chunk: vec4<f32>,   // xyz: the chunk's corner from the camera (cm), w: a cell's width (cm)
-    @location(3) ring: vec4<f32>,    // x: the chunk's ring
+    @location(3) ring: vec4<f32>,    // x: the chunk's ring, y: 1 if it stands in for the ring before
 };
 
 struct VOut {
@@ -27,7 +27,7 @@ struct VOut {
     @location(0) rel: vec3<f32>,     // from the camera (cm)
     @location(1) normal: vec3<f32>,
     @location(2) @interpolate(flat) material: u32,
-    @location(3) @interpolate(flat) ring: vec2<f32>,   // the ring, a cell's width
+    @location(3) @interpolate(flat) ring: vec3<f32>,   // the ring, a cell's width, 1 if it stands in for the ring before
 };
 
 @vertex
@@ -37,7 +37,7 @@ fn vs(v: VIn) -> VOut {
     o.clip = globals.view_proj * vec4<f32>(o.rel, 1.0);
     o.normal = v.normal.xyz;
     o.material = u32(round(v.normal.w * 127.0));
-    o.ring = vec2<f32>(v.ring.x, v.chunk.w);
+    o.ring = vec3<f32>(v.ring.x, v.chunk.w, v.ring.y);
     return o;
 }
 
@@ -78,6 +78,14 @@ fn reaches_the_sky(start: vec3<f32>, dir: vec3<f32>, first: u32) -> bool {
         }
         let chunk = vec3<u32>(p / CHUNK);
         let root = grid[(ring * WIDTH + chunk.y) * WIDTH * WIDTH + chunk.z * WIDTH + chunk.x];
+        if (root == MISSING) {
+            // Not loaded yet: the next ring has it, coarser.
+            ring += 1u;
+            if (ring >= RINGS) {
+                return true;
+            }
+            continue;
+        }
         if (root == SOLID) {
             return false;
         }
@@ -120,7 +128,8 @@ fn fs(v: VOut) -> @location(0) vec4<f32> {
     if (v.ring.x < globals.rings.z && pattern < smoothstep(out_at * globals.rings.y, out_at, far)) {
         discard;   // this far out, the next ring is drawn
     }
-    if (v.ring.x > 0.0) {
+    // (Not where the ring before has not all arrived yet: there this one is drawn in its place.)
+    if (v.ring.x > 0.0 && v.ring.z == 0.0) {
         // (The ring before this one: cells half as wide.)
         let in_at = out_at * 0.5;
         // The two rings' surfaces are not at exactly the same distance, so
