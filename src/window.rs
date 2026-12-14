@@ -57,10 +57,7 @@ impl App {
             KeyCode::F1 => self.game.readout = !self.game.readout,
             KeyCode::Tab => self.set_grab(!self.grabbed),
             KeyCode::Escape => self.set_grab(false),
-            KeyCode::KeyF => {
-                self.game.walk = !self.game.walk;
-                self.game.go(Vec3::ZERO);
-            }
+            KeyCode::KeyF => self.game.set_walk(!self.game.walk),
             _ => {}
         }
     }
@@ -83,9 +80,7 @@ impl App {
             speed *= if held(KeyCode::ShiftLeft) { 10.0 } else { 1.0 } * if held(KeyCode::ControlLeft) { 100.0 } else { 1.0 };
         }
         let (turn, rise) = (axis(KeyCode::ArrowRight, KeyCode::ArrowLeft), axis(KeyCode::ArrowUp, KeyCode::ArrowDown));
-        if way != Vec3::ZERO {
-            self.game.go(way.normalize() * speed * dt);
-        }
+        self.game.go(way, speed, held(KeyCode::Space), dt);
         let sun = &mut self.game.sun;
         *sun = (sun.0 + turn * 0.6 * dt, (sun.1 + rise * 0.6 * dt).clamp(-0.3, 1.55));
     }
@@ -176,6 +171,7 @@ impl ApplicationHandler for App {
 /// Opens the window and runs until it is closed.
 pub fn run(mut game: Game) {
     (game.readout, game.crosshair) = (true, true);
+    game.set_walk(true);
     let event_loop = EventLoop::new().expect("event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App { game, window: None, renderer: None, keys: HashSet::new(), grabbed: false, raw_motion: false, last_cursor: None, last_frame: Instant::now() };

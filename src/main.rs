@@ -3,6 +3,7 @@
 //! Keys
 //!   Click or Tab   turn mouse look on      Esc or Tab  free the mouse
 //!   WASD           move (Shift: faster)    F  walk / fly
+//!   Walking:       Space jumps
 //!   Flying:        Space / C up / down, Ctrl 100 times faster
 //!   Arrows         move the sun
 //!   V              voxel view: the octrees themselves, each chunk in a colour of its own
@@ -31,6 +32,7 @@ mod mesh;
 mod octree;
 mod rings;
 mod stream;
+mod walk;
 mod terrain;
 mod window;
 
@@ -71,7 +73,7 @@ fn picture(mut game: Game, args: &[String], file: &str) {
     println!("loaded in {:.1} s: {columns} columns, {chunks} chunks, {:.2} M triangles, {:.0} MB on the graphics card", started.elapsed().as_secs_f64(), triangles as f64 / 1e6, bytes as f64 / 1e6);
 
     if let (Some(speed), Some(metres)) = (arg::<f32>(args, "--run"), arg::<f32>(args, "--metres")) {
-        game.walk = true;
+        game.set_walk(true);
         let (forward, _, _) = game.basis();
         let flat = Vec3::new(forward.x, 0.0, forward.z).normalize();
         let (mut gone, mut frames, mut most_waiting, mut lagging, mut worst) = (0.0, 0, 0, 0, 0f32);
@@ -79,8 +81,14 @@ fn picture(mut game: Game, args: &[String], file: &str) {
         while gone < metres * 100.0 {
             let dt = last.elapsed().as_secs_f32();
             last = Instant::now();
-            game.go(flat * speed * 100.0 * dt);
-            gone += speed * 100.0 * dt;
+            let from = game.eye;
+            game.go(flat, speed * 100.0, false, dt);
+            gone += (game.eye - from).with_y(0.0).length() as f32;
+            // (Something in the way that cannot be stepped over.)
+            if start.elapsed().as_secs_f32() > 2.0 * metres / speed {
+                println!("stopped after {:.1} m: something is in the way", gone / 100.0);
+                break;
+            }
             drawn = game.draw(&mut r, dt);
             r.read_image();   // (waits for the frame to be drawn, as a window waits for the screen)
             frames += 1;
@@ -89,7 +97,7 @@ fn picture(mut game: Game, args: &[String], file: &str) {
             worst = worst.max(last.elapsed().as_secs_f32());
         }
         let took = start.elapsed().as_secs_f32();
-        println!("went {metres} m at {speed} m/s: {frames} frames in {took:.1} s, the longest {:.0} ms; at most {most_waiting} columns waiting; a coarser chunk was seen in place of finer ones in {lagging} frames", worst * 1000.0);
+        println!("went {:.1} m at {speed} m/s: {frames} frames in {took:.1} s, the longest {:.0} ms; at most {most_waiting} columns waiting; a coarser chunk was seen in place of finer ones in {lagging} frames", gone / 100.0, worst * 1000.0);
     }
     if let Some(done) = arg(args, "--loading") {
         game.held_at = Some(done);

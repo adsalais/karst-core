@@ -24,6 +24,7 @@
 //! of the third number.
 
 use crate::rings::{CHUNK, CHUNK_BITS};
+use glam::Vec3;
 
 /// Lattice points along a chunk's edge: the corners of its cells.
 pub const POINTS: usize = CHUNK as usize + 1;
@@ -56,6 +57,16 @@ impl Voxels {
         match self {
             Voxels::Tree(tree) => Some(tree),
             _ => None,
+        }
+    }
+
+    /// How far `p` (in cells, from the chunk's corner) is from the surface,
+    /// in cells, negative inside. No further than a cell is told: 1 or -1.
+    pub fn distance(&self, p: Vec3) -> f32 {
+        match self {
+            Voxels::Empty => 1.0,
+            Voxels::Solid => -1.0,
+            Voxels::Tree(tree) => tree.distance(p),
         }
     }
 }
@@ -156,6 +167,36 @@ fn unpack(words: &[u32]) -> Cell {
 }
 
 impl Tree {
+    /// See `Voxels::distance`.
+    fn distance(&self, p: Vec3) -> f32 {
+        let last = Vec3::splat(CHUNK as f32 - 1.0);
+        let cell = p.floor().clamp(Vec3::ZERO, last).as_uvec3();
+        let (mut node, mut corner, mut width) = (0, glam::UVec3::ZERO, CHUNK as u32);
+        loop {
+            let (word, half) = (self.0[1 + node], width / 2);
+            let upper = cell.cmpge(corner + half);
+            let c = upper.bitmask();
+            if word >> c & 1 == 0 {
+                return 1.0;
+            }
+            if word >> (8 + c) & 1 == 1 {
+                return -1.0;
+            }
+            corner += glam::UVec3::select(upper, glam::UVec3::splat(half), glam::UVec3::ZERO);
+            let divided = word & !(word >> 8) & 0xFF;
+            let which = (word >> 16) as usize + (divided & ((1 << c) - 1)).count_ones() as usize;
+            if half == 1 {
+                // In a cell the surface passes through: between its corners.
+                let at = 1 + self.0[0] as usize + 3 * which;
+                let (d, f) = (unpack(&self.0[at..at + 3]).corners, (p - corner.as_vec3()).clamp(Vec3::ZERO, Vec3::ONE));
+                let along = |a: f32, b: f32, f: f32| a + (b - a) * f;
+                let along_x: [f32; 4] = std::array::from_fn(|i| along(d[i * 2], d[i * 2 + 1], f.x));
+                return along(along(along_x[0], along_x[1], f.y), along(along_x[2], along_x[3], f.y), f.z);
+            }
+            (node, width) = (which, half);
+        }
+    }
+
     /// Calls `found` for every cell the surface passes through among the
     /// cells from `lo` to `hi` (both counted in).
     pub fn cells(&self, lo: [usize; 3], hi: [usize; 3], found: &mut dyn FnMut([usize; 3], Cell)) {
@@ -216,6 +257,19 @@ mod tests {
             let inside = (0..8).filter(|c| lattice[at(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))] < 0).count();
             assert_eq!(seen, inside != 0 && inside != 8, "cell {x} {y} {z}");
         }
+        // Between the corners of a cell the surface passes through, the distance is between theirs.
+        let voxels = Voxels::Tree(Tree(tree.0.clone()));
+        for i in (0..seen.len()).filter(|&i| seen[i]).step_by(97) {
+            let (x, y, z) = (i % width, i / (width * width), i / width % width);
+            let corner = |c: usize| lattice[at(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))] as f32 / UNIT;
+            for c in 0..8 {
+                let p = Vec3::new((x + (c & 1)) as f32, (y + (c >> 1 & 1)) as f32, (z + (c >> 2)) as f32);
+                // (A hair inside the cell, to be in it and not in the next.)
+                let inside = p + (Vec3::new(x as f32, y as f32, z as f32) + 0.5 - p) * 1e-3;
+                assert!((voxels.distance(inside) - corner(c)).abs() < 0.01, "cell {x} {y} {z}, corner {c}: {} for {}", voxels.distance(inside), corner(c));
+            }
+        }
+        assert_eq!((voxels.distance(Vec3::new(5.5, 60.5, 5.5)), voxels.distance(Vec3::new(5.5, 1.5, 5.5))), (1.0, -1.0));
         // And only those asked for.
         let mut count = 0;
         tree.cells([10, 0, 10], [11, width - 1, 11], &mut |at, _| {

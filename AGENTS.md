@@ -31,6 +31,14 @@ what is seen in each pixel, and the passes after it send their rays
 through the octrees (`trace` in `shaders/octree.wgsl`; on the program's
 side, the octrees kept in `stream.rs`). The meshes are for the eye only.
 
+Collision uses the octree, whenever it can: what the walker stands on,
+what stops it, and later whatever else must not go through the world
+(what falls, what is thrown, what is placed). It asks the octrees how far
+a place is from the surface (`Streamer::distance`), never the land's
+generator and never the meshes. The one place the generator's height is
+still asked is where nothing is loaded yet: to put the camera `--cam`'s
+metres above the ground at the start.
+
 This is not a setting. Do not make the factor a parameter, a constant with
 a name that suggests it could be another number, or an argument; write the
 doubling as what it is (a shift by one, a division by two), in one place
@@ -109,9 +117,9 @@ Update this list with each piece.
   `shaders/blit.wgsl` over the finished picture. `--overlay` and
   `--loading F` put them in a picture.
 - The camera, walking and flying: `game.rs`. The window, the keys and the
-  mouse: `window.rs`. On foot the eye follows the land's height from
-  `terrain.rs`, not the octrees: nothing is collided with yet, boulders
-  are walked through.
+  mouse: `window.rs`.
+- Walking, with gravity, jumping and collision against the octrees:
+  `walk.rs`. Not yet: swimming, the ice.
 
 Not yet: light that bounces and its denoising, the mesh made simpler, trees
-and foliage, water, weather, felling, edits, collisions.
+and foliage, water, weather, felling, edits.

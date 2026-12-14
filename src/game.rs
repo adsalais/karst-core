@@ -4,11 +4,9 @@ use crate::gpu::{Drawn, Renderer, View};
 use crate::hud::{Loading, Screen};
 use crate::stream::Streamer;
 use crate::terrain;
+use crate::walk::Walker;
 use glam::{DVec3, Vec3};
 use std::time::Duration;
-
-/// How high the eye is above the ground on foot (cm).
-const EYE: f64 = 170.0;
 
 pub struct Game {
     /// The eye (cm), and where it looks (radians).
@@ -19,6 +17,7 @@ pub struct Game {
     pub sun: (f32, f32),
     /// On foot, or flying.
     pub walk: bool,
+    walker: Walker,
     /// The octrees themselves are drawn, not their meshes.
     pub voxels: bool,
     pub streamer: Streamer,
@@ -43,6 +42,9 @@ pub struct Game {
     drawn: Drawn,
 }
 
+/// The land's height as it is generated (cm). Only for placing the camera
+/// before anything is loaded, and for saying where it is in the same
+/// terms: what is in the way is asked of the octrees (walk.rs).
 fn ground(x: f64, z: f64) -> f64 {
     terrain::height(x.floor() as i32, z.floor() as i32) as f64
 }
@@ -51,7 +53,7 @@ impl Game {
     /// With the eye at x and z (metres) and `above` metres over the ground.
     pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32)) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
-        Game { eye: DVec3::new(x, ground(x, z) + above * 100.0, z), yaw, pitch, sun, walk: false, voxels: false, streamer: Streamer::new(), loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
+        Game { eye: DVec3::new(x, ground(x, z) + above * 100.0, z), yaw, pitch, sun, walk: false, walker: Walker::default(), voxels: false, streamer: Streamer::new(), loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
     }
 
     /// The ways the camera looks, to its right and up.
@@ -67,16 +69,29 @@ impl Game {
         self.pitch = (self.pitch - dy * 0.0025).clamp(-1.55, 1.55);
     }
 
-    /// Moves the eye by `by` (cm). On foot it stays at a walker's height
-    /// over the ground.
-    pub fn go(&mut self, by: Vec3) {
-        self.eye += by.as_dvec3();
-        if self.walk {
-            self.eye.y = ground(self.eye.x, self.eye.z) + EYE;
+    /// Goes on foot, or flies.
+    pub fn set_walk(&mut self, walk: bool) {
+        self.walk = walk;
+        self.walker.reset();
+    }
+
+    /// Moves for `dt` seconds toward `way` at `speed` (cm/s). On foot the
+    /// walker goes level, falls, is stopped by what is in the octrees, and
+    /// jumps if `jump`; flying, the eye goes straight where it is sent.
+    pub fn go(&mut self, way: Vec3, speed: f32, jump: bool, dt: f32) {
+        if !self.walk {
+            self.eye += (way.normalize_or_zero() * speed * dt).as_dvec3();
+            return;
+        }
+        // (Not where the world has not arrived yet: one waits for it.)
+        if self.streamer.distance(self.eye).is_some() {
+            let wish = Vec3::new(way.x, 0.0, way.z).normalize_or_zero() * speed;
+            let world = |p| self.streamer.distance(p).unwrap_or(1.0) as f64;
+            self.eye = self.walker.step(&world, self.eye, wish.as_dvec3(), jump, dt as f64);
         }
     }
 
-    /// How high the eye is above the ground (cm).
+    /// How high the eye is above the land as it is generated (cm): what `--cam` takes.
     fn above_ground(&self) -> f64 {
         self.eye.y - ground(self.eye.x, self.eye.z)
     }

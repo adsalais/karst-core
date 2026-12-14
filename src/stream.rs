@@ -46,6 +46,11 @@ impl Column {
     fn tree(&self, cy: i32) -> Option<&Tree> {
         self.chunks.get(usize::try_from(cy - self.first).ok()?)?.tree()
     }
+
+    /// See `Voxels::distance`, in chunk `cy`.
+    fn distance(&self, cy: i32, p: glam::Vec3) -> f32 {
+        if cy < self.first { -1.0 } else { self.chunks.get((cy - self.first) as usize).map_or(1.0, |voxels| voxels.distance(p)) }
+    }
 }
 
 /// The columns' octrees, each made once by the first thread to want it.
@@ -263,6 +268,20 @@ impl Streamer {
                 r.write_grid(l, &self.grid(l));
             }
         }
+    }
+
+    /// How far `p` (cm) is from the surface (cm), negative inside, by the
+    /// finest ring that has that place: no further than a cell of it is
+    /// told. None where no ring has it yet. This is how the program asks
+    /// the octrees what is where.
+    pub fn distance(&self, p: DVec3) -> Option<f32> {
+        (0..RINGS).find_map(|l| {
+            let size = rings::chunk_size(l) as f64;
+            let chunk = (p / size).floor().as_ivec3();
+            let slot = self.shared.land.lock().unwrap().get(&(l, chunk.x, chunk.z)).cloned()?;
+            let in_chunk = ((p - chunk.as_dvec3() * size) / rings::cell(l) as f64).as_vec3();
+            Some(slot.get()?.distance(chunk.y, in_chunk) * rings::cell(l) as f32)
+        })
     }
 
     /// The columns asked for and not yet there.
