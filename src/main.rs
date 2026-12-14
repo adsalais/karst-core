@@ -5,6 +5,8 @@
 //!   WASD           move (Shift: faster)    F  walk / fly
 //!   Flying:        Space / C up / down, Ctrl 100 times faster
 //!   Arrows         move the sun
+//!   F1             readout (frame time, GPU time per pass, triangles, memory)
+//!   (The loading screen lists them too: `hud::KEYS`.)
 //!
 //! Options
 //!   --cam " x,y,z,yaw,pitch"   where from: x and z in metres, y metres above
@@ -14,11 +16,14 @@
 //! Without a window
 //!   --screenshot FILE          load, write a picture and leave
 //!   --width W --height H       the picture's size
+//!   --overlay                  with the readout
+//!   --loading F                with the loading screen at F done (0 to 1; 1: ready)
 //!   --run M_PER_S --metres M   first go forward that far at that speed, on
 //!                              foot, in real time, and say how the loading kept up
 
 mod game;
 mod gpu;
+mod hud;
 mod mesh;
 mod octree;
 mod rings;
@@ -46,10 +51,17 @@ fn picture(mut game: Game, args: &[String], file: &str) {
     let (width, height) = (arg(args, "--width").unwrap_or(1280), arg(args, "--height").unwrap_or(720));
     let mut r = gpu::Renderer::new(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()), None, width, height);
     let started = Instant::now();
-    let mut drawn = game.draw(&mut r, Duration::ZERO);
-    while game.streamer.outstanding() > 0 {
+    while !game.ready() {
+        game.draw(&mut r, 0.0);
         std::thread::sleep(Duration::from_millis(2));
-        drawn = game.draw(&mut r, Duration::from_millis(50));
+    }
+    game.entered = true;
+    game.readout = args.iter().any(|a| a == "--overlay");
+    // (A second and more of frames: the loading screen fades, and the pass times come back for the readout.)
+    let mut drawn = Default::default();
+    for _ in 0..90 {
+        drawn = game.draw(&mut r, 1.0 / 60.0);
+        r.read_image();
     }
     let (columns, chunks, triangles, bytes) = game.streamer.loaded();
     println!("loaded in {:.1} s: {columns} columns, {chunks} chunks, {:.2} M triangles, {:.0} MB on the graphics card", started.elapsed().as_secs_f64(), triangles as f64 / 1e6, bytes as f64 / 1e6);
@@ -59,15 +71,13 @@ fn picture(mut game: Game, args: &[String], file: &str) {
         let (forward, _, _) = game.basis();
         let flat = Vec3::new(forward.x, 0.0, forward.z).normalize();
         let (mut gone, mut frames, mut most_waiting, mut lagging, mut worst) = (0.0, 0, 0, 0, 0f32);
-        // (The first frame after loading waits for the graphics card to take in the whole world: not counted.)
-        r.read_image();
         let (start, mut last) = (Instant::now(), Instant::now());
         while gone < metres * 100.0 {
             let dt = last.elapsed().as_secs_f32();
             last = Instant::now();
             game.go(flat * speed * 100.0 * dt);
             gone += speed * 100.0 * dt;
-            drawn = game.draw(&mut r, Duration::from_millis(4));
+            drawn = game.draw(&mut r, dt);
             r.read_image();   // (waits for the frame to be drawn, as a window waits for the screen)
             frames += 1;
             most_waiting = most_waiting.max(game.streamer.outstanding());
@@ -76,6 +86,10 @@ fn picture(mut game: Game, args: &[String], file: &str) {
         }
         let took = start.elapsed().as_secs_f32();
         println!("went {metres} m at {speed} m/s: {frames} frames in {took:.1} s, the longest {:.0} ms; at most {most_waiting} columns waiting; a coarser chunk was seen in place of finer ones in {lagging} frames", worst * 1000.0);
+    }
+    if let Some(done) = arg(args, "--loading") {
+        game.held_at = Some(done);
+        drawn = game.draw(&mut r, 1.0 / 60.0);
     }
     println!("drew {} chunks, {:.2} M triangles", drawn.chunks, drawn.triangles as f64 / 1e6);
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(file).expect("create the picture's file")), width, height);

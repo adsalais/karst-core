@@ -2,21 +2,16 @@
 
 use crate::game::Game;
 use crate::gpu::Renderer;
+use crate::hud;
 use glam::Vec3;
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
-
-/// The keys, as the program's first lines list them.
-pub const KEYS: &str = "CLICK OR TAB  MOUSE LOOK        ESC OR TAB  FREE THE MOUSE
-WASD  MOVE      SHIFT  FASTER   F  WALK / FLY
-FLYING: SPACE / C  UP / DOWN    CTRL  100 TIMES FASTER
-ARROWS  MOVE THE SUN";
 
 struct App {
     game: Game,
@@ -49,7 +44,16 @@ impl App {
     }
 
     fn on_key(&mut self, code: KeyCode) {
+        if !self.game.entered {
+            // The loading screen: only Space does anything, once it is ready.
+            if code == KeyCode::Space && self.game.ready() {
+                self.game.entered = true;
+                self.set_grab(true);
+            }
+            return;
+        }
         match code {
+            KeyCode::F1 => self.game.readout = !self.game.readout,
             KeyCode::Tab => self.set_grab(!self.grabbed),
             KeyCode::Escape => self.set_grab(false),
             KeyCode::KeyF => {
@@ -62,6 +66,9 @@ impl App {
 
     /// Moves the camera and the sun by the keys held down, for `dt` seconds.
     fn update(&mut self, dt: f32) {
+        if !self.game.entered {
+            return;
+        }
         let held = |code| self.keys.contains(&code);
         let axis = |plus, minus| held(plus) as i32 as f32 - held(minus) as i32 as f32;
         let (forward, right, _) = self.game.basis();
@@ -94,7 +101,7 @@ impl ApplicationHandler for App {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())));
         self.renderer = Some(Renderer::new(instance, Some(window.clone()), size.width.max(1), size.height.max(1)));
         self.window = Some(window);
-        println!("{}", KEYS.to_lowercase());
+        println!("{}", hud::KEYS.join("\n").to_lowercase());
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -110,10 +117,14 @@ impl ApplicationHandler for App {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     match event.state {
                         ElementState::Pressed => {
+                            // (The Space that leaves the loading screen is not also a move.)
+                            let playing = self.game.entered;
                             if !event.repeat {
                                 self.on_key(code);
                             }
-                            self.keys.insert(code);
+                            if playing {
+                                self.keys.insert(code);
+                            }
                         }
                         ElementState::Released => {
                             self.keys.remove(&code);
@@ -121,7 +132,7 @@ impl ApplicationHandler for App {
                     }
                 }
             }
-            WindowEvent::MouseInput { state: ElementState::Pressed, .. } if !self.grabbed => self.set_grab(true),
+            WindowEvent::MouseInput { state: ElementState::Pressed, .. } if self.game.entered && !self.grabbed => self.set_grab(true),
             WindowEvent::CursorMoved { position, .. } => {
                 // For systems that do not send the mouse's own movements.
                 if self.grabbed
@@ -134,11 +145,11 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 let now = Instant::now();
-                let dt = (now - self.last_frame).as_secs_f32().min(0.1);
+                let dt = (now - self.last_frame).as_secs_f32();
                 self.last_frame = now;
-                self.update(dt);
+                self.update(dt.min(0.1));
                 if let Some(r) = &mut self.renderer {
-                    self.game.draw(r, Duration::from_millis(4));
+                    self.game.draw(r, dt);
                 }
             }
             _ => {}
@@ -162,7 +173,8 @@ impl ApplicationHandler for App {
 }
 
 /// Opens the window and runs until it is closed.
-pub fn run(game: Game) {
+pub fn run(mut game: Game) {
+    (game.readout, game.crosshair) = (true, true);
     let event_loop = EventLoop::new().expect("event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App { game, window: None, renderer: None, keys: HashSet::new(), grabbed: false, raw_motion: false, last_cursor: None, last_frame: Instant::now() };

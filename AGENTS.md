@@ -81,6 +81,9 @@ Update this list with each piece.
   `stream.rs`.
 - Drawing: `gpu.rs`, `shaders/mesh.wgsl`. The sun's shadows are traced, a
   ray a pixel through the rings' octrees; the sky's light is a plain tint.
+- The loading screen and the readout: their texts in `hud.rs`, drawn by
+  `shaders/blit.wgsl` over the finished picture. `--overlay` and
+  `--loading F` put them in a picture.
 - The camera, walking and flying: `game.rs`. The window, the keys and the
   mouse: `window.rs`. On foot the eye follows the land's height: nothing
   is collided with yet, boulders are walked through.
