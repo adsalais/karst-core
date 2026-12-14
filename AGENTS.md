@@ -23,6 +23,14 @@ rays go through the octrees and are tested against the same surface. No
 second description of the world beside it, and no rule that makes one
 reader see the octree differently from another.
 
+Whatever needs a ray uses the octree: shadows, light that bounces,
+reflections, what is under the crosshair, what the walker stands on, and
+anything of the kind that comes later. A ray is never tested against the
+meshes, and the pass that draws the meshes traces nothing: it only says
+what is seen in each pixel, and the passes after it send their rays
+through the octrees (`trace` in `shaders/octree.wgsl`; on the program's
+side, the octrees kept in `stream.rs`). The meshes are for the eye only.
+
 This is not a setting. Do not make the factor a parameter, a constant with
 a name that suggests it could be another number, or an argument; write the
 doubling as what it is (a shift by one, a division by two), in one place
