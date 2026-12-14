@@ -10,13 +10,14 @@ pub const READOUT_ROWS: usize = 11;
 /// The project's name, on the loading screen.
 const NAME: &str = "KARST8";
 /// The keys, listed on the loading screen (and at the top of main.rs).
-pub const KEYS: [&str; 7] = [
+pub const KEYS: [&str; 8] = [
     "CLICK OR TAB   MOUSE LOOK",
     "ESC OR TAB     FREE THE MOUSE",
     "WASD           MOVE     SHIFT  FASTER",
     "F              WALK / FLY",
     "FLYING         SPACE / C  UP / DOWN    CTRL  100 TIMES FASTER",
     "ARROWS         MOVE THE SUN",
+    "V              VOXEL VIEW: THE OCTREES, EACH CHUNK IN ITS COLOUR",
     "F1             READOUT",
 ];
 /// Shown in place of the progress bar once the world is ready.

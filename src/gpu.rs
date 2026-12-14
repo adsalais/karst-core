@@ -23,6 +23,10 @@ struct Globals {
     sun: [f32; 4],
     rings: [f32; 4],
     eye_in_window: [[f32; 4]; RINGS],
+    window: [[i32; 4]; RINGS],
+    forward: [f32; 4],
+    right: [f32; 4],
+    up: [f32; 4],
 }
 
 /// What the shader is told of a chunk (`VIn` in mesh.wgsl).
@@ -61,6 +65,8 @@ pub struct View {
     pub up: Vec3,
     pub fov_y: f32,
     pub sun: Vec3,
+    /// Draw the octrees themselves, not their meshes.
+    pub voxels: bool,
 }
 
 /// What a frame was drawn of.
@@ -93,6 +99,8 @@ pub struct Renderer {
     queue: wgpu::Queue,
     target: Target,
     pipeline: wgpu::RenderPipeline,
+    /// The voxel view's.
+    voxels: wgpu::RenderPipeline,
     globals: wgpu::Buffer,
     bind: wgpu::BindGroup,
     /// The pass that shows the picture: its pipeline, what it is told (`Hud`), and its bindings.
@@ -203,20 +211,35 @@ impl Renderer {
                 storage(2),
             ],
         });
-        // (The numbers the shader shares with the program are written into it from here.)
-        let source = format!(
+        // (The numbers the shaders share with the program are written into them from here.)
+        let shared = format!(
             "const RINGS: u32 = {RINGS}u;\nconst CHUNK: f32 = {}.0;\nconst CHUNK_BITS: u32 = {}u;\nconst WIDTH: u32 = {WIDTH}u;\nconst EMPTY: u32 = {}u;\nconst SOLID: u32 = {}u;\nconst MISSING: u32 = {}u;\n{}",
             rings::CHUNK,
             rings::CHUNK_BITS,
             stream::EMPTY,
             stream::SOLID,
             stream::MISSING,
-            include_str!("shaders/mesh.wgsl")
+            include_str!("shaders/octree.wgsl")
         );
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("mesh"), source: wgpu::ShaderSource::Wgsl(source.into()) });
+        let shader = |label, source: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl((shared.clone() + source).into()) });
+        let module = shader("mesh", include_str!("shaders/mesh.wgsl"));
+        let voxels_module = shader("voxels", include_str!("shaders/voxels.wgsl"));
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("world"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+        let voxels = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("voxels"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState { module: &voxels_module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            fragment: Some(wgpu::FragmentState { module: &voxels_module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(SCENE.into())] }),
+            primitive: Default::default(),
+            // (It draws no depth, but shares the mesh pass's targets.)
+            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::Always), stencil: Default::default(), bias: Default::default() }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("mesh"),
-            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("mesh"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 })),
+            layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &module,
                 entry_point: Some("vs"),
@@ -271,7 +294,7 @@ impl Renderer {
             ns_per_tick: queue.get_timestamp_period(),
             ms: [0.0; 2],
         });
-        Renderer { device, queue, target, pipeline, globals, bind, blit, hud, blit_bind, scene, depth, timer, frame: 0, nodes, grid, instances, width, height }
+        Renderer { device, queue, target, pipeline, voxels, globals, bind, blit, hud, blit_bind, scene, depth, timer, frame: 0, nodes, grid, instances, width, height }
     }
 
     /// The window has changed size.
@@ -343,14 +366,25 @@ impl Renderer {
             let first = windows[l].as_dvec3() * rings::chunk_size(l) as f64;
             ((view.eye - first) / rings::cell(l) as f64).as_vec3().extend(0.0).to_array()
         });
-        let globals = Globals { view_proj: view_proj.to_cols_array_2d(), sun: view.sun.extend(0.0).to_array(), rings: [rings::HAND_OVER, rings::BLEND_FROM, (RINGS - 1) as f32, 0.0], eye_in_window };
+        // (For the passes that send a ray through each pixel.)
+        let half = (view.fov_y * 0.5).tan();
+        let right = view.forward.cross(view.up) * half * aspect;
+        let globals = Globals {
+            view_proj: view_proj.to_cols_array_2d(),
+            sun: view.sun.extend(0.0).to_array(),
+            rings: [rings::HAND_OVER, rings::BLEND_FROM, (RINGS - 1) as f32, 0.0],
+            eye_in_window,
+            window: windows.map(|w| w.extend(0).to_array()),
+            forward: view.forward.extend(0.0).to_array(),
+            right: right.extend(0.0).to_array(),
+            up: (view.up * half).extend(2.0 * half / self.height as f32).to_array(),
+        };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
         // The widest angle from the way the camera looks at which anything is seen: a corner of the picture.
-        let half = (view.fov_y * 0.5).tan();
         let widest = (half * (1.0 + aspect * aspect).sqrt()).atan();
         let (mut seen, mut instances, mut drawn) = (Vec::new(), Vec::new(), Drawn::default());
-        for d in draws {
+        for d in draws.iter().filter(|_| !view.voxels) {
             let size = rings::chunk_size(d.ring) as f32;
             let corner = (d.chunk.as_dvec3() * size as f64 - view.eye).as_vec3();
             if !d.stands_in && rings::covered_by_finer(d.ring, corner, corner + size) {
@@ -410,8 +444,12 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind, &[]);
+            if view.voxels {
+                pass.set_pipeline(&self.voxels);
+                pass.draw(0..3, 0..1);
+            }
+            pass.set_pipeline(&self.pipeline);
             pass.set_vertex_buffer(1, self.instances.slice(..));
             for (i, mesh) in seen.iter().enumerate() {
                 pass.set_vertex_buffer(0, mesh.buffer.slice(..mesh.vertex_bytes));

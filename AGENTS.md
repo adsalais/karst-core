@@ -91,6 +91,10 @@ Update this list with each piece.
   `stream.rs`.
 - Drawing: `gpu.rs`, `shaders/mesh.wgsl`. The sun's shadows are traced, a
   ray a pixel through the rings' octrees; the sky's light is a plain tint.
+- The voxel view (V, `--voxels`): the octrees themselves, a ray a pixel,
+  each chunk in its colour: `shaders/voxels.wgsl`. What the passes share
+  (the octrees, the ray through them, the light) is in
+  `shaders/octree.wgsl`.
 - The loading screen and the readout: their texts in `hud.rs`, drawn by
   `shaders/blit.wgsl` over the finished picture. `--overlay` and
   `--loading F` put them in a picture.

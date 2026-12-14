@@ -53,6 +53,7 @@ impl App {
             return;
         }
         match code {
+            KeyCode::KeyV => self.game.voxels = !self.game.voxels,
             KeyCode::F1 => self.game.readout = !self.game.readout,
             KeyCode::Tab => self.set_grab(!self.grabbed),
             KeyCode::Escape => self.set_grab(false),

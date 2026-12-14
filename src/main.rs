@@ -5,6 +5,7 @@
 //!   WASD           move (Shift: faster)    F  walk / fly
 //!   Flying:        Space / C up / down, Ctrl 100 times faster
 //!   Arrows         move the sun
+//!   V              voxel view: the octrees themselves, each chunk in a colour of its own
 //!   F1             readout (frame time, GPU time per pass, triangles, memory)
 //!   (The loading screen lists them too: `hud::KEYS`.)
 //!
@@ -16,6 +17,7 @@
 //! Without a window
 //!   --screenshot FILE          load, write a picture and leave
 //!   --width W --height H       the picture's size
+//!   --voxels                   the voxel view
 //!   --overlay                  with the readout
 //!   --loading F                with the loading screen at F done (0 to 1; 1: ready)
 //!   --run M_PER_S --metres M   first go forward that far at that speed, on
@@ -58,6 +60,7 @@ fn picture(mut game: Game, args: &[String], file: &str) {
     }
     game.entered = true;
     game.readout = args.iter().any(|a| a == "--overlay");
+    game.voxels = args.iter().any(|a| a == "--voxels");
     // (A second and more of frames: the loading screen fades, and the pass times come back for the readout.)
     let mut drawn = Default::default();
     for _ in 0..90 {
