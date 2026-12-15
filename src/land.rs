@@ -97,3 +97,59 @@ impl Column {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// Chunk (cx, cy, cz) of ring `l`, written from the land.
+    fn written(l: usize, [cx, cy, cz]: [i32; 3]) -> Voxels {
+        Column::new(l, cx, cz).voxels(cy)
+    }
+
+    /// The same chunk, made from the chunks `levels` rings finer.
+    fn made(l: usize, [cx, cy, cz]: [i32; 3], levels: usize) -> Voxels {
+        if levels == 0 {
+            return written(l, [cx, cy, cz]);
+        }
+        let eight: Vec<Voxels> = (0..8).map(|c| made(l - 1, [cx * 2 + (c & 1), cy * 2 + (c >> 1 & 1), cz * 2 + (c >> 2)], levels - 1)).collect();
+        octree::coarser(std::array::from_fn(|c| &eight[c]))
+    }
+
+    /// How far apart two chunks say the surface is, at the lattice points both know (the corners of the cells it passes through): on average and at most, in cells.
+    fn apart(a: &Voxels, b: &Voxels) -> (f32, f32) {
+        let known = |voxels: &Voxels| {
+            let mut known = vec![None; POINTS * POINTS * POINTS];
+            voxels.tree().unwrap().cells([0; 3], [CHUNK as usize - 1; 3], &mut |[x, y, z], cell| {
+                for (c, d) in cell.corners.into_iter().enumerate() {
+                    known[at(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))] = Some(d);
+                }
+            });
+            known
+        };
+        let both: Vec<f32> = known(a).into_iter().zip(known(b)).filter_map(|(a, b)| Some((a? - b?).abs())).collect();
+        assert!(both.len() > 1000);
+        (both.iter().sum::<f32>() / both.len() as f32, both.iter().fold(0.0, |m: f32, &d| m.max(d)))
+    }
+
+    /// A chunk made from the eight finer ones has its surface where the land itself would put it, and still has when those were made that way too.
+    #[test]
+    fn a_chunk_made_from_finer_ones_is_the_land() {
+        // (Round Karst's start, at three sizes of cell: 2, 8 and 64 cm.)
+        for l in [1usize, 3, 6] {
+            let size = rings::chunk_size(l);
+            let (cx, cz) = ((-9200i32).div_euclid(size), 46100i32.div_euclid(size));
+            let range = Column::new(l, cx, cz).chunks();
+            let chunk = [cx, (*range.start() + *range.end()) / 2, cz];
+            let land = written(l, chunk);
+            let eight: Vec<Voxels> = (0..8).map(|c| written(l - 1, [chunk[0] * 2 + (c & 1), chunk[1] * 2 + (c >> 1 & 1), chunk[2] * 2 + (c >> 2)])).collect();
+            let t = Instant::now();
+            let once = octree::coarser(std::array::from_fn(|c| &eight[c]));
+            let took = t.elapsed().as_secs_f32() * 1e3;
+            let ((mean, worst), (mean_3, worst_3)) = (apart(&land, &once), apart(&land, &made(l, chunk, if l >= 3 { 3 } else { 1 })));
+            println!("cells of {} cm: {mean:.4} of a cell apart on average, {worst:.4} at most, made in {took:.1} ms; from three rings finer {mean_3:.4} and {worst_3:.4}", rings::cell(l));
+            assert!(mean < 0.01 && mean_3 < 0.01, "cells of {} cm: {mean} and {mean_3} of a cell apart", rings::cell(l));
+        }
+    }
+}

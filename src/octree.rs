@@ -147,6 +147,92 @@ pub fn build(lattice: &[i16], material: impl Fn(usize, usize, usize) -> u8) -> V
     Voxels::Tree(Tree(tree))
 }
 
+/// The chunk with cells twice as wide that the eight chunks `finer` make
+/// together (numbered like a node's children), from their octrees alone.
+///
+/// Its lattice points are every other one of theirs. Where theirs is a
+/// corner of a cell the surface passes through, they know how far it is.
+/// But that is a cell from the surface at most, half a cell of the
+/// coarser chunk, and its own cells want a whole one: further out, the
+/// distance is carried on in a straight line from where the surface
+/// crosses the lattice (`carried`), so that the surface crosses the
+/// coarser chunk's lattice at the same places. Elsewhere only the side
+/// is known.
+///
+/// The material of one of its cells is that of a cell of theirs in it
+/// that the surface passes through.
+///
+/// Nothing calls it yet: it is for when the world can be changed, and a
+/// change made in the finest ring must reach the coarser ones. For land
+/// that nobody has touched it is no shortcut: measured, 13 to 16 ms a
+/// chunk against 6 to 7 ms to write the same chunk from the land.
+/// Against that chunk its surface is 0.001 to 0.002 of a cell off on
+/// average, and 0.002 to 0.003 when made through three rings.
+#[allow(dead_code)]
+pub fn coarser(finer: [&Voxels; 8]) -> Voxels {
+    let (chunk, far) = (CHUNK as usize, UNIT as i16);
+    // The eight chunks' lattice as one, with `far` or -`far` where only the side is known.
+    let points = 2 * chunk + 1;
+    let fine_at = |x: usize, y: usize, z: usize| x + points * (z + points * y);
+    let mut fine = vec![0i16; points * points * points];
+    let mut materials = vec![0u8; chunk * chunk * chunk];
+    let from = |c: usize| [chunk * (c & 1), chunk * (c >> 1 & 1), chunk * (c >> 2)];
+    for (c, voxels) in finer.iter().enumerate() {
+        let from = from(c);
+        let mut fill = |corner: [usize; 3], width: usize, solid: bool| {
+            let lo: [usize; 3] = std::array::from_fn(|i| from[i] + corner[i]);
+            for y in lo[1]..=lo[1] + width {
+                for z in lo[2]..=lo[2] + width {
+                    fine[fine_at(lo[0], y, z)..=fine_at(lo[0] + width, y, z)].fill(if solid { -far } else { far });
+                }
+            }
+        };
+        match voxels {
+            Voxels::Empty => fill([0; 3], chunk, false),
+            Voxels::Solid => fill([0; 3], chunk, true),
+            Voxels::Tree(tree) => tree.leaves(0, [0; 3], chunk, &mut fill),
+        }
+    }
+    // (After all the cubes that are empty or solid: a corner they share with a cell the surface passes through is the cell's.)
+    for (c, tree) in finer.iter().enumerate().filter_map(|(c, v)| Some((c, v.tree()?))) {
+        let from = from(c);
+        tree.cells([0; 3], [chunk - 1; 3], &mut |cell, found| {
+            let [x, y, z]: [usize; 3] = std::array::from_fn(|i| from[i] + cell[i]);
+            for (c, d) in found.corners.into_iter().enumerate() {
+                fine[fine_at(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))] = (d * UNIT).round() as i16;
+            }
+            materials[x / 2 + chunk * (z / 2 + chunk * (y / 2))] = found.material;
+        });
+    }
+    // A point that is a cell or more from the surface: if the surface crosses the lattice between it and the next point of the coarser chunk along an axis, both ends of that crossing are known, and the distance is carried on from them in a straight line. The nearest of what the six ways give.
+    let carried = |p: [usize; 3], d: i16| {
+        let mut best = 2 * far as i32;
+        for way in 0..6 {
+            let step = |n: usize| {
+                let mut q = p;
+                q[way / 2] = if way & 1 == 0 { q[way / 2].checked_sub(n)? } else { Some(q[way / 2] + n).filter(|&x| x < points)? };
+                Some(fine[fine_at(q[0], q[1], q[2])] as i32)
+            };
+            let (Some(one), Some(two)) = (step(1), step(2)) else { continue };
+            if (one < 0) != (d < 0) {
+                best = best.min(far as i32);
+            } else if (two < 0) != (d < 0) {
+                best = best.min((2 * one - two).abs());
+            }
+        }
+        if d < 0 { -best } else { best }
+    };
+    let lattice: Vec<i16> = (0..POINTS * POINTS * POINTS)
+        .map(|i| {
+            let p = [i % POINTS * 2, i / (POINTS * POINTS) * 2, i / POINTS % POINTS * 2];
+            let d = fine[fine_at(p[0], p[1], p[2])];
+            // (In cells twice as wide, half as far.)
+            (if d.abs() < far { d as i32 } else { carried(p, d) } / 2) as i16
+        })
+        .collect();
+    build(&lattice, |x, y, z| materials[x + chunk * (z + chunk * y)])
+}
+
 /// Child `c` of cube `cube`, in a level `w` cubes wide: what it holds, and which cube of that level it is.
 fn child(level: &[Fill], w: usize, cube: [usize; 3], c: usize) -> (Fill, [usize; 3]) {
     let [x, y, z] = [cube[0] * 2 + (c & 1), cube[1] * 2 + (c >> 1 & 1), cube[2] * 2 + (c >> 2)];
@@ -194,6 +280,23 @@ impl Tree {
                 return along(along(along_x[0], along_x[1], f.y), along(along_x[2], along_x[3], f.y), f.z);
             }
             (node, width) = (which, half);
+        }
+    }
+
+    /// Calls `found` for every cube of node `node` (the cube `width` cells
+    /// wide at `corner`) that is empty or solid all through: where it is,
+    /// how wide, and whether it is solid.
+    fn leaves(&self, node: usize, corner: [usize; 3], width: usize, found: &mut dyn FnMut([usize; 3], usize, bool)) {
+        let word = self.0[1 + node];
+        let (half, first) = (width / 2, (word >> 16) as usize);
+        let divided = word & !(word >> 8) & 0xFF;
+        for c in 0..8 {
+            let at: [usize; 3] = std::array::from_fn(|i| corner[i] + half * (c >> i & 1));
+            if divided >> c & 1 == 0 {
+                found(at, half, word >> (8 + c) & 1 == 1);
+            } else if half > 1 {
+                self.leaves(first + (divided & ((1 << c) - 1)).count_ones() as usize, at, half, found);
+            }
         }
     }
 

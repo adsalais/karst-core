@@ -120,6 +120,9 @@ Update this list with each piece.
   `mesh.rs`, then made simpler where the surface is flat or bends
   gently (the meshoptimizer library's edge collapse, not Karst's blocks
   of vertices: the reasons and the measurements are in `mesh.rs`).
+- A chunk made from the eight chunks of the ring before it, from their
+  octrees alone: `octree::coarser`. Nothing uses it yet; it is how an
+  edit will reach the coarser rings.
 - Streaming, a column of chunks at a time, nearest the camera first, and
   a coarser chunk drawn in place of finer ones that have not arrived:
   `stream.rs`.
