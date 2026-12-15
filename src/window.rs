@@ -26,6 +26,8 @@ struct Play {
     /// The system sends the mouse's own movements (if not, the pointer's are used).
     raw_motion: bool,
     last_cursor: Option<(f64, f64)>,
+    /// The slider the mouse is dragging.
+    drag: Option<usize>,
     last_frame: Instant,
 }
 
@@ -43,6 +45,19 @@ impl Play {
         w.set_cursor_visible(!grab);
         self.grabbed = grab;
         self.last_cursor = None;
+        self.drag = None;
+        // (The sliders show while the mouse is free.)
+        self.game.sliders = !grab;
+    }
+
+    /// The mouse is on a slider, or dragging one: sets what the slider
+    /// stands for. `press`: the button has just gone down.
+    fn slide(&mut self, press: bool) -> bool {
+        let (Some((x, y)), size) = (self.last_cursor, self.window.inner_size()) else { return false };
+        let Some((slider, along)) = hud::slider_at(size.width, size.height, x, y, if press { None } else { self.drag }) else { return false };
+        self.game.slide(slider, along);
+        self.drag = Some(slider);
+        true
     }
 
     fn on_key(&mut self, code: KeyCode) {
@@ -85,8 +100,12 @@ impl Play {
         }
         let (turn, rise) = (axis(KeyCode::ArrowRight, KeyCode::ArrowLeft), axis(KeyCode::ArrowUp, KeyCode::ArrowDown));
         self.game.go(way, speed, held(KeyCode::Space), dt);
-        let sun = &mut self.game.sun;
-        *sun = (sun.0 + turn * 0.6 * dt, (sun.1 + rise * 0.6 * dt).clamp(-0.3, 1.55));
+        if turn != 0.0 || rise != 0.0 {
+            // (The arrows place the sun by hand: the clock no longer does.)
+            self.game.hour = None;
+            let sun = &mut self.game.sun;
+            *sun = (sun.0 + turn * 0.6 * dt, (sun.1 + rise * 0.6 * dt).clamp(-0.3, 1.55));
+        }
     }
 }
 
@@ -99,12 +118,12 @@ impl Play {
         let size = window.inner_size();
         let screen = window.current_monitor().map_or(size.height, |m| m.size().height).max(size.height);
         let mut game = start.game(screen);
-        (game.readout, game.crosshair) = (true, true);
+        (game.readout, game.crosshair, game.clock, game.sliders) = (true, true, true, true);
         game.set_walk(true);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())));
         let renderer = Renderer::new(instance, Some(window.clone()), size.width.max(1), size.height.max(1), game.streamer.width);
         println!("{}", hud::KEYS.join("\n").to_lowercase());
-        Play { game, window, renderer, keys: HashSet::new(), grabbed: false, raw_motion: false, last_cursor: None, last_frame: Instant::now() }
+        Play { game, window, renderer, keys: HashSet::new(), grabbed: false, raw_motion: false, last_cursor: None, drag: None, last_frame: Instant::now() }
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, event: WindowEvent) {
@@ -131,7 +150,13 @@ impl Play {
                     }
                 }
             }
-            WindowEvent::MouseInput { state: ElementState::Pressed, .. } if self.game.entered && !self.grabbed => self.set_grab(true),
+            // With the mouse free, a slider can be dragged; a click anywhere else takes the mouse.
+            WindowEvent::MouseInput { state: ElementState::Pressed, .. } if self.game.entered && !self.grabbed => {
+                if !self.slide(true) {
+                    self.set_grab(true);
+                }
+            }
+            WindowEvent::MouseInput { state: ElementState::Released, .. } => self.drag = None,
             WindowEvent::CursorMoved { position, .. } => {
                 // For systems that do not send the mouse's own movements.
                 if self.grabbed
@@ -141,6 +166,9 @@ impl Play {
                     self.game.look((position.x - x) as f32, (position.y - y) as f32);
                 }
                 self.last_cursor = Some((position.x, position.y));
+                if self.drag.is_some() {
+                    self.slide(false);
+                }
             }
             WindowEvent::RedrawRequested => {
                 let now = Instant::now();

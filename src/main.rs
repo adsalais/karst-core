@@ -5,7 +5,8 @@
 //!   WASD           move (Shift: faster)    F  walk / fly
 //!   Walking:       Space jumps
 //!   Flying:        Space / C up / down, Ctrl 100 times faster
-//!   Arrows         move the sun
+//!   Arrows         move the sun by hand
+//!   Mouse free     the sliders at the bottom set the time of day and the date
 //!   V              voxel view: the octrees themselves, each chunk in a colour of its own
 //!   R              steps view: how many steps each ray toward the sun took
 //!   P              a ray toward the sun for every pixel / for one in four and where those disagree
@@ -16,6 +17,8 @@
 //!   --cam " x,y,z,yaw,pitch"   where from: x and z in metres, y metres above
 //!                              the ground, the angles in radians
 //!   --sun " azimuth,elevation" where the sun stands, in radians
+//!   --hour H                   the hour of the day (22 for night): it places the sun, and the moon, not --sun
+//!   --month M                  the date, in months since the new year (5.5, mid-June, if not said)
 //!   --scene clutter            a scene to test on: the land with pillars, lumps in the air and slabs all over it
 //!   --pixels N                 a ring hands over to the next where the next one's cells are N
 //!                              pixels wide on the screen (2 if not said): smaller is finer and costs more
@@ -27,10 +30,12 @@
 //!   --steps                    the steps view
 //!   --every-pixel              a ray toward the sun for every pixel
 //!   --overlay                  with the readout
+//!   --ui                       with the clock and the sliders
 //!   --loading F                with the loading screen at F done (0 to 1; 1: ready)
 //!   --run M_PER_S --metres M   first go forward that far at that speed, on
 //!                              foot, in real time, and say how the loading kept up
 
+mod clouds;
 mod detail;
 mod game;
 mod gpu;
@@ -39,6 +44,7 @@ mod land;
 mod mesh;
 mod octree;
 mod rings;
+mod sky;
 mod stream;
 mod walk;
 mod terrain;
@@ -63,6 +69,8 @@ fn numbers(args: &[String], name: &str, count: usize) -> Option<Vec<f64>> {
 pub struct Start {
     cam: Vec<f64>,
     sun: Vec<f64>,
+    hour: Option<f32>,
+    month: f32,
     pixels: f32,
 }
 
@@ -70,7 +78,9 @@ impl Start {
     /// The game, for pictures up to `height` pixels high.
     pub fn game(&self, height: u32) -> Game {
         let (cam, sun) = (&self.cam, &self.sun);
-        Game::new(cam[0], cam[1], cam[2], cam[3] as f32, cam[4] as f32, (sun[0] as f32, sun[1] as f32), height, self.pixels)
+        let mut game = Game::new(cam[0], cam[1], cam[2], cam[3] as f32, cam[4] as f32, (sun[0] as f32, sun[1] as f32), height, self.pixels);
+        (game.hour, game.month) = (self.hour, self.month);
+        game
     }
 }
 
@@ -87,6 +97,7 @@ fn picture(start: Start, args: &[String], file: &str) {
     game.entered = true;
     game.readout = args.iter().any(|a| a == "--overlay");
     game.voxels = args.iter().any(|a| a == "--voxels");
+    (game.clock, game.sliders) = (args.iter().any(|a| a == "--ui"), true);
     game.steps = args.iter().any(|a| a == "--steps");
     game.every_pixel = args.iter().any(|a| a == "--every-pixel");
     // (A second and more of frames: the loading screen fades, and the pass times come back for the readout.)
@@ -152,7 +163,7 @@ fn main() {
         Some("clutter") => terrain::CLUTTER.store(true, std::sync::atomic::Ordering::Relaxed),
         Some(other) => panic!("no scene is called {other}"),
     }
-    let start = Start { cam, sun, pixels: arg(&args, "--pixels").unwrap_or(rings::PIXELS) };
+    let start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), pixels: arg(&args, "--pixels").unwrap_or(rings::PIXELS) };
     match arg::<String>(&args, "--screenshot") {
         Some(file) => picture(start, &args, &file),
         None => window::run(start),

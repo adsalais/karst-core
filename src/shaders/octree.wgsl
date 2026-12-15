@@ -17,6 +17,16 @@ struct Globals {
     forward: vec4<f32>,
     right: vec4<f32>,
     up: vec4<f32>,           // w: how wide a pixel is there
+    // The main light, `sun` above: x: not 0 if it is the moon, y: the sine
+    // of the sun's own height, z: the sun's strength at this time of year,
+    // w: how far into winter (0 to 1).
+    light: vec4<f32>,
+    clock: vec4<f32>,        // x: seconds since the start
+    // The night sky (sky.rs): the sky's own axes as directions in the world
+    // (xyz of 0, 1, 2), toward the moon (3) and toward the sun as the sky
+    // has it (4). w of 0: how much of the moon's face is lit, of 1 and 2: how
+    // strong tonight's meteor shower is and which, of 3: the moon's size.
+    sky: array<vec4<f32>, 5>,
 };
 @group(0) @binding(0) var<uniform> globals: Globals;
 // The chunks' octrees (octree.rs), and for every chunk of every ring's
@@ -34,7 +44,56 @@ fn albedo(material: u32) -> vec3<f32> {
     }
 }
 
-const SKY: vec3<f32> = vec3<f32>(0.30, 0.50, 0.85);
+// Colour and strength of the main light: the sun by day, the moon at night.
+fn sun_color() -> vec3<f32> {
+    let s = globals.sun.y;
+    if (globals.light.x > 0.5) {
+        // (By how much of its face is lit: a thin crescent gives hardly any light.)
+        return vec3<f32>(0.11, 0.15, 0.26) * 0.8 * smoothstep(-0.03, 0.15, s) * (0.04 + 0.96 * pow(globals.sky[0].w, 1.5));
+    }
+    // (In the cold half of the year the sun stays low and its light golden
+    // for longer, and it is a little weaker.)
+    let tint = mix(vec3<f32>(1.0, 0.45, 0.2), vec3<f32>(1.0, 0.91, 0.74), smoothstep(0.0, 0.45 + 0.35 * globals.light.w, s));
+    return tint * 3.2 * globals.light.z * smoothstep(-0.03, 0.08, s);
+}
+
+// How much of the day it is, 0 to 1, by the sun's own height (even when the moon is the light).
+fn daylight() -> f32 {
+    return smoothstep(-0.15, 0.35, globals.light.y);
+}
+
+const STARLIGHT: f32 = 12.0;   // see `plain_sky`
+// The plain sky in direction `d`: deep blue overhead, pale haze at the
+// horizon, warm near a low sun, nearly black at night. What the sun's
+// disc, the moon and the stars are drawn over (sky.wgsl), and, with
+// `as_light`, what lights the ground. From Karst, without its weather.
+fn plain_sky(d: vec3<f32>, as_light: bool) -> vec3<f32> {
+    let sun_h = globals.light.y;
+    let up = max(d.y, 0.0);
+    // (Painted-background palette: a strong cobalt that pales to a light
+    // blue, not to white, so snow stands out against it.)
+    let zenith = vec3<f32>(0.035, 0.14, 0.58);
+    let horizon = mix(vec3<f32>(0.95, 0.62, 0.38), vec3<f32>(0.42, 0.64, 0.95), smoothstep(0.0, 0.5, sun_h));
+    var c = mix(horizon, zenith, pow(up, 0.42));
+    if (d.y < 0.0) {
+        c = mix(horizon, vec3<f32>(0.28, 0.27, 0.25), clamp(-d.y * 5.0, 0.0, 1.0));
+    }
+    // (The night sky is a little lighter under a full moon.)
+    let moon_up = globals.sky[0].w * smoothstep(-0.05, 0.2, globals.sky[3].y);
+    var dark = 0.012 * (1.0 + 0.6 * moon_up);
+    if (as_light) {
+        // As a light on the ground, a night sky without a moon gives twelve
+        // times what it shows (and a moonlit one what it shows): the eye
+        // sees its way by starlight though the sky looks black. So the
+        // land keeps its shapes on the darkest nights and the sky stays
+        // dark.
+        dark *= mix(STARLIGHT, 1.0, smoothstep(0.0, 0.35, moon_up));
+    }
+    c *= mix(dark, 1.0, daylight());
+    // Glow around the sun.
+    let sd = max(dot(d, globals.sun.xyz), 0.0);
+    return c + sun_color() * (0.045 * pow(sd, 8.0) + 0.22 * pow(sd, 64.0)) * (1.0 - 0.7 * up);
+}
 
 // (Half the light, then a curve that keeps the bright from burning out.)
 fn shown(c: vec3<f32>) -> vec3<f32> {
@@ -42,11 +101,16 @@ fn shown(c: vec3<f32>) -> vec3<f32> {
 }
 
 // The colour shown of a surface of colour `colour` facing `n`, `far` cm
-// away, that gets `sunlight` of the sun (0 to 1).
-fn shade(colour: vec3<f32>, n: vec3<f32>, sunlight: f32, far: f32) -> vec3<f32> {
-    let light = vec3<f32>(1.0, 0.95, 0.85) * 3.0 * sunlight + SKY * (0.5 + 0.5 * n.y);
-    // (The blue of distance.)
-    return shown(mix(SKY * 1.6, colour * light, exp(-far / 400000.0)));
+// away toward `toward`, that gets `sunlight` of the main light (0 to 1).
+fn shade(colour: vec3<f32>, n: vec3<f32>, sunlight: f32, far: f32, toward: vec3<f32>) -> vec3<f32> {
+    // The sky's light is a plain tint: the sky overhead and the sky low
+    // down away from the sun, half and half, more of it on what faces up.
+    let low = normalize(vec3<f32>(-globals.sun.x, 0.3, -globals.sun.z));
+    let sky_light = 0.5 * (plain_sky(vec3<f32>(0.0, 1.0, 0.0), true) + plain_sky(low, true));
+    let light = sun_color() * sunlight + sky_light * (0.5 + 0.5 * n.y);
+    // (The distance takes the colour of the sky behind it, at the horizon or above.)
+    let behind = normalize(vec3<f32>(toward.x, max(toward.y, 0.0), toward.z) + vec3<f32>(0.0, 1e-4, 0.0));
+    return shown(mix(plain_sky(behind, false), colour * light, exp(-far / 400000.0)));
 }
 
 // What a ray met.
