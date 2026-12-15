@@ -124,6 +124,12 @@ attempt is measured and dropped. (Karst's own list is in its `AGENTS.md`.)
 
 Measurements that misled:
 
+- A flicker looked for in two pictures a frame apart with nothing
+  changing: the clouds' flicker showed only while the weather moved.
+  `--frames N` gives the picture after N frames; to find that one, a
+  build that moved the slider and compared each frame with the last was
+  needed.
+
 - A part timed alone on one thread, when all the threads do it at once
   in a load. The mesher's table of 65 x 65 x 65 places, made anew for
   every chunk, cost 3 % of the mesher's time alone (0.480 against
@@ -379,7 +385,17 @@ Update this list with each piece.
   lake; Y lets the weather go again; `--weather`, `--temp`, `--mist`,
   `--fog`, `--rays`. The clouds' steps are shifted by a number that is
   the same every frame for a pixel: nothing here blends frames, and two
-  runs of a cloudy view give the same picture to the pixel. Light pass
+  runs of a cloudy view give the same picture to the pixel. The billows
+  are read from a level of the noise as coarse as the march's steps are
+  long (`clouds::levels`): read at the finest, billows 50 m across were
+  caught or missed by steps of a kilometre low over the horizon, each
+  pixel by itself, and while the weather changed the clouds behind the
+  far mountains flickered. Counted in the strip of the picture that
+  holds them, colour values that change by more than 6 from one frame to
+  the next, in the worst frame of 7 s after the slider is moved: 38
+  against 659 (to 0.57), 173 against 759 (to 0.9), 70 against 662 (to
+  0.2). The far clouds are softer for it. It costs 0.2 to 0.3 ms: 2.72
+  to 2.98 ms against 2.36 to 2.80 under broken cloud. Light pass
   1.74 to 1.75 ms under a clear sky, 3.03 to 3.39 under broken cloud,
   2.09 to 2.14 at the start (where the weather now is what the season
   gives) against 1.62 to 1.75 before. Not yet: the rain and the snow
