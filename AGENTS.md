@@ -254,6 +254,28 @@ Tried and dropped:
   32 from the ground, 30 against 3 on bare land; 339 pixels off by more
   than 24 on the first against 142; light pass 4.60 ms against 3.73 to
   3.82.
+- For sun rays that leave the ground at a low angle. They are the
+  dearest rays there are: such a ray stays in the layer of smallest
+  cells along the ground, for the 128 cells of each ring in turn. In a
+  view from eye height down a slope that faces away from the sun at
+  the sun's own height, 94 % of the rays take 128 to 510 steps and the
+  light pass is 20.3 to 20.7 ms, against under 128 steps and 2 ms at
+  the start (the steps view shows it). Two cures, neither kept:
+  - A ray moves to the next ring after so many steps in one (branch
+    `perf/a-ray-along-a-slope-moves-on`): 18.31 ms after 48 steps, with
+    the picture the same; 14.24 ms after 24, with 10 468 pixels off by
+    more than 8 levels from 64 rays, against 4: false shade on the
+    slope.
+  - The ray starts one ring coarser for each halving of the sine of
+    its angle to the ground, under 0.5 or 0.25, up to one, two or three
+    rings (branch `perf/grazing-rays-start-in-a-coarser-ring`): 14.24
+    to 17.44 ms, and 33 to 551 pixels off by more than 24 levels
+    against 0, along the lines where the starting ring changes; at the
+    start, 1 to 63 such pixels against 0 for 0.05 ms.
+  How many cells such a ray crosses goes as one over its angle, in any
+  ring: the cells free of surface are only as large as the ray is high
+  above the ground. A cure is to be looked for in what a step costs,
+  not in where the ray starts.
 - `break` in place of every `return` inside the loops of a ray: the
   same (1.74 to 1.82 ms against 1.69 to 1.80 on bare land, the other
   views alike). But in the shader of the 8 x 8 places a `return` inside
