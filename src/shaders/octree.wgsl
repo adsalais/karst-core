@@ -93,6 +93,8 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
     var t = 0.0;
     // Where the ray left the last cell the surface passes through: how far it was from the surface there (in `UNIT`s), how fast that was changing (a cell of the way), and how far along.
     var left = vec3<f32>(0.0, 0.0, -1e9);
+    // How many cells of solid it has come through since.
+    var through = 0.0;
     for (var i = 0; i < 512; i++) {
         while (hit.ring + 1u < RINGS && t > reach * f32(1u << hit.ring)) {
             hit.ring += 1u;
@@ -150,13 +152,14 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
         if (solid) {
             // A solid cell holds no distance. Come into straight from a
             // cell the surface passes through, with a cone about the
-            // ray, the ray is taken to go on sinking as it was (a
-            // quarter of a cell a cell at the least), and is stopped
-            // when it is under the surface by the cone's radius: without
-            // that, a shadow's soft edge was cut where the ray came into
-            // a solid cell while still nearly on the surface.
-            let sunk = left.x + min(left.y, -0.25 * UNIT) * across;
-            if (cone == 0.0 || size > 1.0 || abs(t - left.z) > 0.5 * cell || sunk * cell < -cone * UNIT * (t + across * cell)) {
+            // ray, the ray is taken to go on sinking as it was, and is
+            // stopped when it is under the surface by the cone's radius,
+            // or three cells into the solid: stopped at once, it cut a
+            // shadow's soft edge where the ray was still nearly on the
+            // surface, in teeth as large as the cells.
+            let sunk = left.x + min(left.y, 0.0) * across;
+            through += across;
+            if (cone == 0.0 || through > 3.0 || abs(t - left.z) > 0.5 * cell || sunk * cell < -cone * UNIT * (t + across * cell)) {
                 return hit;
             }
             hit.clear = min(hit.clear, sunk * cell / (UNIT * (t + across * cell)));
@@ -186,6 +189,7 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
             }
             // (x was the distance coming in, y is the distance going out.)
             left = vec3<f32>(left.y, (left.y - left.x) / max(across, 1e-3), t + (across + 0.01) * cell);
+            through = 0.0;
             hit.cell = NO_CELL;
         }
         // (And a hundredth of a cell beyond.)
