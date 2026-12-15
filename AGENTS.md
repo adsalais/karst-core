@@ -137,10 +137,24 @@ Tried and dropped:
 
 - A ray taking its way down a chunk's octree again from the last node
   its new cell shares with the one before, not from the root at every
-  step: the light pass 2.19 to 2.23 ms instead of 1.66 to 1.70 ms, under
-  a low sun 5.77 to 5.92 instead of 4.60 to 4.72, the voxel view 3.26 to
-  3.30 instead of 2.82 to 2.89. Keeping the way costs more than the
-  reads it saves.
+  step (Karst's tracer did). Slower everywhere: on bare land the light
+  pass 2.19 to 2.23 ms instead of 1.66 to 1.70 ms; on the cluttered
+  scene 2.95 to 3.05 instead of 2.38 to 2.47, from above under a low
+  sun 3.91 to 4.04 instead of 3.22 to 3.31, the voxel view 2.53 to 2.59
+  instead of 2.17 to 2.30. Keeping the way without ever using it
+  already costs 0.3 ms (2.72 ms), and using it 0.24 ms more: reading
+  the upper nodes again is cheaper than working out where to start.
+- The grid saying of an empty chunk how many chunks deep it is empty
+  all round, so that a ray crosses them in one step (Karst's tracer
+  did). For rays toward the sun, nothing: 2.38 to 2.40 ms against 2.36
+  to 2.45 on the cluttered scene, 3.22 to 3.27 against 3.23 to 3.51
+  under a low sun. For rays from the eye (the voxel view) 2.21 to
+  2.37 ms against 2.36 to 2.40 there, 2.52 to 2.58 against 2.84 to
+  2.88 on bare land. But the grid was worked out again whenever chunks
+  arrived, and walking at 8 m/s drew 368 to 374 frames in 10 s instead
+  of 859 to 867. Worth another try when there are rays that go off
+  into open air (the sky's light, bounces), with a cheaper way to keep
+  the grid.
 
 - Build settings, inline hints and wider instructions, the parts timed
   on one thread (the land's heights of a column, a chunk's octree, a
