@@ -183,6 +183,11 @@ pub struct Streamer {
 }
 
 impl Streamer {
+    /// How many numbers of octrees are on the graphics card.
+    pub fn octree_numbers(&self) -> u32 {
+        NODES - self.space.free.iter().map(|run| run.1).sum::<u32>()
+    }
+
     /// With windows `width` chunks wide (`rings::width_for`).
     pub fn new(width: i32) -> Streamer {
         let shared = Arc::new(Shared { queue: Mutex::new(Queue { jobs: Vec::new(), eye: DVec3::ZERO, quit: false }), wake: Condvar::new(), land: Mutex::new(HashMap::new()) });

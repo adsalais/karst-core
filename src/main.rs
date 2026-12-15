@@ -90,6 +90,7 @@ fn picture(start: Start, args: &[String], file: &str) {
     }
     let (columns, chunks, triangles, bytes) = game.streamer.loaded();
     println!("a ring hands over at {:.0} of its cells ({:.2} m for the finest), in windows {} chunks wide", game.hand_over, game.hand_over / 100.0, game.streamer.width);
+    println!("octrees: {:.1} M numbers of the {} M there is room for, {} left out", game.streamer.octree_numbers() as f64 / (1 << 20) as f64, stream::NODES >> 20, game.streamer.left_out);
     println!("loaded in {:.1} s: {columns} columns, {chunks} chunks, {:.2} M triangles, {:.0} MB on the graphics card", started.elapsed().as_secs_f64(), triangles as f64 / 1e6, bytes as f64 / 1e6);
 
     if let (Some(speed), Some(metres)) = (arg::<f32>(args, "--run"), arg::<f32>(args, "--metres")) {
