@@ -239,16 +239,14 @@ Tried and dropped:
     of an octree does not know the cell beside it: a beam pays a descent
     for each.
   - the five rays again, the four to the corners sent only where the
-    first came near a surface and only over that stretch of its way
-    (branch `feat/sun-shadows-by-places`): 2.19 ms on bare land, but
+    first came near a surface and only over that stretch of its way: 2.19 ms on bare land, but
     6.76 under a low sun, and on the cluttered scene 5.53 against 2.31
     to 2.37, from above under a low sun 7.75 against 3.21 to 3.31; and
     still further from the 64 rays than the near miss (0.172 levels
     against 0.113 from above, 1456 pixels off by more than 24 against
     142).
 - For the slit between two things, which the soft shadow shows too
-  bright: what surfaces on opposite sides of the ray hide added up
-  (branch `feat/soft-shadows-between-two-things`). Abrupt steps of more
+  bright: what surfaces on opposite sides of the ray hide added up. Abrupt steps of more
   than 20 levels between two pixels where 64 rays have under 6, under a
   low sun: 173 against 61 on the cluttered scene from above, 21 against
   32 from the ground, 30 against 3 on bare land; 339 pixels off by more
@@ -261,22 +259,22 @@ Tried and dropped:
   the sun's own height, 94 % of the rays take 128 to 510 steps and the
   light pass is 20.3 to 20.7 ms, against under 128 steps and 2 ms at
   the start (the steps view shows it). Two cures, neither kept:
-  - A ray moves to the next ring after so many steps in one (branch
-    `perf/a-ray-along-a-slope-moves-on`): 18.31 ms after 48 steps, with
+  - A ray moves to the next ring after so many steps in one: 18.31 ms after 48 steps, with
     the picture the same; 14.24 ms after 24, with 10 468 pixels off by
     more than 8 levels from 64 rays, against 4: false shade on the
     slope.
   - The ray starts one ring coarser for each halving of the sine of
     its angle to the ground, under 0.5 or 0.25, up to one, two or three
-    rings (branch `perf/grazing-rays-start-in-a-coarser-ring`): 14.24
+    rings: 14.24
     to 17.44 ms, and 33 to 551 pixels off by more than 24 levels
     against 0, along the lines where the starting ring changes; at the
     start, 1 to 63 such pixels against 0 for 0.05 ms.
   How many cells such a ray crosses goes as one over its angle, in any
   ring: the cells free of surface are only as large as the ray is high
-  above the ground.
+  above the ground. What was kept in the end sends fewer rays, not
+  cheaper ones: one pixel in four (see what has been migrated).
 - A step that goes down the octree from where the step before went,
-  not from the chunk's root (branch `perf/a-ray-resumes-its-descent`):
+  not from the chunk's root:
   the same picture, and slower. In the view above 26.06 ms with the
   node of every level kept in an array, 26.68 with the last node
   alone, against 20.28 to 20.70; at the start 2.67 and 2.60 against
