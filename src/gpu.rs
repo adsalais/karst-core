@@ -1,7 +1,8 @@
 //! The graphics card's side: the chunks' meshes and octrees, and a frame's
-//! three passes. The mesh pass draws what is seen in each pixel (where,
-//! facing which way, made of what) and traces nothing; the light pass sends
-//! the rays through the octrees and gives each pixel its colour (the voxel
+//! passes. The mesh pass draws what is seen in each pixel (where,
+//! facing which way, made of what) and traces nothing; the first rays find
+//! the sun's light for one pixel in four; the light pass sends a ray for
+//! the others where those do not agree, and gives each pixel its colour (the voxel
 //! view takes its place, and draws the octrees themselves); the display
 //! pass shows the result, in the window or in a picture, with what is
 //! written over it.
@@ -24,6 +25,8 @@ const SCENE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const PLACE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const FACING: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// The sun's light for one pixel in four (first.wgsl).
+const FIRST: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -112,6 +115,7 @@ pub struct Renderer {
     queue: wgpu::Queue,
     target: Target,
     pipeline: wgpu::RenderPipeline,
+    first_rays: wgpu::RenderPipeline,
     light: wgpu::RenderPipeline,
     /// The voxel view's, in the light pass's place.
     voxels: wgpu::RenderPipeline,
@@ -161,17 +165,27 @@ struct Targets {
     facing: wgpu::TextureView,
     depth: wgpu::TextureView,
     scene: wgpu::TextureView,
-    /// The light pass's, to what the mesh pass drew.
+    first: wgpu::TextureView,
+    /// The first rays', to what the mesh pass drew.
+    first_bind: wgpu::BindGroup,
+    /// The light pass's, to what the mesh pass drew and the first rays found.
     light_bind: wgpu::BindGroup,
     /// The display pass's, to the finished picture.
     blit_bind: wgpu::BindGroup,
 }
 
 impl Targets {
-    fn new(device: &wgpu::Device, light: &wgpu::RenderPipeline, blit: &wgpu::RenderPipeline, hud: &wgpu::Buffer, detail: &Detail, width: u32, height: u32) -> Targets {
+    fn new(device: &wgpu::Device, first_rays: &wgpu::RenderPipeline, light: &wgpu::RenderPipeline, blit: &wgpu::RenderPipeline, hud: &wgpu::Buffer, detail: &Detail, width: u32, height: u32) -> Targets {
         let drawn_and_read = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let target = |label, format, usage| texture(device, label, format, usage, width, height).create_view(&Default::default());
         let (place, facing, scene) = (target("place", PLACE, drawn_and_read), target("facing", FACING, drawn_and_read), target("scene", SCENE, drawn_and_read));
+        // (Half as wide and half as high, rounded up.)
+        let first = texture(device, "first", FIRST, drawn_and_read, width.div_ceil(2), height.div_ceil(2)).create_view(&Default::default());
+        let first_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("first"),
+            layout: &first_rays.get_bind_group_layout(1),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&place) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&facing) }],
+        });
         let light_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("light"),
             layout: &light.get_bind_group_layout(1),
@@ -181,6 +195,7 @@ impl Targets {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&detail.rock) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&detail.grain) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&detail.sampler) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&first) },
             ],
         });
         let blit_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -188,7 +203,7 @@ impl Targets {
             layout: &blit.get_bind_group_layout(0),
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: hud.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&scene) }],
         });
-        Targets { place, facing, depth: target("depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), scene, light_bind, blit_bind }
+        Targets { place, facing, depth: target("depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), scene, first, first_bind, light_bind, blit_bind }
     }
 }
 
@@ -325,14 +340,16 @@ impl Renderer {
         let voxels_module = shader("voxels", include_str!("shaders/voxels.wgsl"));
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("world"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         // The two that draw the picture, a ray a pixel: the same but for their shader and what they read.
-        let drawn = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("drawn"), entries: &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None }] });
+        let drawn = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("drawn"), entries: &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None }, read_texture(5)] });
+        let seen = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("seen"), entries: &[read_texture(0), read_texture(1)] });
+        let first_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("first"), bind_group_layouts: &[Some(&layout), Some(&seen)], immediate_size: 0 });
         let light_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("light"), bind_group_layouts: &[Some(&layout), Some(&drawn)], immediate_size: 0 });
-        let over_the_screen = |label, module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout| {
+        let over_the_screen = |label, module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, format: wgpu::TextureFormat| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(layout),
                 vertex: wgpu::VertexState { module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
-                fragment: Some(wgpu::FragmentState { module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(SCENE.into())] }),
+                fragment: Some(wgpu::FragmentState { module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(format.into())] }),
                 primitive: Default::default(),
                 depth_stencil: None,
                 multisample: Default::default(),
@@ -340,8 +357,9 @@ impl Renderer {
                 cache: None,
             })
         };
-        let light = over_the_screen("light", &shader("light", concat!(include_str!("shaders/materials.wgsl"), include_str!("shaders/light.wgsl"))), &light_layout);
-        let voxels = over_the_screen("voxels", &voxels_module, &pipeline_layout);
+        let light = over_the_screen("light", &shader("light", concat!(include_str!("shaders/materials.wgsl"), include_str!("shaders/light.wgsl"))), &light_layout, SCENE);
+        let first_rays = over_the_screen("first", &shader("first", include_str!("shaders/first.wgsl")), &first_layout, FIRST);
+        let voxels = over_the_screen("voxels", &voxels_module, &pipeline_layout, SCENE);
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("mesh"),
             layout: Some(&pipeline_layout),
@@ -391,7 +409,7 @@ impl Renderer {
         });
         let hud = buffer(&device, "hud", size_of::<Hud>() as u64, wgpu::BufferUsages::UNIFORM);
         let detail = Detail::new(&device, &queue);
-        let targets = Targets::new(&device, &light, &blit, &hud, &detail, width, height);
+        let targets = Targets::new(&device, &first_rays, &light, &blit, &hud, &detail, width, height);
         let timer = device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| Timer {
             set: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("pass timers"), ty: wgpu::QueryType::Timestamp, count: 6 }),
             resolve: buffer(&device, "timer resolve", 48, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
@@ -400,7 +418,7 @@ impl Renderer {
             ns_per_tick: queue.get_timestamp_period(),
             ms: [0.0; 3],
         });
-        Renderer { device, queue, target, pipeline, light, voxels, globals, bind, blit, hud, detail, targets, timer, frame: 0, nodes, grid, instances, width, height }
+        Renderer { device, queue, target, pipeline, first_rays, light, voxels, globals, bind, blit, hud, detail, targets, timer, frame: 0, nodes, grid, instances, width, height }
     }
 
     /// The window has changed size.
@@ -412,7 +430,7 @@ impl Renderer {
         (config.width, config.height) = (width, height);
         surface.configure(&self.device, config);
         (self.width, self.height) = (width, height);
-        self.targets = Targets::new(&self.device, &self.light, &self.blit, &self.hud, &self.detail, width, height);
+        self.targets = Targets::new(&self.device, &self.first_rays, &self.light, &self.blit, &self.hud, &self.detail, width, height);
     }
 
     /// Puts a mesh on the graphics card. None if it has no triangle.
@@ -556,12 +574,27 @@ impl Renderer {
                 pass.draw_indexed(0..mesh.indices, 0, i as u32..i as u32 + 1);
             }
         }
+        if !view.voxels {
+            // (Timed with the light pass: it begins the measure, the light pass ends it.)
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("first"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.targets.first, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: None,
+                timestamp_writes: self.timer.as_ref().map(|t| wgpu::RenderPassTimestampWrites { query_set: &t.set, beginning_of_pass_write_index: Some(2), end_of_pass_write_index: None }),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_bind_group(1, &self.targets.first_bind, &[]);
+            pass.set_pipeline(&self.first_rays);
+            pass.draw(0..3, 0..1);
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("light"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.targets.scene, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
                 depth_stencil_attachment: None,
-                timestamp_writes: timestamps(&self.timer, 2),
+                timestamp_writes: self.timer.as_ref().map(|t| wgpu::RenderPassTimestampWrites { query_set: &t.set, beginning_of_pass_write_index: view.voxels.then_some(2), end_of_pass_write_index: Some(3) }),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });

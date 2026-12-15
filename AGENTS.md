@@ -307,6 +307,16 @@ Update this list with each piece.
   each chunk in its colour: `shaders/voxels.wgsl`. What the passes share
   (the octrees, the ray through them, the light) is in
   `shaders/octree.wgsl`.
+- A ray toward the sun for one pixel in four (`shaders/first.wgsl`, a
+  pass half as wide and half as high, timed with the light pass); the
+  light pass sends a ray for another pixel only where the nine traced
+  ones around it are not of its surface or do not agree (a shadow's
+  edge, an outline). Nothing is kept from frame to frame, no denoiser.
+  Light pass 10.30 to 10.49 ms against 20.15 to 20.73 looking down a
+  slope the sun grazes, 1.63 to 1.76 against 2.01 to 2.04 at the start,
+  4.00 to 4.23 against 4.49 to 4.55 on the cluttered scene from above;
+  pixels off by more than 24 levels from a ray for every pixel: 0, 2
+  and 1. In the steps view such pixels are dark blue.
 - The steps view (R, `--steps`): each pixel in the colour of how many
   steps its ray toward the sun took (blue under 64, green under 128,
   yellow under 256, orange above, red when it ran out of them at 512),

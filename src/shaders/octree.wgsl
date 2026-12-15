@@ -204,3 +204,28 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
     hit.t = -1.0;
     return hit;
 }
+
+// (A ray toward the sun starts BIAS cells off the surface: the triangles
+// are not quite where the octree's surface is. The program writes it,
+// from how far the simplified mesh may be off: mesh.rs.)
+// A ray toward the sun stays in a ring for this many of the ring's cells,
+// so that the steps a ray along a slope can take have an end. (With 160
+// steps and no such rule, a slope in the shade of a low sun was lit in
+// patches: its rays ran out of steps. At 128 cells, 48 pixels of that view
+// differ from rays that go all the way in the finest ring; at 64, 92.)
+const REACH: f32 = 128.0;
+// How wide the sun is seen from the ground, from its middle to its edge
+// (the tangent of 0.265 degrees).
+const SUN: f32 = 0.004625;
+
+// The ray toward the sun from a surface the mesh pass drew: `at` is where
+// (cm from the camera) with a cell's width there, `n` the way it faces.
+fn sun_ray(at: vec4<f32>, n: vec3<f32>) -> Hit {
+    // (In the ring whose cells are that wide.)
+    return trace(at.xyz + n * at.w * BIAS, globals.sun.xyz, u32(log2(at.w) + 0.5), REACH, SUN, false);
+}
+
+// How much of the sun that ray says gets there (0 to 1).
+fn sun_reaching(ray: Hit) -> f32 {
+    return f32(ray.t < 0.0) * clamp(0.5 + 0.5 * ray.clear / SUN, 0.0, 1.0);
+}

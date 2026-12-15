@@ -5,18 +5,11 @@
 @group(1) @binding(0) var place: texture_2d<f32>;    // what mesh.wgsl drew: see `Drawn` there
 @group(1) @binding(1) var facing: texture_2d<f32>;
 
-// (A ray toward the sun starts BIAS cells off the surface: the triangles
-// are not quite where the octree's surface is. The program writes it,
-// from how far the simplified mesh may be off: mesh.rs.)
-// A ray toward the sun stays in a ring for this many of the ring's cells,
-// so that the steps a ray along a slope can take have an end. (With 160
-// steps and no such rule, a slope in the shade of a low sun was lit in
-// patches: its rays ran out of steps. At 128 cells, 48 pixels of that view
-// differ from rays that go all the way in the finest ring; at 64, 92.)
-const REACH: f32 = 128.0;
-// How wide the sun is seen from the ground, from its middle to its edge
-// (the tangent of 0.265 degrees).
-const SUN: f32 = 0.004625;
+@group(1) @binding(5) var first: texture_2d<f32>;    // the sun's light for one pixel in four: first.wgsl
+
+// How far apart (of the sun's whole light) the pixels around may be for
+// one between them to take their light and send no ray.
+const AGREE: f32 = 0.02;
 
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -34,9 +27,36 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let n = surface.xyz;
     var sunlight = max(dot(n, globals.sun.xyz), 0.0);
     if (sunlight > 0.0) {
-        // (In the ring whose cells are that wide.)
-        let ray = trace(at.xyz + n * at.w * BIAS, globals.sun.xyz, u32(log2(at.w) + 0.5), REACH, SUN, false);
-        sunlight *= f32(ray.t < 0.0) * clamp(0.5 + 0.5 * ray.clear / SUN, 0.0, 1.0);
+        // The sun's light is known for one pixel in four (first.wgsl).
+        // Where the nine of them around this one are of its surface and
+        // agree, it has their light; where they do not (a shadow's edge,
+        // an outline), it sends its own ray. Nothing is kept from frame
+        // to frame. What it can miss is a shadow narrower than the two
+        // pixels between them. (With the four nearest in place of nine,
+        // 4, 1 and 5 pixels of three views were off by more than 24
+        // levels from a ray for every pixel; with nine, 2, 0 and 1.)
+        let px = vec2<i32>(fc.xy);
+        let last = vec2<i32>(textureDimensions(first)) - 1;
+        var low = 1.0;
+        var high = -1.0;
+        var alike = true;
+        for (var k = 0; k < 9; k++) {
+            let other = clamp((px + 1) / 2 + vec2<i32>(k % 3, k / 3) - 1, vec2<i32>(0), last);
+            let light = textureLoad(first, other, 0).x;
+            low = min(low, light);
+            high = max(high, light);
+            let there = textureLoad(place, other * 2, 0);
+            alike = alike && dot(textureLoad(facing, other * 2, 0).xyz, n) > 0.95 && abs(dot(there.xyz - at.xyz, n)) < at.w;
+        }
+        if (alike && low >= 0.0 && high - low < AGREE) {
+            sunlight *= 0.5 * (low + high);
+            if (globals.rings.w > 0.0) {
+                // (The steps view: no ray of its own.)
+                return vec4<f32>(0.0, 0.0, 0.25 + 0.25 * low, 1.0);
+            }
+        } else {
+        let ray = sun_ray(at, n);
+        sunlight *= sun_reaching(ray);
         if (globals.rings.w > 0.0) {
             // The steps view: what the ray cost, in place of the picture.
             // The darker half of each colour is where the ray was stopped.
@@ -51,6 +71,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
                 colour = vec3<f32>(1.0, 0.5, 0.0);
             }
             return vec4<f32>(colour * (0.5 + 0.5 * sunlight / max(dot(n, globals.sun.xyz), 1e-3)), 1.0);
+        }
         }
     } else if (globals.rings.w > 0.0) {
         // (No ray: the ground faces away from the sun.)
