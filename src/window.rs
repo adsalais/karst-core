@@ -57,6 +57,7 @@ impl Play {
         match code {
             KeyCode::KeyV => self.game.voxels = !self.game.voxels,
             KeyCode::KeyR => self.game.steps = !self.game.steps,
+            KeyCode::KeyP => self.game.every_pixel = !self.game.every_pixel,
             KeyCode::F1 => self.game.readout = !self.game.readout,
             KeyCode::Tab => self.set_grab(!self.grabbed),
             KeyCode::Escape => self.set_grab(false),

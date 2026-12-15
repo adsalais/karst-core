@@ -1,0 +1,25 @@
+// The sun's light for one pixel in four: the first of each two by two
+// (the pixel at twice this one's place), in a picture half as wide and
+// half as high. light.wgsl sends its own ray only where these do not
+// agree. (octree.wgsl comes before this file.)
+
+@group(1) @binding(0) var place: texture_2d<f32>;    // what mesh.wgsl drew: see `Drawn` there
+@group(1) @binding(1) var facing: texture_2d<f32>;
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    // One triangle that covers the screen.
+    return vec4<f32>(f32(i32(i & 1u) * 4 - 1), f32(i32(i >> 1u) * 4 - 1), 0.0, 1.0);
+}
+
+// How much of the sun gets there (0 to 1); -1: no ray was sent (the sky,
+// or ground that faces away from the sun).
+@fragment
+fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
+    let at = textureLoad(place, vec2<i32>(fc.xy) * 2, 0);
+    let n = textureLoad(facing, vec2<i32>(fc.xy) * 2, 0).xyz;
+    if (at.w == 0.0 || dot(n, globals.sun.xyz) <= 0.0) {
+        return vec4<f32>(-1.0);
+    }
+    return vec4<f32>(sun_reaching(sun_ray(at, n)));
+}
