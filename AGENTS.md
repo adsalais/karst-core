@@ -362,7 +362,8 @@ Update this list with each piece.
   1.73 ms against 1.52 to 1.60 at the start, 10.40 to 10.70 against
   10.29 to 10.39 down a slope the sun grazes; 0.48 ms on a moonless
   night. Not yet: the weather and the clouds, the exposure that follows
-  the brightness of the view (a night is as dark as it is), the glow
+  the brightness of the view (a night is as dark as it is; the ground
+  has the sky's light twelve times over at night, moon or no moon), the glow
   round bright things, the seasons on the ground.
 - The steps view (R, `--steps`): each pixel in the colour of how many
   steps its ray toward the sun took (blue under 64, green under 128,

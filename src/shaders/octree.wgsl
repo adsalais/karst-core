@@ -82,12 +82,16 @@ fn plain_sky(d: vec3<f32>, as_light: bool) -> vec3<f32> {
     let moon_up = globals.sky[0].w * smoothstep(-0.05, 0.2, globals.sky[3].y);
     var dark = 0.012 * (1.0 + 0.6 * moon_up);
     if (as_light) {
-        // As a light on the ground, a night sky without a moon gives twelve
-        // times what it shows (and a moonlit one what it shows): the eye
-        // sees its way by starlight though the sky looks black. So the
-        // land keeps its shapes on the darkest nights and the sky stays
-        // dark.
-        dark *= mix(STARLIGHT, 1.0, smoothstep(0.0, 0.35, moon_up));
+        // As a light on the ground, a night sky gives twelve times what
+        // it shows: the eye sees its way by starlight though the sky
+        // looks black. So the land keeps its shapes on the darkest nights
+        // and the sky stays dark. (Karst gives that only when no moon is
+        // up, and under a moon what the sky shows: as the moon set, the
+        // land went dark and then light again, lit another way. The
+        // three colours of a picture added, on average, at 22 h, at
+        // midnight as a half moon sets, and at 1 h: 33, 11, 31 that way;
+        // 55, 39, 31 this way.)
+        dark *= STARLIGHT;
     }
     c *= mix(dark, 1.0, daylight());
     // Glow around the sun.
