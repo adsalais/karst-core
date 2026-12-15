@@ -137,6 +137,21 @@ Tried and dropped:
   3.30 instead of 2.82 to 2.89. Keeping the way costs more than the
   reads it saves.
 
+- Build settings, inline hints and wider instructions, the parts timed
+  on one thread (the land's heights of a column, a chunk's octree, a
+  chunk's mesh: 1.23, 1.25 and 2.83 ms as it is):
+  - the processor's AVX2 allowed (`target-cpu` x86-64-v3 or native):
+    1.23, 1.25, 2.82 ms. Nothing;
+  - `#[inline]` and `#[inline(always)]` on the octree's small functions
+    (`at`, `child`, `pack`, `unpack`): nothing; forced on the noise's
+    (`hash3`, `fade`, `lerp`, `grad2`, `noise`): the heights 1.40 ms,
+    slower;
+  - `lto` fat or thin: nothing;
+  - `codegen-units = 1`: a chunk's octree 0.89 ms, the rest the same.
+    But a load is 5.5 to 5.7 s with it and 5.4 to 5.7 s without
+    (alternating runs, four each), and building after a change takes
+    7.8 s instead of 2.6 s. Not kept.
+
 # What has been migrated
 
 Update this list with each piece.
