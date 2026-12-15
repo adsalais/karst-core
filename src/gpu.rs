@@ -251,7 +251,7 @@ struct Detail {
 impl Detail {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Detail {
         let detail = crate::detail::SIZE as u32;
-        let [rock, grain, clouds] = [("rock detail", detail, crate::detail::rock()), ("grain detail", detail, crate::detail::grain()), ("cloud noise", crate::clouds::SIZE as u32, vec![crate::clouds::noise()])].map(|(label, n, levels)| {
+        let [rock, grain, clouds] = [("rock detail", detail, crate::detail::rock()), ("grain detail", detail, crate::detail::grain()), ("cloud noise", crate::clouds::SIZE as u32, crate::clouds::levels())].map(|(label, n, levels)| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d { width: n, height: n, depth_or_array_layers: n },

@@ -310,8 +310,10 @@ fn cloud_level() -> f32 {
 
 // How dense the cloud is at a point (world x, height above the lake, world
 // z), 0 = clear air. `fine`: with the small wisps at its edges (near
-// clouds only: far ones are smaller than a step of the march).
-fn cloud_density(p: vec3<f32>, fine: bool) -> f32 {
+// clouds only: far ones are smaller than a step of the march). `coarse`:
+// which level of the noise the billows are read at, 0 the finest (see
+// `clouds`).
+fn cloud_density(p: vec3<f32>, fine: bool, coarse: f32) -> f32 {
     let h = (p.y - globals.wx[2].z) / globals.wx[2].w;
     if (h <= 0.0 || h >= 1.0) {
         return 0.0;
@@ -345,8 +347,8 @@ fn cloud_density(p: vec3<f32>, fine: bool) -> f32 {
     // each: with the large size alone a small fair-weather cloud was four
     // or five cells across and showed them, as a smooth lump with corners.)
     let small = mix(0.55, 0.36, room);   // (a small cloud is made of the small billows more)
-    let billow = (1.0 - small) * textureSampleLevel(cloud_tex, detail_sampler, q, 0.0).r
-        + small * textureSampleLevel(cloud_tex, detail_sampler, q.zxy * 3.1 + vec3<f32>(0.37, 0.11, 0.73), 0.0).r;
+    let billow = (1.0 - small) * textureSampleLevel(cloud_tex, detail_sampler, q, coarse).r
+        + small * textureSampleLevel(cloud_tex, detail_sampler, q.zxy * 3.1 + vec3<f32>(0.37, 0.11, 0.73), coarse + log2(3.1)).r;
     var d = (billow - (1.0 - room)) / max(room, 1e-3);
     if (d <= 0.0) {
         return 0.0;
@@ -354,7 +356,8 @@ fn cloud_density(p: vec3<f32>, fine: bool) -> f32 {
     if (fine) {
         // Wisps: finer noise eats into the edges, hardly into the body.
         let wisp = 1.0 - 0.6 * textureSampleLevel(cloud_tex, detail_sampler, q * 7.3, 0.0).g - 0.4 * textureSampleLevel(cloud_tex, detail_sampler, q.yzx * 19.0, 0.0).b;
-        d = (d - wisp * 0.5 * (1.0 - 0.75 * smoothstep(0.0, 0.7, d))) / (1.0 - 0.1);
+        // (Less of them as the billows are read coarser: they are finer still.)
+        d = (d - wisp * 0.5 * (1.0 - 0.75 * smoothstep(0.0, 0.7, d)) * (1.0 - min(coarse, 1.0))) / (1.0 - 0.1);
     }
     return clamp(d * mix(1.6, 2.1, heaped), 0.0, 1.0) * globals.wx[3].y;
 }
@@ -443,7 +446,10 @@ fn clouds(at: vec2<f32>, alt: f32, rd: vec3<f32>, t_max: f32, steps: i32, jitter
         let dt = to - start;
         start = to;
         let p = vec3<f32>(at.x + rd.x * t, alt + rd.y * t, at.y + rd.z * t);
-        let d = cloud_density(p, t < 2.5e6);
+        // The billows are read no finer than the steps are long (a texel
+        // of the noise is CLOUD_TILE / 64 across): see `clouds.rs`.
+        let coarse = max(log2(dt * 64.0 / CLOUD_TILE), 0.0);
+        let d = cloud_density(p, t < 2.5e6 && coarse < 1.0, coarse);
         if (d <= 0.0) {
             continue;
         }
@@ -454,7 +460,7 @@ fn clouds(at: vec2<f32>, alt: f32, rd: vec3<f32>, t_max: f32, steps: i32, jitter
         var ps = p;
         for (var k = 0; k < 3; k++) {
             ps += sun * reach;
-            shade += cloud_density(ps, false) * reach;
+            shade += cloud_density(ps, false, coarse) * reach;
             reach *= 2.6;
         }
         shade *= CLOUD_THICK * 1.8;
