@@ -137,6 +137,14 @@ Measurements that misled:
   made so, the two sides of each comparison alike. A stepped edge seen
   on those patches was taken for a fault of the soft shadow; with every
   octree there (`--pixels 4`: 46.8 M numbers) it is not seen.
+- Views in which the fault does not show. A soft shadow's edge was cut
+  into teeth where its ray came into a solid cell, and letting the ray
+  go on was tried and dropped for "little gained": 61 abrupt steps to
+  42 in a view of far things, the mean difference the same. In a view
+  from eye height looking down at the shadow of a boulder under a high
+  sun, where it was plain to see, it is 223 steps to 29. A fault of
+  shadows is looked for from close, on the ground, under more than one
+  sun.
 
 Tried and dropped:
 
@@ -238,20 +246,14 @@ Tried and dropped:
     still further from the 64 rays than the near miss (0.172 levels
     against 0.113 from above, 1456 pixels off by more than 24 against
     142).
-- The near miss's own faults, counted as abrupt steps of more than 20
-  levels between two pixels where the 64 rays have under 6: 61 on the
-  cluttered scene from above, 32 from the ground, 3 on bare land (the
-  hard shadow: 312, 69, 329). Two cures tried, neither kept:
-  - a ray that comes into a solid cell straight from the surface taken
-    to go on sinking as it was, not stopped at once (branch
-    `fix/a-shadows-edge-where-its-ray-enters-solid`): 42, 36 and 0
-    steps, the mean difference the same, light pass 3.93 ms against
-    3.73 to 3.82;
-  - what surfaces on opposite sides of the ray hide added up, for the
-    slit between two things, which comes out too bright (branch
-    `feat/soft-shadows-between-two-things`): 173, 21 and 30 steps, and
-    339 pixels off by more than 24 on the first against 142; light pass
-    4.60 ms.
+- For the slit between two things, which the soft shadow shows too
+  bright: what surfaces on opposite sides of the ray hide added up
+  (branch `feat/soft-shadows-between-two-things`). Abrupt steps of more
+  than 20 levels between two pixels where 64 rays have under 6, under a
+  low sun: 173 against 61 on the cluttered scene from above, 21 against
+  32 from the ground, 30 against 3 on bare land; 339 pixels off by more
+  than 24 on the first against 142; light pass 4.60 ms against 3.73 to
+  3.82.
 - `break` in place of every `return` inside the loops of a ray: the
   same (1.74 to 1.82 ms against 1.69 to 1.80 on bare land, the other
   views alike). But in the shader of the 8 x 8 places a `return` inside
@@ -322,6 +324,14 @@ Update this list with each piece.
   The light pass: 1.73 to 1.89 ms against 1.70 to 1.81 on bare land,
   4.97 to 5.12 against 4.70 to 4.77 under a low sun, 3.73 to 3.82
   against 3.21 to 3.31 on the cluttered scene from above.
+  A solid cell holds no distance: a ray that comes into one straight
+  from a cell the surface passes through, still within the cone's
+  radius of the surface, is taken to go on sinking as it was. Stopped
+  there, it cut the soft edge into teeth as large as the cells (abrupt
+  steps where 64 rays have none, in three views from eye height under a
+  high sun: 223, 60 and 57 without, 29, 0 and 2 with). That costs the
+  light pass 0.1 to 0.3 ms (2.01 to 2.06 against 1.91 to 1.93 at the
+  start).
 - The land's textures (Karst's `detail.rs`, and of its `materials.wgsl`
   and `composite.wgsl` what the land's four grounds use): `detail.rs`,
   `shaders/materials.wgsl`. Worked out for each pixel in the light pass,

@@ -91,6 +91,8 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
     hit.cell = NO_CELL;
     hit.clear = 1.0;
     var t = 0.0;
+    // Where the ray left the last cell the surface passes through: how far it was from the surface there (in `UNIT`s), how fast that was changing (a cell of the way), and how far along.
+    var left = vec3<f32>(0.0, 0.0, -1e9);
     for (var i = 0; i < 512; i++) {
         while (hit.ring + 1u < RINGS && t > reach * f32(1u << hit.ring)) {
             hit.ring += 1u;
@@ -118,6 +120,7 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
         var corner = vec3<f32>(chunk) * CHUNK;
         var size = CHUNK;
         var surface = NO_CELL;
+        var solid = false;
         if (root != EMPTY) {
             var node = 0u;
             for (var level = 0u; level < CHUNK_BITS; level++) {
@@ -130,7 +133,8 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
                     break;   // an empty cube
                 }
                 if (((word >> (8u + child)) & 1u) == 1u) {
-                    return hit;
+                    solid = true;
+                    break;
                 }
                 let divided = word & ~(word >> 8u) & 0xFFu;
                 node = (word >> 16u) + countOneBits(divided & ((1u << child) - 1u));
@@ -143,6 +147,21 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
         let far_side = corner + select(vec3<f32>(0.0), vec3<f32>(size), step_dir > vec3<f32>(0.0));
         let out = (far_side - p) / step_dir;
         let across = max(min(out.x, min(out.y, out.z)), 0.0);
+        if (solid) {
+            // A solid cell holds no distance. Come into straight from a
+            // cell the surface passes through, with a cone about the
+            // ray, the ray is taken to go on sinking as it was (a
+            // quarter of a cell a cell at the least), and is stopped
+            // when it is under the surface by the cone's radius: without
+            // that, a shadow's soft edge was cut where the ray came into
+            // a solid cell while still nearly on the surface.
+            let sunk = left.x + min(left.y, -0.25 * UNIT) * across;
+            if (cone == 0.0 || size > 1.0 || abs(t - left.z) > 0.5 * cell || sunk * cell < -cone * UNIT * (t + across * cell)) {
+                return hit;
+            }
+            hit.clear = min(hit.clear, sunk * cell / (UNIT * (t + across * cell)));
+            left = vec3<f32>(sunk, left.y, t + (across + 0.01) * cell);
+        }
         if (surface != NO_CELL) {
             hit.cell = surface;
             let d = corners(surface);
@@ -156,13 +175,17 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
                     let f = clamp(p + step_dir * (across * f32(k) / 3.0) - corner, vec3<f32>(0.0), vec3<f32>(1.0));
                     let along_x = mix(vec4<f32>(d[0].x, d[0].z, d[1].x, d[1].z), vec4<f32>(d[0].y, d[0].w, d[1].y, d[1].w), f.x);
                     let along_y = mix(along_x.xz, along_x.yw, f.y);
-                    let clear = mix(along_y.x, along_y.y, f.z) * cell / (UNIT * max(t + across * cell * f32(k) / 3.0, 1e-3));
+                    let above = mix(along_y.x, along_y.y, f.z);
+                    let clear = above * cell / (UNIT * max(t + across * cell * f32(k) / 3.0, 1e-3));
                     if (clear < -cone) {
                         return hit;
                     }
                     hit.clear = min(hit.clear, clear);
+                    left = vec3<f32>(select(left.x, above, k == 0), above, 0.0);
                 }
             }
+            // (x was the distance coming in, y is the distance going out.)
+            left = vec3<f32>(left.y, (left.y - left.x) / max(across, 1e-3), t + (across + 0.01) * cell);
             hit.cell = NO_CELL;
         }
         // (And a hundredth of a cell beyond.)
