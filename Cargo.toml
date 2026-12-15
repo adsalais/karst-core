@@ -17,3 +17,12 @@ opt-level = 2
 
 [profile.release]
 debug = false
+
+# For measuring only: `cargo build --profile perf`, the program in
+# target/perf. The program's own code as one unit: writing a chunk's
+# octree takes 0.89 ms instead of 1.25 ms (one thread), and building
+# after a change 7.8 s instead of 2.6 s, which is why it is not the
+# everyday build.
+[profile.perf]
+inherits = "release"
+codegen-units = 1

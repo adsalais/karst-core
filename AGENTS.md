@@ -103,6 +103,10 @@ answered in the next frames, edits above all.
   anything measured on it.
 - Only measured numbers go in comments and commit messages.
 
+To measure performance, build with `cargo build --profile perf` and run
+`target/perf/karst8`: the program's own code as one unit, slower to
+build. Compare two versions built the same way, never one of each.
+
 To test what bare land does not show (rays among things, meshes of
 things that stand and hang over), pass `--scene clutter`: the land with
 pillars, lumps in the air and slabs all over it (`terrain::clutter`). It
@@ -208,7 +212,8 @@ Tried and dropped:
   - `codegen-units = 1`: a chunk's octree 0.89 ms, the rest the same.
     But a load is 5.5 to 5.7 s with it and 5.4 to 5.7 s without
     (alternating runs, four each), and building after a change takes
-    7.8 s instead of 2.6 s. Not kept.
+    7.8 s instead of 2.6 s. Not in the everyday build: it is the
+    `perf` profile (see Testing).
 
 # What has been migrated
 
