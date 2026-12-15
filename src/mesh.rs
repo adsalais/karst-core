@@ -112,6 +112,8 @@ pub fn mesh(near: [Option<&Tree>; 8]) -> Mesh {
     used_only(mesh)
 }
 
+thread_local!(static TABLE: std::cell::Cell<Vec<u32>> = const { std::cell::Cell::new(Vec::new()) });
+
 /// The surface in a chunk, whole. `near[0]` is the chunk, and the others the
 /// chunks before it that touch it: 1 for the one before it in x, 2 in y,
 /// 4 in z, and their sums. Their last cells are wanted, because a cell
@@ -130,7 +132,12 @@ fn net(near: [Option<&Tree>; 8]) -> Mesh {
     // whole, 0.94 to 0.96 ms so. (On one thread alone it is 0.480
     // against 0.466 ms: it is with all the threads writing at once that
     // it weighs.)
-    thread_local!(static TABLE: std::cell::Cell<Vec<u32>> = const { std::cell::Cell::new(Vec::new()) });
+    //
+    // Nothing of a chunk can be left in it for the next: the one line
+    // that writes a place notes it in `written`, and every place noted
+    // is wiped before the table is put back. If the mesher stops on the
+    // way (a panic), the table is not put back at all, and the next
+    // chunk makes a new one. A test holds it to that.
     let mut vertex_of = TABLE.take();
     vertex_of.resize(wide * wide * wide, u32::MAX);
     let mut written = Vec::new();
@@ -206,6 +213,38 @@ mod tests {
         edge.sort_unstable();
         seams.sort_unstable();
         (edge, seams)
+    }
+
+    /// A chunk's octree from how far each lattice point is from its surface.
+    fn tree(distance: impl Fn(f32, f32, f32) -> f32) -> Tree {
+        let lattice: Vec<i16> = (0..POINTS * POINTS * POINTS).map(|i| (distance((i % POINTS) as f32, (i / (POINTS * POINTS)) as f32, (i / POINTS % POINTS) as f32).clamp(-1.0, 1.0) * UNIT).round() as i16).collect();
+        let Voxels::Tree(tree) = octree::build(&lattice, |_, _, _| 1) else { panic!("neither empty nor solid") };
+        tree
+    }
+
+    #[test]
+    fn nothing_of_a_chunk_is_left_in_the_table_for_the_next() {
+        // Shapes with much surface, in other places from one to the next: waves, balls in rows, a slope with a hole through it.
+        let waves = |x: f32, y: f32, z: f32| (y - 32.0 - 12.0 * (x * 0.5).sin() * (z * 0.4).cos()) * 0.3;
+        let balls = |x: f32, y: f32, z: f32| ((x % 16.0 - 8.0).powi(2) + (y % 21.0 - 10.5).powi(2) + (z % 13.0 - 6.5).powi(2)).sqrt() - 5.2;
+        let holed = |x: f32, y: f32, z: f32| (y - x * 0.8 - 3.0).max(9.0 - ((y - 30.0).powi(2) + (z - 30.0).powi(2)).sqrt());
+        let trees = [tree(waves), tree(balls), tree(holed)];
+        let alone = |tree: &Tree| net([Some(tree), None, None, None, None, None, None, None]);
+        let same = |a: &Mesh, b: &Mesh| a.idx == b.idx && bytemuck::cast_slice::<Vertex, u8>(&a.verts) == bytemuck::cast_slice::<Vertex, u8>(&b.verts);
+        // Each on a thread of its own, whose table is new.
+        let fresh: Vec<Mesh> = trees.iter().map(|tree| std::thread::scope(|s| s.spawn(|| alone(tree)).join().unwrap())).collect();
+        // Then one after the other on this thread, each also with the others beside it as its neighbours, in every order.
+        for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0], [0, 2, 1], [1, 0, 2], [2, 0, 1]] {
+            for n in order {
+                assert!(same(&alone(&trees[n]), &fresh[n]), "chunk {n} is not the same after another");
+                let near = std::array::from_fn(|i| Some(&trees[(n + i) % 3]));
+                net(near);
+                let table = TABLE.take();
+                assert!(table.iter().all(|&v| v == u32::MAX), "the table is not clean after a chunk");
+                TABLE.set(table);
+            }
+        }
+        assert!(fresh.iter().all(|m| m.idx.len() > 30_000), "the shapes have little surface");
     }
 
     #[test]
