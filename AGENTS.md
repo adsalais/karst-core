@@ -308,6 +308,18 @@ Update this list with each piece.
   The light pass: 1.73 to 1.89 ms against 1.70 to 1.81 on bare land,
   4.97 to 5.12 against 4.70 to 4.77 under a low sun, 3.73 to 3.82
   against 3.21 to 3.31 on the cluttered scene from above.
+- The land's textures (Karst's `detail.rs`, and of its `materials.wgsl`
+  and `composite.wgsl` what the land's four grounds use): `detail.rs`,
+  `shaders/materials.wgsl`. Worked out for each pixel in the light pass,
+  from where it is in the world: the colour of grass, limestone (beds,
+  partings, joints, lichen, moss), sand and snow; small relief that
+  tilts the normal; and detail read from two small 3D textures. Nothing
+  of it is stored or traced. The light pass with it: 1.89 to 1.90 ms
+  against 1.73 to 1.86 at the start, 3.80 to 3.81 against 3.51 to 3.52
+  looking down at the grass, 5.20 to 5.25 against 5.06 to 5.07 under a
+  low sun. Not yet: the seasons, the blades of grass and the flowers,
+  the wet shore, the sun's highlight and how polished a ground is, the
+  third texture (fibre: bark and planks, with the trees).
 - Walking, with gravity, jumping and collision against the octrees:
   `walk.rs`. Not yet: swimming, the ice.
 

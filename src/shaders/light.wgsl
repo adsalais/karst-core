@@ -38,5 +38,12 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         let ray = trace(at.xyz + n * at.w * BIAS, globals.sun.xyz, u32(log2(at.w) + 0.5), REACH, SUN, false);
         sunlight *= f32(ray.t < 0.0) * clamp(0.5 + 0.5 * ray.clear / SUN, 0.0, 1.0);
     }
-    return vec4<f32>(shade(albedo(u32(surface.w)), n, sunlight, length(at.xyz)), 1.0);
+    // How the ground looks there (materials.wgsl), from where it is in the world: the ring's first chunk, and from there.
+    let ring = u32(log2(at.w) + 0.5);
+    let far = length(at.xyz);
+    let base = globals.window[ring].xyz * i32(CHUNK * at.w);
+    let look = look_of(u32(surface.w), base, globals.eye_in_window[ring].xyz * at.w + at.xyz, n, far, -at.xyz / far, far * globals.up.w);
+    // (The ray was sent, or not, by the way the mesh faces; the light it brings falls on the finer relief.)
+    sunlight *= max(dot(look.normal, globals.sun.xyz), 0.0) / max(dot(n, globals.sun.xyz), 1e-3);
+    return vec4<f32>(shade(look.colour, n, sunlight, far), 1.0);
 }

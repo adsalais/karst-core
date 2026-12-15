@@ -27,6 +27,7 @@
 //!   --run M_PER_S --metres M   first go forward that far at that speed, on
 //!                              foot, in real time, and say how the loading kept up
 
+mod detail;
 mod game;
 mod gpu;
 mod hud;
