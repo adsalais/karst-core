@@ -54,8 +54,13 @@ fn readout(x: i32, y: i32) -> f32 {
     let sc = max(i32(hud.size.y) / 360, 1);
     let gx = x - 6 * sc;
     let gy = y - 6 * sc;
-    if ((hud.flags & 1u) == 0u || gx < 0 || gy < 0 || gx >= i32(READOUT_COLS) * 4 * sc || gy >= i32(READOUT_ROWS) * 7 * sc) {
+    // (A character's place is 4 by 7 and the character 3 by 5: the panel
+    // goes 2 past the lettering on every side.)
+    if ((hud.flags & 1u) == 0u || gx < -2 * sc || gy < -2 * sc || gx >= (i32(READOUT_COLS) * 4 + 1) * sc || gy >= i32(READOUT_ROWS) * 7 * sc) {
         return -1.0;
+    }
+    if (gx < 0 || gy < 0 || gx >= i32(READOUT_COLS) * 4 * sc) {
+        return 0.0;
     }
     let k = u32(gy / (7 * sc)) * READOUT_COLS + u32(gx / (4 * sc));
     return f32(glyph(FONT[hud.readout[k / 4u][k % 4u]], gx % (4 * sc), gy % (7 * sc), sc));
@@ -77,11 +82,15 @@ fn clock(x: i32, y: i32) -> f32 {
     let sc = max(h / 360, 1);
     let minutes = u32(max(hud.hour, 0.0) * 60.0 + 0.5) % 1440u;
     let s2 = 2 * sc;
-    let left = w - 6 * sc - 32 * s2;
-    let top = 6 * sc;
-    if (x >= left - 2 * sc && x < w - 4 * sc && y >= top - 2 * sc && y < top + 27 * s2) {
+    // (The panel goes 2 past the lettering on every side, as the
+    // readout's does. Without the hour, while the sun is placed by hand,
+    // it is a line shorter: the empty line pushed the rest to the bottom.)
+    let first = select(0, 1, hud.hour < 0.0);
+    let left = w - 8 * sc - 31 * s2;
+    let top = 8 * sc;
+    if (x >= left - 2 * sc && x < w - 6 * sc && y >= top - 2 * sc && y < top + ((4 - first) * 7 - 2) * s2 + 2 * sc) {
         let k = (x - left) / (4 * s2);
-        let line = (y - top) / (7 * s2);
+        let line = (y - top) / (7 * s2) + first;
         if (x < left || k > 7 || y < top || line > 3) {
             return 0.0;
         }
@@ -105,7 +114,7 @@ fn clock(x: i32, y: i32) -> f32 {
             let at = min(hud.word, 10u) * 8u;
             text = array<u32, 8>(WEATHER_WORDS[at], WEATHER_WORDS[at + 1u], WEATHER_WORDS[at + 2u], WEATHER_WORDS[at + 3u], WEATHER_WORDS[at + 4u], WEATHER_WORDS[at + 5u], WEATHER_WORDS[at + 6u], WEATHER_WORDS[at + 7u]);
         }
-        return f32(glyph(FONT[text[k]], x - left - k * 4 * s2, y - top - line * 7 * s2, s2));
+        return f32(glyph(FONT[text[k]], x - left - k * 4 * s2, y - top - (line - first) * 7 * s2, s2));
     }
     if ((hud.flags & 64u) == 0u) {
         return -1.0;

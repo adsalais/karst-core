@@ -213,7 +213,7 @@ impl Game {
         let view = View { eye: self.eye, forward, up, fov_y: FOV_Y, hand_over: self.hand_over, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, every_pixel: self.every_pixel };
         let draws = if self.loading { Vec::new() } else { self.streamer.draws() };
         let playing = loading.is_none() && self.held_at.is_none();
-        let screen = Screen { crosshair: playing && self.crosshair, clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp - weather::LAPSE * above_lake, temp_lake: self.weather.temp, weather: self.weather.manual.unwrap_or(self.weather.now), word: wx[6][1] as u32 }), sliders: self.sliders, loading, readout: self.readout.then_some(&self.lines[..]) };
+        let screen = Screen { crosshair: playing && self.crosshair, clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp - weather::LAPSE * above_lake, temp_lake: self.weather.temp, weather: self.weather.now, word: wx[6][1] as u32 }), sliders: self.sliders, loading, readout: self.readout.then_some(&self.lines[..]) };
         self.drawn = r.render(&view, &self.streamer.windows, &draws, &screen);
         self.drawn
     }
