@@ -170,7 +170,7 @@ Tried and dropped:
   cluttered scene: rays toward the sun all go one way. A queue is for
   when rays go every way (bounces, the sky's light).
 - A chunk's tree with nodes of 4 x 4 x 4, three levels instead of six
-  (branch `perf/trees-of-64`, not merged), a ray crossing an empty block
+  (its branch deleted, the code not kept), a ray crossing an empty block
   of 2 x 2 x 2 children in one step. Against the octree, the light
   pass: bare land 1.70 to 1.82 ms against 1.67 to 1.69; low sun 4.46 to
   4.51 against 4.62 to 4.73; voxel view 2.76 to 2.80 against 2.81 to
