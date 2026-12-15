@@ -124,6 +124,12 @@ Tried and dropped:
   is the megabyte written by every thread that costs, not the asking
   for it.
 
+- The table of which lattice points are a boulder's (`stone` in
+  `land.rs`, a quarter of a megabyte zeroed for every chunk) made only
+  for the chunks a boulder reaches into: writing a chunk's octree
+  1.60 ms instead of 1.73 ms under a load, 0.8 s of work in a load, and
+  the wait the same (5.4 to 5.6 s both).
+
 # What has been migrated
 
 Update this list with each piece.
