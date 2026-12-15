@@ -42,6 +42,8 @@ struct Globals {
     light: [f32; 4],
     clock: [f32; 4],
     sky: [[f32; 4]; 5],
+    wx: [[f32; 4]; 7],
+    snow: [[f32; 4]; 4],
 }
 
 /// What the shader is told of a chunk (`VIn` in mesh.wgsl).
@@ -90,6 +92,12 @@ pub struct View {
     /// Seconds since the start, and the month (0 to 12).
     pub seconds: f32,
     pub month: f32,
+    /// How high the eye is above the lake (cm).
+    pub above_lake: f32,
+    /// The weather, as octree.wgsl's `Globals` says (`Weather::uniforms`).
+    pub wx: [[f32; 4]; 7],
+    /// The snow lying (cm) at `weather::BANDS` heights above the lake.
+    pub snow: [[f32; 4]; 4],
     /// Draw the octrees themselves, not their meshes.
     pub voxels: bool,
     /// Draw what each ray toward the sun cost, not the picture.
@@ -340,7 +348,7 @@ impl Renderer {
         });
         // (The numbers the shaders share with the program are written into them from here.)
         let shared = format!(
-            "const RINGS: u32 = {RINGS}u;\nconst CHUNK: f32 = {}.0;\nconst CHUNK_BITS: u32 = {}u;\nconst WIDTH: u32 = {ring_width}u;\nconst EMPTY: u32 = {}u;\nconst SOLID: u32 = {}u;\nconst MISSING: u32 = {}u;\nconst BIAS: f32 = {};\nconst UNIT: f32 = {}.0;\n{}",
+            "const RINGS: u32 = {RINGS}u;\nconst CHUNK: f32 = {}.0;\nconst CHUNK_BITS: u32 = {}u;\nconst WIDTH: u32 = {ring_width}u;\nconst EMPTY: u32 = {}u;\nconst SOLID: u32 = {}u;\nconst MISSING: u32 = {}u;\nconst BIAS: f32 = {};\nconst UNIT: f32 = {}.0;\nconst LAPSE: f32 = {:?};\nconst BAND_CM: f32 = {:?};\n{}",
             rings::CHUNK,
             rings::CHUNK_BITS,
             stream::EMPTY,
@@ -349,6 +357,8 @@ impl Renderer {
             // (How far off the mesh a ray starts, in cells: further than the mesh may be from the octrees' surface.)
             crate::mesh::TOLERANCE + 0.15,
             crate::octree::UNIT,
+            crate::weather::LAPSE,
+            crate::weather::BAND_CM,
             include_str!("shaders/octree.wgsl")
         );
         let shader = |label, source: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl((shared.clone() + source).into()) });
@@ -520,8 +530,10 @@ impl Renderer {
             right: right.extend(0.0).to_array(),
             up: (view.up * half).extend(2.0 * half / self.height as f32).to_array(),
             light: view.light,
-            clock: [view.seconds, view.month, 0.0, 0.0],
+            clock: [view.seconds, view.month, view.above_lake, 0.0],
             sky: view.sky,
+            wx: view.wx,
+            snow: view.snow,
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 

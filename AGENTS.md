@@ -361,16 +361,35 @@ Update this list with each piece.
   no light to bring (the moon down, a new moon). Light pass 1.58 to
   1.73 ms against 1.52 to 1.60 at the start, 10.40 to 10.70 against
   10.29 to 10.39 down a slope the sun grazes; 0.48 ms on a moonless
-  night. Not yet: the weather and the clouds, the exposure that follows
+  night. Not yet: the exposure that follows
   the brightness of the view (a night is as dark as it is; the ground
   has the sky's light twelve times over at night, moon or no moon), the glow
   round bright things.
+- The weather, from Karst: one number from clear to storm that wanders
+  by the season or is held by its slider (`weather.rs`, whole, with its
+  tests), and what follows from it. Drawn: the clouds (a march of 40
+  steps through their layer, `clouds` in `shaders/sky.wgsl`), cirrus,
+  the grey sky under a closed deck, the clouds' shadows on the ground
+  (from their outlines seen from above: no ray), fog, mist and the
+  blue of distance (`fogged`, `hazed` in `shaders/octree.wgsl`), the
+  sun's rays in the haze; on the ground the snow that lies, as a look
+  (patches first, then all white; no depth), hoar frost and wet
+  (`shaders/light.wgsl`). The clock says the temperature and the
+  weather; two more sliders, the weather and the temperature at the
+  lake; Y lets the weather go again; `--weather`, `--temp`, `--mist`,
+  `--fog`, `--rays`. The clouds' steps are shifted by a number that is
+  the same every frame for a pixel: nothing here blends frames, and two
+  runs of a cloudy view give the same picture to the pixel. Light pass
+  1.74 to 1.75 ms under a clear sky, 3.03 to 3.39 under broken cloud,
+  2.09 to 2.14 at the start (where the weather now is what the season
+  gives) against 1.62 to 1.75 before. Not yet: the rain and the snow
+  that fall, the lightning, the lake's ice, the snow's depth, cover
+  from the weather under a roof or a tree.
 - The seasons, from Karst, as far as there is anything for them to
   change: the grass's colour (straw from autumn, fresh green in spring:
   `season_grass` in `shaders/octree.wgsl`), with the sun's course and
   strength above. The snow is the land's own, high up, all year. Not
-  yet: the snow that falls and lies with the weather, the frost, and
-  what belongs to the blades of grass, the flowers, the trees and
+  yet: what belongs to the blades of grass, the flowers, the trees and
   their fallen leaves.
 - The steps view (R, `--steps`): each pixel in the colour of how many
   steps its ray toward the sun took (blue under 64, green under 128,

@@ -13,6 +13,10 @@ struct Hud {
     veil: f32,   // how much of the loading screen is left, 1 to 0
     hour: f32,   // negative: the sun is placed by hand
     month: f32,  // 0 to 12
+    temp_here: f32,   // degrees where the camera stands
+    temp_lake: f32,   // and at the lake
+    weather: f32,     // 0 clear to 1 storm
+    word: u32,        // which of WEATHER_WORDS says it
     readout: array<vec4<u32>, READOUT_COLS * READOUT_ROWS / 4u>,
 };
 @group(0) @binding(0) var<uniform> hud: Hud;
@@ -57,8 +61,10 @@ fn readout(x: i32, y: i32) -> f32 {
     return f32(glyph(FONT[hud.readout[k / 4u][k % 4u]], gx % (4 * sc), gy % (7 * sc), sc));
 }
 
-// The clock and the calendar in the top right corner and, while the mouse
-// is free, the sliders at the bottom: the time of day and the date. 1 on
+// The clock and the calendar in the top right corner, with the
+// temperature where the camera stands and the weather in a word under
+// them, and, while the mouse is free, the sliders at the bottom: the time
+// of day, the date, the weather and the temperature at the lake. 1 on
 // lettering and knobs, 0.5 on a slider's track, 0 on the panel behind
 // them, -1 outside. (Where the sliders are is hud.rs's, which reads the
 // mouse: `slider_at`.)
@@ -71,52 +77,71 @@ fn clock(x: i32, y: i32) -> f32 {
     let sc = max(h / 360, 1);
     let minutes = u32(max(hud.hour, 0.0) * 60.0 + 0.5) % 1440u;
     let s2 = 2 * sc;
-    let left = w - 6 * sc - 24 * s2;
+    let left = w - 6 * sc - 32 * s2;
     let top = 6 * sc;
-    if (x >= left - 2 * sc && x < w - 4 * sc && y >= top - 2 * sc && y < top + 13 * s2) {
+    if (x >= left - 2 * sc && x < w - 4 * sc && y >= top - 2 * sc && y < top + 27 * s2) {
         let k = (x - left) / (4 * s2);
         let line = (y - top) / (7 * s2);
-        if (x < left || k > 5 || y < top || line > 1) {
+        if (x < left || k > 7 || y < top || line > 3) {
             return 0.0;
         }
-        // "HH:MM" (nothing while the sun is placed by hand), and under it "DD MON".
-        var time = array<u32, 6>(38u, minutes / 600u, (minutes / 60u) % 10u, 37u, (minutes % 60u) / 10u, minutes % 10u);
+        // Four lines of eight characters, set to the right: "HH:MM"
+        // (nothing while the sun is placed by hand), "DD MON", the
+        // degrees, and the weather's word.
+        var text = array<u32, 8>(38u, 38u, 38u, minutes / 600u, (minutes / 60u) % 10u, 37u, (minutes % 60u) / 10u, minutes % 10u);
         if (hud.hour < 0.0) {
-            time = array<u32, 6>(38u, 38u, 38u, 38u, 38u, 38u);
+            text = array<u32, 8>(38u, 38u, 38u, 38u, 38u, 38u, 38u, 38u);
         }
-        let mi = u32(hud.month) % 12u;
-        let day = u32(fract(hud.month) * 30.0 + 0.01) + 1u;
-        let date = array<u32, 6>(day / 10u, day % 10u, 38u, MONTHS[mi * 3u], MONTHS[mi * 3u + 1u], MONTHS[mi * 3u + 2u]);
-        return f32(glyph(FONT[select(time[k], date[k], line == 1)], x - left - k * 4 * s2, y - top - line * 7 * s2, s2));
+        if (line == 1) {
+            let mi = u32(hud.month) % 12u;
+            let day = u32(fract(hud.month) * 30.0 + 0.01) + 1u;
+            text = array<u32, 8>(38u, 38u, day / 10u, day % 10u, 38u, MONTHS[mi * 3u], MONTHS[mi * 3u + 1u], MONTHS[mi * 3u + 2u]);
+        } else if (line == 2) {
+            let deg = i32(round(hud.temp_here));
+            let mag = u32(abs(deg));
+            let sign = select(38u, 40u, deg < 0);
+            text = array<u32, 8>(38u, 38u, 38u, 38u, select(sign, 38u, mag < 10u), select(mag / 10u, sign, mag < 10u), mag % 10u, 12u);
+        } else if (line == 3) {
+            let at = min(hud.word, 10u) * 8u;
+            text = array<u32, 8>(WEATHER_WORDS[at], WEATHER_WORDS[at + 1u], WEATHER_WORDS[at + 2u], WEATHER_WORDS[at + 3u], WEATHER_WORDS[at + 4u], WEATHER_WORDS[at + 5u], WEATHER_WORDS[at + 6u], WEATHER_WORDS[at + 7u]);
+        }
+        return f32(glyph(FONT[text[k]], x - left - k * 4 * s2, y - top - line * 7 * s2, s2));
     }
     if ((hud.flags & 64u) == 0u) {
         return -1.0;
     }
     let x0 = (w * SLIDER_SPAN.x) / SLIDER_SPAN.z;
     let x1 = (w * SLIDER_SPAN.y) / SLIDER_SPAN.z;
-    if (x < x0 - 26 * sc || x >= x1 + 8 * sc || y < h - (SLIDER_ROW * SLIDERS + 8) * sc || y >= h - 6 * sc) {
+    if (x < x0 - 38 * sc || x >= x1 + 8 * sc || y < h - (SLIDER_ROW * SLIDERS + 8) * sc || y >= h - 6 * sc) {
         return -1.0;
     }
     for (var k = 0; k < SLIDERS; k++) {
         let ty = h - SLIDER_ROW * (k + 1) * sc;
-        let nx = x - (x0 - 22 * sc);
+        let nx = x - (x0 - 34 * sc);
         let ny = y - (ty - 2 * sc);
-        if (nx >= 0 && nx < 16 * sc && glyph(FONT[SLIDER_NAMES[k * 4 + nx / (4 * sc)]], nx % (4 * sc), ny, sc)) {
+        if (nx >= 0 && nx < 28 * sc && glyph(FONT[SLIDER_NAMES[k * 7 + nx / (4 * sc)]], nx % (4 * sc), ny, sc)) {
             return 1.0;
         }
-        var along = select(f32(minutes) / 1440.0, hud.month / 12.0, k == 1);
+        var along = f32(minutes) / 1440.0;
         if (k == 0 && hud.hour < 0.0) {
             // The sun is placed by hand: the knob waits where the clock
             // would start from. Hidden, the slider looked as if it were missing.
             along = BY_HAND / 24.0;
+        }
+        if (k == 1) {
+            along = hud.month / 12.0;
+        } else if (k == 2) {
+            along = clamp(hud.weather, 0.0, 1.0);
+        } else if (k == 3) {
+            along = clamp((hud.temp_lake - TEMP_LOW) / (TEMP_HIGH - TEMP_LOW), 0.0, 1.0);
         }
         let knob = x0 + i32(along * f32(x1 - x0));
         if (abs(x - knob) <= sc && abs(y - ty) <= 4 * sc) {
             return 1.0;
         }
         if (x >= x0 && x <= x1) {
-            // The track, with a tick every three hours or every month.
-            let parts = select(8, 12, k == 1);
+            // The track, with its ticks: every three hours, every month, every tenth, every five degrees.
+            let parts = SLIDER_PARTS[k];
             let tick = (x - x0) * parts % (x1 - x0) < parts;
             if (abs(y - ty) < max(sc / 2, 1) || (tick && abs(y - ty) <= 2 * sc)) {
                 return 0.5;
