@@ -159,3 +159,44 @@ pub fn boulders((x0, z0): (i32, i32), (x1, z1): (i32, i32), least: f32) -> Vec<B
     }
     out
 }
+
+/// Whether the land carries the test scene (`--scene clutter`).
+pub static CLUTTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A scene to test rays and meshes on, which bare land does not: things
+/// that stand, hang over and are thin, as trees will. In most squares of
+/// 4 m a pillar 4 to 9 m high with three lumps round its top, and in some
+/// a slab held 1.5 to 2.5 m over the ground. All are ellipsoids, like the
+/// boulders, and are listed like them (see `boulders`).
+pub fn clutter((x0, z0): (i32, i32), (x1, z1): (i32, i32), least: f32) -> Vec<Boulder> {
+    const SQUARE: i32 = 400;
+    const REACH: i32 = 400;
+    let mut out = Vec::new();
+    for gz in (z0 - REACH).div_euclid(SQUARE)..=(z1 + REACH).div_euclid(SQUARE) {
+        for gx in (x0 - REACH).div_euclid(SQUARE)..=(x1 + REACH).div_euclid(SQUARE) {
+            let part = |n: u32| (hash3(gx, n as i32, gz, SEED ^ 0xC1) & 0xFFFF) as f32 / 65535.0;
+            if part(0) > 0.7 {
+                continue;
+            }
+            let x = gx * SQUARE + (part(1) * SQUARE as f32) as i32;
+            let z = gz * SQUARE + (part(2) * SQUARE as f32) as i32;
+            let foot = Vec3::new(x as f32, height(x, z), z as f32);
+            let mut add = |centre: Vec3, radii: Vec3| {
+                if radii.min_element() >= least {
+                    out.push(Boulder { centre, radii });
+                }
+            };
+            let (tall, thick) = (400.0 + 500.0 * part(3), 12.0 + 23.0 * part(4));
+            add(foot + Vec3::Y * tall * 0.45, Vec3::new(thick, tall * 0.5, thick));
+            for n in 0..3 {
+                let p = |k: u32| part(5 + n * 4 + k);
+                let r = 60.0 + 120.0 * p(0);
+                add(foot + Vec3::new((p(1) - 0.5) * 300.0, tall * (0.6 + 0.4 * p(2)), (p(3) - 0.5) * 300.0), Vec3::new(r, r * 0.7, r));
+            }
+            if part(17) < 0.3 {
+                add(foot + Vec3::new(120.0, 150.0 + 100.0 * part(18), 0.0), Vec3::new(150.0, 12.0, 90.0));
+            }
+        }
+    }
+    out
+}

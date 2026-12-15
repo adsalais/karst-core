@@ -14,6 +14,7 @@
 //!   --cam " x,y,z,yaw,pitch"   where from: x and z in metres, y metres above
 //!                              the ground, the angles in radians
 //!   --sun " azimuth,elevation" where the sun stands, in radians
+//!   --scene clutter            a scene to test on: the land with pillars, lumps in the air and slabs all over it
 //!   --pixels N                 a ring hands over to the next where the next one's cells are N
 //!                              pixels wide on the screen (2 if not said): smaller is finer and costs more
 //!
@@ -138,6 +139,11 @@ fn main() {
     // (Karst's start: on the slope above the lake.)
     let cam = numbers(&args, "--cam", 5).unwrap_or(vec![-92.0, 1.8, 461.0, -0.62, 0.03]);
     let sun = numbers(&args, "--sun", 2).unwrap_or(vec![-2.2, 0.45]);
+    match arg::<String>(&args, "--scene").as_deref() {
+        None => {}
+        Some("clutter") => terrain::CLUTTER.store(true, std::sync::atomic::Ordering::Relaxed),
+        Some(other) => panic!("no scene is called {other}"),
+    }
     let start = Start { cam, sun, pixels: arg(&args, "--pixels").unwrap_or(rings::PIXELS) };
     match arg::<String>(&args, "--screenshot") {
         Some(file) => picture(start, &args, &file),

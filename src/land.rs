@@ -41,7 +41,10 @@ impl Column {
             })
             .collect();
         let far = POINTS as i32 * s;
-        let boulders = terrain::boulders((x0, z0), (x0 + far, z0 + far), s as f32);
+        let mut boulders = terrain::boulders((x0, z0), (x0 + far, z0 + far), s as f32);
+        if terrain::CLUTTER.load(std::sync::atomic::Ordering::Relaxed) {
+            boulders.extend(terrain::clutter((x0, z0), (x0 + far, z0 + far), s as f32));
+        }
         let low = ground.iter().map(|g| g.height).fold(f32::MAX, f32::min);
         let high = ground.iter().map(|g| g.height).fold(f32::MIN, f32::max);
         let top = boulders.iter().map(|b| b.centre.y + b.radii.y).fold(high, f32::max);

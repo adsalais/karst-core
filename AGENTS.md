@@ -103,6 +103,11 @@ answered in the next frames, edits above all.
   anything measured on it.
 - Only measured numbers go in comments and commit messages.
 
+To test what bare land does not show (rays among things, meshes of
+things that stand and hang over), pass `--scene clutter`: the land with
+pillars, lumps in the air and slabs all over it (`terrain::clutter`). It
+is a test scene only: nothing of the world is to depend on it.
+
 # Tried and dropped
 
 Read this before trying to make something faster; add to it whenever an
