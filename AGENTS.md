@@ -156,6 +156,45 @@ Tried and dropped:
   into open air (the sky's light, bounces), with a cheaper way to keep
   the grid.
 
+- What a ray toward the sun costs, counted (a counter in the shader,
+  1280 x 720): from bare land 67 steps on average for each pixel that
+  traces, 87 under a low sun, 53 on the cluttered scene. The graphics
+  card runs pixels in groups, each waiting for the longest ray of its
+  group (Karst's notes: 32 at a time, and over half the steps were
+  waiting, which its queue of rays cured). Here, in groups of 32, 7 % of
+  the steps are waiting on bare land, 5 % under a low sun, 20 % on the
+  cluttered scene: rays toward the sun all go one way. A queue is for
+  when rays go every way (bounces, the sky's light).
+- A chunk's tree with nodes of 4 x 4 x 4, three levels instead of six
+  (branch `perf/trees-of-64`, not merged), a ray crossing an empty block
+  of 2 x 2 x 2 children in one step. Against the octree, the light
+  pass: bare land 1.70 to 1.82 ms against 1.67 to 1.69; low sun 4.46 to
+  4.51 against 4.62 to 4.73; voxel view 2.76 to 2.80 against 2.81 to
+  2.88; cluttered scene 2.36 to 2.41 against 2.40 to 2.43, from above
+  under a low sun 3.20 to 3.21 against 3.25 to 3.49, its voxel view
+  2.27 to 2.37 against 2.36 to 2.45. Four hundredths at most, for a new
+  format: the octree is kept. On that tree:
+  - without the block of 2 x 2 x 2 crossed in one step, slower than the
+    octree: 2.75 to 2.84 ms on the cluttered scene, 5.28 to 5.35 under
+    a low sun on bare land;
+  - the way down taken again from the last node shared: slower, as on
+    the octree (2.17 ms against 1.72 on bare land, 2.81 to 3.01 against
+    2.36 to 2.45 on the cluttered scene), and still slower kept in two
+    plain variables rather than an array (2.02 and 2.66 ms);
+  - the grid of empty chunks (see above) with its working-out made
+    cheap: frames while walking at 8 m/s 808 to 813 in 10 s against 875
+    to 878; rays toward the sun the same; rays from the eye 2.44 to
+    2.55 ms against 2.78 to 2.81 on bare land, 2.20 to 2.26 against
+    2.28 to 2.36 on the cluttered scene.
+- A ray going up leaving a ring as soon as it is over all the ring has
+  (each ring's top sent to the shader): 54 steps instead of 67 from
+  bare land, and the light pass the same (1.60 to 1.80 ms against 1.68
+  to 1.86; nothing under a low sun or on the cluttered scene). The
+  steps it saves are the cheap ones, through empty chunks.
+- The test of a ray against a cell's surface, four places along it,
+  with one branch at the end rather than one at each place: 1.67 to
+  1.73 ms against 1.68 to 1.72, the other views the same.
+
 - Build settings, inline hints and wider instructions, the parts timed
   on one thread (the land's heights of a column, a chunk's octree, a
   chunk's mesh: 1.23, 1.25 and 2.83 ms as it is):
