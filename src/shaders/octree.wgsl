@@ -21,7 +21,7 @@ struct Globals {
     // of the sun's own height, z: the sun's strength at this time of year,
     // w: how far into winter (0 to 1).
     light: vec4<f32>,
-    clock: vec4<f32>,        // x: seconds since the start
+    clock: vec4<f32>,        // x: seconds since the start, y: the month (0 to 12)
     // The night sky (sky.rs): the sky's own axes as directions in the world
     // (xyz of 0, 1, 2), toward the moon (3) and toward the sun as the sky
     // has it (4). w of 0: how much of the moon's face is lit, of 1 and 2: how
@@ -34,9 +34,33 @@ struct Globals {
 @group(0) @binding(1) var<storage, read> nodes: array<u32>;
 @group(0) @binding(2) var<storage, read> grid: array<u32>;
 
+// The seasons, from Karst. (Of what the month changes there, the grass's
+// colour is all that is here yet: the rest is of the blades, the flowers,
+// the trees and their fallen leaves, and the weather.)
+
+// How dry the grass is: green in summer, straw by November, and green again
+// from March to mid-May.
+fn grass_dry(m: f32) -> f32 {
+    return select(1.0 - smoothstep(2.0, 4.3, m), smoothstep(8.0, 11.5, m), m > 6.0);
+}
+
+// How new the leaves are: small, pale and yellow-green in April.
+fn leaf_fresh(m: f32) -> f32 {
+    return 1.0 - smoothstep(3.2, 4.8, m);
+}
+
+// Grass through the year: straw-coloured from autumn, fresh green in spring.
+fn season_grass(c: vec3<f32>) -> vec3<f32> {
+    let m = globals.clock.y;
+    let dry = grass_dry(m);
+    let lum = dot(c, vec3<f32>(0.3, 0.6, 0.1));
+    let o = mix(c, vec3<f32>(0.37, 0.30, 0.13) * (lum / 0.17), dry * 0.9);
+    return o * mix(vec3<f32>(1.0), vec3<f32>(1.10, 1.18, 0.80), leaf_fresh(m) * (1.0 - dry));
+}
+
 fn albedo(material: u32) -> vec3<f32> {
     switch material {
-        case 1u: { return vec3<f32>(0.095, 0.235, 0.05); }   // grass
+        case 1u: { return season_grass(vec3<f32>(0.095, 0.235, 0.05)); }   // grass
         case 3u: { return vec3<f32>(0.42, 0.40, 0.37); }     // rock
         case 5u: { return vec3<f32>(0.62, 0.55, 0.40); }     // sand
         case 6u: { return vec3<f32>(0.90, 0.93, 0.98); }     // snow

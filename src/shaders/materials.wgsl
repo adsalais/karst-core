@@ -101,7 +101,7 @@ fn ground_colour(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f
     let big = vnoise(base, local, 512) - 0.5;
     if (m == 1u) {
         // Grass: drift between a lush and a dry green.
-        c = mix(c, vec3<f32>(0.27, 0.32, 0.07), clamp(0.15 + big * 2.2 + mid * 0.8, 0.0, 1.0) * 0.55);
+        c = mix(c, season_grass(vec3<f32>(0.27, 0.32, 0.07)), clamp(0.15 + big * 2.2 + mid * 0.8, 0.0, 1.0) * 0.55);
     } else if (m == 3u) {
         // Limestone: beds, partings and joints.
         c = limestone(base, local, n, clamp(1.5 - far / 4000.0, 0.0, 1.0));

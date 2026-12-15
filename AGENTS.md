@@ -364,7 +364,14 @@ Update this list with each piece.
   night. Not yet: the weather and the clouds, the exposure that follows
   the brightness of the view (a night is as dark as it is; the ground
   has the sky's light twelve times over at night, moon or no moon), the glow
-  round bright things, the seasons on the ground.
+  round bright things.
+- The seasons, from Karst, as far as there is anything for them to
+  change: the grass's colour (straw from autumn, fresh green in spring:
+  `season_grass` in `shaders/octree.wgsl`), with the sun's course and
+  strength above. The snow is the land's own, high up, all year. Not
+  yet: the snow that falls and lies with the weather, the frost, and
+  what belongs to the blades of grass, the flowers, the trees and
+  their fallen leaves.
 - The steps view (R, `--steps`): each pixel in the colour of how many
   steps its ray toward the sun took (blue under 64, green under 128,
   yellow under 256, orange above, red when it ran out of them at 512),
@@ -405,7 +412,7 @@ Update this list with each piece.
   of it is stored or traced. The light pass with it: 1.89 to 1.90 ms
   against 1.73 to 1.86 at the start, 3.80 to 3.81 against 3.51 to 3.52
   looking down at the grass, 5.20 to 5.25 against 5.06 to 5.07 under a
-  low sun. Not yet: the seasons, the blades of grass and the flowers,
+  low sun. Not yet: the blades of grass and the flowers,
   the wet shore, the sun's highlight and how polished a ground is, the
   third texture (fibre: bark and planks, with the trees).
 - Walking, with gravity, jumping and collision against the octrees:

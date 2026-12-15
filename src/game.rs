@@ -202,7 +202,7 @@ impl Game {
         let light = [moon as u8 as f32, sun_height, 1.0 - 0.18 * winter, winter];
         let k = sky::at(self.month, self.hour.unwrap_or(sky::BY_HAND));
         let night = [k.axes[0].extend(k.lit), k.axes[1].extend(k.shower), k.axes[2].extend(k.which), k.moon.extend(k.moon_size), k.sun.extend(0.0)].map(|v| v.to_array());
-        let view = View { eye: self.eye, forward, up, fov_y: FOV_Y, hand_over: self.hand_over, sun, light, sky: night, seconds: self.seconds, voxels: self.voxels, steps: self.steps, every_pixel: self.every_pixel };
+        let view = View { eye: self.eye, forward, up, fov_y: FOV_Y, hand_over: self.hand_over, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), voxels: self.voxels, steps: self.steps, every_pixel: self.every_pixel };
         let draws = if self.loading { Vec::new() } else { self.streamer.draws() };
         let playing = loading.is_none() && self.held_at.is_none();
         let screen = Screen { crosshair: playing && self.crosshair, clock: (playing && self.clock).then_some((self.hour, self.month)), sliders: self.sliders, loading, readout: self.readout.then_some(&self.lines[..]) };

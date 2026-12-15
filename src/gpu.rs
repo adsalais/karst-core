@@ -87,8 +87,9 @@ pub struct View {
     pub light: [f32; 4],
     /// The night sky, as octree.wgsl's `Globals` says.
     pub sky: [[f32; 4]; 5],
-    /// Seconds since the start.
+    /// Seconds since the start, and the month (0 to 12).
     pub seconds: f32,
+    pub month: f32,
     /// Draw the octrees themselves, not their meshes.
     pub voxels: bool,
     /// Draw what each ray toward the sun cost, not the picture.
@@ -519,7 +520,7 @@ impl Renderer {
             right: right.extend(0.0).to_array(),
             up: (view.up * half).extend(2.0 * half / self.height as f32).to_array(),
             light: view.light,
-            clock: [view.seconds, 0.0, 0.0, 0.0],
+            clock: [view.seconds, view.month, 0.0, 0.0],
             sky: view.sky,
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
