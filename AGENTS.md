@@ -316,7 +316,9 @@ Update this list with each piece.
   slope the sun grazes, 1.63 to 1.76 against 2.01 to 2.04 at the start,
   4.00 to 4.23 against 4.49 to 4.55 on the cluttered scene from above;
   pixels off by more than 24 levels from a ray for every pixel: 0, 2
-  and 1. In the steps view such pixels are dark blue.
+  and 1. In the steps view such pixels are dark blue. P, or
+  `--every-pixel`, sends a ray for every pixel as before: to tell
+  whether a fault of the shadows comes from this.
 - The steps view (R, `--steps`): each pixel in the colour of how many
   steps its ray toward the sun took (blue under 64, green under 128,
   yellow under 256, orange above, red when it ran out of them at 512),

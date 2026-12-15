@@ -48,7 +48,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             let there = textureLoad(place, other * 2, 0);
             alike = alike && dot(textureLoad(facing, other * 2, 0).xyz, n) > 0.95 && abs(dot(there.xyz - at.xyz, n)) < at.w;
         }
-        if (alike && low >= 0.0 && high - low < AGREE) {
+        if (globals.sun.w == 0.0 && alike && low >= 0.0 && high - low < AGREE) {
             sunlight *= 0.5 * (low + high);
             if (globals.rings.w > 0.0) {
                 // (The steps view: no ray of its own.)

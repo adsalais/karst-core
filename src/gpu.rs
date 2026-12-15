@@ -83,6 +83,8 @@ pub struct View {
     pub voxels: bool,
     /// Draw what each ray toward the sun cost, not the picture.
     pub steps: bool,
+    /// A ray toward the sun for every pixel, not for one in four and where those disagree.
+    pub every_pixel: bool,
 }
 
 /// What a frame was drawn of.
@@ -496,7 +498,7 @@ impl Renderer {
         let right = view.forward.cross(view.up) * half * aspect;
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
-            sun: view.sun.extend(0.0).to_array(),
+            sun: view.sun.extend(view.every_pixel as u8 as f32).to_array(),
             rings: [view.hand_over, rings::BLEND_FROM, (RINGS - 1) as f32, view.steps as u8 as f32],
             eye_in_window,
             window: windows.map(|w| w.extend(0).to_array()),
@@ -574,7 +576,8 @@ impl Renderer {
                 pass.draw_indexed(0..mesh.indices, 0, i as u32..i as u32 + 1);
             }
         }
-        if !view.voxels {
+        let first_rays = !view.voxels && !view.every_pixel;
+        if first_rays {
             // (Timed with the light pass: it begins the measure, the light pass ends it.)
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("first"),
@@ -594,7 +597,7 @@ impl Renderer {
                 label: Some("light"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.targets.scene, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
                 depth_stencil_attachment: None,
-                timestamp_writes: self.timer.as_ref().map(|t| wgpu::RenderPassTimestampWrites { query_set: &t.set, beginning_of_pass_write_index: view.voxels.then_some(2), end_of_pass_write_index: Some(3) }),
+                timestamp_writes: self.timer.as_ref().map(|t| wgpu::RenderPassTimestampWrites { query_set: &t.set, beginning_of_pass_write_index: (!first_rays).then_some(2), end_of_pass_write_index: Some(3) }),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });

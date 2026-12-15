@@ -4,7 +4,7 @@
 
 struct Globals {
     view_proj: mat4x4<f32>,
-    sun: vec4<f32>,          // xyz: toward the sun
+    sun: vec4<f32>,          // xyz: toward the sun, w: not 0 for a ray toward it for every pixel
     // x: how far (in its cells) a ring hands over to the next, y: the share of
     // that distance at which the next begins to show, z: the last ring,
     // w: not 0 for the steps view.

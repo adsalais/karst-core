@@ -8,6 +8,7 @@
 //!   Arrows         move the sun
 //!   V              voxel view: the octrees themselves, each chunk in a colour of its own
 //!   R              steps view: how many steps each ray toward the sun took
+//!   P              a ray toward the sun for every pixel / for one in four and where those disagree
 //!   F1             readout (frame time, GPU time per pass, triangles, memory)
 //!   (The loading screen lists them too: `hud::KEYS`.)
 //!
@@ -24,6 +25,7 @@
 //!   --width W --height H       the picture's size
 //!   --voxels                   the voxel view
 //!   --steps                    the steps view
+//!   --every-pixel              a ray toward the sun for every pixel
 //!   --overlay                  with the readout
 //!   --loading F                with the loading screen at F done (0 to 1; 1: ready)
 //!   --run M_PER_S --metres M   first go forward that far at that speed, on
@@ -86,6 +88,7 @@ fn picture(start: Start, args: &[String], file: &str) {
     game.readout = args.iter().any(|a| a == "--overlay");
     game.voxels = args.iter().any(|a| a == "--voxels");
     game.steps = args.iter().any(|a| a == "--steps");
+    game.every_pixel = args.iter().any(|a| a == "--every-pixel");
     // (A second and more of frames: the loading screen fades, and the pass times come back for the readout.)
     let mut drawn = Default::default();
     for _ in 0..90 {
