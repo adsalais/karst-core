@@ -274,8 +274,16 @@ Tried and dropped:
     start, 1 to 63 such pixels against 0 for 0.05 ms.
   How many cells such a ray crosses goes as one over its angle, in any
   ring: the cells free of surface are only as large as the ray is high
-  above the ground. A cure is to be looked for in what a step costs,
-  not in where the ray starts.
+  above the ground.
+- A step that goes down the octree from where the step before went,
+  not from the chunk's root (branch `perf/a-ray-resumes-its-descent`):
+  the same picture, and slower. In the view above 26.06 ms with the
+  node of every level kept in an array, 26.68 with the last node
+  alone, against 20.28 to 20.70; at the start 2.67 and 2.60 against
+  2.03. What the way down reads is not what a step waits for, and the
+  loop with a fixed start is the faster one. Nor is it the test against
+  the surface: with no sample taken in the cells (a wrong picture, and
+  rays that go further) the same view is 18.0 ms.
 - `break` in place of every `return` inside the loops of a ray: the
   same (1.74 to 1.82 ms against 1.69 to 1.80 on bare land, the other
   views alike). But in the shader of the 8 x 8 places a `return` inside
