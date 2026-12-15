@@ -108,11 +108,14 @@ answered in the next frames, edits above all.
 Read this before trying to make something faster; add to it whenever an
 attempt is measured and dropped. (Karst's own list is in its `AGENTS.md`.)
 
-- The mesher's table of where each cell's vertex is (65 x 65 x 65
-  places, filled anew for every chunk) kept by each thread from one chunk
-  to the next, only the places written wiped after: the whole surface of
-  a chunk took 0.466 ms instead of 0.480 ms (192 chunks, one thread), a
-  fortieth of a mesh's time once it is made simpler. Not kept.
+Measurements that misled:
+
+- A part timed alone on one thread, when all the threads do it at once
+  in a load. The mesher's table of 65 x 65 x 65 places, made anew for
+  every chunk, cost 3 % of the mesher's time alone (0.480 against
+  0.466 ms a chunk) and was dropped; under a load it was 30 % (1.37
+  against 0.95 ms), memory asked of the system by fifteen threads
+  together, and it was put back. What allocates is timed in a load.
 
 # What has been migrated
 

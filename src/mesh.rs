@@ -122,7 +122,17 @@ fn net(near: [Option<&Tree>; 8]) -> Mesh {
     // The vertex of each cell, from the one before the chunk's first, along each axis.
     let wide = CHUNK as usize + 1;
     let place = |[x, y, z]: [i32; 3]| (x + 1) as usize + wide * ((z + 1) as usize + wide * (y + 1) as usize);
-    let mut vertex_of = vec![u32::MAX; wide * wide * wide];
+    // The table is the thread's, kept from one chunk to the next, and
+    // only the places written are wiped after. Made anew for every chunk
+    // it was a megabyte asked of the system and filled each time, by
+    // every thread at once: measured over a load, the whole surface took
+    // 1.36 to 1.38 ms a chunk so, and 0.95 to 0.96 ms with the table kept
+    // (on one thread alone the difference is 0.480 to 0.466 ms: it is the
+    // threads together that it weighs on).
+    thread_local!(static TABLE: std::cell::Cell<Vec<u32>> = const { std::cell::Cell::new(Vec::new()) });
+    let mut vertex_of = TABLE.take();
+    vertex_of.resize(wide * wide * wide, u32::MAX);
+    let mut written = Vec::new();
     // The chunk's own cells, with what is wanted of them to join them: whether their first corner, and the next along each axis, is inside.
     let mut own = Vec::new();
     for (n, tree) in near.iter().enumerate() {
@@ -134,6 +144,7 @@ fn net(near: [Option<&Tree>; 8]) -> Mesh {
             let (pos, normal) = vertex(&cell);
             let n8 = (normal * 127.0).round();
             vertex_of[place(at)] = mesh.verts.len() as u32;
+            written.push(place(at));
             mesh.verts.push(Vertex { pos: (Vec3::new(at[0] as f32, at[1] as f32, at[2] as f32) + pos).to_array(), normal: [n8.x as i8, n8.y as i8, n8.z as i8, cell.material as i8] });
             if n == 0 {
                 own.push((at, [0, 1, 2, 4].map(|c| cell.corners[c] < 0.0)));
@@ -163,6 +174,8 @@ fn net(near: [Option<&Tree>; 8]) -> Mesh {
             mesh.idx.extend(order.map(|i| quad[i]));
         }
     }
+    written.into_iter().for_each(|place| vertex_of[place] = u32::MAX);
+    TABLE.set(vertex_of);
     mesh
 }
 
