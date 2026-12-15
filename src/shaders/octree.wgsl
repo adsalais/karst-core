@@ -55,6 +55,9 @@ struct Hit {
     at: vec3<f32>,       // where, in the ring's window, in its cells
     normal: vec3<f32>,   // of the side of the cube it came in by
     cell: u32,           // the surface cell it is in, among the nodes; NO_CELL: in a solid cube
+    // The closest the ray came to a surface it did not meet, as a share of
+    // how far it had gone by then: how wide a cone about it stays clear.
+    clear: f32,
 };
 const NO_CELL: u32 = 0xFFFFFFFFu;
 
@@ -78,7 +81,7 @@ fn corners(cell: u32) -> array<vec4<f32>, 2> {
 // passes through. There it is tested against the surface itself; or, with
 // `cubes`, the cell counts as a whole cube if most of it is inside, which
 // shows the cells as they are.
-fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cubes: bool) -> Hit {
+fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cubes: bool) -> Hit {
     let span = CHUNK * f32(WIDTH);   // a window's width in cells
     // (Never quite along an axis: no division by nothing.)
     let step_dir = dir + select(vec3<f32>(0.0), vec3<f32>(1e-6), abs(dir) < vec3<f32>(1e-6));
@@ -86,6 +89,7 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cubes: bool) 
     hit.ring = first;
     hit.normal = -dir;
     hit.cell = NO_CELL;
+    hit.clear = 1.0;
     var t = 0.0;
     for (var i = 0; i < 512; i++) {
         while (hit.ring + 1u < RINGS && t > reach * f32(1u << hit.ring)) {
@@ -152,9 +156,11 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cubes: bool) 
                     let f = clamp(p + step_dir * (across * f32(k) / 3.0) - corner, vec3<f32>(0.0), vec3<f32>(1.0));
                     let along_x = mix(vec4<f32>(d[0].x, d[0].z, d[1].x, d[1].z), vec4<f32>(d[0].y, d[0].w, d[1].y, d[1].w), f.x);
                     let along_y = mix(along_x.xz, along_x.yw, f.y);
-                    if (mix(along_y.x, along_y.y, f.z) < 0.0) {
+                    let clear = mix(along_y.x, along_y.y, f.z) * cell / (UNIT * max(t + across * cell * f32(k) / 3.0, 1e-3));
+                    if (clear < -cone) {
                         return hit;
                     }
+                    hit.clear = min(hit.clear, clear);
                 }
             }
             hit.cell = NO_CELL;

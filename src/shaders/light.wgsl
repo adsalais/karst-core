@@ -14,6 +14,9 @@
 // patches: its rays ran out of steps. At 128 cells, 48 pixels of that view
 // differ from rays that go all the way in the finest ring; at 64, 92.)
 const REACH: f32 = 128.0;
+// How wide the sun is seen from the ground, from its middle to its edge
+// (the tangent of 0.265 degrees).
+const SUN: f32 = 0.004625;
 
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -32,7 +35,8 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     var sunlight = max(dot(n, globals.sun.xyz), 0.0);
     if (sunlight > 0.0) {
         // (In the ring whose cells are that wide.)
-        sunlight *= f32(trace(at.xyz + n * at.w * BIAS, globals.sun.xyz, u32(log2(at.w) + 0.5), REACH, false).t < 0.0);
+        let ray = trace(at.xyz + n * at.w * BIAS, globals.sun.xyz, u32(log2(at.w) + 0.5), REACH, SUN, false);
+        sunlight *= f32(ray.t < 0.0) * clamp(0.5 + 0.5 * ray.clear / SUN, 0.0, 1.0);
     }
     return vec4<f32>(shade(albedo(u32(surface.w)), n, sunlight, length(at.xyz)), 1.0);
 }
