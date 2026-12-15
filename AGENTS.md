@@ -59,7 +59,18 @@ not exist yet.
   why, not what.
 - Remove what is no longer used, in the same change that stops using it.
 
-## Reuse
+## What must come at once is not made simpler
+
+When trees can be cut: the mesh of what has just been cut (the falling
+piece, the stump, the chunks the cut went through) is made without
+simplification, `mesh::net`'s whole surface, and shown at once. Making a
+chunk's mesh simpler is six times the work of making it (6.7 ms against
+1.1 ms, measured over a load), and a cut must not wait for it. The
+simpler mesh may take its place afterwards, when a thread has had the
+time. The same goes for anything else the player does and must see
+answered in the next frames, edits above all.
+
+# Reuse
 
 - Before writing a function, look for the one that already does it, here
   first, then in Karst. Each fact about the world (a cell's size, where a
