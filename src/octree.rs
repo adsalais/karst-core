@@ -86,16 +86,16 @@ pub fn build(lattice: &[i16], material: impl Fn(usize, usize, usize) -> u8) -> V
     let place = |i: usize, w: usize| [i % w, i / (w * w), i / w % w];
     let corners = |[x, y, z]: [usize; 3]| std::array::from_fn(|c| lattice[at(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))]);
     // What every cube holds, level by level: the cells first, then cubes twice as wide, up to the chunk.
-    let cells = (0..width * width * width)
-        .map(|i| {
-            let corners: [i16; 8] = corners(place(i, width));
-            match corners.iter().filter(|&&d| d < 0).count() {
-                0 => Fill::Empty,
-                8 => Fill::Solid,
-                _ => Fill::Mixed,
-            }
-        })
-        .collect();
+    // (A row of cells at a time, from the four rows of lattice points along it: a distance is inside if it is below nothing.)
+    let mut cells = vec![Fill::Empty; width * width * width];
+    for (row, cells) in cells.chunks_exact_mut(width).enumerate() {
+        let (y, z) = (row / width, row % width);
+        let rows = [at(0, y, z), at(0, y, z + 1), at(0, y + 1, z), at(0, y + 1, z + 1)].map(|i| &lattice[i..i + POINTS]);
+        for (x, cell) in cells.iter_mut().enumerate() {
+            let (any, all) = rows.iter().fold((0, -1), |(any, all), r| (any | r[x] | r[x + 1], all & r[x] & r[x + 1]));
+            *cell = if all < 0 { Fill::Solid } else if any < 0 { Fill::Mixed } else { Fill::Empty };
+        }
+    }
     let mut levels: Vec<Vec<Fill>> = vec![cells];
     for level in 1..=CHUNK_BITS as usize {
         let (w, below) = (width >> level, &levels[level - 1]);
