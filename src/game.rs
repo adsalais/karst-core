@@ -35,6 +35,8 @@ pub struct Game {
     walker: Walker,
     /// The octrees themselves are drawn, not their meshes.
     pub voxels: bool,
+    /// What each ray toward the sun cost is drawn, not the picture.
+    pub steps: bool,
     pub streamer: Streamer,
     /// The world is still loading for the first time.
     loading: bool,
@@ -69,7 +71,7 @@ impl Game {
     /// ground, for pictures up to `height` pixels high (see `ring_width`).
     pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), height: u32, pixels: f32) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
-        Game { eye: DVec3::new(x, ground(x, z) + above * 100.0, z), yaw, pitch, sun, walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, streamer: Streamer::new(ring_width(height, pixels)), loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
+        Game { eye: DVec3::new(x, ground(x, z) + above * 100.0, z), yaw, pitch, sun, walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, streamer: Streamer::new(ring_width(height, pixels)), loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
     }
 
     /// The ways the camera looks, to its right and up.
@@ -169,7 +171,7 @@ impl Game {
         let (forward, _, up) = self.basis();
         let (azimuth, elevation) = self.sun;
         let sun = Vec3::new(elevation.cos() * azimuth.sin(), elevation.sin(), elevation.cos() * azimuth.cos());
-        let view = View { eye: self.eye, forward, up, fov_y: FOV_Y, hand_over: self.hand_over, sun, voxels: self.voxels };
+        let view = View { eye: self.eye, forward, up, fov_y: FOV_Y, hand_over: self.hand_over, sun, voxels: self.voxels, steps: self.steps };
         let draws = if self.loading { Vec::new() } else { self.streamer.draws() };
         let screen = Screen { crosshair: loading.is_none() && self.held_at.is_none() && self.crosshair, loading, readout: self.readout.then_some(&self.lines[..]) };
         self.drawn = r.render(&view, &self.streamer.windows, &draws, &screen);

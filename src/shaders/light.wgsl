@@ -37,6 +37,24 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // (In the ring whose cells are that wide.)
         let ray = trace(at.xyz + n * at.w * BIAS, globals.sun.xyz, u32(log2(at.w) + 0.5), REACH, SUN, false);
         sunlight *= f32(ray.t < 0.0) * clamp(0.5 + 0.5 * ray.clear / SUN, 0.0, 1.0);
+        if (globals.rings.w > 0.0) {
+            // The steps view: what the ray cost, in place of the picture.
+            // The darker half of each colour is where the ray was stopped.
+            var colour = vec3<f32>(1.0, 0.0, 0.0);
+            if (ray.steps < 64) {
+                colour = vec3<f32>(0.0, 0.4, 1.0);
+            } else if (ray.steps < 128) {
+                colour = vec3<f32>(0.0, 1.0, 0.0);
+            } else if (ray.steps < 256) {
+                colour = vec3<f32>(1.0, 1.0, 0.0);
+            } else if (ray.steps < STEPS - 1) {
+                colour = vec3<f32>(1.0, 0.5, 0.0);
+            }
+            return vec4<f32>(colour * (0.5 + 0.5 * sunlight / max(dot(n, globals.sun.xyz), 1e-3)), 1.0);
+        }
+    } else if (globals.rings.w > 0.0) {
+        // (No ray: the ground faces away from the sun.)
+        return vec4<f32>(0.1, 0.1, 0.1, 1.0);
     }
     // How the ground looks there (materials.wgsl), from where it is in the world: the ring's first chunk, and from there.
     let ring = u32(log2(at.w) + 0.5);

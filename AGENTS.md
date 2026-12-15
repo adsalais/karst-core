@@ -307,6 +307,12 @@ Update this list with each piece.
   each chunk in its colour: `shaders/voxels.wgsl`. What the passes share
   (the octrees, the ray through them, the light) is in
   `shaders/octree.wgsl`.
+- The steps view (R, `--steps`): each pixel in the colour of how many
+  steps its ray toward the sun took (blue under 64, green under 128,
+  yellow under 256, orange above, red when it ran out of them at 512),
+  darker where the ray was stopped, grey where the ground faces away
+  and no ray is sent: in `shaders/light.wgsl`. Look at it before
+  believing a light pass is slow for no reason.
 - The loading screen and the readout: their texts in `hud.rs`, drawn by
   `shaders/blit.wgsl` over the finished picture. `--overlay` and
   `--loading F` put them in a picture.
