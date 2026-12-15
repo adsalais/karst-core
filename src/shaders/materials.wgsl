@@ -122,9 +122,24 @@ fn ground_colour(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f
     return c * (1.0 + fine * 0.45 * fade + mid * 0.30 + big * 0.20);
 }
 
+// The relief goes as a pixel comes to cover its lumps: from where a
+// pixel is RELIEF_FROM of a lump wide (along the surface) to where it is
+// RELIEF_GONE of it, each size of lump by itself. A pixel that covers a
+// lump takes its slope at one point of it, another at the camera's least
+// move, and the sun makes that a light pixel or a dark one: the grass
+// some metres off shimmered while one walked. How far the picture is, on
+// average, from one made with four times the pixels, in the three bands
+// of the start view where it was worst: 1.6, 1.3, 1.6 levels against
+// 6.0, 6.4, 5.1; with no relief at all 1.3, 1.1, 0.8. (Fading from 0.5
+// to 1.5: 1.8, 2.5, 3.1. From 0.25 to 0.75: 1.5, 1.2, 1.0, and more of
+// the relief gone.)
+const RELIEF_FROM: f32 = 0.35;
+const RELIEF_GONE: f32 = 1.0;
+
 // Small relief for the light: tilts the normal by the slope of a noise, so
 // that flat triangles catch the light like rough ground.
-fn bumped(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32) -> vec3<f32> {
+// `wide`: how much of the surface a pixel covers there, cm.
+fn bumped(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, wide: f32) -> vec3<f32> {
     var k = 0.0;
     var scale = 16;
     switch m {
@@ -153,7 +168,10 @@ fn bumped(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32) -> 
             if (creased) {
                 v = vec4<f32>(1.0) - abs(v * 2.0 - 1.0);
             }
-            g += (v.yzw - vec3<f32>(v.x)) / stretch * (3.0 * k * select(1.0, 0.7, o == 1));
+            // Each size of relief goes as a pixel comes to cover one of
+            // its lumps: see RELIEF_FROM.
+            let size = f32(scale << u32(o * 2));
+            g += (v.yzw - vec3<f32>(v.x)) / stretch * (3.0 * k * select(1.0, 0.7, o == 1)) * (1.0 - smoothstep(RELIEF_FROM * size, RELIEF_GONE * size, wide));
         }
     }
     // Only the part of the slope that lies in the surface tilts the normal.
@@ -216,7 +234,9 @@ struct Look {
 
 // `eye`: toward the eye; `pixel`: a pixel's width there, cm.
 fn look_of(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, eye: vec3<f32>, pixel: f32) -> Look {
-    var look = Look(ground_colour(m, base, local, n, far), bumped(m, base, local, n, far));
+    // (A surface seen at a slant: its pixels are longer.)
+    let wide = pixel / sqrt(max(dot(n, eye), 0.08));
+    var look = Look(ground_colour(m, base, local, n, far), bumped(m, base, local, n, far, wide));
     let r = recipe(m);
     if (r.tex != 0u && far < 6000.0) {
         // The low spots are darker, the high spots lighter, and the slope

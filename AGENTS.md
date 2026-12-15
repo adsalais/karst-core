@@ -124,6 +124,14 @@ attempt is measured and dropped. (Karst's own list is in its `AGENTS.md`.)
 
 Measurements that misled:
 
+- Flicker under a moving camera counted as the pixels that change
+  between two pictures a step apart: near the camera most of that is
+  the texture rightly moving. What says how much a view will shimmer is
+  how far the picture is from one made with four times the pixels
+  (`--width 2560 --height 1440`, averaged two by two), by bands of rows.
+  Anything that fades by a pixel's width must be given the same width
+  in both, or the two pictures differ by the fade itself.
+
 - A flicker looked for in two pictures a frame apart with nothing
   changing: the clouds' flicker showed only while the weather moved.
   `--frames N` gives the picture after N frames; to find that one, a
