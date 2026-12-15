@@ -144,7 +144,9 @@ pub struct Clock {
     /// The temperature where the camera stands and at the lake (C).
     pub temp_here: f32,
     pub temp_lake: f32,
-    /// The weather's number (0 clear to 1 storm), and its word: which of `weather::NAMES`.
+    /// The weather's number now (0 clear to 1 storm: the slider's knob
+    /// follows the sky to where it was put, it does not jump there), and
+    /// its word: which of `weather::NAMES`.
     pub weather: f32,
     pub word: u32,
 }
