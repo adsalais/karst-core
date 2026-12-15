@@ -110,7 +110,12 @@ build. Compare two versions built the same way, never one of each.
 To test what bare land does not show (rays among things, meshes of
 things that stand and hang over), pass `--scene clutter`: the land with
 pillars, lumps in the air and slabs all over it (`terrain::clutter`). It
-is a test scene only: nothing of the world is to depend on it.
+is a test scene only: nothing of the world is to depend on it. Run it
+with `--pixels 4`: with the usual rings its octrees do not all fit on
+the graphics card, and those left out cast no shadow (see below).
+
+A headless run says how full the octrees' store is and how many octrees
+were left out. Left out must be 0 for a picture or a timing to count.
 
 # Tried and dropped
 
@@ -125,6 +130,13 @@ Measurements that misled:
   0.466 ms a chunk) and was dropped; under a load it was 30 % (1.37
   against 0.95 ms), and it was put back. What writes much memory is
   timed in a load.
+- The cluttered scene with the usual rings: 2092 of its octrees found no
+  room on the graphics card (96 M numbers; bare land takes 67.9 M) and
+  cast no shadow, so that it had patches of light where all is shade.
+  Every timing of that scene in this list up to the soft shadows was
+  made so, the two sides of each comparison alike. A stepped edge seen
+  on those patches was taken for a fault of the soft shadow; with every
+  octree there (`--pixels 4`: 46.8 M numbers) it is not seen.
 
 Tried and dropped:
 
@@ -199,6 +211,31 @@ Tried and dropped:
   with one branch at the end rather than one at each place: 1.67 to
   1.73 ms against 1.68 to 1.72, the other views the same.
 
+- Softer shadows than the near miss gives (see "What has been
+  migrated"), each against 64 rays spread over the sun, under a low sun:
+  - distances kept a cell further from the surface, for the near miss
+    to see further: the same picture (mean difference of a pixel from
+    the 64 rays 0.014 levels either way on the cluttered scene, 0.011 on
+    bare land), 163 M numbers of octrees for bare land instead of
+    67.9 M, and the light pass 7.0 ms instead of 5.0;
+  - the sun as a square of 8 x 8 places, a bit each, and five rays
+    (its middle and corners) whose cells hide the places behind them:
+    light pass 8.31 to 8.35 ms on bare land against 1.69 to 1.85 for the
+    hard shadow, 6.81 to 7.15 against 4.62 to 4.74 under a low sun, and
+    further from the 64 rays than the near miss (0.048 against 0.010 on
+    bare land);
+  - the same with one ray, looking at the cubes beside it where its beam
+    is out of its own: 62 ms going only as far as each side's cube
+    reaches (the steps of five rays, each with up to five descents),
+    17.7 ms looking beside only from cubes of two cells or less. A cell
+    of an octree does not know the cell beside it: a beam pays a descent
+    for each.
+- `break` in place of every `return` inside the loops of a ray: the
+  same (1.74 to 1.82 ms against 1.69 to 1.80 on bare land, the other
+  views alike). But in the shader of the 8 x 8 places a `return` inside
+  two loops made the pass 67 ms for one ray, and 4.8 ms with `break`s:
+  if a new shader is slow beyond reason, look there first.
+
 - Build settings, inline hints and wider instructions, the parts timed
   on one thread (the land's heights of a column, a chunk's octree, a
   chunk's mesh: 1.23, 1.25 and 2.83 ms as it is):
@@ -251,6 +288,18 @@ Update this list with each piece.
   `--loading F` put them in a picture.
 - The camera, walking and flying: `game.rs`. The window, the keys and the
   mouse: `window.rs`.
+- The sun's shadow, soft: `light.wgsl`, `trace` in `octree.wgsl`. One
+  ray toward the sun's middle; in each cell it crosses that the surface
+  passes through, how far it is from the surface as a share of the way
+  gone, which is how wide a cone about it stays clear. The sun is 0.53
+  degrees wide; a ray may go under a surface by less than the cone's
+  radius, so that both halves of a shadow's edge are soft. Nothing is
+  random: no denoising. Against 64 rays spread over the sun (low sun,
+  cluttered scene from above), a pixel is 0.11 levels off on average
+  (the hard shadow 0.27), and 142 pixels are off by more than 24 (3669).
+  The light pass: 1.73 to 1.89 ms against 1.70 to 1.81 on bare land,
+  4.97 to 5.12 against 4.70 to 4.77 under a low sun, 3.73 to 3.82
+  against 3.21 to 3.31 on the cluttered scene from above.
 - Walking, with gravity, jumping and collision against the octrees:
   `walk.rs`. Not yet: swimming, the ice.
 
