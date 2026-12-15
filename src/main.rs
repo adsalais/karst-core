@@ -6,7 +6,8 @@
 //!   Walking:       Space jumps
 //!   Flying:        Space / C up / down, Ctrl 100 times faster
 //!   Arrows         move the sun by hand
-//!   Mouse free     the sliders at the bottom set the time of day and the date
+//!   Mouse free     the sliders at the bottom set the time of day, the date, the weather and the temperature
+//!   Y              the weather goes its own way again
 //!   V              voxel view: the octrees themselves, each chunk in a colour of its own
 //!   R              steps view: how many steps each ray toward the sun took
 //!   P              a ray toward the sun for every pixel / for one in four and where those disagree
@@ -19,6 +20,9 @@
 //!   --sun " azimuth,elevation" where the sun stands, in radians
 //!   --hour H                   the hour of the day (22 for night): it places the sun, and the moon, not --sun
 //!   --month M                  the date, in months since the new year (5.5, mid-June, if not said)
+//!   --weather W                the weather, held there: 0 not a cloud, to 1 a thunderstorm
+//!   --temp T                   the temperature at the lake (C)
+//!   --mist M --fog F --rays R  mist over the low ground, fog, the sun's rays in the haze, held at that strength (0 to 1)
 //!   --scene clutter            a scene to test on: the land with pillars, lumps in the air and slabs all over it
 //!   --pixels N                 a ring hands over to the next where the next one's cells are N
 //!                              pixels wide on the screen (2 if not said): smaller is finer and costs more
@@ -47,6 +51,7 @@ mod rings;
 mod sky;
 mod stream;
 mod walk;
+mod weather;
 mod terrain;
 mod window;
 
@@ -71,6 +76,10 @@ pub struct Start {
     sun: Vec<f64>,
     hour: Option<f32>,
     month: f32,
+    /// The weather and the temperature at the lake, if held; mist, fog and sun rays, if held.
+    weather: Option<f32>,
+    temp: Option<f32>,
+    haze: [Option<f32>; 3],
     pixels: f32,
 }
 
@@ -80,6 +89,9 @@ impl Start {
         let (cam, sun) = (&self.cam, &self.sun);
         let mut game = Game::new(cam[0], cam[1], cam[2], cam[3] as f32, cam[4] as f32, (sun[0] as f32, sun[1] as f32), height, self.pixels);
         (game.hour, game.month) = (self.hour, self.month);
+        game.weather = weather::Weather::new(self.month, self.hour, self.weather, self.temp);
+        game.weather.held = self.haze;
+        game.weather.hold();
         game
     }
 }
@@ -163,7 +175,7 @@ fn main() {
         Some("clutter") => terrain::CLUTTER.store(true, std::sync::atomic::Ordering::Relaxed),
         Some(other) => panic!("no scene is called {other}"),
     }
-    let start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), pixels: arg(&args, "--pixels").unwrap_or(rings::PIXELS) };
+    let start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], pixels: arg(&args, "--pixels").unwrap_or(rings::PIXELS) };
     match arg::<String>(&args, "--screenshot") {
         Some(file) => picture(start, &args, &file),
         None => window::run(start),

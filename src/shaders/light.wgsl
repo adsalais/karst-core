@@ -11,6 +11,30 @@
 // one between them to take their light and send no ray.
 const AGREE: f32 = 0.02;
 
+// `c`, which is `seen_to` cm away toward `rd` (the sky: a large number),
+// with the clouds over it, as far as it: a peak in the cloud fades into
+// it and is not cut off. They take on the blue of distance like anything
+// else. And the sun's rays in the haze, when there are any.
+fn under_clouds(c_in: vec3<f32>, rd: vec3<f32>, seen_to: f32, px: vec2<f32>) -> vec3<f32> {
+    var c = c_in;
+    let jitter = pixel_jitter(px);
+    let cl = clouds(cam_xz(), cam_alt(), rd, seen_to, 40, jitter);
+    if (cl.a < 1.0) {
+        c = c * cl.a + fogged(cl.rgb / (1.0 - cl.a), rd, cloud_dist) * (1.0 - cl.a);
+    }
+    if (globals.wx[5].z > 0.01) {
+        c += sun_rays(rd, seen_to, jitter);
+    }
+    return c;
+}
+
+// Snow lying at a height above the lake, cm.
+fn snow_depth(alt: f32) -> f32 {
+    let f = clamp(alt / BAND_CM, 0.0, 14.999);
+    let i = u32(f);
+    return mix(globals.snow[i / 4u][i % 4u], globals.snow[(i + 1u) / 4u][(i + 1u) % 4u], f - f32(i));
+}
+
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     // One triangle that covers the screen.
@@ -21,9 +45,10 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let at = textureLoad(place, vec2<i32>(fc.xy), 0);
     if (at.w == 0.0) {
-        // The sky, the way this pixel looks.
+        // The sky, the way this pixel looks, through the haze there is.
         let across = fc.xy / vec2<f32>(textureDimensions(place)) * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
-        return vec4<f32>(shown(sky_seen(normalize(globals.forward.xyz + globals.right.xyz * across.x + globals.up.xyz * across.y))), 1.0);
+        let rd = normalize(globals.forward.xyz + globals.right.xyz * across.x + globals.up.xyz * across.y);
+        return vec4<f32>(shown(under_clouds(hazed(sky_seen(rd), rd, 1.0e9), rd, 1.0e9, fc.xy)), 1.0);
     }
     let surface = textureLoad(facing, vec2<i32>(fc.xy), 0);
     let n = surface.xyz;
@@ -85,7 +110,38 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let far = length(at.xyz);
     let base = globals.window[ring].xyz * i32(CHUNK * at.w);
     let look = look_of(u32(surface.w), base, globals.eye_in_window[ring].xyz * at.w + at.xyz, n, far, -at.xyz / far, far * globals.up.w);
+    // What the weather has left on it (not on the land's own snow): the
+    // snow that lies, hoar frost, rain. From Karst. The snow is a look
+    // only: it whitens the ground and has no depth of its own.
+    var colour = look.colour;
+    var relief = look.normal;
+    if (u32(surface.w) != 6u) {
+        let local = globals.eye_in_window[ring].xyz * at.w + at.xyz;
+        let above = cam_alt() + at.y;
+        var snowy = 0.0;
+        let depth = snow_depth(above);   // cm at this height
+        if (depth > 0.0) {
+            // Snow settles on what faces up. How much has to fall before
+            // a spot is white differs from spot to spot: first a dusting
+            // in patches, then all of it; last on steep faces. The edge
+            // of a patch is crisp.
+            let need = 0.4 + 2.6 * vnoise(base, local, 43) + 1.4 * vnoise(base, local, 9) + (1.0 - n.y) * 14.0;
+            snowy = smoothstep(need, need + 0.8, depth) * smoothstep(0.30, 0.75, n.y);
+        }
+        let cold = globals.wx[1].x - LAPSE * above;
+        // Hoar frost in the cold, where no snow lies: a pale bloom on what faces up.
+        let frost = (1.0 - smoothstep(-5.0, -0.5, cold)) * (1.0 - snowy) * smoothstep(0.1, 0.7, n.y) * (0.35 + 0.65 * vnoise(base, local, 21));
+        colour = mix(colour, vec3<f32>(0.78, 0.84, 0.90), frost * 0.42);
+        // (A little blue in the hollows of the snow's surface, so that it is not one flat white.)
+        colour = mix(colour, vec3<f32>(0.90, 0.93, 0.98) * (0.93 + 0.07 * vnoise(base, local, 60)), snowy);
+        relief = normalize(mix(relief, n, snowy * 0.8));
+        // Rain: wet things are darker.
+        colour *= 1.0 - 0.38 * globals.wx[1].y * smoothstep(-1.0, 1.0, cold) * (1.0 - snowy);
+    }
     // (The ray was sent, or not, by the way the mesh faces; the light it brings falls on the finer relief.)
-    sunlight *= max(dot(look.normal, globals.sun.xyz), 0.0) / max(dot(n, globals.sun.xyz), 1e-3);
-    return vec4<f32>(shade(look.colour, n, sunlight, far, at.xyz / far), 1.0);
+    sunlight *= max(dot(relief, globals.sun.xyz), 0.0) / max(dot(n, globals.sun.xyz), 1e-3);
+    // (The clouds' shadows move over the ground.)
+    sunlight *= cloud_shadow(cam_xz() + at.xz, cam_alt() + at.y);
+    let rd = at.xyz / far;
+    return vec4<f32>(shown(under_clouds(fogged(lit(colour, n, sunlight), rd, far), rd, far, fc.xy)), 1.0);
 }

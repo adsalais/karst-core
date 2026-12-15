@@ -11,7 +11,7 @@ pub const READOUT_ROWS: usize = 11;
 /// The project's name, on the loading screen.
 const NAME: &str = "KARST8";
 /// The keys, listed on the loading screen (and at the top of main.rs).
-pub const KEYS: [&str; 13] = [
+pub const KEYS: [&str; 14] = [
     "CLICK OR TAB   MOUSE LOOK",
     "ESC OR TAB     FREE THE MOUSE",
     "WASD           MOVE     SHIFT  FASTER",
@@ -19,7 +19,8 @@ pub const KEYS: [&str; 13] = [
     "WALKING        SPACE  JUMP",
     "FLYING         SPACE / C  UP / DOWN    CTRL  100 TIMES FASTER",
     "ARROWS         MOVE THE SUN BY HAND",
-    "MOUSE FREE     THE SLIDERS SET THE TIME OF DAY AND THE DATE",
+    "MOUSE FREE     SLIDERS: THE TIME OF DAY, THE DATE, THE WEATHER, THE TEMPERATURE",
+    "Y              THE WEATHER GOES ITS OWN WAY AGAIN",
     "V              VOXEL VIEW: THE OCTREES, EACH CHUNK IN ITS COLOUR",
     "R              STEPS VIEW: THE STEPS OF EACH RAY TOWARD THE SUN",
     "               BLUE TO 64  GREEN TO 128  YELLOW TO 256  ORANGE MORE  RED ALL 512",
@@ -27,9 +28,14 @@ pub const KEYS: [&str; 13] = [
     "F1             READOUT",
 ];
 /// The sliders at the bottom of the window while the mouse is free, from
-/// the bottom up: the time of day, by minutes, and the date, by days (30
-/// to a month).
-const SLIDERS: [&str; 2] = ["TIME", "DATE"];
+/// the bottom up: the time of day, by minutes, the date, by days (30 to a
+/// month), the weather from clear to storm, and the temperature at the
+/// lake from `TEMP_LOW` to `TEMP_HIGH` degrees. With how many parts the
+/// ticks of each cut it into.
+const SLIDERS: [&str; 4] = ["TIME", "DATE", "WEATHER", "TEMP"];
+const SLIDER_PARTS: [i32; 4] = [8, 12, 10, 13];
+pub const TEMP_LOW: f32 = -25.0;
+pub const TEMP_HIGH: f32 = 40.0;
 /// Where they are, in dots (a 360th of the window's height, a pixel at
 /// the least): each this far above the one before, the first this far
 /// above the bottom; and from this share of the window's width to that
@@ -81,9 +87,11 @@ fn lettering(name: &str, text: &str) -> String {
 pub fn wgsl() -> String {
     let cols = KEYS.iter().map(|l| l.len()).max().unwrap();
     let keys: String = KEYS.iter().map(|l| format!("{l:cols$}")).collect();
-    let names: String = SLIDERS.iter().map(|l| format!("{l:4}")).collect();
+    let names: String = SLIDERS.iter().map(|l| format!("{l:7}")).collect();
+    let words: String = crate::weather::NAMES.iter().map(|l| format!("{l:>8}")).collect();
+    let parts: Vec<String> = SLIDER_PARTS.iter().map(|p| p.to_string()).collect();
     format!(
-        "const READOUT_COLS: u32 = {READOUT_COLS}u;\nconst READOUT_ROWS: u32 = {READOUT_ROWS}u;\nconst NAME_LEN: i32 = {};\nconst ENTER_LEN: i32 = {};\nconst KEYS_COLS: i32 = {cols};\nconst KEYS_LINES: i32 = {};\nconst SLIDERS: i32 = {};\nconst SLIDER_ROW: i32 = {SLIDER_ROW};\nconst SLIDER_SPAN: vec3<i32> = vec3<i32>({}, {}, {});\nconst BY_HAND: f32 = {:?};\n{}{}{}{}{}",
+        "const READOUT_COLS: u32 = {READOUT_COLS}u;\nconst READOUT_ROWS: u32 = {READOUT_ROWS}u;\nconst NAME_LEN: i32 = {};\nconst ENTER_LEN: i32 = {};\nconst KEYS_COLS: i32 = {cols};\nconst KEYS_LINES: i32 = {};\nconst SLIDERS: i32 = {};\nconst SLIDER_ROW: i32 = {SLIDER_ROW};\nconst SLIDER_SPAN: vec3<i32> = vec3<i32>({}, {}, {});\nconst BY_HAND: f32 = {:?};\nconst TEMP_LOW: f32 = {TEMP_LOW:?};\nconst TEMP_HIGH: f32 = {TEMP_HIGH:?};\nconst SLIDER_PARTS: array<i32, {}> = array<i32, {}>({});\n{}{}{}{}{}{}",
         NAME.len(),
         ENTER.len(),
         KEYS.len(),
@@ -92,6 +100,10 @@ pub fn wgsl() -> String {
         SLIDER_SPAN.1,
         SLIDER_SPAN.2,
         crate::sky::BY_HAND,
+        SLIDERS.len(),
+        SLIDERS.len(),
+        parts.join(", "),
+        lettering("WEATHER_WORDS", &words),
         lettering("SLIDER_NAMES", &names),
         lettering("MONTHS", MONTHS),
         lettering("NAME", NAME),
@@ -116,11 +128,25 @@ pub struct Screen<'a> {
     pub readout: Option<&'a [String]>,
     /// The mark at the middle of the window.
     pub crosshair: bool,
-    /// The clock and the calendar, in the top right corner: the hour (none
-    /// while the sun is placed by hand) and the month (0 to 12).
-    pub clock: Option<(Option<f32>, f32)>,
+    /// The clock and the calendar, in the top right corner, with the
+    /// temperature and the weather in a word.
+    pub clock: Option<Clock>,
     /// With the sliders at the bottom.
     pub sliders: bool,
+}
+
+/// What the clock and the sliders show.
+#[derive(Clone, Copy)]
+pub struct Clock {
+    /// The hour (none while the sun is placed by hand) and the month (0 to 12).
+    pub hour: Option<f32>,
+    pub month: f32,
+    /// The temperature where the camera stands and at the lake (C).
+    pub temp_here: f32,
+    pub temp_lake: f32,
+    /// The weather's number (0 clear to 1 storm), and its word: which of `weather::NAMES`.
+    pub weather: f32,
+    pub word: u32,
 }
 
 /// `Screen` as blit.wgsl is given it.
@@ -138,6 +164,10 @@ pub struct Hud {
     /// The hour (negative: the sun is placed by hand) and the month.
     hour: f32,
     month: f32,
+    temp_here: f32,
+    temp_lake: f32,
+    weather: f32,
+    word: u32,
     readout: [[u32; 4]; READOUT_COLS * READOUT_ROWS / 4],
 }
 
@@ -152,7 +182,7 @@ impl Hud {
         }
         let (done, ready, veil) = screen.loading.as_ref().map_or((0.0, false, 0.0), |l| (l.done, l.ready, l.veil));
         let flags = screen.readout.is_some() as u32 | (screen.loading.is_some() as u32) << 1 | (ready as u32) << 2 | (screen.crosshair as u32) << 3 | (encode as u32) << 4 | (screen.clock.is_some() as u32) << 5 | ((screen.clock.is_some() && screen.sliders) as u32) << 6;
-        let (hour, month) = screen.clock.map_or((-1.0, 0.0), |(hour, month)| (hour.unwrap_or(-1.0), month.rem_euclid(12.0)));
-        Hud { size, flags, frame, done, veil, hour, month, readout }
+        let c = screen.clock.unwrap_or(Clock { hour: None, month: 0.0, temp_here: 0.0, temp_lake: 0.0, weather: 0.0, word: 0 });
+        Hud { size, flags, frame, done, veil, hour: c.hour.unwrap_or(-1.0), month: c.month.rem_euclid(12.0), temp_here: c.temp_here, temp_lake: c.temp_lake, weather: c.weather, word: c.word, readout }
     }
 }

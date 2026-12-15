@@ -21,12 +21,23 @@ struct Globals {
     // of the sun's own height, z: the sun's strength at this time of year,
     // w: how far into winter (0 to 1).
     light: vec4<f32>,
-    clock: vec4<f32>,        // x: seconds since the start, y: the month (0 to 12)
+    clock: vec4<f32>,        // x: seconds since the start, y: the month (0 to 12), z: how high the eye is above the lake (cm)
     // The night sky (sky.rs): the sky's own axes as directions in the world
     // (xyz of 0, 1, 2), toward the moon (3) and toward the sun as the sky
     // has it (4). w of 0: how much of the moon's face is lit, of 1 and 2: how
     // strong tonight's meteor shower is and which, of 3: the moon's size.
     sky: array<vec4<f32>, 5>,
+    // The weather (weather.rs), seven rows:
+    // 0: share of the sky under low cloud, rain or snow (0 to 1), fog, mist over low ground;
+    // 1: temperature at the lake (C), how wet the ground is, how far the lake is frozen, lightning's brightness now;
+    // 2: how far the clouds have drifted (x, z, cm), their base above the lake and the layer's depth (cm);
+    // 3: their kind (0 layer, 0.5 heaps, 1 storm towers), their density, the high cirrus, the mean share of sunlight they let through;
+    // 4: the lightning's foot from the camera (x, -, z; cm) with storminess in y, and its seed (-1: none) in w;
+    // 5: how far rain is blown sideways per cm of fall (x, z), strength of sun rays in the haze, lightning held a few frames;
+    // 6: the weather's number (0 clear to 1 storm), its word, how much of a blizzard it is here.
+    wx: array<vec4<f32>, 7>,
+    // The snow lying (cm) at sixteen heights above the lake, BAND_CM apart.
+    snow: array<vec4<f32>, 4>,
 };
 @group(0) @binding(0) var<uniform> globals: Globals;
 // The chunks' octrees (octree.rs), and for every chunk of every ring's
@@ -90,7 +101,9 @@ const STARLIGHT: f32 = 12.0;   // see `plain_sky`
 // The plain sky in direction `d`: deep blue overhead, pale haze at the
 // horizon, warm near a low sun, nearly black at night. What the sun's
 // disc, the moon and the stars are drawn over (sky.wgsl), and, with
-// `as_light`, what lights the ground. From Karst, without its weather.
+// `as_light`, what lights the ground. Under a closed deck of cloud it is
+// the deck's underside. The clouds proper are drawn over this (`clouds`
+// in sky.wgsl): this is what shows between them. From Karst.
 fn plain_sky(d: vec3<f32>, as_light: bool) -> vec3<f32> {
     let sun_h = globals.light.y;
     let up = max(d.y, 0.0);
@@ -102,6 +115,12 @@ fn plain_sky(d: vec3<f32>, as_light: bool) -> vec3<f32> {
     if (d.y < 0.0) {
         c = mix(horizon, vec3<f32>(0.28, 0.27, 0.25), clamp(-d.y * 5.0, 0.0, 1.0));
     }
+    // Under a closed deck the sky is its underside: grey, a little lighter
+    // toward the horizon, about as bright as the blue was (a grey day is
+    // not a dark one), darker under rain cloud and much darker under a storm.
+    let closed = smoothstep(0.55, 0.97, globals.wx[0].x);
+    let grey = mix(vec3<f32>(0.40, 0.43, 0.48), vec3<f32>(0.56, 0.58, 0.60), pow(1.0 - up, 3.0)) * mix(1.0, 0.62, globals.wx[0].y) * mix(1.0, 0.42, globals.wx[4].y);
+    c = mix(c, grey, closed);
     // (The night sky is a little lighter under a full moon.)
     let moon_up = globals.sky[0].w * smoothstep(-0.05, 0.2, globals.sky[3].y);
     var dark = 0.012 * (1.0 + 0.6 * moon_up);
@@ -118,27 +137,86 @@ fn plain_sky(d: vec3<f32>, as_light: bool) -> vec3<f32> {
         dark *= STARLIGHT;
     }
     c *= mix(dark, 1.0, daylight());
-    // Glow around the sun.
+    // Glow around the sun (not through a closed deck).
     let sd = max(dot(d, globals.sun.xyz), 0.0);
-    return c + sun_color() * (0.045 * pow(sd, 8.0) + 0.22 * pow(sd, 64.0)) * (1.0 - 0.7 * up);
+    return c + sun_color() * (0.045 * pow(sd, 8.0) + 0.22 * pow(sd, 64.0)) * (1.0 - 0.7 * up) * (1.0 - closed);
 }
+
+// The camera's height above the lake.
+fn cam_alt() -> f32 {
+    return globals.clock.z;
+}
+
+// What is seen of `L`, `dist_cm` away toward `rd`, through the air: the
+// blue of distance, more of it in the low air, and the haze (`hazed`).
+const AIR_REACH: f32 = 260000.0;    // cm over which low air takes on most of the blue
+fn fogged(L: vec3<f32>, rd: vec3<f32>, dist_cm: f32) -> vec3<f32> {
+    let mid_alt = max(cam_alt() + 0.5 * rd.y * dist_cm, 0.0);
+    let depth = dist_cm / AIR_REACH * (0.35 + 1.0 * exp(-mid_alt / 12000.0));
+    // The air's own colour: the blue of the sky a third of the way up in
+    // that direction (so it follows the hour), deepened toward violet.
+    // (The sky behind it, at the horizon or above.)
+    let behind = normalize(vec3<f32>(rd.x, max(rd.y, 0.0), rd.z) + vec3<f32>(0.0, 1e-4, 0.0));
+    let flat = normalize(vec3<f32>(rd.x, 0.0, rd.z) + vec3<f32>(1e-5, 0.0, 0.0));
+    let blue = plain_sky(normalize(flat + vec3<f32>(0.0, 0.45, 0.0)), false) * vec3<f32>(0.55, 0.66, 1.0);
+    let air = mix(blue, plain_sky(behind, false), 1.0 - exp(-depth * 0.22));
+    return hazed(mix(air, L, exp(-depth)), rd, dist_cm);
+}
+
+// How much of a medium that thins out with height (by e every `h` cm) a ray
+// passes through: from height `a0`, climbing `dy` per cm, over `dist` cm.
+fn through_layer(a0: f32, dy: f32, dist: f32, h: f32) -> f32 {
+    let k = dy * dist / h;
+    // (1 - exp(-k)) / k, also right for a level ray (k near 0) and bounded for a steeply falling one.
+    let part = select((1.0 - exp(-k)) / k, 1.0 - 0.5 * k, abs(k) < 1e-3);
+    return exp(-max(a0, 0.0) / h) * dist * min(part, 60.0);
+}
+
+// Fog, the haze of falling rain, and mist over the low ground, between the
+// eye and something `dist_cm` away (the sky: a large number). All three
+// lie low and thin out with height: fog and rain haze over 300 m, mist
+// over 25 m. So a mountain top stands clear of the mist, a view down into
+// the valley shows it as a white floor, and the sky straight up is hidden
+// by thick fog only.
+const FOG_TOP: f32 = 30000.0;
+const MIST_TOP: f32 = 2500.0;
+fn hazed(L: vec3<f32>, rd: vec3<f32>, dist_cm: f32) -> vec3<f32> {
+    let fog = globals.wx[0].z;
+    let mist = globals.wx[0].w;
+    if (fog + mist <= 0.001) {
+        return L;
+    }
+    let a0 = cam_alt();
+    let dist = min(dist_cm, 6.0e6);
+    let od = fog * fog * 5.0e-4 * through_layer(a0, rd.y, dist, FOG_TOP) + mist * 2.2e-4 * through_layer(a0, rd.y, dist, MIST_TOP);
+    // Lit by the whole sky, and by the sun as far as the clouds let it
+    // through; brighter toward the sun.
+    let toward = max(dot(rd, globals.sun.xyz), 0.0);
+    // (Half way from the zenith's colour to grey: droplets scatter all colours alike, and blue sky alone made it violet at dawn.)
+    let zenith = plain_sky(vec3<f32>(0.0, 1.0, 0.0), false) * 1.15;
+    let c = mix(zenith, vec3<f32>(dot(zenith, vec3<f32>(0.25, 0.6, 0.15))), 0.5) + sun_color() * globals.wx[3].w * (0.10 + 0.35 * toward * toward);
+    return mix(c, L, exp(-od));
+}
+
 
 // (Half the light, then a curve that keeps the bright from burning out.)
 fn shown(c: vec3<f32>) -> vec3<f32> {
     return c * 0.5 / (1.0 + c * 0.5);
 }
 
-// The colour shown of a surface of colour `colour` facing `n`, `far` cm
-// away toward `toward`, that gets `sunlight` of the main light (0 to 1).
-fn shade(colour: vec3<f32>, n: vec3<f32>, sunlight: f32, far: f32, toward: vec3<f32>) -> vec3<f32> {
+// The light off a surface of colour `colour` facing `n` that gets
+// `sunlight` of the main light (0 to 1).
+fn lit(colour: vec3<f32>, n: vec3<f32>, sunlight: f32) -> vec3<f32> {
     // The sky's light is a plain tint: the sky overhead and the sky low
     // down away from the sun, half and half, more of it on what faces up.
     let low = normalize(vec3<f32>(-globals.sun.x, 0.3, -globals.sun.z));
     let sky_light = 0.5 * (plain_sky(vec3<f32>(0.0, 1.0, 0.0), true) + plain_sky(low, true));
-    let light = sun_color() * sunlight + sky_light * (0.5 + 0.5 * n.y);
-    // (The distance takes the colour of the sky behind it, at the horizon or above.)
-    let behind = normalize(vec3<f32>(toward.x, max(toward.y, 0.0), toward.z) + vec3<f32>(0.0, 1e-4, 0.0));
-    return shown(mix(plain_sky(behind, false), colour * light, exp(-far / 400000.0)));
+    return colour * (sun_color() * sunlight + sky_light * (0.5 + 0.5 * n.y));
+}
+
+// The colour shown of that surface, `far` cm away toward `toward`.
+fn shade(colour: vec3<f32>, n: vec3<f32>, sunlight: f32, far: f32, toward: vec3<f32>) -> vec3<f32> {
+    return shown(fogged(lit(colour, n, sunlight), toward, far));
 }
 
 // What a ray met.
