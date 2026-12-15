@@ -114,8 +114,15 @@ Measurements that misled:
   in a load. The mesher's table of 65 x 65 x 65 places, made anew for
   every chunk, cost 3 % of the mesher's time alone (0.480 against
   0.466 ms a chunk) and was dropped; under a load it was 30 % (1.37
-  against 0.95 ms), memory asked of the system by fifteen threads
-  together, and it was put back. What allocates is timed in a load.
+  against 0.95 ms), and it was put back. What writes much memory is
+  timed in a load.
+
+Tried and dropped:
+
+- That table wiped whole before each chunk (`fill`) rather than only
+  where it was written: 1.37 ms a chunk, the same as making it anew. It
+  is the megabyte written by every thread that costs, not the asking
+  for it.
 
 # What has been migrated
 

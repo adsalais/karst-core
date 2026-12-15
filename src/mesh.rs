@@ -123,12 +123,13 @@ fn net(near: [Option<&Tree>; 8]) -> Mesh {
     let wide = CHUNK as usize + 1;
     let place = |[x, y, z]: [i32; 3]| (x + 1) as usize + wide * ((z + 1) as usize + wide * (y + 1) as usize);
     // The table is the thread's, kept from one chunk to the next, and
-    // only the places written are wiped after. Made anew for every chunk
-    // it was a megabyte asked of the system and filled each time, by
-    // every thread at once: measured over a load, the whole surface took
-    // 1.36 to 1.38 ms a chunk so, and 0.95 to 0.96 ms with the table kept
-    // (on one thread alone the difference is 0.480 to 0.466 ms: it is the
-    // threads together that it weighs on).
+    // only the places written are wiped after. What costs is writing
+    // its megabyte, not asking for it: wiped whole before each chunk
+    // (`fill`) it takes as long as made anew. Measured over loads, the
+    // whole surface of a chunk: 1.36 to 1.38 ms made anew, 1.37 ms wiped
+    // whole, 0.94 to 0.96 ms so. (On one thread alone it is 0.480
+    // against 0.466 ms: it is with all the threads writing at once that
+    // it weighs.)
     thread_local!(static TABLE: std::cell::Cell<Vec<u32>> = const { std::cell::Cell::new(Vec::new()) });
     let mut vertex_of = TABLE.take();
     vertex_of.resize(wide * wide * wide, u32::MAX);
