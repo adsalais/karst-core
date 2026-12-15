@@ -238,6 +238,20 @@ Tried and dropped:
     still further from the 64 rays than the near miss (0.172 levels
     against 0.113 from above, 1456 pixels off by more than 24 against
     142).
+- The near miss's own faults, counted as abrupt steps of more than 20
+  levels between two pixels where the 64 rays have under 6: 61 on the
+  cluttered scene from above, 32 from the ground, 3 on bare land (the
+  hard shadow: 312, 69, 329). Two cures tried, neither kept:
+  - a ray that comes into a solid cell straight from the surface taken
+    to go on sinking as it was, not stopped at once (branch
+    `fix/a-shadows-edge-where-its-ray-enters-solid`): 42, 36 and 0
+    steps, the mean difference the same, light pass 3.93 ms against
+    3.73 to 3.82;
+  - what surfaces on opposite sides of the ray hide added up, for the
+    slit between two things, which comes out too bright (branch
+    `feat/soft-shadows-between-two-things`): 173, 21 and 30 steps, and
+    339 pixels off by more than 24 on the first against 142; light pass
+    4.60 ms.
 - `break` in place of every `return` inside the loops of a ray: the
   same (1.74 to 1.82 ms against 1.69 to 1.80 on bare land, the other
   views alike). But in the shader of the 8 x 8 places a `return` inside
