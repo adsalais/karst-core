@@ -117,6 +117,34 @@ pub fn noise() -> Vec<u8> {
     out
 }
 
+/// The texture and its coarser levels, each the mean of the one before,
+/// eight texels to one, down to a single texel. A ray through the clouds
+/// that takes long steps reads a level as coarse as its steps (`clouds` in
+/// sky.wgsl): read at the finest, billows 50 m across were caught or missed
+/// by steps of a kilometre, pixel by pixel.
+pub fn levels() -> Vec<Vec<u8>> {
+    let mut levels = vec![noise()];
+    let mut n = SIZE;
+    while n > 1 {
+        let last = levels.last().unwrap();
+        let m = n / 2;
+        let mut next = vec![0u8; m * m * m * 4];
+        for (i, texel) in next.chunks_exact_mut(4).enumerate() {
+            let (x, y, z) = (i % m, (i / m) % m, i / (m * m));
+            for (c, value) in texel.iter_mut().enumerate() {
+                let mut sum = 0u32;
+                for k in 0..8 {
+                    sum += last[(((2 * z + (k >> 2)) * n + 2 * y + ((k >> 1) & 1)) * n + 2 * x + (k & 1)) * 4 + c] as u32;
+                }
+                *value = ((sum + 4) / 8) as u8;
+            }
+        }
+        levels.push(next);
+        n = m;
+    }
+    levels
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

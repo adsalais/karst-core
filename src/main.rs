@@ -30,6 +30,8 @@
 //! Without a window
 //!   --screenshot FILE          load, write a picture and leave
 //!   --width W --height H       the picture's size
+//!   --frames N                 after this many frames, a 60th of a second each (90 if not said):
+//!                              two pictures a frame apart show what moves by itself
 //!   --voxels                   the voxel view
 //!   --steps                    the steps view
 //!   --every-pixel              a ray toward the sun for every pixel
@@ -114,7 +116,7 @@ fn picture(start: Start, args: &[String], file: &str) {
     game.every_pixel = args.iter().any(|a| a == "--every-pixel");
     // (A second and more of frames: the loading screen fades, and the pass times come back for the readout.)
     let mut drawn = Default::default();
-    for _ in 0..90 {
+    for _ in 0..arg(args, "--frames").unwrap_or(90) {
         drawn = game.draw(&mut r, 1.0 / 60.0);
         r.read_image();
     }
