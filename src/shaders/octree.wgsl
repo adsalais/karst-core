@@ -6,7 +6,8 @@ struct Globals {
     view_proj: mat4x4<f32>,
     sun: vec4<f32>,          // xyz: toward the sun
     // x: how far (in its cells) a ring hands over to the next, y: the share of
-    // that distance at which the next begins to show, z: the last ring.
+    // that distance at which the next begins to show, z: the last ring,
+    // w: not 0 for the steps view.
     rings: vec4<f32>,
     // Where the eye is in each ring's window, in the ring's cells.
     eye_in_window: array<vec4<f32>, RINGS>,
@@ -58,7 +59,10 @@ struct Hit {
     // The closest the ray came to a surface it did not meet, as a share of
     // how far it had gone by then: how wide a cone about it stays clear.
     clear: f32,
+    steps: i32,          // how many steps it took (STEPS - 1: it ran out of them)
 };
+// The most steps a ray takes.
+const STEPS: i32 = 512;
 const NO_CELL: u32 = 0xFFFFFFFFu;
 
 // How far the eight corners of surface cell `cell` are from the surface,
@@ -91,7 +95,8 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
     hit.cell = NO_CELL;
     hit.clear = 1.0;
     var t = 0.0;
-    for (var i = 0; i < 512; i++) {
+    for (var i = 0; i < STEPS; i++) {
+        hit.steps = i;
         while (hit.ring + 1u < RINGS && t > reach * f32(1u << hit.ring)) {
             hit.ring += 1u;
         }

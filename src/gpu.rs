@@ -78,6 +78,8 @@ pub struct View {
     pub sun: Vec3,
     /// Draw the octrees themselves, not their meshes.
     pub voxels: bool,
+    /// Draw what each ray toward the sun cost, not the picture.
+    pub steps: bool,
 }
 
 /// What a frame was drawn of.
@@ -477,7 +479,7 @@ impl Renderer {
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             sun: view.sun.extend(0.0).to_array(),
-            rings: [view.hand_over, rings::BLEND_FROM, (RINGS - 1) as f32, 0.0],
+            rings: [view.hand_over, rings::BLEND_FROM, (RINGS - 1) as f32, view.steps as u8 as f32],
             eye_in_window,
             window: windows.map(|w| w.extend(0).to_array()),
             forward: view.forward.extend(0.0).to_array(),
