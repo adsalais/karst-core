@@ -130,6 +130,13 @@ Tried and dropped:
   1.60 ms instead of 1.73 ms under a load, 0.8 s of work in a load, and
   the wait the same (5.4 to 5.6 s both).
 
+- A ray taking its way down a chunk's octree again from the last node
+  its new cell shares with the one before, not from the root at every
+  step: the light pass 2.19 to 2.23 ms instead of 1.66 to 1.70 ms, under
+  a low sun 5.77 to 5.92 instead of 4.60 to 4.72, the voxel view 3.26 to
+  3.30 instead of 2.82 to 2.89. Keeping the way costs more than the
+  reads it saves.
+
 # What has been migrated
 
 Update this list with each piece.

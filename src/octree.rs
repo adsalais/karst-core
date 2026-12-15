@@ -9,7 +9,7 @@
 //! taken between the corners, is nothing.
 //!
 //! The tree is a list of numbers. The first is how many nodes there are;
-//! then the nodes, the root first; then the surface cells, three numbers
+//! then the nodes, the root first (in what order: `build`); then the surface cells, three numbers
 //! each. A node has in its low byte which of its eight children hold
 //! anything; in the next, which of those are solid all through; and in its
 //! upper half where the first of its other children is: the place of a
@@ -112,34 +112,39 @@ pub fn build(lattice: &[i16], material: impl Fn(usize, usize, usize) -> u8) -> V
         Fill::Solid => return Voxels::Solid,
         Fill::Mixed => {}
     }
-    // The nodes, a level at a time from the root, so that a node's children follow one another.
+    // The nodes: a node's children follow one another, and after them
+    // comes all that is under the first of them, then all that is under
+    // the second, and so on, so that what is near in the chunk is near in
+    // the list. Measured against a level at a time from the root, same
+    // pictures, alternating runs: the light pass 1.68 ms either way under
+    // the usual sun, 4.56 to 4.58 ms against 4.57 to 4.62 under a low
+    // one (one run of four at 4.75), the voxel view 2.83 to 2.86 ms
+    // against 2.88 to 2.89. Kept for when there are more rays.
     let (mut nodes, mut cells) = (vec![0u32], Vec::new());
-    let mut row = vec![(0usize, [0usize; 3])]; // the nodes of this level: which node, and which cube
-    for level in (1..=CHUNK_BITS as usize).rev() {
+    let mut to_do = vec![(0usize, [0usize; 3], CHUNK_BITS as usize)]; // which node, which cube, and its level
+    while let Some((node, cube, level)) = to_do.pop() {
         let (w, below) = (width >> (level - 1), &levels[level - 1]);
-        let mut next = Vec::new();
-        for (node, cube) in row {
-            let first = if level == 1 { cells.len() / 3 } else { nodes.len() };
-            assert!(first < 1 << 16, "a chunk's octree has too much in it for a node's 16 bits");
-            let mut word = (first as u32) << 16;
-            for c in 0..8 {
-                match child(below, w, cube, c) {
-                    (Fill::Empty, _) => {}
-                    (Fill::Solid, _) => word |= 0x101 << c,
-                    (Fill::Mixed, [x, y, z]) => {
-                        word |= 1 << c;
-                        if level == 1 {
-                            cells.extend(pack(corners([x, y, z]), material(x, y, z)));
-                        } else {
-                            next.push((nodes.len(), [x, y, z]));
-                            nodes.push(0);
-                        }
+        let (first, waiting) = (if level == 1 { cells.len() / 3 } else { nodes.len() }, to_do.len());
+        assert!(first < 1 << 16, "a chunk's octree has too much in it for a node's 16 bits");
+        let mut word = (first as u32) << 16;
+        for c in 0..8 {
+            match child(below, w, cube, c) {
+                (Fill::Empty, _) => {}
+                (Fill::Solid, _) => word |= 0x101 << c,
+                (Fill::Mixed, [x, y, z]) => {
+                    word |= 1 << c;
+                    if level == 1 {
+                        cells.extend(pack(corners([x, y, z]), material(x, y, z)));
+                    } else {
+                        to_do.push((nodes.len(), [x, y, z], level - 1));
+                        nodes.push(0);
                     }
                 }
             }
-            nodes[node] = word;
         }
-        row = next;
+        nodes[node] = word;
+        // (The first of its children is the next to be gone into.)
+        to_do[waiting..].reverse();
     }
     let mut tree = vec![nodes.len() as u32];
     tree.extend(nodes);
