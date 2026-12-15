@@ -230,6 +230,14 @@ Tried and dropped:
     17.7 ms looking beside only from cubes of two cells or less. A cell
     of an octree does not know the cell beside it: a beam pays a descent
     for each.
+  - the five rays again, the four to the corners sent only where the
+    first came near a surface and only over that stretch of its way
+    (branch `feat/sun-shadows-by-places`): 2.19 ms on bare land, but
+    6.76 under a low sun, and on the cluttered scene 5.53 against 2.31
+    to 2.37, from above under a low sun 7.75 against 3.21 to 3.31; and
+    still further from the 64 rays than the near miss (0.172 levels
+    against 0.113 from above, 1456 pixels off by more than 24 against
+    142).
 - `break` in place of every `return` inside the loops of a ray: the
   same (1.74 to 1.82 ms against 1.69 to 1.80 on bare land, the other
   views alike). But in the shader of the 8 x 8 places a `return` inside
