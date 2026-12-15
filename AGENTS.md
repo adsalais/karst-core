@@ -124,6 +124,13 @@ attempt is measured and dropped. (Karst's own list is in its `AGENTS.md`.)
 
 Measurements that misled:
 
+- A change of lighting judged by still pictures only: the sky gave the
+  ground less than half the fill light it had, every grain of the
+  ground stood out more, and the whole picture shimmered more under a
+  moving camera (pixels changing by more than 24 levels for a step of
+  3.5 cm: 86 795 against 62 998). After a change to the light, render
+  two pictures 3.5 cm apart, before and after, and count.
+
 - A flicker looked for in two pictures a frame apart with nothing
   changing: the clouds' flicker showed only while the weather moved.
   `--frames N` gives the picture after N frames; to find that one, a
