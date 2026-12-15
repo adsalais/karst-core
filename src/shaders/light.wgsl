@@ -5,9 +5,9 @@
 @group(1) @binding(0) var place: texture_2d<f32>;    // what mesh.wgsl drew: see `Drawn` there
 @group(1) @binding(1) var facing: texture_2d<f32>;
 
-// How far off the surface a ray toward the sun starts, in cells: the
-// triangles are not quite where the octree's surface is.
-const BIAS: f32 = 0.25;
+// (A ray toward the sun starts BIAS cells off the surface: the triangles
+// are not quite where the octree's surface is. The program writes it,
+// from how far the simplified mesh may be off: mesh.rs.)
 // A ray toward the sun stays in a ring for this many of the ring's cells,
 // so that the steps a ray along a slope can take have an end. (With 160
 // steps and no such rule, a slope in the shade of a low sun was lit in

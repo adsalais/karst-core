@@ -106,7 +106,9 @@ Update this list with each piece.
   number, and nothing may count on it being one.
 - A chunk as an octree, with the surface in its cells: `octree.rs`. The
   land written into it: `land.rs`. Its mesh, made from the octrees:
-  `mesh.rs`.
+  `mesh.rs`, then made simpler where the surface is flat or bends
+  gently (the meshoptimizer library's edge collapse, not Karst's blocks
+  of vertices: the reasons and the measurements are in `mesh.rs`).
 - Streaming, a column of chunks at a time, nearest the camera first, and
   a coarser chunk drawn in place of finer ones that have not arrived:
   `stream.rs`.
@@ -126,5 +128,5 @@ Update this list with each piece.
 - Walking, with gravity, jumping and collision against the octrees:
   `walk.rs`. Not yet: swimming, the ice.
 
-Not yet: light that bounces and its denoising, the mesh made simpler, trees
+Not yet: light that bounces and its denoising, trees
 and foliage, water, weather, felling, edits.

@@ -1,6 +1,7 @@
 //! A chunk's surface as triangles, made from the octrees and from nothing
 //! else (surface nets: one vertex in every cell the surface passes
-//! through, joined across every cell edge it crosses).
+//! through, joined across every cell edge it crosses), then made simpler
+//! where the surface does not need them all (`simplify`).
 
 use crate::octree::{Cell, Tree};
 use crate::rings::CHUNK;
@@ -41,11 +42,82 @@ fn vertex(cell: &Cell) -> (Vec3, Vec3) {
     (sum / crossings, slope.normalize_or(Vec3::Y))
 }
 
-/// The surface in a chunk. `near[0]` is the chunk, and the others the
+/// How far (in cells) the simplified surface may be from the whole one.
+/// The rays start further than this off the mesh (`BIAS` in light.wgsl,
+/// written from here): a mesh that dips under the octrees' surface would
+/// be in its own shadow. Measured on Karst's start view, 1280 x 720, with
+/// the rays starting 0.25 of a cell off: no speck at 0.1, dark specks on
+/// the boulders at 0.3.
+pub const TOLERANCE: f32 = 0.1;
+/// How much the way the surface faces counts against joining two
+/// vertices, beside how far it moves: without it (0) half as many
+/// triangles are left, and the light on gentle ground changes in 8 times
+/// as many pixels (89 967 against 11 257 that differ by more than 2
+/// levels from the whole mesh, same view).
+const FACING: f32 = 0.5;
+
+impl meshopt::DecodePosition for Vertex {
+    fn decode_position(&self) -> [f32; 3] {
+        self.pos
+    }
+}
+
+/// Takes away the triangles the surface does not need: where it is flat or
+/// bends gently, vertices are joined to a neighbour for as long as the
+/// surface stays within `TOLERANCE` of where it was and faces the same way
+/// (the meshoptimizer library's edge collapse). The vertices that stay
+/// are not moved. Those on the mesh's edge stay, so that chunks still join
+/// exactly, and so do those of the triangles where two materials meet.
+///
+/// It is most of the time a mesh takes: measured over a load of 4467
+/// chunks, 1.1 ms a chunk for the whole surface and 6.8 ms to make it
+/// simpler (3.2 ms with `FACING` at 0). Karst's way, the vertices of a
+/// block of 4 x 4 x 4 cells made one where they lie on a plane, was tried
+/// in its place: 0.56 ms a chunk, but its vertices are moved off the
+/// surface, and at the same tolerance it left dark specks on the boulders
+/// and 1920 pixels more than 24 levels off (84 here). What needs a mesh
+/// at once, a tree just cut, can show `net`'s first and this one after.
+fn simplify(mesh: &mut Mesh) {
+    let mut stays = vec![false; mesh.verts.len()];
+    for t in mesh.idx.chunks_exact(3) {
+        let material = |i: u32| mesh.verts[i as usize].normal[3];
+        if material(t[0]) != material(t[1]) || material(t[1]) != material(t[2]) {
+            t.iter().for_each(|&i| stays[i as usize] = true);
+        }
+    }
+    let normals: Vec<f32> = mesh.verts.iter().flat_map(|v| [v.normal[0], v.normal[1], v.normal[2]].map(|n| n as f32 / 127.0)).collect();
+    let options = meshopt::SimplifyOptions::LockBorder | meshopt::SimplifyOptions::ErrorAbsolute;
+    mesh.idx = meshopt::simplify_with_attributes_and_locks_decoder(&mesh.idx, &mesh.verts, &normals, &[FACING; 3], 12, &stays, 0, TOLERANCE, options, None);
+}
+
+/// The mesh with only the vertices that are used.
+fn used_only(mut mesh: Mesh) -> Mesh {
+    let mut new_place = vec![u32::MAX; mesh.verts.len()];
+    let mut kept = Vec::new();
+    for i in &mut mesh.idx {
+        if new_place[*i as usize] == u32::MAX {
+            new_place[*i as usize] = kept.len() as u32;
+            kept.push(mesh.verts[*i as usize]);
+        }
+        *i = new_place[*i as usize];
+    }
+    mesh.verts = kept;
+    mesh
+}
+
+/// The surface in a chunk, made simpler. See `net` for `near`.
+pub fn mesh(near: [Option<&Tree>; 8]) -> Mesh {
+    let mut mesh = net(near);
+    simplify(&mut mesh);
+    used_only(mesh)
+}
+
+/// The surface in a chunk, whole. `near[0]` is the chunk, and the others the
 /// chunks before it that touch it: 1 for the one before it in x, 2 in y,
 /// 4 in z, and their sums. Their last cells are wanted, because a cell
-/// edge on the chunk's side is shared with them.
-pub fn mesh(near: [Option<&Tree>; 8]) -> Mesh {
+/// edge on the chunk's side is shared with them. (Their other vertices
+/// are in the mesh too, unused.)
+fn net(near: [Option<&Tree>; 8]) -> Mesh {
     let (mut mesh, last) = (Mesh::default(), CHUNK as usize - 1);
     // The vertex of each cell, from the one before the chunk's first, along each axis.
     let wide = CHUNK as usize + 1;
@@ -91,16 +163,56 @@ pub fn mesh(near: [Option<&Tree>; 8]) -> Mesh {
             mesh.idx.extend(order.map(|i| quad[i]));
         }
     }
-    // Only the vertices that are used: most of the neighbours' are not.
-    let mut new_place = vec![u32::MAX; mesh.verts.len()];
-    let mut kept = Vec::new();
-    for i in &mut mesh.idx {
-        if new_place[*i as usize] == u32::MAX {
-            new_place[*i as usize] = kept.len() as u32;
-            kept.push(mesh.verts[*i as usize]);
-        }
-        *i = new_place[*i as usize];
-    }
-    mesh.verts = kept;
     mesh
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::octree::{self, POINTS, UNIT, Voxels};
+    use std::collections::HashMap;
+
+    /// The edges that belong to one triangle only, and the triangles of more than one material.
+    fn edge_and_seams(mesh: &Mesh) -> (Vec<[u32; 2]>, Vec<[u32; 3]>) {
+        let mut edges: HashMap<[u32; 2], usize> = HashMap::new();
+        let mut seams = Vec::new();
+        for t in mesh.idx.chunks_exact(3) {
+            for n in 0..3 {
+                let (a, b) = (t[n], t[(n + 1) % 3]);
+                *edges.entry([a.min(b), a.max(b)]).or_default() += 1;
+            }
+            let material = |i: u32| mesh.verts[i as usize].normal[3];
+            if material(t[0]) != material(t[1]) || material(t[1]) != material(t[2]) {
+                let mut t = [t[0], t[1], t[2]];
+                t.sort_unstable();
+                seams.push(t);
+            }
+        }
+        let mut edge: Vec<[u32; 2]> = edges.into_iter().filter(|&(_, n)| n == 1).map(|(e, _)| e).collect();
+        edge.sort_unstable();
+        seams.sort_unstable();
+        (edge, seams)
+    }
+
+    #[test]
+    fn a_simpler_mesh_keeps_its_edge_and_where_materials_meet() {
+        // A slope with a ball on it, of another material.
+        let lattice: Vec<i16> = (0..POINTS * POINTS * POINTS)
+            .map(|i| {
+                let (x, y, z) = ((i % POINTS) as f32, (i / (POINTS * POINTS)) as f32, (i / POINTS % POINTS) as f32);
+                let slope = (y - (x + z) / 3.0 - 6.3) * 0.9;
+                let ball = ((x - 30.0).powi(2) + (y - 40.0).powi(2) + (z - 30.0).powi(2)).sqrt() - 9.5;
+                (slope.min(ball).clamp(-1.0, 1.0) * UNIT).round() as i16
+            })
+            .collect();
+        let Voxels::Tree(tree) = octree::build(&lattice, |x, y, z| if (x as f32 - 30.0).abs() < 11.0 && (z as f32 - 30.0).abs() < 11.0 && y > 27 { 3 } else { 1 }) else { panic!("neither empty nor solid") };
+        let whole = net([Some(&tree), None, None, None, None, None, None, None]);
+        let mut simpler = Mesh { verts: whole.verts.clone(), idx: whole.idx.clone() };
+        simplify(&mut simpler);
+        assert!(simpler.idx.len() * 2 < whole.idx.len(), "{} triangles of {} are left", simpler.idx.len() / 3, whole.idx.len() / 3);
+        let ((edge, seams), (edge_after, seams_after)) = (edge_and_seams(&whole), edge_and_seams(&simpler));
+        assert!(!edge.is_empty() && !seams.is_empty());
+        assert!(edge == edge_after, "the mesh's edge has changed: chunks would not join");
+        assert!(seams == seams_after, "the triangles where two materials meet have changed");
+    }
 }

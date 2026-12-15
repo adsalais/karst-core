@@ -10,6 +10,7 @@ bytemuck = { version = "1", features = ["derive"] }
 glam = { version = "0.30", features = ["bytemuck"] }
 png = "0.17"
 winit = "0.30"
+meshopt = "0.7"
 
 [profile.dev]
 opt-level = 2
