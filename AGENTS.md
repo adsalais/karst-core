@@ -103,6 +103,17 @@ answered in the next frames, edits above all.
   anything measured on it.
 - Only measured numbers go in comments and commit messages.
 
+# Tried and dropped
+
+Read this before trying to make something faster; add to it whenever an
+attempt is measured and dropped. (Karst's own list is in its `AGENTS.md`.)
+
+- The mesher's table of where each cell's vertex is (65 x 65 x 65
+  places, filled anew for every chunk) kept by each thread from one chunk
+  to the next, only the places written wiped after: the whole surface of
+  a chunk took 0.466 ms instead of 0.480 ms (192 chunks, one thread), a
+  fortieth of a mesh's time once it is made simpler. Not kept.
+
 # What has been migrated
 
 Update this list with each piece.
