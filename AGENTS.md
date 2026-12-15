@@ -330,7 +330,7 @@ Update this list with each piece.
 - Drawing: `gpu.rs`. The mesh pass (`shaders/mesh.wgsl`) draws what is
   seen in each pixel and traces nothing. The light pass
   (`shaders/light.wgsl`) traces: a ray a pixel toward the sun, through
-  the rings' octrees; the sky's light is a plain tint.
+  the rings' octrees; the sky's light is a plain tint, of the sky's colours.
 - The voxel view (V, `--voxels`): the octrees themselves, a ray a pixel,
   each chunk in its colour: `shaders/voxels.wgsl`. What the passes share
   (the octrees, the ray through them, the light) is in
@@ -347,6 +347,31 @@ Update this list with each piece.
   and 1. In the steps view such pixels are dark blue. P, or
   `--every-pixel`, sends a ray for every pixel as before: to tell
   whether a fault of the shadows comes from this.
+- The sky, from Karst: the sun's course by the hour and the date, the
+  moon as the light once the sun has set, its phases, the stars, the
+  Milky Way and the shooting stars (`sky.rs`, tested there;
+  `shaders/sky.wgsl`, with the noise of `clouds.rs`); the plain sky and
+  the main light's colour are in `shaders/octree.wgsl`, and light the
+  ground. The clock in the top right corner, and while the mouse is free
+  two sliders at the bottom, the time of day and the date (`hud.rs`
+  says where they are, `shaders/blit.wgsl` draws them); `--hour`,
+  `--month`, and `--ui` for a picture with them. Until a slider or
+  `--hour` sets the hour the sun is where it was placed by hand, as
+  before. Rays go to the sun or the moon only, and none where there is
+  no light to bring (the moon down, a new moon). Light pass 1.58 to
+  1.73 ms against 1.52 to 1.60 at the start, 10.40 to 10.70 against
+  10.29 to 10.39 down a slope the sun grazes; 0.48 ms on a moonless
+  night. Not yet: the weather and the clouds, the exposure that follows
+  the brightness of the view (a night is as dark as it is; the ground
+  has the sky's light twelve times over at night, moon or no moon), the glow
+  round bright things.
+- The seasons, from Karst, as far as there is anything for them to
+  change: the grass's colour (straw from autumn, fresh green in spring:
+  `season_grass` in `shaders/octree.wgsl`), with the sun's course and
+  strength above. The snow is the land's own, high up, all year. Not
+  yet: the snow that falls and lies with the weather, the frost, and
+  what belongs to the blades of grass, the flowers, the trees and
+  their fallen leaves.
 - The steps view (R, `--steps`): each pixel in the colour of how many
   steps its ray toward the sun took (blue under 64, green under 128,
   yellow under 256, orange above, red when it ran out of them at 512),
@@ -387,7 +412,7 @@ Update this list with each piece.
   of it is stored or traced. The light pass with it: 1.89 to 1.90 ms
   against 1.73 to 1.86 at the start, 3.80 to 3.81 against 3.51 to 3.52
   looking down at the grass, 5.20 to 5.25 against 5.06 to 5.07 under a
-  low sun. Not yet: the seasons, the blades of grass and the flowers,
+  low sun. Not yet: the blades of grass and the flowers,
   the wet shore, the sun's highlight and how polished a ground is, the
   third texture (fibre: bark and planks, with the trees).
 - Walking, with gravity, jumping and collision against the octrees:

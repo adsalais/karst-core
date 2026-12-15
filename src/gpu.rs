@@ -39,6 +39,9 @@ struct Globals {
     forward: [f32; 4],
     right: [f32; 4],
     up: [f32; 4],
+    light: [f32; 4],
+    clock: [f32; 4],
+    sky: [[f32; 4]; 5],
 }
 
 /// What the shader is told of a chunk (`VIn` in mesh.wgsl).
@@ -78,7 +81,15 @@ pub struct View {
     pub fov_y: f32,
     /// How far (in its cells) a ring hands over to the next.
     pub hand_over: f32,
+    /// Toward the main light: the sun, or the moon once the sun has set.
     pub sun: Vec3,
+    /// Of it: 1 if it is the moon, the sine of the sun's own height, the sun's strength at this time of year, how far into winter (0 to 1).
+    pub light: [f32; 4],
+    /// The night sky, as octree.wgsl's `Globals` says.
+    pub sky: [[f32; 4]; 5],
+    /// Seconds since the start, and the month (0 to 12).
+    pub seconds: f32,
+    pub month: f32,
     /// Draw the octrees themselves, not their meshes.
     pub voxels: bool,
     /// Draw what each ray toward the sun cost, not the picture.
@@ -198,6 +209,7 @@ impl Targets {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&detail.grain) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&detail.sampler) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&first) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&detail.clouds) },
             ],
         });
         let blit_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -223,13 +235,15 @@ fn detail_texture(binding: u32) -> wgpu::BindGroupLayoutEntry {
 struct Detail {
     rock: wgpu::TextureView,
     grain: wgpu::TextureView,
+    /// The noise of clouds.rs, read the same way.
+    clouds: wgpu::TextureView,
     sampler: wgpu::Sampler,
 }
 
 impl Detail {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Detail {
-        let n = crate::detail::SIZE as u32;
-        let [rock, grain] = [("rock detail", crate::detail::rock()), ("grain detail", crate::detail::grain())].map(|(label, levels)| {
+        let detail = crate::detail::SIZE as u32;
+        let [rock, grain, clouds] = [("rock detail", detail, crate::detail::rock()), ("grain detail", detail, crate::detail::grain()), ("cloud noise", crate::clouds::SIZE as u32, vec![crate::clouds::noise()])].map(|(label, n, levels)| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d { width: n, height: n, depth_or_array_layers: n },
@@ -262,7 +276,7 @@ impl Detail {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        Detail { rock, grain, sampler }
+        Detail { rock, grain, clouds, sampler }
     }
 }
 
@@ -342,7 +356,7 @@ impl Renderer {
         let voxels_module = shader("voxels", include_str!("shaders/voxels.wgsl"));
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("world"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         // The two that draw the picture, a ray a pixel: the same but for their shader and what they read.
-        let drawn = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("drawn"), entries: &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None }, read_texture(5)] });
+        let drawn = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("drawn"), entries: &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None }, read_texture(5), detail_texture(6)] });
         let seen = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("seen"), entries: &[read_texture(0), read_texture(1)] });
         let first_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("first"), bind_group_layouts: &[Some(&layout), Some(&seen)], immediate_size: 0 });
         let light_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("light"), bind_group_layouts: &[Some(&layout), Some(&drawn)], immediate_size: 0 });
@@ -359,7 +373,7 @@ impl Renderer {
                 cache: None,
             })
         };
-        let light = over_the_screen("light", &shader("light", concat!(include_str!("shaders/materials.wgsl"), include_str!("shaders/light.wgsl"))), &light_layout, SCENE);
+        let light = over_the_screen("light", &shader("light", concat!(include_str!("shaders/materials.wgsl"), include_str!("shaders/sky.wgsl"), include_str!("shaders/light.wgsl"))), &light_layout, SCENE);
         let first_rays = over_the_screen("first", &shader("first", include_str!("shaders/first.wgsl")), &first_layout, FIRST);
         let voxels = over_the_screen("voxels", &voxels_module, &pipeline_layout, SCENE);
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -505,6 +519,9 @@ impl Renderer {
             forward: view.forward.extend(0.0).to_array(),
             right: right.extend(0.0).to_array(),
             up: (view.up * half).extend(2.0 * half / self.height as f32).to_array(),
+            light: view.light,
+            clock: [view.seconds, view.month, 0.0, 0.0],
+            sky: view.sky,
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 

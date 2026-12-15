@@ -1,16 +1,18 @@
 // Shows the finished picture, and what is written over it: the loading
-// screen, the readout, the crosshair. (The texts and their measures are
+// screen, the readout, the crosshair, the clock and the sliders. (The texts and their measures are
 // put before this file by hud.rs.)
 
 struct Hud {
     size: vec2<u32>,
     // 1: the readout, 2: the loading screen, 4: it is ready, 8: the
-    // crosshair, 16: the colours are to be made ready for the screen here.
+    // crosshair, 16: the colours are to be made ready for the screen here,
+    // 32: the clock, 64: the sliders.
     flags: u32,
     frame: u32,
     done: f32,   // how much is loaded, 0 to 1
     veil: f32,   // how much of the loading screen is left, 1 to 0
-    pad: vec2<f32>,
+    hour: f32,   // negative: the sun is placed by hand
+    month: f32,  // 0 to 12
     readout: array<vec4<u32>, READOUT_COLS * READOUT_ROWS / 4u>,
 };
 @group(0) @binding(0) var<uniform> hud: Hud;
@@ -53,6 +55,75 @@ fn readout(x: i32, y: i32) -> f32 {
     }
     let k = u32(gy / (7 * sc)) * READOUT_COLS + u32(gx / (4 * sc));
     return f32(glyph(FONT[hud.readout[k / 4u][k % 4u]], gx % (4 * sc), gy % (7 * sc), sc));
+}
+
+// The clock and the calendar in the top right corner and, while the mouse
+// is free, the sliders at the bottom: the time of day and the date. 1 on
+// lettering and knobs, 0.5 on a slider's track, 0 on the panel behind
+// them, -1 outside. (Where the sliders are is hud.rs's, which reads the
+// mouse: `slider_at`.)
+fn clock(x: i32, y: i32) -> f32 {
+    if ((hud.flags & 32u) == 0u) {
+        return -1.0;
+    }
+    let w = i32(hud.size.x);
+    let h = i32(hud.size.y);
+    let sc = max(h / 360, 1);
+    let minutes = u32(max(hud.hour, 0.0) * 60.0 + 0.5) % 1440u;
+    let s2 = 2 * sc;
+    let left = w - 6 * sc - 24 * s2;
+    let top = 6 * sc;
+    if (x >= left - 2 * sc && x < w - 4 * sc && y >= top - 2 * sc && y < top + 13 * s2) {
+        let k = (x - left) / (4 * s2);
+        let line = (y - top) / (7 * s2);
+        if (x < left || k > 5 || y < top || line > 1) {
+            return 0.0;
+        }
+        // "HH:MM" (nothing while the sun is placed by hand), and under it "DD MON".
+        var time = array<u32, 6>(38u, minutes / 600u, (minutes / 60u) % 10u, 37u, (minutes % 60u) / 10u, minutes % 10u);
+        if (hud.hour < 0.0) {
+            time = array<u32, 6>(38u, 38u, 38u, 38u, 38u, 38u);
+        }
+        let mi = u32(hud.month) % 12u;
+        let day = u32(fract(hud.month) * 30.0 + 0.01) + 1u;
+        let date = array<u32, 6>(day / 10u, day % 10u, 38u, MONTHS[mi * 3u], MONTHS[mi * 3u + 1u], MONTHS[mi * 3u + 2u]);
+        return f32(glyph(FONT[select(time[k], date[k], line == 1)], x - left - k * 4 * s2, y - top - line * 7 * s2, s2));
+    }
+    if ((hud.flags & 64u) == 0u) {
+        return -1.0;
+    }
+    let x0 = (w * SLIDER_SPAN.x) / SLIDER_SPAN.z;
+    let x1 = (w * SLIDER_SPAN.y) / SLIDER_SPAN.z;
+    if (x < x0 - 26 * sc || x >= x1 + 8 * sc || y < h - (SLIDER_ROW * SLIDERS + 8) * sc || y >= h - 6 * sc) {
+        return -1.0;
+    }
+    for (var k = 0; k < SLIDERS; k++) {
+        let ty = h - SLIDER_ROW * (k + 1) * sc;
+        let nx = x - (x0 - 22 * sc);
+        let ny = y - (ty - 2 * sc);
+        if (nx >= 0 && nx < 16 * sc && glyph(FONT[SLIDER_NAMES[k * 4 + nx / (4 * sc)]], nx % (4 * sc), ny, sc)) {
+            return 1.0;
+        }
+        var along = select(f32(minutes) / 1440.0, hud.month / 12.0, k == 1);
+        if (k == 0 && hud.hour < 0.0) {
+            // The sun is placed by hand: the knob waits where the clock
+            // would start from. Hidden, the slider looked as if it were missing.
+            along = BY_HAND / 24.0;
+        }
+        let knob = x0 + i32(along * f32(x1 - x0));
+        if (abs(x - knob) <= sc && abs(y - ty) <= 4 * sc) {
+            return 1.0;
+        }
+        if (x >= x0 && x <= x1) {
+            // The track, with a tick every three hours or every month.
+            let parts = select(8, 12, k == 1);
+            let tick = (x - x0) * parts % (x1 - x0) < parts;
+            if (abs(y - ty) < max(sc / 2, 1) || (tick && abs(y - ty) <= 2 * sc)) {
+                return 0.5;
+            }
+        }
+    }
+    return 0.0;
 }
 
 // The loading screen's lettering: 1 on the project's name and on the
@@ -116,6 +187,10 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let text = readout(x, y);
     if (text >= 0.0) {
         c = mix(c * 0.3, LETTERS, text);
+    }
+    let ck = clock(x, y);
+    if (ck >= 0.0) {
+        c = mix(c * 0.3, LETTERS, ck);
     }
     if (loading) {
         c = mix(c, vec3<f32>(1.0, 0.97, 0.88), title(x, y) * hud.veil);

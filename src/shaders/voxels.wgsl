@@ -30,7 +30,7 @@ fn fs(v: VOut) -> @location(0) vec4<f32> {
     // (The rings hand over where their meshes do.)
     let hit = trace(vec3<f32>(0.0), dir, 0u, globals.rings.x, 0.0, true);
     if (hit.t < 0.0) {
-        return vec4<f32>(shown(SKY * 1.6), 1.0);
+        return vec4<f32>(shown(plain_sky(dir, false)), 1.0);
     }
     var colour = albedo(3u);
     if (hit.cell != NO_CELL) {
@@ -46,5 +46,5 @@ fn fs(v: VOut) -> @location(0) vec4<f32> {
     if (any((from_side < vec3<f32>(line)) & (abs(hit.normal) < vec3<f32>(0.5)))) {
         colour *= 0.3;
     }
-    return vec4<f32>(shade(colour, hit.normal, max(dot(hit.normal, globals.sun.xyz), 0.0), hit.t), 1.0);
+    return vec4<f32>(shade(colour, hit.normal, max(dot(hit.normal, globals.sun.xyz), 0.0), hit.t, dir), 1.0);
 }

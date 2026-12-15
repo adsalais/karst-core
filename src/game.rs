@@ -3,6 +3,7 @@
 use crate::gpu::{Drawn, Renderer, View};
 use crate::hud::{Loading, Screen};
 use crate::rings;
+use crate::sky;
 use crate::stream::Streamer;
 use crate::terrain;
 use crate::walk::Walker;
@@ -24,8 +25,15 @@ pub struct Game {
     pub eye: DVec3,
     pub yaw: f32,
     pub pitch: f32,
-    /// The sun: which way round from north it stands, and how high (radians).
+    /// The sun as placed by hand: which way round from north it stands, and how high (radians).
     pub sun: (f32, f32),
+    /// The hour of the day (0 to 24), which then places the sun, and the
+    /// moon once the sun has set; none: the sun is where it was placed by hand.
+    pub hour: Option<f32>,
+    /// The date: months since the new year (0 to 12, 30 days to a month).
+    pub month: f32,
+    /// Seconds since the start.
+    seconds: f32,
     /// On foot, or flying.
     pub walk: bool,
     /// How wide on the screen (pixels) a cell of the next ring is where a ring hands over to it.
@@ -54,6 +62,9 @@ pub struct Game {
     pub readout: bool,
     /// The mark at the middle of the window is shown.
     pub crosshair: bool,
+    /// The clock is shown, and with it the sliders.
+    pub clock: bool,
+    pub sliders: bool,
     lines: Vec<String>,
     frames: u32,
     /// A frame's time, smoothed (ms).
@@ -73,7 +84,7 @@ impl Game {
     /// ground, for pictures up to `height` pixels high (see `ring_width`).
     pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), height: u32, pixels: f32) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
-        Game { eye: DVec3::new(x, ground(x, z) + above * 100.0, z), yaw, pitch, sun, walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, streamer: Streamer::new(ring_width(height, pixels)), loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
+        Game { eye: DVec3::new(x, ground(x, z) + above * 100.0, z), yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, clock: false, sliders: false, walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, streamer: Streamer::new(ring_width(height, pixels)), loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
     }
 
     /// The ways the camera looks, to its right and up.
@@ -108,6 +119,16 @@ impl Game {
             let wish = Vec3::new(way.x, 0.0, way.z).normalize_or_zero() * speed;
             let world = |p| self.streamer.distance(p).unwrap_or(1.0) as f64;
             self.eye = self.walker.step(&world, self.eye, wish.as_dvec3(), jump, dt as f64);
+        }
+    }
+
+    /// A slider has been put at `along` (0 to 1): the time of day (0), by
+    /// minutes, or the date (1), by days.
+    pub fn slide(&mut self, slider: usize, along: f32) {
+        if slider == 0 {
+            self.hour = Some((along * 1440.0).round().min(1439.0) / 60.0);
+        } else {
+            self.month = (along * 360.0).round().min(359.0) / 30.0;
         }
     }
 
@@ -150,7 +171,8 @@ impl Game {
             // Where you stand and look, in the order --cam takes them.
             format!("{:.1} {:.1} {:.1}", self.eye.x / 100.0, self.above_ground() / 100.0, self.eye.z / 100.0),
             format!("DIR {:.2} {:.2}", self.yaw, self.pitch),
-            format!("SUN {:.2} {:.2}", self.sun.0, self.sun.1),
+            // The sun as --sun takes it, or the hour and the month as --hour and --month do.
+            self.hour.map_or(format!("SUN {:.2} {:.2}", self.sun.0, self.sun.1), |hour| format!("HOUR {hour:.2} M {:.2}", self.month)),
             // How far the finest ring reaches (m), and how many chunks wide a ring's window is.
             format!("RING {:.2}M / {}", self.hand_over / 100.0, self.streamer.width),
         ];
@@ -171,11 +193,19 @@ impl Game {
             self.write_readout(r);
         }
         let (forward, _, up) = self.basis();
+        self.seconds += dt;
         let (azimuth, elevation) = self.sun;
-        let sun = Vec3::new(elevation.cos() * azimuth.sin(), elevation.sin(), elevation.cos() * azimuth.cos());
-        let view = View { eye: self.eye, forward, up, fov_y: FOV_Y, hand_over: self.hand_over, sun, voxels: self.voxels, steps: self.steps, every_pixel: self.every_pixel };
+        let by_hand = (Vec3::new(elevation.cos() * azimuth.sin(), elevation.sin(), elevation.cos() * azimuth.cos()), false, elevation.sin());
+        let (sun, moon, sun_height) = self.hour.map_or(by_hand, |hour| sky::light(self.month, hour));
+        let winter = 0.5 - 0.5 * sky::summer(self.month);
+        // (The sun is a little weaker in winter.)
+        let light = [moon as u8 as f32, sun_height, 1.0 - 0.18 * winter, winter];
+        let k = sky::at(self.month, self.hour.unwrap_or(sky::BY_HAND));
+        let night = [k.axes[0].extend(k.lit), k.axes[1].extend(k.shower), k.axes[2].extend(k.which), k.moon.extend(k.moon_size), k.sun.extend(0.0)].map(|v| v.to_array());
+        let view = View { eye: self.eye, forward, up, fov_y: FOV_Y, hand_over: self.hand_over, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), voxels: self.voxels, steps: self.steps, every_pixel: self.every_pixel };
         let draws = if self.loading { Vec::new() } else { self.streamer.draws() };
-        let screen = Screen { crosshair: loading.is_none() && self.held_at.is_none() && self.crosshair, loading, readout: self.readout.then_some(&self.lines[..]) };
+        let playing = loading.is_none() && self.held_at.is_none();
+        let screen = Screen { crosshair: playing && self.crosshair, clock: (playing && self.clock).then_some((self.hour, self.month)), sliders: self.sliders, loading, readout: self.readout.then_some(&self.lines[..]) };
         self.drawn = r.render(&view, &self.streamer.windows, &draws, &screen);
         self.drawn
     }

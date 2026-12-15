@@ -21,11 +21,14 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let at = textureLoad(place, vec2<i32>(fc.xy), 0);
     if (at.w == 0.0) {
-        return vec4<f32>(shown(SKY * 1.6), 1.0);
+        // The sky, the way this pixel looks.
+        let across = fc.xy / vec2<f32>(textureDimensions(place)) * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+        return vec4<f32>(shown(sky_seen(normalize(globals.forward.xyz + globals.right.xyz * across.x + globals.up.xyz * across.y))), 1.0);
     }
     let surface = textureLoad(facing, vec2<i32>(fc.xy), 0);
     let n = surface.xyz;
-    var sunlight = max(dot(n, globals.sun.xyz), 0.0);
+    // (No ray where no light would come: the moon under the horizon, a new moon.)
+    var sunlight = max(dot(n, globals.sun.xyz), 0.0) * f32(sun_color().b > 0.0);
     if (sunlight > 0.0) {
         // The sun's light is known for one pixel in four (first.wgsl).
         // Where the nine of them around this one are of its surface and
@@ -84,5 +87,5 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let look = look_of(u32(surface.w), base, globals.eye_in_window[ring].xyz * at.w + at.xyz, n, far, -at.xyz / far, far * globals.up.w);
     // (The ray was sent, or not, by the way the mesh faces; the light it brings falls on the finer relief.)
     sunlight *= max(dot(look.normal, globals.sun.xyz), 0.0) / max(dot(n, globals.sun.xyz), 1e-3);
-    return vec4<f32>(shade(look.colour, n, sunlight, far), 1.0);
+    return vec4<f32>(shade(look.colour, n, sunlight, far, at.xyz / far), 1.0);
 }
