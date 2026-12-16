@@ -614,7 +614,8 @@ impl Growing {
                 self.oak_limb(on, at, r * share.sqrt(), &mut sector, height, (out * 0.75 + Vec3::Y).normalize(), 1);
                 let above = r * (1.0 - share).sqrt();
                 let next = at + (Vec3::Y - out * 0.3 * share.sqrt()).normalize() * between;
-                self.parts.push(Part { parent: Some(on), a: at, b: next, ra: (r + above) * 0.5, rb: above, order: 0, leaves: None });
+                // (Thinning from the one to the other over its length: no step where the limb left.)
+                self.parts.push(Part { parent: Some(on), a: at, b: next, ra: r, rb: above, order: 0, leaves: None });
                 (on, at, r, left) = (self.parts.len() as u32 - 1, next, above, left - sector.len());
             }
             self.parts[first].leaves = body;
@@ -629,10 +630,25 @@ impl Growing {
     fn oak_limb(&mut self, parent: u32, from: Vec3, r: f32, ends: &mut [Vec3], height: f32, heading: Vec3, order: u8) {
         let n = ends.len();
         let centre = ends.iter().copied().sum::<Vec3>() / n as f32;
+        // Wood other than the trunk gives off one branch at a time: the
+        // places it must reach are divided in two, along the way they are
+        // most spread, and the limb goes on toward the larger share of
+        // them while the smaller leaves it as a side branch. (It forked
+        // evenly toward the middle of them all, both halves turning away
+        // as hard: a bare crown of Ys, and at its tips of aerials.)
+        let far = ends.iter().copied().max_by(|a, b| (*a - centre).length_squared().total_cmp(&(*b - centre).length_squared())).unwrap();
+        let axis = (far - centre).normalize_or(Vec3::X);
+        ends.sort_by(|a, b| a.dot(axis).total_cmp(&b.dot(axis)));
+        let cut = if n <= 3 { 1 } else { ((n as f32 * self.rng.between((0.3, 0.45))) as usize).clamp(1, n - 1) };
+        // (Of two or three, it is the one furthest out of the way that leaves as the side branch.)
+        if n > 1 && (centre - ends[0]).length_squared() < (centre - ends[n - 1]).length_squared() && n <= 3 {
+            ends.reverse();
+        }
+        let main = ends[cut.min(n - 1)..].iter().copied().sum::<Vec3>() / (n - cut.min(n - 1)) as f32;
         // (It divides before the nearest of the places it must reach: run past one, the limb to it turned back on itself, a hairpin.)
-        let toward = (centre - from).normalize_or(heading);
+        let toward = (centre.lerp(main, 0.6) - from).normalize_or(heading);
         let nearest = ends.iter().map(|e| (*e - from).dot(toward)).fold(f32::MAX, f32::min);
-        let part_way = ((centre - from).length() * self.rng.between((0.42, 0.58))).min(nearest * 0.75).max((centre - from).length() * 0.15);
+        let part_way = ((centre - from).length() * self.rng.between((0.3, 0.45))).min(nearest * 0.75).max((centre - from).length() * 0.15);
         let to = if n == 1 { centre } else { from + toward * part_way };
         let run = to - from;
         // Crooked: its middle is pushed aside and a little upward, so that limbs arch.
@@ -640,34 +656,39 @@ impl Growing {
         let bend = from.lerp(to, self.rng.between((0.4, 0.6))) + aside * run.length() * 0.2 + Vec3::Y * run.length() * 0.09;
         let ctrl = bend.lerp(from + heading * run.length() * 0.5, 0.5);
         let r_end = r * 0.9;
-        let pieces = if r > 10.0 { 5 } else if r > 4.0 { 3 } else { 1 };
+        // (Even the thinnest is bent, in two parts: a straight stick set at an angle is what an aerial is made of.)
+        let pieces = if r > 10.0 { 5 } else if r > 4.0 { 3 } else { 2 };
         let last = self.bent(Some(parent), from, ctrl, to, r, r_end, pieces, order);
         let heading = (to - ctrl).normalize_or(heading);
         if n == 1 {
-            // A twig's end: a mass of leaves, and one to three smaller ones round and behind it, each on a twig of its own, of sizes that differ, so that the dome's outline is lumpy and no two ends alike.
+            // A twig's end: a mass of leaves, and one to three smaller ones beside it, of sizes that differ, so that the dome's outline is lumpy and no two ends alike. Each is on a twig of its own, and those leave this one one at a time along it, forward and to one side then the other.
             let rp = height * OAK_PAD * self.rng.between((0.6, 1.2));
             let pad = |g: &mut Growing, k: f32| Vec3::new(rp * k * g.rng.between((0.85, 1.4)), rp * k * g.rng.between((0.5, 0.85)), rp * k * g.rng.between((0.85, 1.4)));
             self.parts[last as usize].leaves = Some((to + Vec3::Y * rp * 0.3, pad(self, 1.0)));
-            for _ in 0..1 + (self.rng.next() * 3.0) as u32 {
-                let at = to + self.around() * rp * self.rng.between((0.9, 1.7)) + Vec3::Y * rp * self.rng.between((-0.6, 0.5));
+            let side = heading.cross(Vec3::Y).normalize_or(Vec3::X);
+            let count = 1 + (self.rng.next() * 3.0) as u32;
+            for k in 0..count {
+                let along = (0.3 + 0.55 * (k as f32 + self.rng.next()) / count as f32) * pieces as f32;
+                let piece = (along as u32).min(pieces - 1);
+                let on = last + 1 - pieces + piece;
+                let start = self.parts[on as usize].a.lerp(self.parts[on as usize].b, along - piece as f32);
+                let way = (heading * 0.8 + side * if k % 2 == 0 { 0.6 } else { -0.6 } + Vec3::Y * self.rng.between((-0.25, 0.3))).normalize();
+                let at = start + way * rp * self.rng.between((0.9, 1.6));
                 let k = self.rng.between((0.35, 0.8));
-                let twig = r_end * 0.8;
+                let twig = (self.parts[on as usize].rb * 0.65).max(1.5);
                 let leaves = Some((at, pad(self, k)));
-                self.parts.push(Part { parent: Some(last), a: to, b: at, ra: twig, rb: twig * 0.6, order: 3, leaves });
+                let middle = start.lerp(at, 0.5) + Vec3::Y * (at - start).length() * 0.08;
+                let tip = self.bent(Some(on), start, middle, at, twig, twig * 0.6, 2, 3);
+                self.parts[tip as usize].leaves = leaves;
             }
             return;
         }
-        // The places divided in two, along the way they are most spread.
-        let far = ends.iter().copied().max_by(|a, b| (*a - centre).length_squared().total_cmp(&(*b - centre).length_squared())).unwrap();
-        let axis = (far - centre).normalize_or(Vec3::X);
-        ends.sort_by(|a, b| a.dot(axis).total_cmp(&b.dot(axis)));
-        let cut = if n <= 3 { 1 } else { ((n as f32 * self.rng.between((0.35, 0.65))) as usize).clamp(1, n - 1) };
-        let (a, b) = ends.split_at_mut(cut);
-        for half in [a, b] {
-            // (Never thicker than the wood it leaves.)
-            let rc = (r_end * (half.len() as f32 / n as f32).powf(SHARE)).max(3.0).min(r_end);
-            self.oak_limb(last, to, rc, half, height, heading, (order + 1).min(3));
-        }
+        let (side, on) = ends.split_at_mut(cut);
+        // The side branch, then the limb going on: of the same order, since it is the same limb.
+        let thick = |share: usize| (r_end * (share as f32 / n as f32).powf(SHARE)).max(3.0).min(r_end);
+        let (r_side, r_on) = (thick(side.len()), thick(on.len()));
+        self.oak_limb(last, to, r_side, side, height, heading, (order + 1).min(3));
+        self.oak_limb(last, to, r_on, on, height, heading, order);
     }
 }
 
@@ -816,7 +837,7 @@ impl Skeleton {
 }
 
 /// How far a part runs into the wood it leaves, of its radius, where it leaves it squarely.
-const BLEND: f32 = 1.2;
+const BLEND: f32 = 1.6;
 
 /// The tree the viewer shows (viewer.rs), standing on its floor at the
 /// world's origin: the only tree there is, until trees are placed in the world.
