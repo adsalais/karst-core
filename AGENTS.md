@@ -140,6 +140,12 @@ Measurements that misled:
   faded, 0.8, 0.6, 1.0 after, 0.4, 0.1, 0.3 before the textures; rock
   1.0 to 1.2 throughout, 0.4 to 0.7 without its detail texture; the
   near grass, which looks steady, 0.9.
+- A change of lighting judged by still pictures only: the sky gave the
+  ground less than half the fill light it had, every grain of the
+  ground stood out more, and the whole picture shimmered more under a
+  moving camera (pixels changing by more than 24 levels for a step of
+  3.5 cm: 86 795 against 62 998). After a change to the light, render
+  two pictures 3.5 cm apart, before and after, and count.
 
 - A flicker looked for in two pictures a frame apart with nothing
   changing: the clouds' flicker showed only while the weather moved.

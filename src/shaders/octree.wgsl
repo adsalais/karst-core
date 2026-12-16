@@ -204,6 +204,17 @@ fn shown(c: vec3<f32>) -> vec3<f32> {
     return c * 0.5 / (1.0 + c * 0.5);
 }
 
+// How much of the main light the land around sends back onto the ground
+// (see `lit`). The sky's own light is less than half the plain tint the
+// ground had before there was a sky (0.11, 0.23, 0.66 against 0.30, 0.50,
+// 0.85 under the default sun): with it alone the unlit side of every
+// grain of the ground was darker, the grain stood out more, and the
+// ground shimmered more under a moving camera. Pixels changing by more
+// than 24 levels for a step of 3.5 cm, in two views: 86 795 and 7 841
+// with the sky's light alone; 64 876 and 5 717 with this; 62 998 and
+// 5 582 before there was a sky.
+const SENT_BACK: f32 = 0.2;
+
 // The light off a surface of colour `colour` facing `n` that gets
 // `sunlight` of the main light (0 to 1).
 fn lit(colour: vec3<f32>, n: vec3<f32>, sunlight: f32) -> vec3<f32> {
@@ -211,7 +222,11 @@ fn lit(colour: vec3<f32>, n: vec3<f32>, sunlight: f32) -> vec3<f32> {
     // down away from the sun, half and half, more of it on what faces up.
     let low = normalize(vec3<f32>(-globals.sun.x, 0.3, -globals.sun.z));
     let sky_light = 0.5 * (plain_sky(vec3<f32>(0.0, 1.0, 0.0), true) + plain_sky(low, true));
-    return colour * (sun_color() * sunlight + sky_light * (0.5 + 0.5 * n.y));
+    // And the light the land around sends back, which nothing here
+    // traces: a share of the main light, by how high it stands and how
+    // much of it the clouds let through.
+    let sent_back = sun_color() * max(globals.sun.y, 0.0) * globals.wx[3].w * SENT_BACK;
+    return colour * (sun_color() * sunlight + (sky_light + sent_back) * (0.5 + 0.5 * n.y));
 }
 
 // The colour shown of that surface, `far` cm away toward `toward`.
