@@ -47,34 +47,98 @@ fn known(sticks: &[Stick], s: f32) -> Vec<f32> {
 
 /// How far each lattice point of the chunk at `origin` is from the wood
 /// (cm, negative inside) and which way the wood runs there; `f32::MAX`
-/// where it is further than counts, and nothing if no stick comes near.
+/// where it is further than counts (two cells, or anything more), and
+/// nothing if no stick comes near.
 /// Each stick is run into those before it where they meet
 /// (`Stick::blend`): a limb leaves its trunk, and a root the foot, by a
 /// rounded hollow, not a crease.
 fn wood(sticks: &[Stick], known: &[f32], origin: Vec3, s: f32) -> Vec<(f32, u8)> {
     let sleeve = 2.0 * s;
+    // The sticks whose boxes come into the chunk.
+    let boxed: Vec<(&Stick, f32, Vec3, Vec3)> = sticks
+        .iter()
+        .zip(known)
+        .filter_map(|(w, &known)| {
+            let out = w.ra + known + sleeve;
+            let lo = ((w.a.min(w.b) - out - origin) / s).floor().max(Vec3::ZERO);
+            let hi = ((w.a.max(w.b) + out - origin) / s).ceil().min(Vec3::splat(POINTS as f32 - 1.0));
+            (!hi.cmplt(lo).any()).then_some((w, known, lo, hi))
+        })
+        .collect();
+    if boxed.is_empty() {
+        return Vec::new();
+    }
+    // Most of a stick's box is air that nothing is written in: a point
+    // counts only if it ends up less than `sleeve` from the wood, and
+    // each stick that joins takes at most a quarter of its blend off the
+    // nearest (a fir's whorl is many at one place). So the chunk is gone
+    // over in blocks of `BLOCK` points first, by their middles, with the
+    // block's half width and the sticks' taper allowed for (`reach`):
+    // - a block further from every stick than that is left out;
+    // - a block deep in one stick, three cells and more at every point,
+    //   is wood through and through: no cell there has a surface, and it
+    //   is filled without being measured;
+    // - in the others, a stick further off than the nearest by more than
+    //   the largest blend there neither is the wood there nor joins it,
+    //   and is left out of that block.
+    // What is written is the same wherever it is less than `sleeve`.
+    // (Every point of every box was worked out for every stick: 19.3 s
+    // of the threads' time for the oak's foot from 1.6 m, 10.0 s so.)
+    const BLOCK: usize = 8;
+    let blocks = POINTS.div_ceil(BLOCK);
+    let reach = BLOCK as f32 * 0.5 * s * 3.0f32.sqrt() * 1.5;
     let mut wood: Vec<(f32, u8)> = Vec::new();
-    for (w, known) in sticks.iter().zip(known) {
-        let out = w.ra + known + sleeve;
-        let lo = ((w.a.min(w.b) - out - origin) / s).floor().max(Vec3::ZERO);
-        let hi = ((w.a.max(w.b) + out - origin) / s).ceil().min(Vec3::splat(POINTS as f32 - 1.0));
-        if hi.cmplt(lo).any() {
+    let mut here: Vec<(usize, f32)> = Vec::new();
+    for i in 0..blocks * blocks * blocks {
+        let first = [i % blocks, i / (blocks * blocks), i / blocks % blocks].map(|b| b * BLOCK);
+        let last = first.map(|f| (f + BLOCK - 1).min(POINTS - 1));
+        let (from, to) = (Vec3::from_array(first.map(|f| f as f32)), Vec3::from_array(last.map(|f| f as f32)));
+        let middle = origin + (from + BLOCK as f32 * 0.5) * s;
+        let (mut nearest, mut most, mut joins, mut axis) = (f32::MAX, 0.0f32, 0.0f32, 0);
+        here.clear();
+        for (k, &(w, _, lo, hi)) in boxed.iter().enumerate() {
+            if from.cmple(hi).all() && to.cmpge(lo).all() {
+                let d = w.distance(middle);
+                if d < nearest {
+                    (nearest, axis) = (d, w.axis);
+                }
+                most = most.max(w.blend);
+                joins += 0.25 * w.blend;
+                here.push((k, d));
+            }
+        }
+        let deep = nearest + reach < -3.0 * s;
+        if !deep && nearest - reach - joins >= sleeve {
             continue;
         }
         if wood.is_empty() {
             wood = vec![(f32::MAX, 0); POINTS * POINTS * POINTS];
         }
-        for y in lo.y as usize..=hi.y as usize {
-            for z in lo.z as usize..=hi.z as usize {
-                for x in lo.x as usize..=hi.x as usize {
-                    let d = w.distance(origin + Vec3::new(x as f32, y as f32, z as f32) * s);
-                    let (was, axis) = wood[at(x, y, z)];
-                    if d >= sleeve + known || d >= was + w.blend {
-                        continue;
+        if deep {
+            for y in first[1]..=last[1] {
+                for z in first[2]..=last[2] {
+                    wood[at(first[0], y, z)..=at(last[0], y, z)].fill((-3.0 * s, axis));
+                }
+            }
+            continue;
+        }
+        for &(k, d) in here.iter().filter(|(_, d)| d - reach <= nearest + reach + most) {
+            let (w, known, lo, hi) = boxed[k];
+            if d - reach >= sleeve + known {
+                continue;
+            }
+            let (lo, hi) = (lo.max(from), hi.min(to));
+            for y in lo.y as usize..=hi.y as usize {
+                for z in lo.z as usize..=hi.z as usize {
+                    for x in lo.x as usize..=hi.x as usize {
+                        let d = w.distance(origin + Vec3::new(x as f32, y as f32, z as f32) * s);
+                        let (was, axis) = wood[at(x, y, z)];
+                        if d < sleeve + known && d < was + w.blend {
+                            // (Where the two are less than `blend` apart, less far than either.)
+                            let near = if w.blend > 0.0 { (w.blend - (d - was).abs()).max(0.0) / w.blend } else { 0.0 };
+                            wood[at(x, y, z)] = (d.min(was) - near * near * w.blend * 0.25, if d < was { w.axis } else { axis });
+                        }
                     }
-                    // (Where the two are less than `blend` apart, less far than either.)
-                    let near = if w.blend > 0.0 { (w.blend - (d - was).abs()).max(0.0) / w.blend } else { 0.0 };
-                    wood[at(x, y, z)] = (d.min(was) - near * near * w.blend * 0.25, if d < was { w.axis } else { axis });
                 }
             }
         }
@@ -200,7 +264,12 @@ impl Column {
         // keeps it. From the ground: its height above it, made shorter by
         // the slope, which is about the distance straight to it.
         let from_ground = |g: &Ground, y: usize| (origin.y + y as f32 * s - g.height) * g.normal.y;
-        let kept = |d: f32| ((d / s).clamp(-1.0, 1.0) * UNIT).round() as i16;
+        // (To the nearest whole number, halves away from nothing: `round`
+        // itself is a call to the system's library for every point.)
+        let kept = |d: f32| {
+            let d = (d / s).clamp(-1.0, 1.0) * UNIT;
+            (d + 0.5f32.copysign(d)) as i16
+        };
         // The land is a height: over each point of the ground only the
         // few lattice points next to the surface are less than a cell
         // from it, and only those are worked out (with one more each way,
@@ -213,6 +282,20 @@ impl Column {
             let (middle, half) = ((g.height - origin.y) / s, 1.0 / g.normal.y);
             ((middle - half).floor() as i32 - 1, (middle + half).ceil() as i32 + 1)
         }).collect();
+        // A tree's foliage, from the one shape every ring reads
+        // (`trees::Field`), and its wood: first, since most chunks of the
+        // box a tree stands in hold neither, only air, and are done here.
+        // (Each was written in full all the same, the lattice, the
+        // materials and the octree: see AGENTS.md for what that cost.)
+        let leafy = self.foliage.as_ref().is_some_and(|(tree, foot)| tree.foliage.touches(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s));
+        // (The wood is known this much further out than it is written, to clear the foliage from round it: below.)
+        let sleeve = 2.0 * s;
+        let wood = wood(&self.sticks, &self.known, origin, s);
+        let over_the_ground = near.iter().all(|&(_, hi)| hi < 0);
+        let reaches = |lo: Vec3, hi: Vec3| lo.cmple(origin + (POINTS - 1) as f32 * s).all() && hi.cmpge(origin).all();
+        if over_the_ground && !leafy && wood.iter().all(|w| w.0 >= s) && !self.boulders.iter().any(|b| reaches(b.centre - b.radii, b.centre + b.radii)) {
+            return Voxels::Empty;
+        }
         let mut lattice = vec![0i16; POINTS * POINTS * POINTS];
         for (y, level) in lattice.chunks_exact_mut(POINTS * POINTS).enumerate() {
             for ((d, g), &(lo, hi)) in level.iter_mut().zip(&self.ground).zip(&near) {
@@ -239,20 +322,23 @@ impl Column {
                 }
             }
         }
-        // A tree's foliage, from the one shape every ring reads (`trees::Field`).
-        if let Some((tree, foot)) = &self.foliage {
-            tree.foliage.near(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s, s, &mut |[x, y, z], d| {
-                if d < s && d < from_ground(&self.ground[x + POINTS * z], y) && kept(d) <= lattice[at(x, y, z)] {
-                    lattice[at(x, y, z)] = kept(d);
-                    made[at(x, y, z)] = (tree.leaf, 0);
+        if let Some((tree, foot)) = self.foliage.as_ref().filter(|_| leafy) {
+            tree.foliage.near(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s, s, &mut |[x, y, z], run, d| {
+                // (A row deep in a mass, in a chunk the ground does not reach: nothing to compare.)
+                if run > 1 && over_the_ground {
+                    lattice[at(x, y, z)..at(x + run, y, z)].fill(-(UNIT as i16));
+                    made[at(x, y, z)..at(x + run, y, z)].fill((tree.leaf, 0));
+                    return;
+                }
+                for x in x..x + run {
+                    if d < s && d < from_ground(&self.ground[x + POINTS * z], y) && kept(d) <= lattice[at(x, y, z)] {
+                        lattice[at(x, y, z)] = kept(d);
+                        made[at(x, y, z)] = (tree.leaf, 0);
+                    }
                 }
             });
         }
-        // The wood, after the foliage: where both are, it is wood. It is
-        // known this much further out than it is written, to clear the
-        // foliage from round it (below).
-        let sleeve = 2.0 * s;
-        let wood = wood(&self.sticks, &self.known, origin, s);
+        // The wood, after the foliage: where both are, it is wood.
         for (i, &(d, axis)) in wood.iter().enumerate().filter(|(_, w)| w.0 < sleeve) {
             // Wood inside a mass of foliage: taken together they are one
             // solid, with no surface where the wood is, and where the mass
@@ -316,6 +402,47 @@ mod tests {
             }
         }
         assert!(seen > 1000, "{seen} points on the wood");
+    }
+
+    /// The wood's distances, worked out block by block with the sticks
+    /// that count in each, are what every stick at every point gives,
+    /// wherever they are less than two cells: for the three trees, in
+    /// the rings of 1, 4 and 16 cm, in the chunks about the trunk.
+    #[test]
+    fn the_blocks_of_wood_leave_nothing_out() {
+        let mut compared = 0;
+        for species in [trees::Species::Oak, trees::Species::Fir, trees::Species::TallOak] {
+            let tree = trees::grow(species, 1, 1.0);
+            for s in [1.0f32, 4.0, 16.0] {
+                let sticks = tree.wood(s);
+                let known = known(&sticks, s);
+                let size = CHUNK as f32 * s;
+                for chunk in [[0, 0, 0], [-1, 0, 0], [0, 1, -1], [1, 2, 0], [-1, 4, 1], [0, 6, 0], [2, 5, -2]] {
+                    let origin = Vec3::new(chunk[0] as f32, chunk[1] as f32, chunk[2] as f32) * size;
+                    let wood = wood(&sticks, &known, origin, s);
+                    for i in (0..POINTS * POINTS * POINTS).step_by(7) {
+                        let p = origin + Vec3::new((i % POINTS) as f32, (i / (POINTS * POINTS)) as f32, (i / POINTS % POINTS) as f32) * s;
+                        let mut plain = f32::MAX;
+                        for (w, known) in sticks.iter().zip(&known) {
+                            let d = w.distance(p);
+                            if d < 2.0 * s + known && d < plain + w.blend {
+                                let near = if w.blend > 0.0 { (w.blend - (d - plain).abs()).max(0.0) / w.blend } else { 0.0 };
+                                plain = d.min(plain) - near * near * w.blend * 0.25;
+                            }
+                        }
+                        let found = wood.get(i).map_or(f32::MAX, |w| w.0);
+                        if plain < 2.0 * s && plain >= -3.0 * s {
+                            compared += 1;
+                            assert!((found - plain).abs() < 1e-3 * s, "{species:?}, cells of {s} cm, chunk {chunk:?}, point {i}: {found} for {plain}");
+                        } else {
+                            // (Deep in the wood it is only said to be deep, and far out only to be far.)
+                            assert!(if plain < 0.0 { found <= -3.0 * s } else { found >= 2.0 * s }, "{species:?}, cells of {s} cm, chunk {chunk:?}, point {i}: {found} for {plain}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(compared > 10000, "{compared} points near the wood");
     }
 
     /// Chunk (cx, cy, cz) of ring `l`, written from the land.

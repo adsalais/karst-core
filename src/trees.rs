@@ -320,15 +320,47 @@ impl Foliage {
     #[allow(dead_code)]
     pub fn distance(&self, cell: f32, p: Vec3) -> f32 {
         let mut found = 2.0 * cell.max(FOLIAGE_CELL);
-        self.near(cell, p, p, cell.max(1.0), &mut |_, d| found = d);
+        self.near(cell, p, p, cell.max(1.0), &mut |_, _, d| found = d);
         found
+    }
+
+    /// Can any point of the box from `lo` to `hi` be inside the foliage
+    /// or less than `cell` cm out of it? (Never no when one is: for
+    /// cells wider than `FOLIAGE_CELL` it goes by the foliage's box.)
+    pub fn touches(&self, cell: f32, lo: Vec3, hi: Vec3) -> bool {
+        let Some((first, last)) = self.bounds else { return false };
+        let reach = Self::reach(cell);
+        if lo.cmpgt(last + reach).any() || hi.cmplt(first - reach).any() {
+            return false;
+        }
+        if cell > FOLIAGE_CELL {
+            return true;
+        }
+        // (The grid's cells the box is in, as `near` goes through them.)
+        let wide = FOLIAGE_CELL;
+        let (points, grid) = self.fine();
+        let from = ((lo - first) / wide).floor().as_ivec3().max(glam::IVec3::ZERO);
+        let to = (((hi - first) / wide).floor().as_ivec3() + 1).min(glam::IVec3::from_array(points.map(|n| n as i32)) - 1);
+        let level = (cell / (2.0 * wide) * 127.0).ceil() as i8;
+        (from.y..=to.y).any(|y| (from.z..=to.z).any(|z| (from.x..=to.x).any(|x| grid[x as usize + points[0] * (z as usize + points[2] * y as usize)] < level)))
+    }
+
+    /// The formula on a grid of `FOLIAGE_CELL` from the box's first corner (see `grid`), made when first asked for.
+    fn fine(&self) -> &([usize; 3], Vec<i8>) {
+        let (first, last) = self.bounds.unwrap();
+        let (wide, far) = (FOLIAGE_CELL, 2.0 * FOLIAGE_CELL);
+        self.grid.get_or_init(|| {
+            let points = ((last - first) / wide).round().to_array().map(|n| n as usize + 1);
+            (points, self.sampled(wide, first, wide, points, far).into_iter().map(|d| (d / far * 127.0).round() as i8).collect())
+        })
     }
 
     /// Calls `found` for the points from `lo`, every `step` cm along each
     /// axis, as far as `hi`, that are inside the foliage or less than
     /// `cell` cm out of it: which point (how many steps along each axis)
-    /// and how far it is from the surface (see `distance`).
-    pub fn near(&self, cell: f32, lo: Vec3, hi: Vec3, step: f32, found: &mut dyn FnMut([usize; 3], f32)) {
+    /// and how far it is from the surface (see `distance`). Or which
+    /// first point and how many after it along x, all that far or more.
+    pub fn near(&self, cell: f32, lo: Vec3, hi: Vec3, step: f32, found: &mut dyn FnMut([usize; 3], usize, f32)) {
         let Some((first, last)) = self.bounds else { return };
         if cell > FOLIAGE_CELL {
             // The formula itself, at the points that are in the box.
@@ -341,7 +373,7 @@ impl Foliage {
             let n = (b - a + 1.0).to_array().map(|v| v as usize);
             let d = self.sampled(cell, lo + a * step, step, n, 2.0 * cell);
             for (i, &d) in d.iter().enumerate().filter(|(_, d)| **d < cell) {
-                found([a.x as usize + i % n[0], a.y as usize + i / (n[0] * n[2]), a.z as usize + i / n[0] % n[2]], d);
+                found([a.x as usize + i % n[0], a.y as usize + i / (n[0] * n[2]), a.z as usize + i / n[0] % n[2]], 1, d);
             }
             return;
         }
@@ -350,10 +382,7 @@ impl Foliage {
         // the box.
         let wide = FOLIAGE_CELL;
         let far = 2.0 * wide;
-        let (points, grid) = self.grid.get_or_init(|| {
-            let points = ((last - first) / wide).round().to_array().map(|n| n as usize + 1);
-            (points, self.sampled(wide, first, wide, points, far).into_iter().map(|d| (d / far * 127.0).round() as i8).collect())
-        });
+        let (points, grid) = self.fine();
         let read = |x: i32, y: i32, z: i32| {
             if x < 0 || y < 0 || z < 0 || x >= points[0] as i32 || y >= points[1] as i32 || z >= points[2] as i32 {
                 return far;
@@ -369,19 +398,28 @@ impl Foliage {
                     if corners.iter().all(|&d| d >= cell) {
                         continue;
                     }
+                    // A cell of the grid a ring's cell and more inside at every
+                    // corner is as deep at every point in it: none of them is
+                    // worked out, and they are given a row at a time, with the
+                    // least deep corner for them all.
+                    let deep = corners.iter().copied().fold(f32::MIN, f32::max);
                     // The points in this cell of the grid (its far faces are the next cell's).
                     let corner = first + Vec3::new(gx as f32, gy as f32, gz as f32) * wide;
                     let a = ((corner - lo) / step).ceil().max(Vec3::ZERO);
                     let b = ((corner + wide - lo) / step).ceil().min(((hi - lo) / step).floor() + 1.0);
                     for y in a.y as usize..b.y as usize {
                         for z in a.z as usize..b.z as usize {
+                            if deep <= -cell && b.x > a.x {
+                                found([a.x as usize, y, z], (b.x - a.x) as usize, deep);
+                                continue;
+                            }
                             for x in a.x as usize..b.x as usize {
                                 let f = (lo + Vec3::new(x as f32, y as f32, z as f32) * step - corner) / wide;
                                 let along = |a: f32, b: f32, f: f32| a + (b - a) * f;
                                 let along_x: [f32; 4] = std::array::from_fn(|i| along(corners[i * 2], corners[i * 2 + 1], f.x));
                                 let d = along(along(along_x[0], along_x[1], f.y), along(along_x[2], along_x[3], f.y), f.z);
                                 if d < cell {
-                                    found([x, y, z], d);
+                                    found([x, y, z], 1, d);
                                 }
                             }
                         }
