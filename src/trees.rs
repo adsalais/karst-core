@@ -324,6 +324,37 @@ impl Foliage {
         found
     }
 
+    /// Can any point of the box from `lo` to `hi` be inside the foliage
+    /// or less than `cell` cm out of it? (Never no when one is: for
+    /// cells wider than `FOLIAGE_CELL` it goes by the foliage's box.)
+    pub fn touches(&self, cell: f32, lo: Vec3, hi: Vec3) -> bool {
+        let Some((first, last)) = self.bounds else { return false };
+        let reach = Self::reach(cell);
+        if lo.cmpgt(last + reach).any() || hi.cmplt(first - reach).any() {
+            return false;
+        }
+        if cell > FOLIAGE_CELL {
+            return true;
+        }
+        // (The grid's cells the box is in, as `near` goes through them.)
+        let wide = FOLIAGE_CELL;
+        let (points, grid) = self.fine();
+        let from = ((lo - first) / wide).floor().as_ivec3().max(glam::IVec3::ZERO);
+        let to = (((hi - first) / wide).floor().as_ivec3() + 1).min(glam::IVec3::from_array(points.map(|n| n as i32)) - 1);
+        let level = (cell / (2.0 * wide) * 127.0).ceil() as i8;
+        (from.y..=to.y).any(|y| (from.z..=to.z).any(|z| (from.x..=to.x).any(|x| grid[x as usize + points[0] * (z as usize + points[2] * y as usize)] < level)))
+    }
+
+    /// The formula on a grid of `FOLIAGE_CELL` from the box's first corner (see `grid`), made when first asked for.
+    fn fine(&self) -> &([usize; 3], Vec<i8>) {
+        let (first, last) = self.bounds.unwrap();
+        let (wide, far) = (FOLIAGE_CELL, 2.0 * FOLIAGE_CELL);
+        self.grid.get_or_init(|| {
+            let points = ((last - first) / wide).round().to_array().map(|n| n as usize + 1);
+            (points, self.sampled(wide, first, wide, points, far).into_iter().map(|d| (d / far * 127.0).round() as i8).collect())
+        })
+    }
+
     /// Calls `found` for the points from `lo`, every `step` cm along each
     /// axis, as far as `hi`, that are inside the foliage or less than
     /// `cell` cm out of it: which point (how many steps along each axis)
@@ -350,10 +381,7 @@ impl Foliage {
         // the box.
         let wide = FOLIAGE_CELL;
         let far = 2.0 * wide;
-        let (points, grid) = self.grid.get_or_init(|| {
-            let points = ((last - first) / wide).round().to_array().map(|n| n as usize + 1);
-            (points, self.sampled(wide, first, wide, points, far).into_iter().map(|d| (d / far * 127.0).round() as i8).collect())
-        });
+        let (points, grid) = self.fine();
         let read = |x: i32, y: i32, z: i32| {
             if x < 0 || y < 0 || z < 0 || x >= points[0] as i32 || y >= points[1] as i32 || z >= points[2] as i32 {
                 return far;

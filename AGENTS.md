@@ -204,6 +204,17 @@ Measurements that misled:
 
 Tried and dropped:
 
+- A tree's wood (`wood` in land.rs), after the blocks of 8 points:
+  a second level of blocks of 2 inside each (10.0 to 8.8 s of the
+  threads' time for the oak's foot from 1.6 m), and the joins bounded
+  stick by stick from how far apart the sticks are (to 8.4 s): the load
+  itself went from 5.7 to 5.5 s, and both were taken out. What is left
+  of that time is not distances (215 M of them): it is each chunk's
+  own arrays.
+- A chunk's foliage points gathered in a list first, to tell an empty
+  chunk before anything is written: the oak's foot loaded in 13.8 s
+  for 7.8 s (lists of 4 MB a chunk on 15 threads). The grid is asked
+  instead (`Foliage::touches`).
 - That table wiped whole before each chunk (`fill`) rather than only
   where it was written: 1.37 ms a chunk, the same as making it anew. It
   is the megabyte written by every thread that costs, not the asking
@@ -560,6 +571,17 @@ Update this list with each piece.
   joint (`Stick::blend`) and two cells more, not only by its plain
   thickness (land.rs): left out of the column next to it, a bough was
   torn from its trunk along the chunks' sides, with holes in both.
+- A chunk a tree's box takes in and that holds only air is known at
+  once, before its lattice, its materials and its octree are made
+  (`Column::voxels`): a column makes every chunk from the ground to
+  the crown's top, most of them air. And the wood's distances are
+  worked out by blocks of 8 points, only near wood and only for the
+  sticks that count there (`wood`). The oak loads in 1.2 s for 2.3 s
+  from 16 m bare, 1.4 for 2.5 in leaf, 5.4 for 7.7 from 1.6 m; the tall
+  oak in 2.8 s for 4.5 from 7 m, the fir in 2.4 for 2.9 (two runs each,
+  alternated). The oak's pictures are the same to the pixel without
+  the blending of frames; the fir's differ by as much as two runs of
+  one build do (some 70 pixels).
 - A stick's distance counts as far out of it as the joins near it
   swell (`known` in land.rs: 1.25 of the largest `blend` near). It was
   dropped two cells out, which cut the hollow of a join off there: a
