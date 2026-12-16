@@ -20,7 +20,8 @@
 //! Keys
 //!   W A S D        fly: forward, left, back, right, the way the camera
 //!                  looks; the faster the further it is from what it
-//!                  looks at (the wheel)
+//!                  looks at (the wheel). With the right button held
+//!                  the mouse steers: it flies where the mouse turns it
 //!   E, Q           up, down
 //!   R              back to where it started looking
 //!   Up, Down       the line before, the next
@@ -135,10 +136,21 @@ impl Orbit {
         self.high = Some(high.clamp(10.0, Self::height()));
     }
 
-    /// Turns by this many dots of the mouse.
-    fn turn(&mut self, dx: f32, dy: f32) {
+    /// The way it looks.
+    fn forward(&self) -> Vec3 {
+        Vec3::new(self.pitch.cos() * self.yaw.sin(), self.pitch.sin(), self.pitch.cos() * self.yaw.cos())
+    }
+
+    /// Turns by this many dots of the mouse: round what it looks at, or,
+    /// with `where_it_is`, the camera staying where it is (what it looks
+    /// at is then moved round it).
+    fn turn(&mut self, dx: f32, dy: f32, where_it_is: bool) {
+        let was = self.forward();
         self.yaw -= dx * 0.005;
-        self.pitch -= dy * 0.005;
+        self.pitch = (self.pitch - dy * 0.005).clamp(-1.5, 1.5);
+        if where_it_is {
+            self.moved += (self.forward() - was) * self.far;
+        }
     }
 
     /// Puts the game's camera there. (Never under the floor: the camera
@@ -146,7 +158,8 @@ impl Orbit {
     pub fn place(&mut self, game: &mut Game) {
         let middle = self.high.unwrap_or(Self::height() * 0.5).min(Self::height());
         self.far = self.far.clamp(NEAREST, FURTHEST);
-        self.pitch = self.pitch.clamp(-1.5, ((middle - 8.0) / self.far).min(1.0).asin());
+        // (As high as it has been flown, it may look up by as much more.)
+        self.pitch = self.pitch.clamp(-1.5, ((middle + self.moved.y - 8.0) / self.far).clamp(-0.9, 1.0).asin());
         (game.yaw, game.pitch) = (self.yaw, self.pitch);
         let (forward, _, _) = game.basis();
         game.eye = DVec3::new(0.0, (FLOOR + middle) as f64, 0.0) + self.moved.as_dvec3() - forward.as_dvec3() * self.far as f64;
@@ -279,7 +292,8 @@ impl Show {
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => self.drag = None,
             WindowEvent::CursorMoved { position, .. } => {
                 if let (true, Some((x, y))) = (self.turning, self.cursor) {
-                    self.orbit.turn((position.x - x) as f32, (position.y - y) as f32);
+                    // (While a key flies it, the mouse steers: the camera turns where it is, and flies on the way it now looks. Standing still, it turns round what it looks at.)
+                    self.orbit.turn((position.x - x) as f32, (position.y - y) as f32, self.flying.contains(&true));
                 }
                 if let (true, Some((_, y))) = (self.raising, self.cursor) {
                     self.orbit.raise((position.y - y) as f32);

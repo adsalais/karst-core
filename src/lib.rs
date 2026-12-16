@@ -4,7 +4,9 @@
 //!   Click or Tab   turn mouse look on      Esc or Tab  free the mouse
 //!   WASD           move (Shift: faster)    F  walk / fly
 //!   Walking:       Space jumps
-//!   Flying:        Space / C up / down, Ctrl 100 times faster
+//!   Flying:        W / S go the way the camera looks (the mouse steers,
+//!                  up and down too), Space / C straight up / down,
+//!                  Ctrl 100 times faster
 //!   Arrows         move the sun by hand
 //!   Mouse free     the sliders at the bottom set the time of day, the date, the weather and the temperature
 //!   Y              the weather goes its own way again
