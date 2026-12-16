@@ -535,9 +535,11 @@ Update this list with each piece.
   limb left of it), and a limb divides before the nearest place it must
   reach. Only the trunk bears several limbs: any other wood gives off
   one side branch at a time and goes on toward the larger share of its
-  twigs, the thinnest twigs are bent too (two parts), and the small
-  twigs at a tip leave it one at a time along it, forward (they left
-  its end all together, every way: aerials, in a bare crown). Each leaf card knows the part of the skeleton it grows on
+  twigs, the thinnest twigs are bent too (two parts), and a limb's
+  end always forks once more, into two twigs that thin to their tips,
+  one of which gives off a third one time in two (small twigs left its
+  end all together, every way: aerials, in a bare crown; then one at a
+  time along its side, and it ended blunt). Each leaf card knows the part of the skeleton it grows on
   (`Card::part`), for the wind and for cut limbs.
 - A column is given every stick that reaches it with its swelling at a
   joint (`Stick::blend`) and two cells more, not only by its plain

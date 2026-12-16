@@ -667,7 +667,8 @@ impl Growing {
         let toward = (centre.lerp(main, 0.6) - from).normalize_or(heading);
         let nearest = ends.iter().map(|e| (*e - from).dot(toward)).fold(f32::MAX, f32::min);
         let part_way = ((centre - from).length() * self.rng.between((0.3, 0.45))).min(nearest * 0.75).max((centre - from).length() * 0.15);
-        let to = if n == 1 { centre } else { from + toward * part_way };
+        // (A limb to one place stops short of it, and forks there: below.)
+        let to = if n == 1 { from.lerp(centre, self.rng.between((0.45, 0.6))) } else { from + toward * part_way };
         let run = to - from;
         // Crooked: its middle is pushed aside and a little upward, so that limbs arch.
         let aside = run.cross(self.rng.any_way()).normalize_or_zero();
@@ -679,25 +680,41 @@ impl Growing {
         let last = self.bent(Some(parent), from, ctrl, to, r, r_end, pieces, order);
         let heading = (to - ctrl).normalize_or(heading);
         if n == 1 {
-            // A twig's end: a mass of leaves, and one to three smaller ones beside it, of sizes that differ, so that the dome's outline is lumpy and no two ends alike. Each is on a twig of its own, and those leave this one one at a time along it, forward and to one side then the other.
+            // A limb's end: it always forks once more, into two twigs
+            // that thin to their tips, the one going on to the place it
+            // was to reach and the other aside; and one time in two one
+            // of them gives off a third. Each ends in a mass of leaves, of
+            // sizes that differ, so that the dome's outline is lumpy and
+            // no two ends alike. (The limb ran to the place at its full
+            // thickness and stopped: a blunt end, with small twigs set
+            // along its side.)
             let rp = height * OAK_PAD * self.rng.between((0.6, 1.2));
             let pad = |g: &mut Growing, k: f32| Vec3::new(rp * k * g.rng.between((0.85, 1.4)), rp * k * g.rng.between((0.5, 0.85)), rp * k * g.rng.between((0.85, 1.4)));
-            self.parts[last as usize].leaves = Some((to + Vec3::Y * rp * 0.3, pad(self, 1.0)));
-            let side = heading.cross(Vec3::Y).normalize_or(Vec3::X);
-            let count = 1 + (self.rng.next() * 3.0) as u32;
-            for k in 0..count {
-                let along = (0.3 + 0.55 * (k as f32 + self.rng.next()) / count as f32) * pieces as f32;
-                let piece = (along as u32).min(pieces - 1);
-                let on = last + 1 - pieces + piece;
-                let start = self.parts[on as usize].a.lerp(self.parts[on as usize].b, along - piece as f32);
-                let way = (heading * 0.8 + side * if k % 2 == 0 { 0.6 } else { -0.6 } + Vec3::Y * self.rng.between((-0.25, 0.3))).normalize();
-                let at = start + way * rp * self.rng.between((0.9, 1.6));
-                let k = self.rng.between((0.35, 0.8));
-                let twig = (self.parts[on as usize].rb * 0.65).max(1.5);
-                let leaves = Some((at, pad(self, k)));
-                let middle = start.lerp(at, 0.5) + Vec3::Y * (at - start).length() * 0.08;
-                let tip = self.bent(Some(on), start, middle, at, twig, twig * 0.6, 2, 3);
-                self.parts[tip as usize].leaves = leaves;
+            let side = heading.cross(Vec3::Y).normalize_or(Vec3::X) * if self.rng.next() < 0.5 { 1.0 } else { -1.0 };
+            let reach = (centre - to).length();
+            // (Two of a wood's sections make up the one they leave: `SHARE`.)
+            let twig = (r_end * 0.5f32.powf(SHARE)).max(1.5).min(r_end);
+            let mut twigs = [(0, Vec3::ZERO); 2];
+            for (k, grown) in twigs.iter_mut().enumerate() {
+                let end = if k == 0 { centre } else { to + (heading * 0.8 + side * 0.65 + Vec3::Y * self.rng.between((-0.2, 0.3))).normalize() * reach * self.rng.between((0.7, 1.1)) };
+                let size = if k == 0 { 1.0 } else { self.rng.between((0.45, 0.8)) };
+                let middle = to.lerp(end, 0.5) + heading * reach * 0.12 + Vec3::Y * reach * 0.06;
+                let tip = self.bent(Some(last), to, middle, end, twig, (twig * 0.35).max(1.0), 2, 3);
+                self.parts[tip as usize].leaves = Some((end + Vec3::Y * rp * size * 0.3, pad(self, size)));
+                *grown = (tip, (end - middle).normalize_or(heading));
+            }
+            if self.rng.next() < 0.5 {
+                // (From the middle of one of the two, to the side the other is not on.)
+                let which = (self.rng.next() * 2.0) as usize;
+                let (tip, way) = twigs[which];
+                let (on, start, thick) = (tip - 1, self.parts[tip as usize].a, self.parts[tip as usize].ra);
+                let out = side * if which == 0 { -0.65 } else { 0.65 };
+                let end = start + (way * 0.8 + out + Vec3::Y * self.rng.between((-0.2, 0.3))).normalize() * reach * self.rng.between((0.45, 0.75));
+                let size = self.rng.between((0.35, 0.65));
+                let middle = start.lerp(end, 0.5) + way * reach * 0.08 + Vec3::Y * reach * 0.04;
+                let third = (thick * 0.5f32.powf(SHARE)).max(1.2).min(thick);
+                let tip = self.bent(Some(on), start, middle, end, third, (third * 0.5).max(1.0), 2, 3);
+                self.parts[tip as usize].leaves = Some((end + Vec3::Y * rp * size * 0.3, pad(self, size)));
             }
             return;
         }
