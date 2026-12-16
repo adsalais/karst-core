@@ -145,6 +145,12 @@ attempt is measured and dropped. (Karst's own list is in its `AGENTS.md`.)
 
 Measurements that misled:
 
+- A net of lit and dark squares on a trunk, taken for a fault of the
+  light: three changes to the sun's rays and to the relief's light left
+  it as it was. It was the shape itself (the joins of the wood cut
+  short). The steps view (`--steps`) shows a surface's own lumps, and a
+  build with the suspected part left out says whether it is the cause:
+  do both before changing the light.
 - Flicker under a moving camera counted as the pixels that change
   between two pictures a step apart: near the camera most of that is
   the texture rightly moving. What says how much a view will shimmer is
@@ -537,6 +543,14 @@ Update this list with each piece.
   joint (`Stick::blend`) and two cells more, not only by its plain
   thickness (land.rs): left out of the column next to it, a bough was
   torn from its trunk along the chunks' sides, with holes in both.
+- A stick's distance counts as far out of it as the joins near it
+  swell (`known` in land.rs: 1.25 of the largest `blend` near). It was
+  dropped two cells out, which cut the hollow of a join off there: a
+  cliff where a root leaves the trunk, in terraces the size of the
+  cells from 1.6 m, and in a different place in each ring, a stipple of
+  the two where they hand over. The oak loads in 7.9 to 8.4 s from 7.2
+  to 7.5 s (four runs each, alternated); the fir the same, 2.9 s.
+  `a_join_of_wood_has_no_cliff` holds it.
 - A second oak, `Species::TallOak` (" TALL OAK" in the viewer, `--tree
   "tall oak"`): the first way an oak was grown here, by the orders of
   limb that grow the fir (`Growing::limb`): a trunk that goes on to the

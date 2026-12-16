@@ -17,6 +17,71 @@ struct Ground {
     normal: Vec3,
 }
 
+/// How far out of a stick its distance counts where it joins another, in
+/// the other's `blend`s: the two are run together where they are less
+/// than a blend apart, and that takes a quarter of a blend off the nearer.
+const FILLET: f32 = 1.25;
+
+/// How far out of its surface each stick's distance counts, in a ring
+/// with cells `s` cm wide. Where two sticks join, the wood swells out of
+/// both by up to a quarter of the later one's `blend`, where they are
+/// less than `blend` apart: so it counts as far as `FILLET` times the
+/// largest blend of the sticks near it, itself included. (Each was
+/// dropped two cells out of its own surface, and the hollow of a join
+/// was cut off there: a cliff in the wood where a root leaves the trunk,
+/// in terraces as large as the cells close up, and not in the same place
+/// from ring to ring, which the hand-over showed as a stipple of the two.)
+fn known(sticks: &[Stick], s: f32) -> Vec<f32> {
+    let bounds = |w: &Stick, out: f32| (w.a.min(w.b) - (w.ra + 2.0 * s + out), w.a.max(w.b) + (w.ra + 2.0 * s + out));
+    sticks
+        .iter()
+        .map(|w| {
+            sticks.iter().fold(FILLET * w.blend, |known, other| {
+                let out = FILLET * other.blend;
+                let ((lo, hi), (other_lo, other_hi)) = (bounds(w, out), bounds(other, out));
+                if out > known && lo.cmple(other_hi).all() && other_lo.cmple(hi).all() { out } else { known }
+            })
+        })
+        .collect()
+}
+
+/// How far each lattice point of the chunk at `origin` is from the wood
+/// (cm, negative inside) and which way the wood runs there; `f32::MAX`
+/// where it is further than counts, and nothing if no stick comes near.
+/// Each stick is run into those before it where they meet
+/// (`Stick::blend`): a limb leaves its trunk, and a root the foot, by a
+/// rounded hollow, not a crease.
+fn wood(sticks: &[Stick], known: &[f32], origin: Vec3, s: f32) -> Vec<(f32, u8)> {
+    let sleeve = 2.0 * s;
+    let mut wood: Vec<(f32, u8)> = Vec::new();
+    for (w, known) in sticks.iter().zip(known) {
+        let out = w.ra + known + sleeve;
+        let lo = ((w.a.min(w.b) - out - origin) / s).floor().max(Vec3::ZERO);
+        let hi = ((w.a.max(w.b) + out - origin) / s).ceil().min(Vec3::splat(POINTS as f32 - 1.0));
+        if hi.cmplt(lo).any() {
+            continue;
+        }
+        if wood.is_empty() {
+            wood = vec![(f32::MAX, 0); POINTS * POINTS * POINTS];
+        }
+        for y in lo.y as usize..=hi.y as usize {
+            for z in lo.z as usize..=hi.z as usize {
+                for x in lo.x as usize..=hi.x as usize {
+                    let d = w.distance(origin + Vec3::new(x as f32, y as f32, z as f32) * s);
+                    let (was, axis) = wood[at(x, y, z)];
+                    if d >= sleeve + known || d >= was + w.blend {
+                        continue;
+                    }
+                    // (Where the two are less than `blend` apart, less far than either.)
+                    let near = if w.blend > 0.0 { (w.blend - (d - was).abs()).max(0.0) / w.blend } else { 0.0 };
+                    wood[at(x, y, z)] = (d.min(was) - near * near * w.blend * 0.25, if d < was { w.axis } else { axis });
+                }
+            }
+        }
+    }
+    wood
+}
+
 /// The land in one column of chunks of ring `l`.
 pub struct Column {
     l: usize,
@@ -27,6 +92,8 @@ pub struct Column {
     boulders: Vec<Boulder>,
     /// The wood of the trees that reach into it.
     sticks: Vec<Stick>,
+    /// How far out of each one's surface its distance counts (cm): see `Column::new`.
+    known: Vec<f32>,
     /// The tree whose foliage reaches into it, and where its foot is.
     foliage: Option<(Arc<Skeleton>, Vec3)>,
     /// The leaf cards whose feet are in it, as its ring draws them.
@@ -62,8 +129,9 @@ impl Column {
             sticks.extend(tree.wood(s as f32).into_iter().map(|w| Stick { a: w.a + foot, b: w.b + foot, ..w }));
             // (A stick is written as far as it swells where it joins another, `blend`, and is known two cells further
             // still: a column that left it out for being past its plain thickness tore the joint along the chunks' sides.)
+            let most = sticks.iter().map(|w: &Stick| w.blend).fold(0.0, f32::max);
             sticks.retain(|w: &Stick| {
-                let out = w.ra + w.blend + 3.0 * s as f32;
+                let out = w.ra + FILLET * most + 3.0 * s as f32;
                 reaches(w.a.min(w.b) - out, w.a.max(w.b) + out)
             });
             let further = trees::Foliage::reach(s as f32);
@@ -75,6 +143,7 @@ impl Column {
                 foliage = Some((tree, foot));
             }
         }
+        let known = known(&sticks, s as f32);
         let mut low = ground.iter().map(|g| g.height).fold(f32::MAX, f32::min);
         let mut high = ground.iter().map(|g| g.height).fold(f32::MIN, f32::max);
         if terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed) {
@@ -83,11 +152,11 @@ impl Column {
             low = sticks.iter().map(|w| w.a.y.min(w.b.y) - w.ra).fold(low, f32::min);
         }
         let top = boulders.iter().map(|b| b.centre.y + b.radii.y).fold(high, f32::max);
-        let mut top = sticks.iter().map(|w| w.a.y.max(w.b.y) + w.ra).fold(top, f32::max);
+        let mut top = sticks.iter().map(|w| w.a.y.max(w.b.y) + w.ra + w.blend * 0.25).fold(top, f32::max);
         if let Some((lo, hi)) = foliage.as_ref().and_then(|(tree, foot)| tree.foliage.bounds().map(|(lo, hi)| (lo.y + foot.y - trees::Foliage::reach(s as f32), hi.y + foot.y + trees::Foliage::reach(s as f32)))) {
             (low, top) = (low.min(lo), top.max(hi));
         }
-        Column { l, cx, cz, ground, boulders, sticks, foliage, cards, low, high: top }
+        Column { l, cx, cz, ground, boulders, sticks, known, foliage, cards, low, high: top }
     }
 
     /// The chunks of the column that the surface may pass through, bottom
@@ -179,39 +248,11 @@ impl Column {
                 }
             });
         }
-        // The wood, after the foliage: where both are, it is wood. First
-        // how far each point is from all of it, each part run into those
-        // before it where they meet (`Stick::blend`): a limb leaves its
-        // trunk, and a root the foot, by a rounded hollow, not a crease.
-        // The wood is known this much further out than it is written, to
-        // clear the foliage from round it (below).
+        // The wood, after the foliage: where both are, it is wood. It is
+        // known this much further out than it is written, to clear the
+        // foliage from round it (below).
         let sleeve = 2.0 * s;
-        let mut wood: Vec<(f32, u8)> = Vec::new();
-        for w in &self.sticks {
-            let out = w.ra + w.blend + sleeve;
-            let lo = ((w.a.min(w.b) - out - origin) / s).floor().max(Vec3::ZERO);
-            let hi = ((w.a.max(w.b) + out - origin) / s).ceil().min(Vec3::splat(POINTS as f32 - 1.0));
-            if hi.cmplt(lo).any() {
-                continue;
-            }
-            if wood.is_empty() {
-                wood = vec![(f32::MAX, 0); lattice.len()];
-            }
-            for y in lo.y as usize..=hi.y as usize {
-                for z in lo.z as usize..=hi.z as usize {
-                    for x in lo.x as usize..=hi.x as usize {
-                        let d = w.distance(origin + Vec3::new(x as f32, y as f32, z as f32) * s);
-                        let (was, axis) = wood[at(x, y, z)];
-                        if d >= was.min(sleeve) + w.blend {
-                            continue;
-                        }
-                        // (Where the two are less than `blend` apart, less far than either.)
-                        let near = if w.blend > 0.0 { (w.blend - (d - was).abs()).max(0.0) / w.blend } else { 0.0 };
-                        wood[at(x, y, z)] = (d.min(was) - near * near * w.blend * 0.25, if d < was { w.axis } else { axis });
-                    }
-                }
-            }
-        }
+        let wood = wood(&self.sticks, &self.known, origin, s);
         for (i, &(d, axis)) in wood.iter().enumerate().filter(|(_, w)| w.0 < sleeve) {
             // Wood inside a mass of foliage: taken together they are one
             // solid, with no surface where the wood is, and where the mass
@@ -247,6 +288,35 @@ impl Column {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    /// Where a root or a limb joins, the wood is one rounded shape: a
+    /// lattice point well inside what is written has no neighbour that
+    /// is out of it altogether.
+    #[test]
+    fn a_join_of_wood_has_no_cliff() {
+        let s = 1.0;
+        let sticks = trees::grow(trees::Species::Oak, 1, 1.0).wood(s);
+        let known = known(&sticks, s);
+        let mut seen = 0;
+        for origin in [Vec3::new(0.0, 64.0, -128.0), Vec3::new(0.0, 0.0, 64.0), Vec3::new(-64.0, 64.0, -64.0)] {
+            let wood = wood(&sticks, &known, origin, s);
+            for y in 1..POINTS - 1 {
+                for z in 1..POINTS - 1 {
+                    for x in 1..POINTS - 1 {
+                        let d = wood[at(x, y, z)].0;
+                        // (The distance grows by little more than a cell from a point to the next.)
+                        if d.abs() < 0.5 * s {
+                            seen += 1;
+                            for next in [at(x - 1, y, z), at(x + 1, y, z), at(x, y - 1, z), at(x, y + 1, z), at(x, y, z - 1), at(x, y, z + 1)] {
+                                assert!((wood[next].0 - d).abs() < 1.5 * s, "at {x} {y} {z} of {origin}: {d} next to {}", wood[next].0);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(seen > 1000, "{seen} points on the wood");
+    }
 
     /// Chunk (cx, cy, cz) of ring `l`, written from the land.
     fn written(l: usize, [cx, cy, cz]: [i32; 3]) -> Voxels {
