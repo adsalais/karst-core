@@ -155,12 +155,11 @@ fn fs(v: VOut) -> Drawn {
             if (fract(f32(v.card) * 0.754877) >= cover) {
                 discard;
             }
-        } else if (leaf_gone(u32(v.ring.x), v.rel / v.ring.y + globals.eye_in_window[u32(v.ring.x)].xyz, cover)) {  // (see `in_ring` below)
+        } else if (leaf_gone(u32(v.ring.x), v.rel / v.ring.y + globals.eye_in_window[u32(v.ring.x)].xyz, cover)) {
             discard;
         }
     }
     let px_cm = far * globals.up.w;
-    let in_ring = v.rel / v.ring.y + globals.eye_in_window[u32(v.ring.x)].xyz;
     if (v.card != 0u) {
         // A leaf card: it dissolves before its leaves are pixel-sized
         // (they would sparkle), a larger card of a coarser ring later;
@@ -189,23 +188,11 @@ fn fs(v: VOut) -> Drawn {
         if (pattern >= smoothstep(LEAVES_GO.x - 0.5, LEAVES_GO.y - 1.5, px_cm / 2.0)) {
             discard;
         }
-        // And it keeps a ragged outline from far away too (Karst's):
-        // toward its silhouette most of it is cut away, in pieces the
-        // size of a spray of leaves (bigger ones further off, so that
-        // they never shrink to sparkling pixels), and a few holes are
-        // left in its face. The pieces are fixed in the world.
-        let fade = 1.0 - smoothstep(25.0, 50.0, px_cm);
-        if (fade > 0.0) {
-            let facing = abs(dot(normalize(v.normal), v.rel)) / far;
-            let big = world_noise(u32(v.ring.x), in_ring, 128.0);
-            var k = big;
-            if (px_cm < 16.0) {
-                k = mix(0.55 * world_noise(u32(v.ring.x), in_ring, 32.0) + 0.45 * big, big, smoothstep(6.0, 16.0, px_cm));
-            }
-            if (k < (0.27 + 0.55 * (1.0 - facing) * (1.0 - facing)) * fade) {
-                discard;
-            }
-        }
+        // (Not Karst's ragged outline, cut out of the mass in pieces
+        // the size of a spray: there a gap shows the inside of the
+        // crown's far side. Here back faces are not drawn, and the gaps
+        // showed the sky, as holes in the crown and as a light line
+        // round each lump of it, from 80 to 140 m.)
     }
     return Drawn(vec4<f32>(v.rel, v.ring.y + f32(v.axis) / AXIS_IN_PLACE), vec4<f32>(normalize(v.normal), f32(v.material)));
 }

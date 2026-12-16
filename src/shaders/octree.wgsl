@@ -110,29 +110,6 @@ fn leaf_gone(ring: u32, p: vec3<f32>, cover: f32) -> bool {
     return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0 >= (cover - 0.3) / 0.7;
 }
 
-// Smooth noise (0 to 1) fixed in the world, with features `wide` cm wide,
-// at `p` (in ring `ring`'s window, in its cells): for what must hold still
-// from frame to frame and as the camera moves.
-fn world_noise(ring: u32, p: vec3<f32>, wide: f32) -> f32 {
-    let cell = f32(1u << ring);
-    // (The window's corner in cm is whole chunks of 64 cells: a whole number of `wide`s for 32 and 128 cm.)
-    let q = p * cell / wide;
-    let base = globals.window[ring].xyz * i32(64.0 * cell / wide) + vec3<i32>(floor(q));
-    let f0 = q - floor(q);
-    let f = f0 * f0 * (3.0 - 2.0 * f0);
-    var sum = 0.0;
-    for (var k = 0u; k < 8u; k++) {
-        let d = vec3<u32>(k & 1u, (k >> 1u) & 1u, k >> 2u);
-        let c = base + vec3<i32>(d);
-        var h = bitcast<u32>(c.x) * 0x9E3779B1u ^ bitcast<u32>(c.y) * 0x85EBCA77u ^ bitcast<u32>(c.z) * 0xC2B2AE3Du;
-        h = (h ^ (h >> 15u)) * 0x2C1B3C6Du;
-        h = (h ^ (h >> 12u)) * 0x297A2D39u;
-        let w = mix(vec3<f32>(1.0) - f, f, vec3<f32>(d));
-        sum += w.x * w.y * w.z * f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
-    }
-    return sum;
-}
-
 // Grass through the year: straw-coloured from autumn, fresh green in spring.
 fn season_grass(c: vec3<f32>) -> vec3<f32> {
     let m = globals.clock.y;
