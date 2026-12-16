@@ -611,6 +611,10 @@ Update this list with each piece.
   A B B A), the same pictures. A share in the profile says where the
   processor is, not what a change there will give: the same code
   with less memory under it is what gave.
+- After it, a chunk's lattice written once, not cleared and then
+  written, and no array of materials for a chunk of land alone: 3.40 s
+  for 3.47 from 1.6 m, 2.25 for 2.29 from 7 m, nothing elsewhere nor on
+  the plain land (0.31 s, 324 chunks). Kept, for it is no longer.
 - The octree's cells and cubes are classed by rows of the lattice
   (`octree::build_with`), not one at a time through closures: 0.1 s
   off the oak's load from 1.6 m and from 7 m, the same octrees.

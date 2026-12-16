@@ -309,14 +309,21 @@ impl Column {
         if over_the_ground && !leafy && wood.iter().all(|w| w.2.iter().all(|w| w.0 >= s)) && !self.boulders.iter().any(|b| reaches(b.centre - b.radii, b.centre + b.radii)) {
             return Voxels::Empty;
         }
-        let mut lattice = vec![0i16; POINTS * POINTS * POINTS];
-        for (y, level) in lattice.chunks_exact_mut(POINTS * POINTS).enumerate() {
-            for ((d, g), &(lo, hi)) in level.iter_mut().zip(&self.ground).zip(&near) {
-                *d = if (y as i32) < lo { -(UNIT as i16) } else if y as i32 > hi { UNIT as i16 } else { kept(from_ground(g, y)) };
+        // (Each array is written once, and only if the chunk needs it:
+        // what a chunk waits for is the memory it goes through.)
+        let mut lattice = if over_the_ground {
+            vec![UNIT as i16; POINTS * POINTS * POINTS]
+        } else {
+            let mut lattice = Vec::with_capacity(POINTS * POINTS * POINTS);
+            for y in 0..POINTS {
+                lattice.extend(self.ground.iter().zip(&near).map(|(g, &(lo, hi))| if (y as i32) < lo { -(UNIT as i16) } else if y as i32 > hi { UNIT as i16 } else { kept(from_ground(g, y)) }));
             }
-        }
-        // (A shape's own material, where it is nearer than the ground, and for wood its direction.)
-        let mut made = vec![(0u8, 0u8); lattice.len()];
+            lattice
+        };
+        // A shape's own material, where it is nearer than the ground, and
+        // for wood its direction: none where the chunk is land alone.
+        let shapes = leafy || !wood.is_empty() || !self.boulders.is_empty();
+        let mut made = vec![(0u8, 0u8); if shapes { lattice.len() } else { 0 }];
         for b in &self.boulders {
             let lo = ((b.centre - b.radii - origin) / s).floor().max(Vec3::ZERO);
             let hi = ((b.centre + b.radii - origin) / s).ceil().min(Vec3::splat(POINTS as f32 - 1.0));
@@ -377,7 +384,7 @@ impl Column {
         }
         octree::build_with(&lattice, |x, y, z| {
             // (Of the shape that is deepest at one of its corners, if any is inside one.)
-            let of_a_shape = (0..8).map(|c| at(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))).filter(|&i| made[i].0 != 0 && lattice[i] < 0).min_by_key(|&i| lattice[i]);
+            let of_a_shape = (0..8).filter(|_| shapes).map(|c| at(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))).filter(|&i| made[i].0 != 0 && lattice[i] < 0).min_by_key(|&i| lattice[i]);
             of_a_shape.map_or_else(|| (terrain::ground_material(origin.y + (y as f32 + 0.5) * s, self.ground[x + POINTS * z].normal), 0), |i| made[i])
         })
     }
