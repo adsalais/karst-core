@@ -114,21 +114,25 @@ is a test scene only: nothing of the world is to depend on it. Run it
 with `--pixels 4`: with the usual rings its octrees do not all fit on
 the graphics card, and those left out cast no shadow (see below).
 
-To look at a ground's texture, or to change one, use the texture
-viewer, the second program (`target/release/karst8_textures`,
-`src/viewer.rs`): one ground at a time on a flat floor, a cube and a
-ball, drawn by the game's own renderer and shaders, with the game's
-sliders and one for the snow that lies. Its scene, a floor 6.4 m wide
-with nothing round it, loads in 0.3 s where the world takes 7.3 s (a
-headless run is 1.2 s in all with `--frames 1`: the rest is the
-program starting), and in its window shows as it arrives. (The time a
-headless run says it loaded in is taken after its frames are drawn:
-compare loads with `--frames 1`.) Headless it takes `--texture NAME`,
-`--orbit " yaw,pitch,metres"`, `--snow CM` and the game's `--hour`,
-`--month`, `--temp`, `--weather`, `--ui`. Which ground is shown is told
-to mesh.wgsl, not written in the voxels: a new ground is added to
-`viewer::TEXTURES` and nothing else. The viewer's scene and its list
-are for looking only: nothing of the world is to depend on them.
+To look at a ground's texture or at a tree, or to change one, use the
+viewer, the second program (`target/release/karst8_viewer`,
+`src/viewer.rs`): a texture at a time on a floor, a cube and a ball, or
+a tree on a floor, drawn by the game's own renderer and shaders, chosen
+in a menu that scrolls. The sliders are the game's, with the snow that
+lies for a texture, and for a tree its seed and its age. A texture's
+scene loads in 0.3 s where the world takes 7.3 s (a headless run is
+1.2 s in all with `--frames 1`: the rest is the program starting), and
+in its window shows as it arrives. (The time a headless run says it
+loaded in is taken after its frames are drawn: compare loads with
+`--frames 1`.) Headless it takes `--texture NAME` or `--tree NAME`,
+`--seed N`, `--age A`, `--orbit " yaw,pitch,metres"`, `--look M` (how
+high the camera looks: by default the middle of the tree, which is in
+its crown; `--look 1.5` for the trunk), `--snow CM` and
+the game's `--hour`, `--month`, `--temp`, `--weather`, `--ui`. Which
+ground a texture's scene is shown as is told to mesh.wgsl, not written
+in the voxels. A new texture or tree is a line in `viewer::MENU`. The
+viewer's scene and its menu are for looking only: nothing of the world
+is to depend on them.
 
 A headless run says how full the octrees' store is and how many octrees
 were left out. Left out must be 0 for a picture or a timing to count.
@@ -440,6 +444,75 @@ Update this list with each piece.
   gives) against 1.62 to 1.75 before. Not yet: the rain and the snow
   that fall, the lightning, the lake's ice, the snow's depth, cover
   from the weather under a roof or a tree.
+- Trees (`trees.rs`): a tree is a skeleton, straight parts each
+  starting on the axis of the one it grows from, roots and trunk to
+  twigs, with the wood's radius round each part and the masses of
+  foliage the twigs carry. How it divides is the species': the oak is
+  Karst's, grown backwards from the places on its dome where foliage
+  should be (with more of them over the top, where Karst's was thin);
+  the fir is a leader with limbs of each order set by a few numbers.
+  Each ring writes the parts as thick as its cells. The foliage is one
+  shape for the whole tree, on a grid of 16 cm (`trees::Field`): rings
+  with finer cells read it between its points and draw the same
+  surface as one another, rings with coarser cells read it averaged
+  down, eight points into one. (First each ring had its own masses, a
+  twig's or a dropped limb's box: two rings then drew other shapes, and
+  the hand-over showed as dots and as a crown that changed.) The
+  foliage's volume, by a test: oak 2563 m3 at 16 cm, 2566, 2564 and
+  2525 at 32, 64 and 128 cm; fir 138, then 134, 122 and 78 (its thin
+  tiers go first). The direction of a part is kept in its wood's cells
+  (the eight bits that were left in a cell). The foliage is solid
+  green for now: what is finer than 16 cm is to be the leaves' own, not
+  the voxels'. Trees are in the viewer only, not placed in the world.
+  What a tree costs, alone on the viewer's floor, 1280 x 720: an oak
+  from 30 m is 4.0 M numbers of octrees and 30 MB, loaded in 0.4 s;
+  from 7 m, under its crown, 53.2 M numbers (of the 96 M there is room
+  for), 340 MB and 7.3 s. A fir from 6 m: 31.2 M, 193 MB, 3.5 s. It is
+  the foliage's surface in the rings of 1 and 2 cm that costs, though
+  nothing in it is finer than 16 cm: to be settled before trees stand
+  in the world.
+  The foliage written a lattice point at a time, each asked of the
+  grid, loaded that oak from 7 m in 33.5 s: it is written by the
+  grid's cells, and those wholly outside are passed over (`near`).
+- Near foliage: the rings with cells finer than the foliage's 16 cm
+  do not draw it (`mesh::net`), since there is nothing finer in it:
+  the ring of 16 cm does, as near as the camera (mesh.wgsl), and what
+  the finer rings hold of it in their octrees is for the rays. Two
+  things go with it. Near the wood the ring of 16 cm writes too (two of
+  its cells from it), the finer rings draw their own foliage after all
+  (`land::Column::draws_foliage`): that ring's wood is left out near
+  the camera, and its foliage had a hole round each limb wider than
+  the limb, the sky through it. And where a finer ring does not draw
+  its foliage it writes it 8 cm thinner, so that its twigs end inside
+  the foliage that is drawn. An oak from 7 m, under its crown, alone in
+  the viewer: 1.25 M triangles for 5.43 M, 252 MB for 353, loaded in
+  4.9 to 5.0 s for 6.9 to 7.0; the mesh pass 0.17 to 0.18 ms for 0.33
+  to 0.39, the light pass 1.14 to 1.27 ms for 1.38 to 1.63 (A B B A,
+  four runs each). A fir from 6 m: 1.44 M for 2.85 M, 158 MB for 200,
+  2.5 to 2.6 s for 3.2 to 3.5. The foliage's outline near the camera is
+  that of the 16 cm mesh: in a picture from 9 m, 1 008 pixels of
+  921 600 are more than 32 levels from the one before, along outlines
+  and shadows' edges. Not settled: the octrees are as they were, 53.2 M
+  numbers for that oak, of the 96 M there is room for. The finer rings
+  still hold the foliage's surface cell by cell.
+- Bark (`bark` in `shaders/materials.wgsl`): Karst's oak, streaks of
+  colour and the ridges and furrows of a third detail texture
+  (`detail::fibre`, 34 cm a repeat across and 272 along), with a second,
+  finer reading of it (9 and 54 cm) for cells of 1 cm. Karst's furrows
+  ran up whatever the limb: here they run the way the part does. The
+  byte of that way goes from the wood's cell to the vertex (four more
+  bytes a vertex, three of them free) and to the light pass after the
+  point of the cell's width in `place`. What it costs the game, where
+  there is no tree yet: 657 MB on the graphics card for 622, the mesh
+  pass 0.71 to 0.73 ms for 0.64 to 0.66 (A B B A, four runs each), the
+  light pass the same (2.18 to 2.23 ms both), the picture the same to
+  the pixel; the program starts 0.12 s later (the texture). Not right
+  yet: where one part of a limb ends and the next begins the pattern
+  has a seam, since it is laid from the place in the world turned to
+  the part's way, and a part's way is all a cell knows of it. To have
+  none, a pixel must know its part (where it starts and ends), not
+  only its way: with the skeleton on the graphics card, which the wind
+  will want too.
 - The frames blended into one another (`shaders/taa.wgsl`, from
   Karst): each frame is drawn a part of a pixel aside and blended into
   what the frames before made of the same spot of the world, found from

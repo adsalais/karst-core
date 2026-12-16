@@ -54,7 +54,7 @@ impl Play {
     /// stands for. `press`: the button has just gone down.
     fn slide(&mut self, press: bool) -> bool {
         let (Some((x, y)), size) = (self.last_cursor, self.window.inner_size()) else { return false };
-        let Some((slider, along)) = hud::slider_at(size.width, size.height, x, y, if press { None } else { self.drag }, hud::SLIDERS.len() - 1) else { return false };
+        let Some((slider, along)) = hud::slider_at(size.width, size.height, x, y, if press { None } else { self.drag }, self.game.sliders().len()) else { return false };
         self.game.slide(slider, along);
         self.drag = Some(slider);
         true

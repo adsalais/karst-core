@@ -5,6 +5,11 @@
 use crate::octree::{self, POINTS, UNIT, Voxels, at};
 use crate::rings::{self, CHUNK};
 use crate::terrain::{self, Boulder};
+use crate::trees::{self, Skeleton, Stick};
+use std::sync::Arc;
+
+/// How far from the wood the ring of the foliage's cells writes its foliage may be left open, where that wood is not drawn (cm): two of those cells. See `Column::draws_foliage`.
+const NEAR_WOOD: f32 = 2.0 * trees::FOLIAGE_CELL;
 use glam::Vec3;
 
 /// The ground at a lattice point.
@@ -22,6 +27,10 @@ pub struct Column {
     /// At every lattice point of a chunk seen from above, x first.
     ground: Vec<Ground>,
     boulders: Vec<Boulder>,
+    /// The wood of the trees that reach into it.
+    sticks: Vec<Stick>,
+    /// The tree whose foliage reaches into it, and where its foot is.
+    foliage: Option<(Arc<Skeleton>, Vec3)>,
     /// The lowest and highest the surface gets in it (cm).
     low: f32,
     high: f32,
@@ -45,14 +54,29 @@ impl Column {
         if terrain::CLUTTER.load(std::sync::atomic::Ordering::Relaxed) {
             boulders.extend(terrain::clutter((x0, z0), (x0 + far, z0 + far), s as f32));
         }
+        // The trees: the viewer's only, for now, at the world's origin on its floor. Each ring writes what its cells can show of it.
+        let (mut sticks, mut foliage) = (Vec::new(), None);
+        if let Some(tree) = crate::trees::shown() {
+            let foot = Vec3::new(0.0, terrain::FLOOR, 0.0);
+            let reaches = |lo: Vec3, hi: Vec3| hi.x >= x0 as f32 && lo.x <= (x0 + far) as f32 && hi.z >= z0 as f32 && lo.z <= (z0 + far) as f32;
+            sticks.extend(tree.wood(s as f32).into_iter().map(|w| Stick { a: w.a + foot, b: w.b + foot, ..w }).filter(|w| reaches(w.a.min(w.b) - w.ra - NEAR_WOOD, w.a.max(w.b) + w.ra + NEAR_WOOD)));
+            if tree.foliage.bounds().is_some_and(|(lo, hi)| reaches(lo + foot, hi + foot)) {
+                foliage = Some((tree, foot));
+            }
+        }
         let mut low = ground.iter().map(|g| g.height).fold(f32::MAX, f32::min);
         let mut high = ground.iter().map(|g| g.height).fold(f32::MIN, f32::max);
         if terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed) {
-            // (The texture viewer's scene has no land: only its shapes count, and a column without any has no chunk.)
+            // (The viewer's scene has no land: only its shapes count, and a column without any has no chunk.)
             (low, high) = (boulders.iter().map(|b| b.centre.y - b.radii.y).fold(f32::MAX, f32::min), f32::MIN);
+            low = sticks.iter().map(|w| w.a.y.min(w.b.y) - w.ra).fold(low, f32::min);
         }
         let top = boulders.iter().map(|b| b.centre.y + b.radii.y).fold(high, f32::max);
-        Column { l, cx, cz, ground, boulders, low, high: top }
+        let mut top = sticks.iter().map(|w| w.a.y.max(w.b.y) + w.ra).fold(top, f32::max);
+        if let Some((lo, hi)) = foliage.as_ref().and_then(|(tree, foot)| tree.foliage.bounds().map(|(lo, hi)| (lo.y + foot.y, hi.y + foot.y))) {
+            (low, top) = (low.min(lo), top.max(hi));
+        }
+        Column { l, cx, cz, ground, boulders, sticks, foliage, low, high: top }
     }
 
     /// The chunks of the column that the surface may pass through, bottom
@@ -60,7 +84,8 @@ impl Column {
     pub fn chunks(&self) -> std::ops::RangeInclusive<i32> {
         if self.low > self.high {
             // (Nothing in it, the viewer's only: none, from far enough down that all of it counts as over them.)
-            return -(1 << 20)..=-(1 << 20) - 1;
+            let far_down = -(1 << 20);
+            return far_down..=far_down - 1;
         }
         let size = rings::chunk_size(self.l) as f32;
         let s = rings::cell(self.l) as f32;
@@ -68,6 +93,26 @@ impl Column {
     }
 
     /// Chunk `cy` of the column.
+    /// Whether this chunk of the column draws the foliage in it. A tree's
+    /// foliage has nothing finer than `trees::FOLIAGE_CELL` in it: the ring
+    /// with those cells draws it, as near as the camera (mesh.wgsl), and
+    /// the finer rings do not (`mesh::net`): what they hold of it is for
+    /// the rays. But for the chunks near the wood that ring writes too:
+    /// there it draws wood, coarse, which is left out near the camera for
+    /// the finer rings' own, and its foliage has a hole round the limb
+    /// wider than the limb is. The finer rings fill it: they draw their
+    /// own foliage there, which meets their own wood.
+    pub fn draws_foliage(&self, cy: i32) -> bool {
+        let s = rings::cell(self.l) as f32;
+        if s >= trees::FOLIAGE_CELL {
+            return true;
+        }
+        // (Round the chunk, a ball.)
+        let size = CHUNK as f32 * s;
+        let centre = Vec3::new(self.cx as f32, cy as f32, self.cz as f32) * size + size * 0.5;
+        self.sticks.iter().any(|w| w.ra >= trees::FOLIAGE_CELL * 0.5 && w.distance(centre) < size * 0.87 + NEAR_WOOD)
+    }
+
     pub fn voxels(&self, cy: i32) -> Voxels {
         let s = rings::cell(self.l) as f32;
         let origin = Vec3::new((self.cx * CHUNK) as f32, (cy * CHUNK) as f32, (self.cz * CHUNK) as f32) * s;
@@ -94,8 +139,8 @@ impl Column {
                 *d = if (y as i32) < lo { -(UNIT as i16) } else if y as i32 > hi { UNIT as i16 } else { kept(from_ground(g, y)) };
             }
         }
-        // (A boulder's own material, where it is nearer than the ground.)
-        let mut stone = vec![false; lattice.len()];
+        // (A shape's own material, where it is nearer than the ground, and for wood its direction.)
+        let mut made = vec![(0u8, 0u8); lattice.len()];
         for b in &self.boulders {
             let lo = ((b.centre - b.radii - origin) / s).floor().max(Vec3::ZERO);
             let hi = ((b.centre + b.radii - origin) / s).ceil().min(Vec3::splat(POINTS as f32 - 1.0));
@@ -108,15 +153,53 @@ impl Column {
                         let d = b.distance(origin + Vec3::new(x as f32, y as f32, z as f32) * s);
                         if d < from_ground(&self.ground[x + POINTS * z], y) && kept(d) <= lattice[at(x, y, z)] {
                             lattice[at(x, y, z)] = kept(d);
-                            stone[at(x, y, z)] = true;
+                            made[at(x, y, z)] = (b.material, 0);
                         }
                     }
                 }
             }
         }
-        octree::build(&lattice, |x, y, z| {
-            let of_a_boulder = (0..8).map(|c| at(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))).any(|i| stone[i] && lattice[i] < 0);
-            if of_a_boulder { terrain::ROCK } else { terrain::ground_material(origin.y + (y as f32 + 0.5) * s, self.ground[x + POINTS * z].normal) }
+        // A tree's foliage, from the one shape every ring reads (`trees::Field`).
+        if let Some((tree, foot)) = &self.foliage {
+            // Where a finer ring does not draw the foliage it holds (see
+            // `draws_foliage`), it is written half a cell of the foliage's
+            // thinner all round: the twigs it draws then go on into the
+            // foliage that is drawn, and end inside it. Written whole, a
+            // twig's mesh would end where it meets the foliage as the
+            // finer ring has it, which is not to the centimetre where the
+            // coarser ring draws it.
+            let thinner = if self.draws_foliage(cy) { 0.0 } else { trees::FOLIAGE_CELL * 0.5 };
+            tree.foliage.near(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s, s, &mut |[x, y, z], d| {
+                let d = d + thinner;
+                if d < s && d < from_ground(&self.ground[x + POINTS * z], y) && kept(d) <= lattice[at(x, y, z)] {
+                    lattice[at(x, y, z)] = kept(d);
+                    made[at(x, y, z)] = (terrain::LEAVES, 0);
+                }
+            });
+        }
+        // (The wood after the foliage: where both are, it is wood.)
+        for w in &self.sticks {
+            let lo = ((w.a.min(w.b) - w.ra - s - origin) / s).floor().max(Vec3::ZERO);
+            let hi = ((w.a.max(w.b) + w.ra + s - origin) / s).ceil().min(Vec3::splat(POINTS as f32 - 1.0));
+            if hi.cmplt(lo).any() {
+                continue;
+            }
+            for y in lo.y as usize..=hi.y as usize {
+                for z in lo.z as usize..=hi.z as usize {
+                    for x in lo.x as usize..=hi.x as usize {
+                        let d = w.distance(origin + Vec3::new(x as f32, y as f32, z as f32) * s);
+                        if d < s && d < from_ground(&self.ground[x + POINTS * z], y) && kept(d) <= lattice[at(x, y, z)] {
+                            lattice[at(x, y, z)] = kept(d);
+                            made[at(x, y, z)] = (terrain::BARK, w.axis);
+                        }
+                    }
+                }
+            }
+        }
+        octree::build_with(&lattice, |x, y, z| {
+            // (Of the shape that is deepest at one of its corners, if any is inside one.)
+            let of_a_shape = (0..8).map(|c| at(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))).filter(|&i| made[i].0 != 0 && lattice[i] < 0).min_by_key(|&i| lattice[i]);
+            of_a_shape.map_or_else(|| (terrain::ground_material(origin.y + (y as f32 + 0.5) * s, self.ground[x + POINTS * z].normal), 0), |i| made[i])
         })
     }
 }

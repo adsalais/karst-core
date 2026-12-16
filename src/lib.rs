@@ -57,6 +57,7 @@ mod stream;
 mod walk;
 mod weather;
 mod terrain;
+mod trees;
 mod viewer;
 mod window;
 
@@ -86,7 +87,7 @@ pub struct Start {
     temp: Option<f32>,
     haze: [Option<f32>; 3],
     pixels: f32,
-    /// The texture viewer, not the game (viewer.rs).
+    /// The viewer, not the game (viewer.rs).
     viewer: Option<viewer::Viewer>,
 }
 
@@ -176,8 +177,8 @@ fn picture(start: Start, args: &[String], file: &str) {
     println!("wrote {file}");
 }
 
-/// The game, or the texture viewer (viewer.rs), as the command line says.
-pub fn run(textures: bool) {
+/// The game, or the viewer (viewer.rs), as the command line says.
+pub fn run(viewer: bool) {
     let args: Vec<String> = std::env::args().collect();
     // (Karst's start: on the slope above the lake.)
     let cam = numbers(&args, "--cam", 5).unwrap_or(vec![-92.0, 1.8, 461.0, -0.62, 0.03]);
@@ -188,7 +189,7 @@ pub fn run(textures: bool) {
         Some(other) => panic!("no scene is called {other}"),
     }
     let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], pixels: arg(&args, "--pixels").unwrap_or(rings::PIXELS), viewer: None };
-    if textures {
+    if viewer {
         // (Its scene in place of the land; a clock that runs, at ten in
         // the morning, and a clear sky, if nothing else is asked.)
         terrain::VIEWER.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -197,7 +198,7 @@ pub fn run(textures: bool) {
         start.weather = start.weather.or(Some(0.0));
         start.viewer = Some(viewer::Viewer::new(&args));
     }
-    match (arg::<String>(&args, "--screenshot"), textures) {
+    match (arg::<String>(&args, "--screenshot"), viewer) {
         (Some(file), _) => picture(start, &args, &file),
         (None, true) => viewer::run(start),
         (None, false) => window::run(start),

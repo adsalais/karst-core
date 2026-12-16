@@ -21,7 +21,9 @@
 //! A surface cell's corners are numbered like a node's children. Each has
 //! ten bits, three corners to a number: the distance in cells, from -1
 //! (inside) to 1, times `UNIT`, plus 512. The material is in the top byte
-//! of the third number.
+//! of the third number. In the eight bits left over (the top two of the
+//! first number, of the second, and four of the third) is the direction
+//! of the wood, for a cell of a tree (`trees::axis_code`; 0: none).
 
 use crate::rings::{CHUNK, CHUNK_BITS};
 use glam::Vec3;
@@ -41,6 +43,9 @@ pub struct Cell {
     /// How far each corner is from the surface, in cells: negative inside.
     pub corners: [f32; 8],
     pub material: u8,
+    /// The direction of the wood it is of (`trees::axis_code`), or 0. (Not read yet: for the bark.)
+    #[allow(dead_code)]
+    pub axis: u8,
 }
 
 pub struct Tree(pub Vec<u32>);
@@ -82,6 +87,15 @@ enum Fill {
 /// `UNIT`s to the cell, negative inside, see `at`), and whose surface in
 /// cell (x, y, z) is made of `material(x, y, z)`.
 pub fn build(lattice: &[i16], material: impl Fn(usize, usize, usize) -> u8) -> Voxels {
+    build_with(lattice, |x, y, z| (material(x, y, z), 0))
+}
+
+/// The same, with the wood's direction in each cell beside its material.
+///
+/// A cube that is solid all through is one bit in its parent, however
+/// large: the inside of a trunk or of the ground takes no node and no
+/// cell. Only the cells the surface passes through are kept.
+pub fn build_with(lattice: &[i16], material: impl Fn(usize, usize, usize) -> (u8, u8)) -> Voxels {
     let width = CHUNK as usize;
     let place = |i: usize, w: usize| [i % w, i / (w * w), i / w % w];
     let corners = |[x, y, z]: [usize; 3]| std::array::from_fn(|c| lattice[at(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))]);
@@ -134,7 +148,8 @@ pub fn build(lattice: &[i16], material: impl Fn(usize, usize, usize) -> u8) -> V
                 (Fill::Mixed, [x, y, z]) => {
                     word |= 1 << c;
                     if level == 1 {
-                        cells.extend(pack(corners([x, y, z]), material(x, y, z)));
+                        let (material, axis) = material(x, y, z);
+                        cells.extend(pack(corners([x, y, z]), material, axis));
                     } else {
                         to_do.push((nodes.len(), [x, y, z], level - 1));
                         nodes.push(0);
@@ -245,8 +260,9 @@ fn child(level: &[Fill], w: usize, cube: [usize; 3], c: usize) -> (Fill, [usize;
 }
 
 /// A surface cell as its three numbers.
-fn pack(corners: [i16; 8], material: u8) -> [u32; 3] {
-    let mut words = [0, 0, (material as u32) << 24];
+fn pack(corners: [i16; 8], material: u8, axis: u8) -> [u32; 3] {
+    let axis = axis as u32;
+    let mut words = [(axis & 3) << 30, (axis >> 2 & 3) << 30, (material as u32) << 24 | (axis >> 4) << 20];
     for (c, d) in corners.into_iter().enumerate() {
         words[c / 3] |= ((d + 512) as u32) << (10 * (c % 3));
     }
@@ -254,7 +270,7 @@ fn pack(corners: [i16; 8], material: u8) -> [u32; 3] {
 }
 
 fn unpack(words: &[u32]) -> Cell {
-    Cell { corners: std::array::from_fn(|c| ((words[c / 3] >> (10 * (c % 3)) & 1023) as f32 - 512.0) / UNIT), material: (words[2] >> 24) as u8 }
+    Cell { corners: std::array::from_fn(|c| ((words[c / 3] >> (10 * (c % 3)) & 1023) as f32 - 512.0) / UNIT), material: (words[2] >> 24) as u8, axis: (words[0] >> 30 | (words[1] >> 30) << 2 | (words[2] >> 20 & 15) << 4) as u8 }
 }
 
 impl Tree {
@@ -354,7 +370,7 @@ mod tests {
         let mut seen = vec![false; width * width * width];
         tree.cells([0; 3], [width - 1; 3], &mut |[x, y, z], cell| {
             seen[x + width * (z + width * y)] = true;
-            assert_eq!(cell.material, material(x, y, z));
+            assert_eq!((cell.material, cell.axis), (material(x, y, z), 0));
             for c in 0..8 {
                 assert_eq!((cell.corners[c] * UNIT).round() as i16, lattice[at(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))], "cell {x} {y} {z}, corner {c}");
             }
@@ -386,5 +402,21 @@ mod tests {
         });
         assert!(count >= 4);
         assert!(matches!(build(&vec![5; lattice.len()], material), Voxels::Empty) && matches!(build(&vec![-5; lattice.len()], material), Voxels::Solid));
+    }
+
+    #[test]
+    fn the_inside_of_a_solid_takes_no_room() {
+        // A trunk through the chunk, 24 cells thick, with its direction in its cells.
+        let lattice: Vec<i16> = (0..POINTS * POINTS * POINTS).map(|i| ((((i % POINTS) as f32 - 32.0).hypot((i / POINTS % POINTS) as f32 - 32.0) - 24.0).clamp(-1.0, 1.0) * UNIT).round() as i16).collect();
+        let Voxels::Tree(tree) = build_with(&lattice, |_, _, _| (13, 200)) else { panic!("neither empty nor solid") };
+        let (mut surface, inside) = (0, (std::f32::consts::PI * 24.0 * 24.0 * 64.0) as usize);
+        tree.cells([0; 3], [CHUNK as usize - 1; 3], &mut |_, cell| {
+            assert_eq!((cell.material, cell.axis), (13, 200));
+            surface += 1;
+        });
+        // Only the cells of its surface are kept, and the nodes over them: some 115 000 cells are inside it.
+        let nodes = tree.0[0] as usize;
+        assert!(surface > 8000 && surface < 14000 && nodes < surface && tree.0.len() == 1 + nodes + 3 * surface, "{surface} cells and {nodes} nodes for {inside} cells inside");
+        println!("a trunk with {inside} cells inside: {surface} cells and {nodes} nodes kept");
     }
 }

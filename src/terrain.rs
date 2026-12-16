@@ -18,6 +18,8 @@ pub const GRASS: u8 = 1;
 pub const ROCK: u8 = 3;
 pub const SAND: u8 = 5;
 pub const SNOW: u8 = 6;
+pub const BARK: u8 = 13;
+pub const LEAVES: u8 = 14;
 
 pub fn hash3(x: i32, y: i32, z: i32, seed: u32) -> u32 {
     let mut h = seed ^ (x as u32).wrapping_mul(0x8da6_b343) ^ (y as u32).wrapping_mul(0xd816_3841) ^ (z as u32).wrapping_mul(0xcb1a_b31f);
@@ -131,6 +133,8 @@ pub struct Boulder {
     pub radii: Vec3,
     /// A box, not an ellipsoid: `radii` is half its width each way.
     pub boxed: bool,
+    /// What it is made of.
+    pub material: u8,
 }
 
 impl Boulder {
@@ -168,15 +172,15 @@ pub fn boulders((x0, z0): (i32, i32), (x1, z1): (i32, i32), least: f32) -> Vec<B
             let z = gz * SQUARE + (part(16) * SQUARE as f32) as i32;
             let radii = Vec3::new(r * (0.8 + 0.5 * part(24)), r * 0.65, r);
             // Sunk into the ground by a third of its height.
-            out.push(Boulder { centre: Vec3::new(x as f32, height(x, z) + radii.y * 0.35, z as f32), radii, boxed: false });
+            out.push(Boulder { centre: Vec3::new(x as f32, height(x, z) + radii.y * 0.35, z as f32), radii, boxed: false, material: ROCK });
         }
     }
     out
 }
 
-/// Whether the world is the texture viewer's scene (viewer.rs): no land,
+/// Whether the world is the viewer's scene (viewer.rs): no land,
 /// and a slab some metres wide, its top `FLOOR` high, with a ball and a
-/// cube on it. A floor as far as seven rings reach was 2 109 chunks to
+/// cube on it, or a tree (`trees::show`). A floor as far as seven rings reach was 2 109 chunks to
 /// make, 1.7 to 1.8 s; the slab is 322, 0.3 s.
 pub static VIEWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// (Five metres over the lake: the temperature there is the lake's.)
@@ -187,11 +191,16 @@ pub const FLOOR: f32 = WATER + 500.0;
 /// cube and of the floor lie between the lattice points of the finest
 /// ring, not on them. The floor is 64 cm thick: the rings up to cells of
 /// 32 cm have it, which is all the viewer loads.)
-fn viewer_scene() -> [Boulder; 3] {
-    [
-        Boulder { centre: Vec3::new(0.0, FLOOR - 31.5, 0.0), radii: Vec3::new(320.5, 32.0, 320.5), boxed: true },
-        Boulder { centre: Vec3::new(-105.0, FLOOR + 70.0, 0.0), radii: Vec3::splat(75.0), boxed: false },
-        Boulder { centre: Vec3::new(105.5, FLOOR + 55.5, 0.5), radii: Vec3::splat(60.0), boxed: true },
+/// Under a tree there is the floor alone, twice as wide, and the tree's foliage.
+fn viewer_scene() -> Vec<Boulder> {
+    let floor = |half: f32| Boulder { centre: Vec3::new(0.0, FLOOR - 31.5, 0.0), radii: Vec3::new(half, 32.0, half), boxed: true, material: GRASS };
+    if crate::trees::shown().is_some() {
+        return vec![floor(640.5)];
+    }
+    vec![
+        floor(320.5),
+        Boulder { centre: Vec3::new(-105.0, FLOOR + 70.0, 0.0), radii: Vec3::splat(75.0), boxed: false, material: ROCK },
+        Boulder { centre: Vec3::new(105.5, FLOOR + 55.5, 0.5), radii: Vec3::splat(60.0), boxed: true, material: ROCK },
     ]
 }
 
@@ -218,7 +227,7 @@ pub fn clutter((x0, z0): (i32, i32), (x1, z1): (i32, i32), least: f32) -> Vec<Bo
             let foot = Vec3::new(x as f32, height(x, z), z as f32);
             let mut add = |centre: Vec3, radii: Vec3| {
                 if radii.min_element() >= least {
-                    out.push(Boulder { centre, radii, boxed: false });
+                    out.push(Boulder { centre, radii, boxed: false, material: ROCK });
                 }
             };
             let (tall, thick) = (400.0 + 500.0 * part(3), 12.0 + 23.0 * part(4));

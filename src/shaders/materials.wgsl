@@ -1,6 +1,6 @@
 // What the land looks like finer than its cells: the colour of each ground
 // from where it is in the world, small relief that tilts the normal, and
-// detail read from two small textures (detail.rs). From Karst's
+// detail read from three small textures (detail.rs). From Karst's
 // materials.wgsl and composite.wgsl. Nothing here is traced or stored: it
 // is worked out for the pixel from the place the mesh pass drew.
 // (octree.wgsl comes before this file, light.wgsl after.)
@@ -14,6 +14,7 @@
 @group(1) @binding(2) var rock_detail: texture_3d<f32>;
 @group(1) @binding(3) var grain_detail: texture_3d<f32>;
 @group(1) @binding(4) var detail_sampler: sampler;
+@group(1) @binding(7) var fibre_detail: texture_3d<f32>;
 
 fn pcg(v: u32) -> u32 {
     let s = v * 747796405u + 2891336453u;
@@ -241,6 +242,49 @@ fn surface_detail(r: Recipe, base: vec3<i32>, local: vec3<f32>, pixel: f32) -> v
     return vec4<f32>((fine.rgb - 0.5) * (finest / tiles) + (wide.rgb - 0.5).yzx * 0.8, 0.5 + (fine.a - 0.47) * 0.6 + (wide.a - 0.47) * 0.6);
 }
 
+// A tree's bark: Karst's oak (streaks of colour, and ridges and furrows
+// from the fibre texture, 34 cm a repeat across and 272 along), and a
+// second, finer reading of the same texture for the cracks a cell of
+// 1 cm leaves room for. Karst's furrows ran up, whatever the limb: here
+// they run the way the part of the tree does, which its wood keeps in
+// each cell (trees.rs). `axis`: that byte, 0 where there is none (then
+// they run up).
+//
+// The pattern is laid from the place in the world, turned to the part's
+// way. A turned place is not exact far from the world's origin, so the
+// world is taken in cubes of BARK_WRAP cm: where a tree crosses a side of
+// one, its bark has a seam, as it has where one part ends and the next
+// begins.
+const BARK_WRAP: i32 = 4096;
+const BARK_TILES: vec3<f32> = vec3<f32>(34.0, 272.0, 34.0);
+const BARK_FINE: vec3<f32> = vec3<f32>(9.0, 54.0, 9.0);
+
+fn bark(axis: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, wide: f32, look: Look) -> Look {
+    // The way the part runs (the byte back to a direction), and two ways across it.
+    var along = vec3<f32>(0.0, 1.0, 0.0);
+    if (axis != 0u) {
+        let uv = vec2<f32>(f32((axis - 1u) % 16u), f32(axis / 16u)) / AXIS_STEPS * 2.0 - 1.0;
+        let xz = vec2<f32>(uv.x + uv.y, uv.x - uv.y) * 0.5;
+        along = normalize(vec3<f32>(xz.x, max(1.0 - abs(xz.x) - abs(xz.y), 0.0), xz.y));
+    }
+    let side = normalize(cross(select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(along.y) < 0.9), along));
+    let turned = mat3x3<f32>(side, along, cross(along, side));
+    let at = (vec3<f32>(base % vec3<i32>(BARK_WRAP)) + local) * turned;
+    var out = look;
+    // Streaks of colour, 4 cm across and 33 along. (Gone where a pixel covers one: see RELIEF_FROM.)
+    let streak = vnoise3(vec3<i32>(0), at, vec3<i32>(4, 33, 4)) - 0.5;
+    out.colour *= 1.0 + 0.5 * streak * (1.0 - smoothstep(RELIEF_FROM * 4.0, RELIEF_GONE * 4.0, wide));
+    // Ridges and furrows, and the finer cracks.
+    let coarse = textureSampleLevel(fibre_detail, detail_sampler, at / BARK_TILES, max(log2(max(wide * 128.0 / BARK_TILES.x, 1e-3)), 0.0));
+    let fine = textureSampleLevel(fibre_detail, detail_sampler, at.zyx / BARK_FINE + vec3<f32>(0.37, 0.11, 0.73), max(log2(max(wide * 128.0 / BARK_FINE.x, 1e-3)), 0.0));
+    let slope = turned * ((coarse.rgb - 0.5) * (BARK_TILES.x / BARK_TILES) + (fine.rgb - 0.5).zyx * (BARK_FINE.x / BARK_FINE) * 0.6);
+    // (The furrows of the coarse reading go as low as Karst's did, and dark: the fine one only roughens them.)
+    let height = 0.5 + (coarse.a - 0.47) + (fine.a - 0.47) * 0.35;
+    out.normal = normalize(out.normal - (slope - n * dot(slope, n)) * 3.6);
+    out.colour *= (0.6 + 0.8 * height) * mix(0.4, 1.0, smoothstep(0.12, 0.38, height));
+    return out;
+}
+
 // What ground `m` shows at a place: its colour, and the normal the light
 // is to take it by.
 struct Look {
@@ -249,10 +293,14 @@ struct Look {
 };
 
 // `eye`: toward the eye; `pixel`: a pixel's width there, cm.
-fn look_of(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, eye: vec3<f32>, pixel: f32) -> Look {
+// `axis`: the way the wood runs, if it is a tree's (see `bark`).
+fn look_of(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, eye: vec3<f32>, pixel: f32, axis: u32) -> Look {
     // (A surface seen at a slant: its pixels are longer.)
     let wide = pixel / sqrt(max(dot(n, eye), 0.08));
     var look = Look(ground_colour(m, base, local, n, far), bumped(m, base, local, n, far, wide));
+    if (m == 13u && far < 6000.0) {
+        return bark(axis, base, local, n, wide, look);
+    }
     let r = recipe(m);
     if (r.tex != 0u && far < 6000.0) {
         // The low spots are darker, the high spots lighter, and the slope

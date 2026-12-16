@@ -66,6 +66,16 @@ pub fn grain() -> Vec<Vec<u8>> {
     })
 }
 
+/// Fibre: ridges and furrows. Read stretched along the way a trunk or a
+/// limb runs, it is its furrowed bark. (Karst's.)
+pub fn fibre() -> Vec<Vec<u8>> {
+    build(|p| {
+        let ridge = |period: u32, seed: u32| 1.0 - (noise(p, period, seed) * 2.0 - 1.0).abs();
+        let furrow = ridge(7, 21).powi(3);
+        (0.50 * (1.0 - furrow) + 0.30 * ridge(18, 22) * 0.8 + 0.20 * noise(p, 48, 23)).clamp(0.0, 1.0)
+    })
+}
+
 /// Builds a texture and its coarser versions from a height function.
 fn build(height: impl Fn([f32; 3]) -> f32 + Sync) -> Vec<Vec<u8>> {
     let height = &height;
@@ -129,6 +139,7 @@ mod tests {
         assert_eq!(levels.len(), 8);
         let other = grain();
         assert_eq!(other.len(), 8);
+        assert_eq!(fibre().len(), 8);
         let hs: Vec<u8> = other[0].iter().skip(3).step_by(4).copied().collect();
         assert!(*hs.iter().max().unwrap() > 170 && *hs.iter().min().unwrap() < 80);
         assert_eq!(levels[0].len(), SIZE * SIZE * SIZE * 4);

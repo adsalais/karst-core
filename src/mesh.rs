@@ -15,12 +15,16 @@ pub struct Vertex {
     pub pos: [f32; 3],
     /// The normal, and the material in the fourth place.
     pub normal: [i8; 4],
+    /// The way the wood runs there (`trees::axis_code`; 0: it is not wood), and three bytes that say nothing yet.
+    pub extra: [u8; 4],
 }
 
 #[derive(Default)]
 pub struct Mesh {
     pub verts: Vec<Vertex>,
     pub idx: Vec<u32>,
+    /// Whether any of it is a tree's foliage.
+    pub leaves: bool,
 }
 
 /// Where the surface passes in a cell, from the corner of the cell (the
@@ -101,13 +105,14 @@ fn used_only(mut mesh: Mesh) -> Mesh {
         }
         *i = new_place[*i as usize];
     }
+    mesh.leaves = kept.iter().any(|v| v.normal[3] as u8 == crate::terrain::LEAVES);
     mesh.verts = kept;
     mesh
 }
 
-/// The surface in a chunk, made simpler. See `net` for `near`.
-pub fn mesh(near: [Option<&Tree>; 8]) -> Mesh {
-    let mut mesh = net(near);
+/// The surface in a chunk, made simpler. See `net` for `near`, and for `leaves`.
+pub fn mesh(near: [Option<&Tree>; 8], leaves: bool) -> Mesh {
+    let mut mesh = net(near, leaves);
     simplify(&mut mesh);
     used_only(mesh)
 }
@@ -119,7 +124,13 @@ thread_local!(static TABLE: std::cell::Cell<Vec<u32>> = const { std::cell::Cell:
 /// 4 in z, and their sums. Their last cells are wanted, because a cell
 /// edge on the chunk's side is shared with them. (Their other vertices
 /// are in the mesh too, unused.)
-fn net(near: [Option<&Tree>; 8]) -> Mesh {
+///
+/// Without `leaves`, the cells of foliage are left out: a tree's foliage
+/// has nothing finer than `trees::FOLIAGE_CELL` in it, and the rings with
+/// finer cells do not draw it. The ring with those cells does, as near
+/// as the camera (mesh.wgsl). Their octrees hold it all the same, for
+/// the rays.
+fn net(near: [Option<&Tree>; 8], leaves: bool) -> Mesh {
     let (mut mesh, last) = (Mesh::default(), CHUNK as usize - 1);
     // The vertex of each cell, from the one before the chunk's first, along each axis.
     let wide = CHUNK as usize + 1;
@@ -148,12 +159,15 @@ fn net(near: [Option<&Tree>; 8]) -> Mesh {
         let before = |axis: usize| n >> axis & 1 == 1;
         let (lo, hi) = (std::array::from_fn(|axis| if before(axis) { last } else { 0 }), [last; 3]);
         tree.cells(lo, hi, &mut |at, cell| {
+            if !leaves && cell.material == crate::terrain::LEAVES {
+                return;
+            }
             let at: [i32; 3] = std::array::from_fn(|axis| at[axis] as i32 - if before(axis) { CHUNK } else { 0 });
             let (pos, normal) = vertex(&cell);
             let n8 = (normal * 127.0).round();
             vertex_of[place(at)] = mesh.verts.len() as u32;
             written.push(place(at));
-            mesh.verts.push(Vertex { pos: (Vec3::new(at[0] as f32, at[1] as f32, at[2] as f32) + pos).to_array(), normal: [n8.x as i8, n8.y as i8, n8.z as i8, cell.material as i8] });
+            mesh.verts.push(Vertex { pos: (Vec3::new(at[0] as f32, at[1] as f32, at[2] as f32) + pos).to_array(), normal: [n8.x as i8, n8.y as i8, n8.z as i8, cell.material as i8], extra: [cell.axis, 0, 0, 0] });
             if n == 0 {
                 own.push((at, [0, 1, 2, 4].map(|c| cell.corners[c] < 0.0)));
             }
@@ -229,7 +243,7 @@ mod tests {
         let balls = |x: f32, y: f32, z: f32| ((x % 16.0 - 8.0).powi(2) + (y % 21.0 - 10.5).powi(2) + (z % 13.0 - 6.5).powi(2)).sqrt() - 5.2;
         let holed = |x: f32, y: f32, z: f32| (y - x * 0.8 - 3.0).max(9.0 - ((y - 30.0).powi(2) + (z - 30.0).powi(2)).sqrt());
         let trees = [tree(waves), tree(balls), tree(holed)];
-        let alone = |tree: &Tree| net([Some(tree), None, None, None, None, None, None, None]);
+        let alone = |tree: &Tree| net([Some(tree), None, None, None, None, None, None, None], true);
         let same = |a: &Mesh, b: &Mesh| a.idx == b.idx && bytemuck::cast_slice::<Vertex, u8>(&a.verts) == bytemuck::cast_slice::<Vertex, u8>(&b.verts);
         // Each on a thread of its own, whose table is new.
         let fresh: Vec<Mesh> = trees.iter().map(|tree| std::thread::scope(|s| s.spawn(|| alone(tree)).join().unwrap())).collect();
@@ -238,7 +252,7 @@ mod tests {
             for n in order {
                 assert!(same(&alone(&trees[n]), &fresh[n]), "chunk {n} is not the same after another");
                 let near = std::array::from_fn(|i| Some(&trees[(n + i) % 3]));
-                net(near);
+                net(near, true);
                 let table = TABLE.take();
                 assert!(table.iter().all(|&v| v == u32::MAX), "the table is not clean after a chunk");
                 TABLE.set(table);
@@ -259,8 +273,8 @@ mod tests {
             })
             .collect();
         let Voxels::Tree(tree) = octree::build(&lattice, |x, y, z| if (x as f32 - 30.0).abs() < 11.0 && (z as f32 - 30.0).abs() < 11.0 && y > 27 { 3 } else { 1 }) else { panic!("neither empty nor solid") };
-        let whole = net([Some(&tree), None, None, None, None, None, None, None]);
-        let mut simpler = Mesh { verts: whole.verts.clone(), idx: whole.idx.clone() };
+        let whole = net([Some(&tree), None, None, None, None, None, None, None], true);
+        let mut simpler = Mesh { verts: whole.verts.clone(), idx: whole.idx.clone(), leaves: false };
         simplify(&mut simpler);
         assert!(simpler.idx.len() * 2 < whole.idx.len(), "{} triangles of {} are left", simpler.idx.len() / 3, whole.idx.len() / 3);
         let ((edge, seams), (edge_after, seams_after)) = (edge_and_seams(&whole), edge_and_seams(&simpler));

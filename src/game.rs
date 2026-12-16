@@ -1,7 +1,8 @@
 //! The camera and the world round it: what the window and the pictures share.
 
 use crate::gpu::{Drawn, Renderer, View};
-use crate::hud::{self, Clock, Loading, Screen};
+use crate::hud::{self, Clock, Loading, Screen, Slider};
+use crate::viewer::{Entry, MENU};
 use crate::rings;
 use crate::sky;
 use crate::stream::Streamer;
@@ -70,8 +71,11 @@ pub struct Game {
     /// The clock is shown, and with it the sliders.
     pub clock: bool,
     pub sliders: bool,
-    /// The texture viewer (viewer.rs): which of its textures every ground is shown as.
+    /// The viewer (viewer.rs): which line of its menu is chosen, how many
+    /// lines the menu is turned down, and the seed and the age of the tree it grows.
     pub viewer: Option<usize>,
+    pub menu_scroll: usize,
+    pub tree: (u32, f32),
     lines: Vec<String>,
     frames: u32,
     /// A frame's time, smoothed (ms).
@@ -93,7 +97,7 @@ impl Game {
     #[allow(clippy::too_many_arguments)]
     pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), height: u32, pixels: f32, loaded: usize) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
-        Game { eye: DVec3::new(x, ground(x, z) + above * 100.0, z), yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, taa: true, streamer: Streamer::new(ring_width(height, pixels), loaded), loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
+        Game { eye: DVec3::new(x, ground(x, z) + above * 100.0, z), yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, taa: true, streamer: Streamer::new(ring_width(height, pixels), loaded), loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
     }
 
     /// The ways the camera looks, to its right and up.
@@ -131,18 +135,74 @@ impl Game {
         }
     }
 
-    /// A slider has been put at `along` (0 to 1): the time of day (0), by
-    /// minutes, the date (1), by days, the weather (2), which is then held
-    /// there, the temperature at the lake (3), by degrees, or (the
-    /// viewer's) how much snow lies (4), by half centimetres.
-    pub fn slide(&mut self, slider: usize, along: f32) {
-        match slider {
-            0 => self.hour = Some((along * 1440.0).round().min(1439.0) / 60.0),
-            1 => self.month = (along * 360.0).round().min(359.0) / 30.0,
-            2 => self.weather.manual = Some(along),
-            3 => self.weather.set_temp((hud::TEMP_LOW + along * (hud::TEMP_HIGH - hud::TEMP_LOW)).round()),
-            _ => self.weather.snow_held = Some((along * hud::SNOW_MOST * 2.0).round() / 2.0),
+    /// The sliders there are, from the bottom up: the game's four; in
+    /// the viewer, with the snow's for a texture, and for a tree the
+    /// time, the date, its seed and its age.
+    pub fn sliders(&self) -> Vec<Slider> {
+        match self.viewer.map(|line| MENU[line]) {
+            None => vec![Slider::Time, Slider::Date, Slider::Weather, Slider::Temp],
+            Some(Entry::Tree(..)) => vec![Slider::Time, Slider::Date, Slider::Seed, Slider::Age],
+            Some(_) => vec![Slider::Time, Slider::Date, Slider::Weather, Slider::Temp, Slider::Snow],
         }
+    }
+
+    /// How far along its knob is (0 to 1).
+    fn along(&self, slider: Slider) -> f32 {
+        match slider {
+            // (The sun placed by hand: the knob waits where the clock would start from.)
+            Slider::Time => self.hour.map_or(sky::BY_HAND, |hour| (hour * 60.0).round() / 60.0) / 24.0,
+            Slider::Date => self.month.rem_euclid(12.0) / 12.0,
+            // (The knob follows the sky to where it was put, it does not jump there.)
+            Slider::Weather => self.weather.now,
+            Slider::Temp => (self.weather.temp - hud::TEMP_LOW) / (hud::TEMP_HIGH - hud::TEMP_LOW),
+            Slider::Snow => self.weather.snow[0] / hud::SNOW_MOST,
+            Slider::Seed => self.tree.0 as f32 / hud::SEEDS as f32,
+            Slider::Age => (self.tree.1 - hud::AGE_LEAST) / (1.0 - hud::AGE_LEAST),
+        }
+    }
+
+    /// Slider `slider` of `sliders` has been put at `along` (0 to 1): the
+    /// time of day, by minutes, the date, by days, the weather, which is
+    /// then held there, the temperature at the lake, by degrees, how much
+    /// snow lies, by half centimetres, the tree's seed, or its age, by
+    /// twentieths.
+    pub fn slide(&mut self, slider: usize, along: f32) {
+        let before = self.tree;
+        match self.sliders()[slider] {
+            Slider::Time => self.hour = Some((along * 1440.0).round().min(1439.0) / 60.0),
+            Slider::Date => self.month = (along * 360.0).round().min(359.0) / 30.0,
+            Slider::Weather => self.weather.manual = Some(along),
+            Slider::Temp => self.weather.set_temp((hud::TEMP_LOW + along * (hud::TEMP_HIGH - hud::TEMP_LOW)).round()),
+            Slider::Snow => self.weather.snow_held = Some((along * hud::SNOW_MOST * 2.0).round() / 2.0),
+            Slider::Seed => self.tree.0 = (along * hud::SEEDS as f32).round() as u32,
+            Slider::Age => self.tree.1 = ((hud::AGE_LEAST + along * (1.0 - hud::AGE_LEAST)) * 20.0).round() / 20.0,
+        }
+        if self.tree != before {
+            self.rescene();
+        }
+    }
+
+    /// (The viewer) line `line` of the menu is chosen, if it is not a heading.
+    pub fn pick(&mut self, line: usize) {
+        if line >= MENU.len() || MENU[line].heading() || self.viewer == Some(line) {
+            return;
+        }
+        // (From a texture to another the scene stays: which ground is shown is told to the shader.)
+        let stays = matches!((self.viewer.map(|k| MENU[k]), MENU[line]), (Some(Entry::Texture(..)), Entry::Texture(..)));
+        self.viewer = Some(line);
+        if !stays {
+            self.rescene();
+        }
+    }
+
+    /// (The viewer) makes the scene of the line chosen: the tree it names, of the seed and age set, or the cube and the ball; and loads it in place of the one before.
+    pub fn rescene(&mut self) {
+        crate::trees::show(match self.viewer.map(|line| MENU[line]) {
+            Some(Entry::Tree(_, species)) => Some((species, self.tree.0, self.tree.1)),
+            _ => None,
+        });
+        self.streamer = Streamer::new(self.streamer.width, self.streamer.rings);
+        self.loading = true;
     }
 
     /// How high the eye is above the land as it is generated (cm): what `--cam` takes.
@@ -166,7 +226,7 @@ impl Game {
         if self.entered {
             self.veil = (self.veil - dt / 0.7).max(0.0);
         }
-        // (The texture viewer has no loading screen: its scene shows as it arrives, the nearest first.)
+        // (The viewer has no loading screen: its scene shows as it arrives, the nearest first.)
         if self.viewer.is_some() {
             return None;
         }
@@ -222,10 +282,10 @@ impl Game {
         self.weather.update(dt, self.month, self.hour, sun_height, self.eye, self.yaw);
         let (wx, snow) = self.weather.uniforms(self.eye, terrain::WATER as f64);
         let above_lake = (self.eye.y - terrain::WATER as f64) as f32;
-        let view = View { eye: self.eye, forward, up, fov_y: FOV_Y, hand_over: self.hand_over, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, every_pixel: self.every_pixel, taa: self.taa, last_ring: self.streamer.rings - 1, ground: self.viewer.map(|k| crate::viewer::TEXTURES[k].1) };
+        let view = View { eye: self.eye, forward, up, fov_y: FOV_Y, hand_over: self.hand_over, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, every_pixel: self.every_pixel, taa: self.taa, last_ring: self.streamer.rings - 1, ground: self.viewer.and_then(|line| MENU[line].ground()) };
         let draws = if self.loading && self.viewer.is_none() { Vec::new() } else { self.streamer.draws() };
         let playing = loading.is_none() && self.held_at.is_none();
-        let screen = Screen { crosshair: playing && self.crosshair, clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp - weather::LAPSE * above_lake, temp_lake: self.weather.temp, weather: self.weather.now, word: wx[6][1] as u32, snow: self.weather.snow[0] }), sliders: self.sliders, textures: self.viewer.filter(|_| playing), loading, readout: self.readout.then_some(&self.lines[..]) };
+        let screen = Screen { crosshair: playing && self.crosshair, clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp - weather::LAPSE * above_lake, word: wx[6][1] as u32 }), sliders: if playing && self.clock && self.sliders { self.sliders().into_iter().map(|s| (s, self.along(s))).collect() } else { Vec::new() }, menu: self.viewer.filter(|_| playing).map(|line| (line, self.menu_scroll)), loading, readout: self.readout.then_some(&self.lines[..]) };
         self.drawn = r.render(&view, &self.streamer.windows, &draws, &screen);
         self.drawn
     }
