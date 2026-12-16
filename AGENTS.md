@@ -107,6 +107,15 @@ To measure performance, build with `cargo build --profile perf` and run
 `target/perf/karst8`: the program's own code as one unit, slower to
 build. Compare two versions built the same way, never one of each.
 
+To see where the processor's time goes, use the profiler: `perf record
+-g PROGRAM ...` then `perf report`. It needs the setting
+`kernel.perf_event_paranoid` at 2 or less (`cat
+/proc/sys/kernel/perf_event_paranoid`), which is lost when the machine
+restarts. If it is higher, ask the user to run `sudo sysctl -w
+kernel.perf_event_paranoid=2`: they have agreed to be asked. Do not
+change it any other way. Timers written into the code for a
+measurement come out again before the commit.
+
 To test what bare land does not show (rays among things, meshes of
 things that stand and hang over), pass `--scene clutter`: the land with
 pillars, lumps in the air and slabs all over it (`terrain::clutter`). It
