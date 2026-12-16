@@ -154,6 +154,12 @@ attempt is measured and dropped. (Karst's own list is in its `AGENTS.md`.)
 
 Measurements that misled:
 
+- The time `--screenshot` printed as "loaded in" was read after the
+  90 frames drawn for the picture, each read back from the graphics
+  card: 0.7 s that had nothing to do with loading, in every load time
+  noted before this (the oak from 16 m said 1.4 s and loads in 0.7 s).
+  Changes that took a tenth of a second off the work seemed to give
+  nothing. It is read when the loading ends now.
 - A net of lit and dark squares on a trunk, taken for a fault of the
   light: three changes to the sun's rays and to the relief's light left
   it as it was. It was the shape itself (the joins of the wood cut
