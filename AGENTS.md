@@ -118,9 +118,12 @@ To look at a ground's texture, or to change one, use the texture
 viewer, the second program (`target/release/karst8_textures`,
 `src/viewer.rs`): one ground at a time on a flat floor, a cube and a
 ball, drawn by the game's own renderer and shaders, with the game's
-sliders and one for the snow that lies. Its scene loads in 1.8 to 2.4 s
-headless where the world takes 7.3 s (seven rings of a flat floor), and
-in its window shows as it arrives. Headless it takes `--texture NAME`,
+sliders and one for the snow that lies. Its scene, a floor 6.4 m wide
+with nothing round it, loads in 0.3 s where the world takes 7.3 s (a
+headless run is 1.2 s in all with `--frames 1`: the rest is the
+program starting), and in its window shows as it arrives. (The time a
+headless run says it loaded in is taken after its frames are drawn:
+compare loads with `--frames 1`.) Headless it takes `--texture NAME`,
 `--orbit " yaw,pitch,metres"`, `--snow CM` and the game's `--hour`,
 `--month`, `--temp`, `--weather`, `--ui`. Which ground is shown is told
 to mesh.wgsl, not written in the voxels: a new ground is added to

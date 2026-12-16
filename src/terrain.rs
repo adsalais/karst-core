@@ -93,7 +93,8 @@ fn ridged(x: i32, z: i32, period: i32, n: u32, seed: u32) -> f32 {
 /// The height of the ground at (x, z).
 pub fn height(x: i32, z: i32) -> f32 {
     if VIEWER.load(std::sync::atomic::Ordering::Relaxed) {
-        return FLOOR;
+        // (No land: far under the viewer's floor, which is a slab. land.rs leaves it out.)
+        return FLOOR - 1.0e5;
     }
     let hills = 7000.0 + fbm(x, z, 40960, 5, SEED) * 7500.0 + fbm(x, z, 6400, 3, SEED ^ 77) * 650.0;
     let mountains = smoothstep(-0.12, 0.28, fbm(x.wrapping_add(137_000), z.wrapping_sub(42_000), 81920, 3, SEED ^ 0xAB));
@@ -173,17 +174,22 @@ pub fn boulders((x0, z0): (i32, i32), (x1, z1): (i32, i32), least: f32) -> Vec<B
     out
 }
 
-/// Whether the land is the texture viewer's scene (viewer.rs): a flat
-/// floor, `FLOOR` high, with a ball and a cube on it and nothing else.
+/// Whether the world is the texture viewer's scene (viewer.rs): no land,
+/// and a slab some metres wide, its top `FLOOR` high, with a ball and a
+/// cube on it. A floor as far as seven rings reach was 2 109 chunks to
+/// make, 1.7 to 1.8 s; the slab is 322, 0.3 s.
 pub static VIEWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// (Five metres over the lake: the temperature there is the lake's.)
 pub const FLOOR: f32 = WATER + 500.0;
 
-/// The ball and the cube of the viewer's scene, each a little into the
-/// floor, either side of the world's origin. (The cube's faces lie
-/// between the lattice points of the finest ring, not on them.)
-fn viewer_scene() -> [Boulder; 2] {
+/// The floor of the viewer's scene, and the ball and the cube, each a
+/// little into it, either side of the world's origin. (The faces of the
+/// cube and of the floor lie between the lattice points of the finest
+/// ring, not on them. The floor is 64 cm thick: the rings up to cells of
+/// 32 cm have it, which is all the viewer loads.)
+fn viewer_scene() -> [Boulder; 3] {
     [
+        Boulder { centre: Vec3::new(0.0, FLOOR - 31.5, 0.0), radii: Vec3::new(320.5, 32.0, 320.5), boxed: true },
         Boulder { centre: Vec3::new(-105.0, FLOOR + 70.0, 0.0), radii: Vec3::splat(75.0), boxed: false },
         Boulder { centre: Vec3::new(105.5, FLOOR + 55.5, 0.5), radii: Vec3::splat(60.0), boxed: true },
     ]
