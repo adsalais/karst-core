@@ -138,6 +138,8 @@ pub struct Weather {
     pub light_moving: bool,
     /// Mist, fog and sun rays held at given strengths (for pictures: `--mist`, `--fog`, `--rays`).
     pub held: [Option<f32>; 3],
+    /// (The texture viewer) the snow kept at this depth (cm) at every height.
+    pub snow_held: Option<f32>,
 }
 
 impl Weather {
@@ -165,6 +167,7 @@ impl Weather {
             sun_mean_prev: 1.0,
             light_moving: false,
             held: [None; 3],
+            snow_held: None,
         };
         w.now = manual.unwrap_or_else(|| w.wanted(month, hour));
         w.temp = w.natural_temp(month, hour);
@@ -423,6 +426,9 @@ impl Weather {
         self.mist = self.held[0].unwrap_or(self.mist);
         self.fog = self.held[1].unwrap_or(self.fog);
         self.rays = self.held[2].unwrap_or(self.rays);
+        if let Some(depth) = self.snow_held {
+            self.snow = [depth; BANDS];
+        }
     }
 
     /// How bright the lightning is this instant, 0 to 1.
