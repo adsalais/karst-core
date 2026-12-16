@@ -659,7 +659,8 @@ impl Renderer {
                 continue;
             }
             // (Round the chunk, a ball: out of view if all of it is further from the way the camera looks than the picture's corner.)
-            let (centre, radius) = (corner + size * 0.5, size * 0.87);
+            // (And for foliage what its leaf cards stand out of the chunk, at most.)
+            let (centre, radius) = (corner + size * 0.5, size * 0.87 + if d.mesh.leaves { crate::trees::CARD_OUT } else { 0.0 });
             let far = centre.length();
             if far > radius && centre.angle_between(view.forward) > widest + (radius / far).asin() {
                 continue;

@@ -126,6 +126,48 @@ pub struct Skeleton {
     pub parts: Vec<Part>,
     pub height: f32,
     pub foliage: Foliage,
+    /// What its foliage is made of: `terrain::LEAVES` or `terrain::NEEDLES`.
+    pub leaf: u8,
+    /// Its leaf cards, made when first asked for (`cards`).
+    cards: std::sync::OnceLock<Vec<Card>>,
+}
+
+/// A leaf card: a flat square that mesh.wgsl draws a sprig of leaves on.
+/// What is finer than the foliage's cells is the cards', not the voxels'.
+#[derive(Clone, Copy)]
+pub struct Card {
+    /// The foot of its twig: the middle of its lower side.
+    pub foot: Vec3,
+    /// From its foot to the middle of its upper side.
+    pub along: Vec3,
+    /// From its left side to its right.
+    pub across: Vec3,
+    /// A number of its own, never 0: which rings draw it, and its tint.
+    pub hash: u8,
+    /// Leaves or needles.
+    pub material: u8,
+}
+
+/// How long and wide a leaf card is (cm), as Karst's.
+const CARD: f32 = 46.0;
+/// How far a card may reach from its foot (cm): the largest, in the ring that draws them twice the size.
+pub const CARD_OUT: f32 = CARD * 1.2 * 2.0 * 1.2;
+
+impl Card {
+    /// The card as a ring with cells `cell` cm wide draws it, if it does.
+    /// The rings to 4 cm draw them all; that of 8 cm half of them, and
+    /// that of 16 cm a quarter, each as much larger about its middle as
+    /// covers what is left out: the same sprays, fewer and larger, so
+    /// that a crown keeps its look from ring to ring. Beyond, the crown
+    /// is its mass alone.
+    pub fn in_ring(&self, cell: f32) -> Option<Card> {
+        let fewer = (cell / 4.0).clamp(1.0, 4.0);
+        if cell > FOLIAGE_CELL || self.hash as f32 > 255.0 / fewer {
+            return None;
+        }
+        let larger = fewer.sqrt();
+        Some(Card { foot: self.foot - self.along * (larger - 1.0) * 0.5, along: self.along * larger, across: self.across * larger, ..*self })
+    }
 }
 
 /// How wide the cells of a tree's foliage are (cm): finer than this, the voxels say nothing of it.
@@ -246,6 +288,26 @@ impl Foliage {
                 (d + uneven(self.seed, p, UNEVEN.1) * 2.0 * rough).clamp(-far, far)
             })
             .collect()
+    }
+
+    /// Calls `found` for the points of the grid less than a cell of it
+    /// from the surface: where, how far from it (cm), and which way is out.
+    fn shell(&self, found: &mut dyn FnMut(Vec3, f32, Vec3)) {
+        let Some((first, _)) = self.bounds else { return };
+        self.near(FOLIAGE_CELL, first, first, FOLIAGE_CELL, &mut |_, _| {});
+        let (points, grid) = self.grid.get().expect("the grid");
+        let read = |x: usize, y: usize, z: usize| grid[x + points[0] * (z + points[2] * y)] as f32 * (2.0 * FOLIAGE_CELL / 127.0);
+        for y in 1..points[1] - 1 {
+            for z in 1..points[2] - 1 {
+                for x in 1..points[0] - 1 {
+                    let d = read(x, y, z);
+                    if d.abs() < FOLIAGE_CELL {
+                        let out = Vec3::new(read(x + 1, y, z) - read(x - 1, y, z), read(x, y + 1, z) - read(x, y - 1, z), read(x, y, z + 1) - read(x, y, z - 1));
+                        found(first + Vec3::new(x as f32, y as f32, z as f32) * FOLIAGE_CELL, d, out.normalize_or(Vec3::Y));
+                    }
+                }
+            }
+        }
     }
 
     /// How far `p` is from the foliage's surface, as a ring with cells `cell` cm wide is to see it: in cm, negative inside, and no further than two cells is told.
@@ -612,10 +674,35 @@ pub fn grow(species: Species, seed: u32, age: f32) -> Skeleton {
         }
     }
     let masses: Vec<(Vec3, Vec3)> = g.parts.iter().filter_map(|p| p.leaves).collect();
-    Skeleton { foliage: Foliage::new(masses, seed), parts: g.parts, height }
+    Skeleton { foliage: Foliage::new(masses, seed), parts: g.parts, height, leaf: if species == Species::Fir { crate::terrain::NEEDLES } else { crate::terrain::LEAVES }, cards: std::sync::OnceLock::new() }
 }
 
 impl Skeleton {
+    /// The tree's leaf cards: sprays standing a little out of the
+    /// foliage's surface all over it, leaning out, up and aside. They are
+    /// the tree's, made once, and every ring draws some of the same ones
+    /// (`Card::in_ring`).
+    pub fn cards(&self) -> &[Card] {
+        self.cards.get_or_init(|| {
+            let mut cards = Vec::new();
+            let mut rng = Rng(self.foliage.seed.wrapping_mul(0x85EB_CA77) | 1);
+            self.foliage.shell(&mut |p, d, out| {
+                // (Of the grid's points within a cell of the surface, somewhat over one in three.)
+                if rng.next() > 0.38 {
+                    return;
+                }
+                let foot = p + rng.any_way() * 7.0 + out * (5.0 - d);
+                let aside = out.cross(rng.any_way()).normalize_or_zero();
+                let along = (out * 0.5 + aside * 0.7 + Vec3::Y * 0.35).normalize_or(Vec3::Y);
+                // (It faces out of the crown, more or less.)
+                let across = along.cross(out + rng.any_way() * 0.5).normalize_or(aside);
+                let long = CARD * rng.between((0.8, 1.2));
+                cards.push(Card { foot, along: along * long, across: across * long, hash: 1 + (rng.next() * 254.9) as u8, material: self.leaf });
+            });
+            cards
+        })
+    }
+
     /// The wood a ring with cells `cell` cm wide writes: the parts that
     /// are as thick as a cell. (A part is never thicker than the one it
     /// grows from: what is kept holds together down to the trunk.)

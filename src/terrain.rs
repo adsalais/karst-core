@@ -20,6 +20,13 @@ pub const SAND: u8 = 5;
 pub const SNOW: u8 = 6;
 pub const BARK: u8 = 13;
 pub const LEAVES: u8 = 14;
+/// A conifer's foliage: kept all year.
+pub const NEEDLES: u8 = 15;
+
+/// Is it a tree's foliage?
+pub fn foliage(material: u8) -> bool {
+    material == LEAVES || material == NEEDLES
+}
 
 pub fn hash3(x: i32, y: i32, z: i32, seed: u32) -> u32 {
     let mut h = seed ^ (x as u32).wrapping_mul(0x8da6_b343) ^ (y as u32).wrapping_mul(0xd816_3841) ^ (z as u32).wrapping_mul(0xcb1a_b31f);
