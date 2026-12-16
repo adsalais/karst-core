@@ -149,6 +149,11 @@ pub struct Card {
     pub hash: u8,
     /// Leaves or needles.
     pub material: u8,
+    /// The part of the skeleton it grows on (the twig, or the one that
+    /// bears its mass): what will move it in the wind, and take it away
+    /// with a cut limb. (Nothing reads it yet but a test.)
+    #[allow(dead_code)]
+    pub part: u32,
 }
 
 /// How long and wide a leaf card is (cm), as Karst's.
@@ -550,7 +555,9 @@ impl Growing {
         let lean = self.around() * girth * 0.25;
         // (A bell: wider and wider toward the soil.)
         let foot = self.bent(None, Vec3::ZERO - Vec3::Y * 20.0, Vec3::Y * girth * 0.7, Vec3::Y * girth * 1.6, girth * 1.4, girth * 1.02, 2, 0);
-        let trunk = self.bent(Some(foot), Vec3::Y * girth * 1.6, fork * 0.5 + lean, fork, girth * 1.02, girth * 0.86, 4, 0);
+        // (To where its first limb leaves it; from there on see below.)
+        let first_limb = fork * 0.52 + lean;
+        let trunk = self.bent(Some(foot), Vec3::Y * girth * 1.6, first_limb * 0.6, first_limb, girth * 1.02, girth * 0.9, 3, 0);
         if age > 0.45 {
             let count = 6 + (self.rng.next() * 3.0) as u32;
             self.roots(girth, count, foot);
@@ -577,30 +584,39 @@ impl Growing {
         let all: Vec<Vec3> = ends.iter().map(|e| e.1).collect();
         // They do not all leave the trunk at its top, which made a pole
         // ending in a broom: the lowest-reaching leave it lowest, one
-        // after another up its upper half, and the one that reaches
-        // highest is the trunk going on.
+        // after another, and the one that reaches highest is the trunk
+        // going on. And the wood is conserved: where a limb leaves, its
+        // section and that of the trunk above it add up to the trunk's
+        // below (each has the share of its twigs), so the trunk steps in
+        // as its limbs go and ends as thick as the limb it becomes. It
+        // leans away from each limb a little, as a fork does.
         let middle = |s: &[Vec3]| s.iter().copied().sum::<Vec3>() / s.len() as f32;
         let mut sectors: Vec<Vec<Vec3>> = all.chunks(n.div_ceil(limbs)).map(|s| s.to_vec()).collect();
         sectors.sort_by(|a, b| middle(a).y.total_cmp(&middle(b).y));
         let count = sectors.len();
+        let between = (fork_h * 0.95 - first_limb.y).max(girth) / (count - 1).max(1) as f32;
+        let (mut on, mut at, mut r, mut left) = (trunk, first_limb, girth * 0.9, n);
         for (i, mut sector) in sectors.into_iter().enumerate() {
             let c = middle(&sector);
             let leader = i + 1 == count;
-            // (The trunk is four pieces: `bent` above.)
-            let up = if leader { 1.0 } else { 0.5 + 0.42 * i as f32 / (count - 1).max(1) as f32 } * 4.0;
-            let piece = (up as usize).min(3);
-            let on = trunk - 3 + piece as u32;
-            let leaves_at = if leader { fork - Vec3::Y * girth * 0.5 } else { self.parts[on as usize].a.lerp(self.parts[on as usize].b, up - piece as f32) };
-            // (Where wood divides, what leaves is about as thick, taken together, as what came: `SHARE`.)
-            let r = girth * 0.86 * (sector.len() as f32 / n as f32).powf(SHARE);
-            let heading = ((c - fork).normalize_or(Vec3::Y) * if leader { 0.45 } else { 1.1 } + Vec3::Y).normalize();
+            let out = ((c - at) * Vec3::new(1.0, 0.0, 1.0)).normalize_or(Vec3::X);
+            let share = sector.len() as f32 / left as f32;
             let first = self.parts.len();
             // The body of the crown: one mass a limb, set back from the dome, that the masses at the twig ends stand out from as lumps.
             let body = (sector.len() >= 3).then(|| {
                 let reach = sector.iter().map(|e| (*e - c).length()).fold(0.0, f32::max);
                 (c.lerp(fork + Vec3::Y * ry * 0.5, 0.3), Vec3::new(reach * 0.42, (reach * 0.34).min(ry * 0.3), reach * 0.42))
             });
-            self.oak_limb(on, leaves_at, r, &mut sector, height, heading, 1);
+            if leader {
+                self.oak_limb(on, at, r, &mut sector, height, Vec3::Y, 1);
+            } else {
+                // (It leaves along the trunk and bends out: wood that grew out of it, not a stick set in its side.)
+                self.oak_limb(on, at, r * share.sqrt(), &mut sector, height, (out * 0.75 + Vec3::Y).normalize(), 1);
+                let above = r * (1.0 - share).sqrt();
+                let next = at + (Vec3::Y - out * 0.3 * share.sqrt()).normalize() * between;
+                self.parts.push(Part { parent: Some(on), a: at, b: next, ra: (r + above) * 0.5, rb: above, order: 0, leaves: None });
+                (on, at, r, left) = (self.parts.len() as u32 - 1, next, above, left - sector.len());
+            }
             self.parts[first].leaves = body;
         }
     }
@@ -613,7 +629,11 @@ impl Growing {
     fn oak_limb(&mut self, parent: u32, from: Vec3, r: f32, ends: &mut [Vec3], height: f32, heading: Vec3, order: u8) {
         let n = ends.len();
         let centre = ends.iter().copied().sum::<Vec3>() / n as f32;
-        let to = if n == 1 { centre } else { from.lerp(centre, self.rng.between((0.42, 0.58))) };
+        // (It divides before the nearest of the places it must reach: run past one, the limb to it turned back on itself, a hairpin.)
+        let toward = (centre - from).normalize_or(heading);
+        let nearest = ends.iter().map(|e| (*e - from).dot(toward)).fold(f32::MAX, f32::min);
+        let part_way = ((centre - from).length() * self.rng.between((0.42, 0.58))).min(nearest * 0.75).max((centre - from).length() * 0.15);
+        let to = if n == 1 { centre } else { from + toward * part_way };
         let run = to - from;
         // Crooked: its middle is pushed aside and a little upward, so that limbs arch.
         let aside = run.cross(self.rng.any_way()).normalize_or_zero();
@@ -695,10 +715,11 @@ impl Skeleton {
             let mut cards = Vec::new();
             let mut rng = Rng(self.foliage.seed.wrapping_mul(0x85EB_CA77) | 1);
             let material = self.leaf;
-            let mut card = |rng: &mut Rng, from: Vec3, axis: Vec3, across: Vec3, len: f32, normal: Vec3| {
-                cards.push(Card { foot: from, along: axis * len, across: across * len, normal, hash: 1 + (rng.next() * 254.9) as u8, material });
+            let mut card = |part: u32, rng: &mut Rng, from: Vec3, axis: Vec3, across: Vec3, len: f32, normal: Vec3| {
+                cards.push(Card { foot: from, along: axis * len, across: across * len, normal, hash: 1 + (rng.next() * 254.9) as u8, material, part });
             };
-            for part in self.parts.iter().filter(|p| p.leaves.is_some()) {
+            for (id, part) in self.parts.iter().enumerate().filter(|(_, p)| p.leaves.is_some()) {
+                let id = id as u32;
                 let len = (part.b - part.a).length();
                 let axis = (part.b - part.a) / len.max(1.0);
                 let level = axis.cross(Vec3::Y).normalize_or(Vec3::X);
@@ -715,15 +736,16 @@ impl Skeleton {
                     }
                     let normal = (up + Vec3::Y * 0.6).normalize_or(Vec3::Y);
                     let scale = rng.between((0.8, 1.2));
-                    card(&mut rng, foot, axis, across, CARD * scale, normal);
+                    card(id, &mut rng, foot, axis, across, CARD * scale, normal);
                     // A side shoot leaves the twig here, to one side and then the other, forward and a little up or down.
                     let to_side = if k % 2 == 0 { 1.0 } else { -1.0 };
                     let shoot = (axis * 0.55 + level * to_side * rng.between((0.7, 1.0)) + Vec3::Y * rng.between((-0.25, 0.45))).normalize_or(axis);
                     let flat = shoot.cross(Vec3::Y + axis * rng.between((-0.4, 0.4))).normalize_or(axis);
-                    card(&mut rng, foot, shoot, flat, CARD * 1.25 * scale, normal);
+                    card(id, &mut rng, foot, shoot, flat, CARD * 1.25 * scale, normal);
                 }
             }
-            for &(c, r) in &self.foliage.masses {
+            for (id, c, r) in self.parts.iter().enumerate().filter_map(|(id, p)| p.leaves.map(|(c, r)| (id as u32, c, r))) {
+                let part = id;
                 // How far out of the mass a point is (cm), along the line from its middle.
                 let out_of = |p: Vec3| {
                     let q = p - c;
@@ -749,12 +771,12 @@ impl Skeleton {
                         let roll = rng.between((-0.9, 0.9));
                         let across = (level * roll.cos() + dir.cross(level) * roll.sin()).normalize_or(level);
                         let scale = rng.between((0.8, 1.2)) * card_scale;
-                        card(&mut rng, foot, dir, across, CARD * scale, normal);
+                        card(part, &mut rng, foot, dir, across, CARD * scale, normal);
                         // And a side shoot, left then right, tilted up or down.
                         let to_side = if k % 2 == 0 { 1.0 } else { -1.0 };
                         let shoot = (dir * 0.5 + level * to_side * rng.between((0.6, 1.0)) + Vec3::Y * rng.between((-0.4, 0.7))).normalize_or(dir);
                         let flat = shoot.cross(Vec3::Y + dir * rng.between((-0.5, 0.5)) + level * rng.between((-0.7, 0.7))).normalize_or(dir);
-                        card(&mut rng, foot, shoot, flat, CARD * 1.15 * scale, normal);
+                        card(part, &mut rng, foot, shoot, flat, CARD * 1.15 * scale, normal);
                         // Every third step the side shoot is a longer twig of its own, with two more sets of leaves
                         // further along it: in a big mass the foliage branches, it does not just radiate.
                         if k % 3 == 1 {
@@ -766,7 +788,7 @@ impl Skeleton {
                                 }
                                 let twist = turn + step as f32;
                                 let across2 = (flat * twist.cos() + shoot.cross(flat) * twist.sin()).normalize_or(flat);
-                                card(&mut rng, at, shoot, across2, CARD * scale, normal);
+                                card(part, &mut rng, at, shoot, across2, CARD * scale, normal);
                             }
                         }
                     }
@@ -869,6 +891,17 @@ mod tests {
                 assert!(cell > 128.0 || coarse > fine * 0.75 && coarse < fine * 1.5, "{species:?} at {cell} cm: {coarse} m2 hidden for {fine}");
                 assert!(tree.wood(cell).len() <= wood, "{species:?}: more wood at {cell} cm");
                 wood = tree.wood(cell).len();
+            }
+        }
+    }
+
+    #[test]
+    fn every_leaf_card_knows_the_part_it_grows_on() {
+        for species in [Species::Oak, Species::Fir] {
+            let tree = grow(species, 3, 1.0);
+            assert!(!tree.cards().is_empty());
+            for card in tree.cards() {
+                assert!(tree.parts[card.part as usize].leaves.is_some(), "a card on a part that bears no leaves");
             }
         }
     }
