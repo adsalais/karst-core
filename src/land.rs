@@ -183,10 +183,9 @@ impl Column {
         // how far each point is from all of it, each part run into those
         // before it where they meet (`Stick::blend`): a limb leaves its
         // trunk, and a root the foot, by a rounded hollow, not a crease.
-        // In the rings that do not draw the mass of foliage (`draws_foliage`)
-        // the wood is known this much further out, to clear the foliage
-        // from round it (below).
-        let sleeve = if self.draws_foliage(cy) { s } else { 2.0 * s };
+        // The wood is known this much further out than it is written, to
+        // clear the foliage from round it (below).
+        let sleeve = 2.0 * s;
         let mut wood: Vec<(f32, u8)> = Vec::new();
         for w in &self.sticks {
             let out = w.ra + w.blend + sleeve;
@@ -216,11 +215,14 @@ impl Column {
         for (i, &(d, axis)) in wood.iter().enumerate().filter(|(_, w)| w.0 < sleeve) {
             // Wood inside a mass of foliage: taken together they are one
             // solid, with no surface where the wood is, and where the mass
-            // is not drawn the limbs stopped short at each mass they went
-            // into and came out of it as pieces hanging in the air. There
-            // the foliage gives way: within two cells of wood it is the
-            // wood's own distance that is kept, air round a limb.
-            if sleeve > s && terrain::foliage(made[i].0) {
+            // is not drawn (near, where the leaf cards are; anywhere, when
+            // the leaves have fallen) the limbs stopped short at each mass
+            // they went into and came out of it as pieces hanging in the
+            // air. So the foliage gives way: within two cells of wood it
+            // is the wood's own distance that is kept, air round a limb.
+            // (In every ring: a far mass has a hollow along the twig that
+            // bears it, which does not show from outside it.)
+            if terrain::foliage(made[i].0) {
                 lattice[i] = kept(d);
                 made[i] = if d < s { (terrain::BARK, axis) } else { (0, 0) };
                 continue;

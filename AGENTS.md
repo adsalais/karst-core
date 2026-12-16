@@ -513,11 +513,15 @@ Update this list with each piece.
   the A B B A order: the cost. One run each, alone in the viewer: an oak
   from 9 m, mesh pass 0.53 ms and light pass 4.40 ms; a fir from 7 m,
   mesh pass 3.58 ms and light pass 8.69 ms (its many cards, and rays
-  that cross foliage cell by cell in the fine rings). In the rings that
-  do not draw the mass, foliage gives way within two cells of wood
-  (land.rs): taken as one solid with it, a limb had no surface inside a
-  mass and stopped short there. In the coarser rings wood wholly inside
-  a mass is still foliage to the rays. An oak's limbs divide by their
+  that cross foliage cell by cell in the fine rings). In every ring
+  foliage gives way within two cells of wood (land.rs): taken as one
+  solid with it, a limb had no surface inside a mass and stopped short
+  there wherever the mass is not drawn (near, or bare in winter). It
+  leaves a hollow in a far mass along the limb, seen as a small dark
+  dimple where the limb comes near the mass's surface. And a ring
+  writes wood down to three eighths of its cell, at three quarters of
+  a cell thick (`Skeleton::wood`): thinner, a stick was meshed in
+  pieces, and a bare crown lost its twigs ring by ring. An oak's limbs divide by their
   sections, a little over (`SHARE` 0.44: at 0.5 a divided limb looked
   starved), and leave the trunk one after another up its
   upper half, the highest-reaching being the trunk going on; the wood

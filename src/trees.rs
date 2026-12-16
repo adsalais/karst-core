@@ -837,18 +837,25 @@ impl Skeleton {
         })
     }
 
-    /// The wood a ring with cells `cell` cm wide writes: the parts that
-    /// are as thick as a cell. (A part is never thicker than the one it
-    /// grows from: what is kept holds together down to the trunk.)
+    /// The wood a ring with cells `cell` cm wide writes. A stick thinner
+    /// than three quarters of a cell does not always hold a point of the
+    /// ring's lattice, and is meshed in pieces or not at all: a bare
+    /// crown lost its twigs ring by ring, and what was left of them was
+    /// dotted lines. So the parts down to half that are kept and written
+    /// that thick, at most twice their own thickness; thinner ones are
+    /// under a pixel where the ring is drawn, and are left out. (A part
+    /// is never thicker than the one it grows from: what is kept holds
+    /// together down to the trunk.)
     pub fn wood(&self, cell: f32) -> Vec<Stick> {
         let way = |p: &Part| (p.b - p.a).normalize_or_zero();
+        let least = cell * 0.75;
         self.parts
             .iter()
-            .filter(|p| p.ra >= cell * 0.5)
+            .filter(|p| p.ra >= least * 0.5)
             .map(|p| {
                 // (By how much it turns from the part it grows from.)
                 let turn = p.parent.map_or(0.0, |parent| way(p).cross(way(&self.parts[parent as usize])).length());
-                Stick { a: p.a, b: p.b, ra: p.ra, rb: p.rb, axis: axis_code(p.b - p.a), blend: p.ra * BLEND * turn }
+                Stick { a: p.a, b: p.b, ra: p.ra.max(least), rb: p.rb.max(least), axis: axis_code(p.b - p.a), blend: p.ra.max(least) * BLEND * turn }
             })
             .collect()
     }
