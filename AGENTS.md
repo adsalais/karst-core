@@ -124,6 +124,23 @@ attempt is measured and dropped. (Karst's own list is in its `AGENTS.md`.)
 
 Measurements that misled:
 
+- Flicker under a moving camera counted as the pixels that change
+  between two pictures a step apart: near the camera most of that is
+  the texture rightly moving. What says how much a view will shimmer is
+  how far the picture is from one made with four times the pixels
+  (`--width 2560 --height 1440`, averaged two by two), by bands of rows.
+  Anything that fades by a pixel's width must be given the same width
+  in both, or the two pictures differ by the fade itself. And it
+  also counts a texture that is merely less sharp than it could be:
+  the rock's fine detail texture came out at 3 to 4.7 levels by it and
+  is steady. The surer measure is three pictures half a pixel of turn
+  apart (`--cam` with the yaw 0.0008 further each time), and how far
+  the middle one is from the mean of the other two, in the middle
+  columns, by bands of rows: grass 4.2, 3.4, 2.0 before the relief
+  faded, 0.8, 0.6, 1.0 after, 0.4, 0.1, 0.3 before the textures; rock
+  1.0 to 1.2 throughout, 0.4 to 0.7 without its detail texture; the
+  near grass, which looks steady, 0.9.
+
 - A flicker looked for in two pictures a frame apart with nothing
   changing: the clouds' flicker showed only while the weather moved.
   `--frames N` gives the picture after N frames; to find that one, a
