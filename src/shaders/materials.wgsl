@@ -133,6 +133,11 @@ fn ground_colour(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f
 // 6.0, 6.4, 5.1; with no relief at all 1.3, 1.1, 0.8. (Fading from 0.5
 // to 1.5: 1.8, 2.5, 3.1. From 0.25 to 0.75: 1.5, 1.2, 1.0, and more of
 // the relief gone.)
+// How strong the grass's finest relief is, against its fine one (1). It
+// shows within a couple of metres only, and fades like the others. Under
+// a turn of half a pixel the ground at one's feet is 0.4 to 0.7 levels
+// from steady with it, against 0.3 to 0.5 without. (At 1.2 it was grit.)
+const FINEST: f32 = 0.7;
 const RELIEF_FROM: f32 = 0.35;
 const RELIEF_GONE: f32 = 1.0;
 
@@ -156,9 +161,17 @@ fn bumped(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, wid
     let creased = m == 3u;
     let stretch = select(vec3<f32>(1.0), vec3<f32>(3.0, 0.625, 3.0), creased);
     if (k > 0.0) {
-        // Two sizes of relief: fine grain and broader lumps.
-        for (var o = 0; o < 2; o++) {
-            let sc3 = vec3<i32>(vec3<f32>(f32(scale << u32(o * 2))) * stretch);
+        // Two sizes of relief: fine grain and broader lumps. And on grass
+        // a third, a quarter of the fine one's size (1 cm): the ground
+        // at one's feet, where a pixel is a few millimetres wide.
+        let first = select(0, -1, m == 1u);
+        for (var o = first; o < 2; o++) {
+            let size = f32(scale << u32((o - first) * 2) >> u32(-first * 2));
+            let keep = 1.0 - smoothstep(RELIEF_FROM * size, RELIEF_GONE * size, wide);
+            if (keep <= 0.0) {
+                continue;
+            }
+            let sc3 = vec3<i32>(vec3<f32>(size) * stretch);
             let e3 = vec3<f32>(sc3) * 0.35;
             var v = vec4<f32>(
                 vnoise3(base, local, sc3),
@@ -169,9 +182,12 @@ fn bumped(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, wid
                 v = vec4<f32>(1.0) - abs(v * 2.0 - 1.0);
             }
             // Each size of relief goes as a pixel comes to cover one of
-            // its lumps: see RELIEF_FROM.
-            let size = f32(scale << u32(o * 2));
-            g += (v.yzw - vec3<f32>(v.x)) / stretch * (3.0 * k * select(1.0, 0.7, o == 1)) * (1.0 - smoothstep(RELIEF_FROM * size, RELIEF_GONE * size, wide));
+            // its lumps (`keep`): see RELIEF_FROM.
+            var strength = select(1.0, 0.7, o == 1);
+            if (o < 0) {
+                strength = FINEST;
+            }
+            g += (v.yzw - vec3<f32>(v.x)) / stretch * (3.0 * k * strength) * keep;
         }
     }
     // Only the part of the slope that lies in the surface tilts the normal.
