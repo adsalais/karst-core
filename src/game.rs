@@ -50,6 +50,8 @@ pub struct Game {
     pub steps: bool,
     /// A ray toward the sun for every pixel, not for one in four and where those disagree.
     pub every_pixel: bool,
+    /// The frames are blended into one another, each drawn a part of a pixel aside.
+    pub taa: bool,
     pub streamer: Streamer,
     /// The world is still loading for the first time.
     loading: bool,
@@ -87,7 +89,7 @@ impl Game {
     /// ground, for pictures up to `height` pixels high (see `ring_width`).
     pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), height: u32, pixels: f32) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
-        Game { eye: DVec3::new(x, ground(x, z) + above * 100.0, z), yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, streamer: Streamer::new(ring_width(height, pixels)), loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
+        Game { eye: DVec3::new(x, ground(x, z) + above * 100.0, z), yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, taa: true, streamer: Streamer::new(ring_width(height, pixels)), loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
     }
 
     /// The ways the camera looks, to its right and up.
@@ -210,7 +212,7 @@ impl Game {
         self.weather.update(dt, self.month, self.hour, sun_height, self.eye, self.yaw);
         let (wx, snow) = self.weather.uniforms(self.eye, terrain::WATER as f64);
         let above_lake = (self.eye.y - terrain::WATER as f64) as f32;
-        let view = View { eye: self.eye, forward, up, fov_y: FOV_Y, hand_over: self.hand_over, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, every_pixel: self.every_pixel };
+        let view = View { eye: self.eye, forward, up, fov_y: FOV_Y, hand_over: self.hand_over, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, every_pixel: self.every_pixel, taa: self.taa };
         let draws = if self.loading { Vec::new() } else { self.streamer.draws() };
         let playing = loading.is_none() && self.held_at.is_none();
         let screen = Screen { crosshair: playing && self.crosshair, clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp - weather::LAPSE * above_lake, temp_lake: self.weather.temp, weather: self.weather.now, word: wx[6][1] as u32 }), sliders: self.sliders, loading, readout: self.readout.then_some(&self.lines[..]) };

@@ -12,7 +12,7 @@ use crate::mesh::{Mesh, Vertex};
 use crate::rings::{self, RINGS};
 use crate::stream;
 use bytemuck::{Pod, Zeroable};
-use glam::{DVec3, IVec3, Mat4, Vec3};
+use glam::{DVec3, IVec3, Mat4, Vec2, Vec3};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use winit::window::Window;
@@ -25,6 +25,10 @@ const SCENE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const PLACE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const FACING: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// The picture as the frames so far have made it (taa.wgsl): finer than
+/// the screen's 256 levels, or a blend of a few thousandths a frame would
+/// never get anywhere.
+const KEPT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The sun's light for one pixel in four (first.wgsl).
 const FIRST: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 
@@ -44,6 +48,18 @@ struct Globals {
     sky: [[f32; 4]; 5],
     wx: [[f32; 4]; 7],
     snow: [[f32; 4]; 4],
+}
+
+/// What taa.wgsl is told (`Taa` there).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Taa {
+    now: [[f32; 4]; 4],
+    before: [[f32; 4]; 4],
+    moved: [f32; 4],
+    forward: [f32; 4],
+    right: [f32; 4],
+    up: [f32; 4],
 }
 
 /// What the shader is told of a chunk (`VIn` in mesh.wgsl).
@@ -104,6 +120,8 @@ pub struct View {
     pub steps: bool,
     /// A ray toward the sun for every pixel, not for one in four and where those disagree.
     pub every_pixel: bool,
+    /// Each frame is drawn a part of a pixel aside and blended into the frames before (taa.wgsl).
+    pub taa: bool,
 }
 
 /// What a frame was drawn of.
@@ -145,6 +163,15 @@ pub struct Renderer {
     /// The pass that shows the picture: its pipeline, what it is told (`Hud`), and its bindings.
     blit: wgpu::RenderPipeline,
     hud: wgpu::Buffer,
+    /// The pass that blends the frames (taa.wgsl), what it is told, which
+    /// of the two kept pictures the last frame wrote, and the view and the
+    /// eye it was drawn from (none: there is no last picture).
+    taa: wgpu::RenderPipeline,
+    taa_told: wgpu::Buffer,
+    kept: usize,
+    before: Option<(Mat4, DVec3, Vec3, Vec3)>,
+    /// How many frames the kept picture is made of.
+    blended: u32,
     detail: Detail,
     targets: Targets,
     timer: Option<Timer>,
@@ -191,12 +218,18 @@ struct Targets {
     first_bind: wgpu::BindGroup,
     /// The light pass's, to what the mesh pass drew and the first rays found.
     light_bind: wgpu::BindGroup,
-    /// The display pass's, to the finished picture.
-    blit_bind: wgpu::BindGroup,
+    /// The two pictures the frames are blended in, each read while the
+    /// other is written, and the blend's bindings: [k] reads kept[k].
+    kept: [wgpu::TextureView; 2],
+    taa_bind: [wgpu::BindGroup; 2],
+    /// The display pass's, to the finished picture: the frame as it was
+    /// drawn, or either of the kept pictures.
+    blit_bind: [wgpu::BindGroup; 3],
 }
 
 impl Targets {
-    fn new(device: &wgpu::Device, first_rays: &wgpu::RenderPipeline, light: &wgpu::RenderPipeline, blit: &wgpu::RenderPipeline, hud: &wgpu::Buffer, detail: &Detail, width: u32, height: u32) -> Targets {
+    #[allow(clippy::too_many_arguments)]
+    fn new(device: &wgpu::Device, first_rays: &wgpu::RenderPipeline, light: &wgpu::RenderPipeline, blit: &wgpu::RenderPipeline, hud: &wgpu::Buffer, taa: &wgpu::RenderPipeline, taa_told: &wgpu::Buffer, detail: &Detail, width: u32, height: u32) -> Targets {
         let drawn_and_read = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let target = |label, format, usage| texture(device, label, format, usage, width, height).create_view(&Default::default());
         let (place, facing, scene) = (target("place", PLACE, drawn_and_read), target("facing", FACING, drawn_and_read), target("scene", SCENE, drawn_and_read));
@@ -220,12 +253,27 @@ impl Targets {
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&detail.clouds) },
             ],
         });
-        let blit_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("blit"),
-            layout: &blit.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: hud.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&scene) }],
+        let kept = [target("kept", KEPT, drawn_and_read), target("kept", KEPT, drawn_and_read)];
+        let taa_bind = [0, 1].map(|k: usize| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("taa"),
+                layout: &taa.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: taa_told.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&scene) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&place) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&kept[k]) },
+                ],
+            })
         });
-        Targets { place, facing, depth: target("depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), scene, first, first_bind, light_bind, blit_bind }
+        let blit_bind = [&scene, &kept[0], &kept[1]].map(|shown| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("blit"),
+                layout: &blit.get_bind_group_layout(0),
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: hud.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(shown) }],
+            })
+        });
+        Targets { place, facing, depth: target("depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), scene, first, first_bind, light_bind, kept, taa_bind, blit_bind }
     }
 }
 
@@ -434,8 +482,21 @@ impl Renderer {
             cache: None,
         });
         let hud = buffer(&device, "hud", size_of::<Hud>() as u64, wgpu::BufferUsages::UNIFORM);
+        let taa_module = shader("taa", include_str!("shaders/taa.wgsl"));
+        let taa = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("taa"),
+            layout: None,
+            vertex: wgpu::VertexState { module: &taa_module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            fragment: Some(wgpu::FragmentState { module: &taa_module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(KEPT.into())] }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let taa_told = buffer(&device, "taa", size_of::<Taa>() as u64, wgpu::BufferUsages::UNIFORM);
         let detail = Detail::new(&device, &queue);
-        let targets = Targets::new(&device, &first_rays, &light, &blit, &hud, &detail, width, height);
+        let targets = Targets::new(&device, &first_rays, &light, &blit, &hud, &taa, &taa_told, &detail, width, height);
         let timer = device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| Timer {
             set: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("pass timers"), ty: wgpu::QueryType::Timestamp, count: 6 }),
             resolve: buffer(&device, "timer resolve", 48, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
@@ -444,7 +505,7 @@ impl Renderer {
             ns_per_tick: queue.get_timestamp_period(),
             ms: [0.0; 3],
         });
-        Renderer { device, queue, target, pipeline, first_rays, light, voxels, globals, bind, blit, hud, detail, targets, timer, frame: 0, nodes, grid, instances, width, height }
+        Renderer { device, queue, target, pipeline, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, kept: 0, before: None, blended: 0, detail, targets, timer, frame: 0, nodes, grid, instances, width, height }
     }
 
     /// The window has changed size.
@@ -456,7 +517,8 @@ impl Renderer {
         (config.width, config.height) = (width, height);
         surface.configure(&self.device, config);
         (self.width, self.height) = (width, height);
-        self.targets = Targets::new(&self.device, &self.first_rays, &self.light, &self.blit, &self.hud, &self.detail, width, height);
+        self.targets = Targets::new(&self.device, &self.first_rays, &self.light, &self.blit, &self.hud, &self.taa, &self.taa_told, &self.detail, width, height);
+        self.before = None;
     }
 
     /// Puts a mesh on the graphics card. None if it has no triangle.
@@ -511,7 +573,26 @@ impl Renderer {
         let aspect = self.width as f32 / self.height as f32;
         let proj = Mat4::perspective_infinite_reverse_rh(view.fov_y, aspect, 5.0);
         // (From the camera: positions are sent as distances from it, so that they stay exact far from the world's origin.)
-        let view_proj = proj * Mat4::look_to_rh(Vec3::ZERO, view.forward, view.up);
+        let unshifted = proj * Mat4::look_to_rh(Vec3::ZERO, view.forward, view.up);
+        // Each frame is drawn a different part of a pixel aside, by a
+        // sequence that covers the pixel evenly (Halton, bases 2 and 3),
+        // and the frames are blended (taa.wgsl). In the picture's own
+        // measure, -1 to 1 across it.
+        let halton = |mut n: u32, base: u32| {
+            let (mut f, mut r) = (1.0f32, 0.0f32);
+            while n > 0 {
+                f /= base as f32;
+                r += f * (n % base) as f32;
+                n /= base;
+            }
+            r
+        };
+        // (Not while the world loads: the picture then changes under a
+        // camera that stands, and what was kept of it stayed for seconds.)
+        let blended = view.taa && !view.voxels && !view.steps && screen.loading.as_ref().is_none_or(|l| l.ready);
+        let k = self.frame % 1024 + 1;
+        let shift = if blended { Vec2::new((halton(k, 2) - 0.5) * 2.0 / self.width as f32, (halton(k, 3) - 0.5) * 2.0 / self.height as f32) } else { Vec2::ZERO };
+        let view_proj = Mat4::from_translation(shift.extend(0.0)) * unshifted;
         // Where the eye is in each ring's window, in the ring's cells.
         let eye_in_window = std::array::from_fn(|l| {
             let first = windows[l].as_dvec3() * rings::chunk_size(l) as f64;
@@ -526,8 +607,8 @@ impl Renderer {
             rings: [view.hand_over, rings::BLEND_FROM, (RINGS - 1) as f32, view.steps as u8 as f32],
             eye_in_window,
             window: windows.map(|w| w.extend(0).to_array()),
-            forward: view.forward.extend(0.0).to_array(),
-            right: right.extend(0.0).to_array(),
+            forward: view.forward.extend(shift.x).to_array(),
+            right: right.extend(shift.y).to_array(),
             up: (view.up * half).extend(2.0 * half / self.height as f32).to_array(),
             light: view.light,
             clock: [view.seconds, view.month, view.above_lake, 0.0],
@@ -536,6 +617,24 @@ impl Renderer {
             snow: view.snow,
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        // For the blend: where this frame's picture lies against the last one's.
+        let state = match self.before {
+            None => 0.0,
+            Some((_, eye, forward, up)) if eye == view.eye && forward == view.forward && up == view.up => 2.0,
+            Some(_) => 1.0,
+        };
+        let (before, eye_before) = self.before.map_or((unshifted, view.eye), |(m, eye, _, _)| (m, eye));
+        let told = Taa {
+            now: unshifted.to_cols_array_2d(),
+            before: before.to_cols_array_2d(),
+            moved: (view.eye - eye_before).as_vec3().extend(state).to_array(),
+            forward: view.forward.extend(self.blended as f32).to_array(),
+            right: right.extend(0.0).to_array(),
+            up: (view.up * half).extend(0.0).to_array(),
+        };
+        self.blended = if blended && self.before.is_some() { self.blended + 1 } else { blended as u32 };
+        self.queue.write_buffer(&self.taa_told, 0, bytemuck::bytes_of(&told));
+        self.before = blended.then_some((unshifted, view.eye, view.forward, view.up));
 
         // The widest angle from the way the camera looks at which anything is seen: a corner of the picture.
         let widest = (half * (1.0 + aspect * aspect).sqrt()).atan();
@@ -639,17 +738,33 @@ impl Renderer {
             }
             pass.draw(0..3, 0..1);
         }
+        if blended {
+            // (Timed with the display pass: it begins the measure, the display pass ends it.)
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("taa"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.targets.kept[1 - self.kept], depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: None,
+                timestamp_writes: self.timer.as_ref().map(|t| wgpu::RenderPassTimestampWrites { query_set: &t.set, beginning_of_pass_write_index: Some(4), end_of_pass_write_index: None }),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.taa);
+            pass.set_bind_group(0, &self.targets.taa_bind[self.kept], &[]);
+            pass.draw(0..3, 0..1);
+            drop(pass);
+            self.kept = 1 - self.kept;
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("blit"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &shown, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
                 depth_stencil_attachment: None,
-                timestamp_writes: timestamps(&self.timer, 4),
+                timestamp_writes: self.timer.as_ref().map(|t| wgpu::RenderPassTimestampWrites { query_set: &t.set, beginning_of_pass_write_index: (!blended).then_some(4), end_of_pass_write_index: Some(5) }),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
             pass.set_pipeline(&self.blit);
-            pass.set_bind_group(0, &self.targets.blit_bind, &[]);
+            pass.set_bind_group(0, &self.targets.blit_bind[if blended { 1 + self.kept } else { 0 }], &[]);
             pass.draw(0..3, 0..1);
         }
         // Ask for this frame's pass times, unless an earlier request is still on its way back.
