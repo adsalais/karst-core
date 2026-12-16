@@ -43,6 +43,10 @@ pub enum Species {
     Oak,
     /// A tall cone of level boughs round a straight trunk.
     Fir,
+    /// An oak grown the other way: a trunk that goes on to the top, with
+    /// boughs all the way up it, each with its branches and twigs. A
+    /// taller, narrower crown of many small masses.
+    TallOak,
 }
 
 /// The orders of limb: the trunk, the boughs, the branches, the twigs.
@@ -87,6 +91,20 @@ fn form(species: Species) -> Form {
     match species {
         // (An oak takes only its height and girth from here: see `oak`.)
         Species::Oak => Form { height: (1300.0, 2100.0), girth: 0.036, ..form(Species::Fir) },
+        Species::TallOak => Form {
+            height: (1000.0, 1400.0),
+            girth: 0.034,
+            orders: [
+                Habit { pieces: 5, length: (1.0, 1.0), angle: (0.0, 0.0), rise: 0.0, wander: 0.3, thick: 1.0, tip: 0.4, children: (7, 9), from: 0.26 },
+                Habit { pieces: 5, length: (0.5, 0.7), angle: (0.9, 1.35), rise: 0.35, wander: 0.5, thick: 0.6, tip: 0.3, children: (6, 8), from: 0.3 },
+                Habit { pieces: 3, length: (0.4, 0.6), angle: (0.6, 1.1), rise: 0.3, wander: 0.5, thick: 0.6, tip: 0.35, children: (5, 7), from: 0.2 },
+                Habit { pieces: 2, length: (0.35, 0.55), angle: (0.5, 1.0), rise: 0.2, wander: 0.4, thick: 0.6, tip: 0.5, children: (0, 0), from: 0.0 },
+            ],
+            narrowing: 0.35,
+            clump: 62.0,
+            flat: 0.8,
+            roots: 5,
+        },
         Species::Fir => Form {
             height: (1500.0, 2100.0),
             girth: 0.016,
@@ -703,7 +721,7 @@ pub fn grow(species: Species, seed: u32, age: f32) -> Skeleton {
     let girth = height * g.form.girth * (0.6 + 0.4 * g.age);
     match species {
         Species::Oak => g.oak(height, girth),
-        Species::Fir => {
+        Species::Fir | Species::TallOak => {
             let lean = (Vec3::Y + g.rng.any_way() * g.form.orders[0].wander * 0.3).normalize();
             g.limb(0, None, Vec3::ZERO, lean, height, girth);
             let roots = g.form.roots;
@@ -857,7 +875,7 @@ pub fn shown() -> Option<Arc<Skeleton>> {
 mod tests {
     use super::*;
 
-    const ALL: [Species; 2] = [Species::Oak, Species::Fir];
+    const ALL: [Species; 3] = [Species::Oak, Species::Fir, Species::TallOak];
 
     #[test]
     fn every_part_starts_in_the_wood_of_its_parent() {
@@ -918,7 +936,7 @@ mod tests {
 
     #[test]
     fn every_leaf_card_knows_the_part_it_grows_on() {
-        for species in [Species::Oak, Species::Fir] {
+        for species in [Species::Oak, Species::Fir, Species::TallOak] {
             let tree = grow(species, 3, 1.0);
             assert!(!tree.cards().is_empty());
             for card in tree.cards() {

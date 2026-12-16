@@ -528,6 +528,13 @@ Update this list with each piece.
   twigs at a tip leave it one at a time along it, forward (they left
   its end all together, every way: aerials, in a bare crown). Each leaf card knows the part of the skeleton it grows on
   (`Card::part`), for the wind and for cut limbs.
+- A second oak, `Species::TallOak` (" TALL OAK" in the viewer, `--tree
+  "tall oak"`): the first way an oak was grown here, by the orders of
+  limb that grow the fir (`Growing::limb`): a trunk that goes on to the
+  top with boughs all the way up it. Its many small masses cost more
+  near: one run from 8 m, loaded in 9.9 s, light pass 7.41 ms. Its
+  limbs are a fixed share of the wood they leave, not yet by their
+  sections as the other oak's.
 - Near foliage (as it was before the leaf cards, which changed it: see Leaves): the rings with cells finer than the foliage's 16 cm
   do not draw it (`mesh::net`), since there is nothing finer in it:
   the ring of 16 cm does, as near as the camera (mesh.wgsl), and what
