@@ -97,12 +97,12 @@ fn line_called(name: &str, tree: bool) -> usize {
     MENU.iter().position(|e| matches!(e, Entry::Tree(..)) == tree && !e.heading() && e.name().trim().eq_ignore_ascii_case(name)).unwrap_or_else(|| panic!("the menu has no {name}"))
 }
 
-/// How many rings the viewer loads: to cells of 32 cm, which reach
+/// How many rings the viewer loads: to cells of 5 m, which reach
 /// further than the camera goes.
-pub const RINGS: usize = 6;
+pub const RINGS: usize = 10;
 /// The nearest and the furthest the camera goes from what it looks at (cm).
 const NEAREST: f32 = 40.0;
-const FURTHEST: f32 = 15000.0;
+const FURTHEST: f32 = 200_000.0;
 
 /// The camera: round the middle of the scene, this far from it.
 #[derive(Clone, Copy)]

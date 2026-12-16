@@ -451,29 +451,42 @@ Update this list with each piece.
   Karst's, grown backwards from the places on its dome where foliage
   should be (with more of them over the top, where Karst's was thin);
   the fir is a leader with limbs of each order set by a few numbers.
-  Each ring writes the parts as thick as its cells. The foliage is one
-  shape for the whole tree, on a grid of 16 cm (`trees::Field`): rings
-  with finer cells read it between its points and draw the same
-  surface as one another, rings with coarser cells read it averaged
-  down, eight points into one. (First each ring had its own masses, a
-  twig's or a dropped limb's box: two rings then drew other shapes, and
-  the hand-over showed as dots and as a crown that changed.) The
-  foliage's volume, by a test: oak 2563 m3 at 16 cm, 2566, 2564 and
-  2525 at 32, 64 and 128 cm; fir 138, then 134, 122 and 78 (its thin
-  tiers go first). The direction of a part is kept in its wood's cells
-  (the eight bits that were left in a cell). The foliage is solid
-  green for now: what is finer than 16 cm is to be the leaves' own, not
-  the voxels'. Trees are in the viewer only, not placed in the world.
+  Where wood divides, what leaves is about as thick, taken together,
+  as what came (`SHARE`: Karst's limbs were nearly as thick as their
+  trunk). Each ring writes the parts as thick as its cells, run into
+  one another where they fork (`Stick::blend`): by a rounded hollow,
+  not a crease. The roots are Karst's, ridges down the foot that run
+  out along the ground.
+  The foliage is a formula (`trees::Foliage`): each mass a soft ball,
+  the balls added up, the surface where the sum passes a level, made
+  uneven by a noise. For cells wider than 16 cm the balls are blurred
+  to the cells, which is the same formula with other radii: nothing is
+  sampled or averaged, and a tree far off costs its masses (an oak has
+  some 150) for the lattice points they reach. The rings of 16 cm and
+  finer read the formula from a grid of 16 cm, a byte a point, made
+  when a tree first comes that near (2.4 MB an oak, 0.5 MB a fir), and
+  so draw the same surface as one another. (First each ring had its
+  own masses, and the hand-over showed; then the grid was averaged
+  down, eight points into one, for the wide cells: the picture held,
+  but every tree needed its grid, however far.) The outline, by a
+  test: the sky an oak hides seen from the side is 190 m2 at 16 cm and
+  finer, 189, 189, 200 and 223 m2 at 32, 64, 128 and 256 cm; a fir's
+  80, then 84, 91, 108 and 151 (its tiers close up into a cone, and at
+  256 cm it is a cell and a half wide). The direction of a part is
+  kept in its wood's cells (the eight bits that were left in a cell).
+  The foliage is solid green for now: what is finer than 16 cm is to
+  be the leaves' own, not the voxels'. Trees are in the viewer only,
+  not placed in the world: when they are, a grid is a tree's, so trees
+  alike (species, seed, age) must share one.
   What a tree costs, alone on the viewer's floor, 1280 x 720: an oak
-  from 30 m is 4.0 M numbers of octrees and 30 MB, loaded in 0.4 s;
-  from 7 m, under its crown, 53.2 M numbers (of the 96 M there is room
-  for), 340 MB and 7.3 s. A fir from 6 m: 31.2 M, 193 MB, 3.5 s. It is
-  the foliage's surface in the rings of 1 and 2 cm that costs, though
-  nothing in it is finer than 16 cm: to be settled before trees stand
-  in the world.
-  The foliage written a lattice point at a time, each asked of the
-  grid, loaded that oak from 7 m in 33.5 s: it is written by the
-  grid's cells, and those wholly outside are passed over (`near`).
+  from 30 m is 2.5 M numbers of octrees and 16 MB, loaded in 0.3 s;
+  from 150 m 0.1 M and 1 MB, in 0.1 s; from 7 m, under its crown,
+  42.2 M numbers (of the 96 M there is room for), 200 MB and 5.1 s. A
+  fir from 6 m: 31.6 M, 175 MB, 2.9 s. Not right yet: a trunk goes
+  from the picture where the cells are twice as wide as it (an oak's
+  at 128 cm, some 500 m off), before its crown does; the last twigs
+  are thin straight lines; a limb still leaves the top of the trunk
+  with a shoulder.
 - Near foliage: the rings with cells finer than the foliage's 16 cm
   do not draw it (`mesh::net`), since there is nothing finer in it:
   the ring of 16 cm does, as near as the camera (mesh.wgsl), and what
@@ -492,9 +505,9 @@ Update this list with each piece.
   2.5 to 2.6 s for 3.2 to 3.5. The foliage's outline near the camera is
   that of the 16 cm mesh: in a picture from 9 m, 1 008 pixels of
   921 600 are more than 32 levels from the one before, along outlines
-  and shadows' edges. Not settled: the octrees are as they were, 53.2 M
-  numbers for that oak, of the 96 M there is room for. The finer rings
-  still hold the foliage's surface cell by cell.
+  and shadows' edges. (All of this measured on the oak as it was then,
+  denser.) Not settled: the octrees. The finer rings still hold the
+  foliage's surface cell by cell.
 - Bark (`bark` in `shaders/materials.wgsl`): Karst's oak, streaks of
   colour and the ridges and furrows of a third detail texture
   (`detail::fibre`, 34 cm a repeat across and 272 along), with a second,

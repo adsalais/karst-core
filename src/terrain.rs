@@ -190,7 +190,8 @@ pub const FLOOR: f32 = WATER + 500.0;
 /// little into it, either side of the world's origin. (The faces of the
 /// cube and of the floor lie between the lattice points of the finest
 /// ring, not on them. The floor is 64 cm thick: the rings up to cells of
-/// 32 cm have it, which is all the viewer loads.)
+/// 32 cm have it, and from further off, where the viewer goes to see a
+/// tree far away, it breaks up and goes.)
 /// Under a tree there is the floor alone, twice as wide, and the tree's foliage.
 fn viewer_scene() -> Vec<Boulder> {
     let floor = |half: f32| Boulder { centre: Vec3::new(0.0, FLOOR - 31.5, 0.0), radii: Vec3::new(half, 32.0, half), boxed: true, material: GRASS };
