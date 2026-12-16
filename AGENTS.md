@@ -518,7 +518,11 @@ Update this list with each piece.
   mass and stopped short there. In the coarser rings wood wholly inside
   a mass is still foliage to the rays. An oak's limbs divide by their
   sections (`SHARE` 0.5) and leave the trunk one after another up its
-  upper half, the highest-reaching being the trunk going on.
+  upper half, the highest-reaching being the trunk going on; the wood
+  is conserved there too (the trunk's section above a limb is what the
+  limb left of it), and a limb divides before the nearest place it must
+  reach. Each leaf card knows the part of the skeleton it grows on
+  (`Card::part`), for the wind and for cut limbs.
 - Near foliage (as it was before the leaf cards, which changed it: see Leaves): the rings with cells finer than the foliage's 16 cm
   do not draw it (`mesh::net`), since there is nothing finer in it:
   the ring of 16 cm does, as near as the camera (mesh.wgsl), and what
