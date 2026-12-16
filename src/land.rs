@@ -177,9 +177,13 @@ impl Column {
         // how far each point is from all of it, each part run into those
         // before it where they meet (`Stick::blend`): a limb leaves its
         // trunk, and a root the foot, by a rounded hollow, not a crease.
+        // In the rings that do not draw the mass of foliage (`draws_foliage`)
+        // the wood is known this much further out, to clear the foliage
+        // from round it (below).
+        let sleeve = if self.draws_foliage(cy) { s } else { 2.0 * s };
         let mut wood: Vec<(f32, u8)> = Vec::new();
         for w in &self.sticks {
-            let out = w.ra + w.blend + s;
+            let out = w.ra + w.blend + sleeve;
             let lo = ((w.a.min(w.b) - out - origin) / s).floor().max(Vec3::ZERO);
             let hi = ((w.a.max(w.b) + out - origin) / s).ceil().min(Vec3::splat(POINTS as f32 - 1.0));
             if hi.cmplt(lo).any() {
@@ -193,7 +197,7 @@ impl Column {
                     for x in lo.x as usize..=hi.x as usize {
                         let d = w.distance(origin + Vec3::new(x as f32, y as f32, z as f32) * s);
                         let (was, axis) = wood[at(x, y, z)];
-                        if d >= was.min(s) + w.blend {
+                        if d >= was.min(sleeve) + w.blend {
                             continue;
                         }
                         // (Where the two are less than `blend` apart, less far than either.)
@@ -203,7 +207,21 @@ impl Column {
                 }
             }
         }
-        for (i, &(d, axis)) in wood.iter().enumerate().filter(|(_, w)| w.0 < s) {
+        for (i, &(d, axis)) in wood.iter().enumerate().filter(|(_, w)| w.0 < sleeve) {
+            // Wood inside a mass of foliage: taken together they are one
+            // solid, with no surface where the wood is, and where the mass
+            // is not drawn the limbs stopped short at each mass they went
+            // into and came out of it as pieces hanging in the air. There
+            // the foliage gives way: within two cells of wood it is the
+            // wood's own distance that is kept, air round a limb.
+            if sleeve > s && terrain::foliage(made[i].0) {
+                lattice[i] = kept(d);
+                made[i] = if d < s { (terrain::BARK, axis) } else { (0, 0) };
+                continue;
+            }
+            if d >= s {
+                continue;
+            }
             if d < from_ground(&self.ground[i % POINTS + POINTS * (i / POINTS % POINTS)], i / (POINTS * POINTS)) && kept(d) <= lattice[i] {
                 lattice[i] = kept(d);
                 made[i] = (terrain::BARK, axis);

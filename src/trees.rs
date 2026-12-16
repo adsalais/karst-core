@@ -486,8 +486,8 @@ impl Growing {
     }
 }
 
-/// What share of a limb's thickness each of the limbs it divides into takes, as a power of its share of the twigs: at 1 their diameters add up to the limb's, at 0.5 their sections do. (Karst had 0.42, and limbs that came out of a trunk nearly as thick as it.)
-const SHARE: f32 = 0.8;
+/// What share of a limb's thickness each of the limbs it divides into takes, as a power of its share of the twigs: at 1 their diameters add up to the limb's, at 0.5 their sections do, which is how wood divides. (Karst had 0.42, and limbs that came out of a trunk nearly as thick as it; at 0.8 five limbs left a trunk each a quarter as thick as it, a pole ending in a broom.)
+const SHARE: f32 = 0.5;
 
 /// How far an oak's crown reaches sideways and how big its leaf masses are, of its height (Karst's).
 const OAK_REACH: f32 = 0.64;
@@ -575,19 +575,32 @@ impl Growing {
         ends.sort_by(|a, b| a.0.total_cmp(&b.0));
         let limbs = ((n as f32 / 6.0).round() as usize).clamp(2, 5);
         let all: Vec<Vec3> = ends.iter().map(|e| e.1).collect();
-        for sector in all.chunks(n.div_ceil(limbs)) {
-            let mut sector = sector.to_vec();
-            let c = sector.iter().copied().sum::<Vec3>() / sector.len() as f32;
+        // They do not all leave the trunk at its top, which made a pole
+        // ending in a broom: the lowest-reaching leave it lowest, one
+        // after another up its upper half, and the one that reaches
+        // highest is the trunk going on.
+        let middle = |s: &[Vec3]| s.iter().copied().sum::<Vec3>() / s.len() as f32;
+        let mut sectors: Vec<Vec<Vec3>> = all.chunks(n.div_ceil(limbs)).map(|s| s.to_vec()).collect();
+        sectors.sort_by(|a, b| middle(a).y.total_cmp(&middle(b).y));
+        let count = sectors.len();
+        for (i, mut sector) in sectors.into_iter().enumerate() {
+            let c = middle(&sector);
+            let leader = i + 1 == count;
+            // (The trunk is four pieces: `bent` above.)
+            let up = if leader { 1.0 } else { 0.5 + 0.42 * i as f32 / (count - 1).max(1) as f32 } * 4.0;
+            let piece = (up as usize).min(3);
+            let on = trunk - 3 + piece as u32;
+            let leaves_at = if leader { fork - Vec3::Y * girth * 0.5 } else { self.parts[on as usize].a.lerp(self.parts[on as usize].b, up - piece as f32) };
             // (Where wood divides, what leaves is about as thick, taken together, as what came: `SHARE`.)
             let r = girth * 0.86 * (sector.len() as f32 / n as f32).powf(SHARE);
-            let heading = ((c - fork).normalize_or(Vec3::Y) * 0.45 + Vec3::Y).normalize();
+            let heading = ((c - fork).normalize_or(Vec3::Y) * if leader { 0.45 } else { 1.1 } + Vec3::Y).normalize();
             let first = self.parts.len();
             // The body of the crown: one mass a limb, set back from the dome, that the masses at the twig ends stand out from as lumps.
             let body = (sector.len() >= 3).then(|| {
                 let reach = sector.iter().map(|e| (*e - c).length()).fold(0.0, f32::max);
                 (c.lerp(fork + Vec3::Y * ry * 0.5, 0.3), Vec3::new(reach * 0.42, (reach * 0.34).min(ry * 0.3), reach * 0.42))
             });
-            self.oak_limb(trunk, fork - Vec3::Y * girth * 0.5, r, &mut sector, height, heading, 1);
+            self.oak_limb(on, leaves_at, r, &mut sector, height, heading, 1);
             self.parts[first].leaves = body;
         }
     }
