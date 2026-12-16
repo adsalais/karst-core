@@ -114,21 +114,23 @@ is a test scene only: nothing of the world is to depend on it. Run it
 with `--pixels 4`: with the usual rings its octrees do not all fit on
 the graphics card, and those left out cast no shadow (see below).
 
-To look at a ground's texture, or to change one, use the texture
-viewer, the second program (`target/release/karst8_textures`,
-`src/viewer.rs`): one ground at a time on a flat floor, a cube and a
-ball, drawn by the game's own renderer and shaders, with the game's
-sliders and one for the snow that lies. Its scene, a floor 6.4 m wide
-with nothing round it, loads in 0.3 s where the world takes 7.3 s (a
-headless run is 1.2 s in all with `--frames 1`: the rest is the
-program starting), and in its window shows as it arrives. (The time a
-headless run says it loaded in is taken after its frames are drawn:
-compare loads with `--frames 1`.) Headless it takes `--texture NAME`,
-`--orbit " yaw,pitch,metres"`, `--snow CM` and the game's `--hour`,
-`--month`, `--temp`, `--weather`, `--ui`. Which ground is shown is told
-to mesh.wgsl, not written in the voxels: a new ground is added to
-`viewer::TEXTURES` and nothing else. The viewer's scene and its list
-are for looking only: nothing of the world is to depend on them.
+To look at a ground's texture or at a tree, or to change one, use the
+viewer, the second program (`target/release/karst8_viewer`,
+`src/viewer.rs`): a texture at a time on a floor, a cube and a ball, or
+a tree on a floor, drawn by the game's own renderer and shaders, chosen
+in a menu that scrolls. The sliders are the game's, with the snow that
+lies for a texture, and for a tree its seed and its age. A texture's
+scene loads in 0.3 s where the world takes 7.3 s (a headless run is
+1.2 s in all with `--frames 1`: the rest is the program starting), and
+in its window shows as it arrives. (The time a headless run says it
+loaded in is taken after its frames are drawn: compare loads with
+`--frames 1`.) Headless it takes `--texture NAME` or `--tree NAME`,
+`--seed N`, `--age A`, `--orbit " yaw,pitch,metres"`, `--snow CM` and
+the game's `--hour`, `--month`, `--temp`, `--weather`, `--ui`. Which
+ground a texture's scene is shown as is told to mesh.wgsl, not written
+in the voxels. A new texture or tree is a line in `viewer::MENU`. The
+viewer's scene and its menu are for looking only: nothing of the world
+is to depend on them.
 
 A headless run says how full the octrees' store is and how many octrees
 were left out. Left out must be 0 for a picture or a timing to count.
@@ -440,6 +442,28 @@ Update this list with each piece.
   gives) against 1.62 to 1.75 before. Not yet: the rain and the snow
   that fall, the lightning, the lake's ice, the snow's depth, cover
   from the weather under a roof or a tree.
+- Trees (`trees.rs`; not Karst's generator, which was a list of shapes
+  with nothing between them): a tree is a skeleton, straight parts each
+  starting on the axis of the one it grows from, roots and trunk to
+  twigs, with the wood's radius round each part, the foliage at the end
+  of each twig, and for every part the box of all the foliage it
+  carries. A species is a few numbers for each order of limb (oak and
+  fir so far). Each ring writes the parts as thick as its cells, and
+  for what it leaves out the foliage that carried, as one mass: the
+  same form at every distance. The direction of a part is kept in its
+  wood's cells (the eight bits that were left in a cell); nothing reads
+  it yet: it is for the bark. The foliage is solid green clumps, a
+  first pass: a mesh of leaves is to come. Trees are in the viewer
+  only, not placed in the world yet.
+  What a tree costs, alone on the viewer's floor, 1280 x 720: from
+  22 m an oak is 4.2 M numbers of octrees and 34 MB, loaded in 0.4 s;
+  from 5 m, where the ring of 1 cm cells holds much of its crown,
+  56.3 M numbers (of the 96 M there is room for), 370 MB and 5.4 s. A
+  fir: 0.8 M and 8 MB from 30 m, 40.0 M and 255 MB from 5 m. It is the
+  surface of the clumps at 1 cm that costs: to be settled before trees
+  stand in the world.
+  Where two rings hand over, their foliage is not the same masses, and
+  the pattern of the hand-over shows on the crown as dots.
 - The frames blended into one another (`shaders/taa.wgsl`, from
   Karst): each frame is drawn a part of a pixel aside and blended into
   what the frames before made of the same spot of the world, found from

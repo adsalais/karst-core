@@ -138,7 +138,7 @@ pub struct Weather {
     pub light_moving: bool,
     /// Mist, fog and sun rays held at given strengths (for pictures: `--mist`, `--fog`, `--rays`).
     pub held: [Option<f32>; 3],
-    /// (The texture viewer) the snow kept at this depth (cm) at every height.
+    /// (The viewer) the snow kept at this depth (cm) at every height.
     pub snow_held: Option<f32>,
 }
 

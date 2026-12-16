@@ -167,7 +167,7 @@ pub struct Streamer {
     /// How wide a ring's window is (chunks), and each ring's window: its
     /// first chunk. The grid the rays read is laid out by them.
     pub width: i32,
-    /// How many rings are loaded: all of them (the texture viewer: the first few).
+    /// How many rings are loaded: all of them (the viewer: the first few).
     pub rings: usize,
     pub windows: [IVec3; RINGS],
     /// Where the camera was when each ring's columns were last gone through, and the hand-over then.

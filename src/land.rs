@@ -5,6 +5,7 @@
 use crate::octree::{self, POINTS, UNIT, Voxels, at};
 use crate::rings::{self, CHUNK};
 use crate::terrain::{self, Boulder};
+use crate::trees::Stick;
 use glam::Vec3;
 
 /// The ground at a lattice point.
@@ -22,6 +23,8 @@ pub struct Column {
     /// At every lattice point of a chunk seen from above, x first.
     ground: Vec<Ground>,
     boulders: Vec<Boulder>,
+    /// The wood of the trees that reach into it.
+    sticks: Vec<Stick>,
     /// The lowest and highest the surface gets in it (cm).
     low: f32,
     high: f32,
@@ -45,14 +48,25 @@ impl Column {
         if terrain::CLUTTER.load(std::sync::atomic::Ordering::Relaxed) {
             boulders.extend(terrain::clutter((x0, z0), (x0 + far, z0 + far), s as f32));
         }
+        // The trees: the viewer's only, for now, at the world's origin on its floor. Each ring writes what its cells can show of it.
+        let mut sticks = Vec::new();
+        if let Some(tree) = crate::trees::shown() {
+            let foot = Vec3::new(0.0, terrain::FLOOR, 0.0);
+            let reaches = |lo: Vec3, hi: Vec3| hi.x >= x0 as f32 && lo.x <= (x0 + far) as f32 && hi.z >= z0 as f32 && lo.z <= (z0 + far) as f32;
+            let (wood, foliage) = tree.shapes(s as f32);
+            sticks.extend(wood.into_iter().map(|w| Stick { a: w.a + foot, b: w.b + foot, ..w }).filter(|w| reaches(w.a.min(w.b) - w.ra, w.a.max(w.b) + w.ra)));
+            boulders.extend(foliage.into_iter().filter(|(c, r)| r.min_element() >= s as f32 * 0.5 && reaches(*c + foot - *r, *c + foot + *r)).map(|(c, r)| Boulder { centre: c + foot, radii: r, boxed: false, material: terrain::LEAVES }));
+        }
         let mut low = ground.iter().map(|g| g.height).fold(f32::MAX, f32::min);
         let mut high = ground.iter().map(|g| g.height).fold(f32::MIN, f32::max);
         if terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed) {
-            // (The texture viewer's scene has no land: only its shapes count, and a column without any has no chunk.)
+            // (The viewer's scene has no land: only its shapes count, and a column without any has no chunk.)
             (low, high) = (boulders.iter().map(|b| b.centre.y - b.radii.y).fold(f32::MAX, f32::min), f32::MIN);
+            low = sticks.iter().map(|w| w.a.y.min(w.b.y) - w.ra).fold(low, f32::min);
         }
         let top = boulders.iter().map(|b| b.centre.y + b.radii.y).fold(high, f32::max);
-        Column { l, cx, cz, ground, boulders, low, high: top }
+        let top = sticks.iter().map(|w| w.a.y.max(w.b.y) + w.ra).fold(top, f32::max);
+        Column { l, cx, cz, ground, boulders, sticks, low, high: top }
     }
 
     /// The chunks of the column that the surface may pass through, bottom
@@ -60,7 +74,8 @@ impl Column {
     pub fn chunks(&self) -> std::ops::RangeInclusive<i32> {
         if self.low > self.high {
             // (Nothing in it, the viewer's only: none, from far enough down that all of it counts as over them.)
-            return -(1 << 20)..=-(1 << 20) - 1;
+            let far_down = -(1 << 20);
+            return far_down..=far_down - 1;
         }
         let size = rings::chunk_size(self.l) as f32;
         let s = rings::cell(self.l) as f32;
@@ -94,8 +109,8 @@ impl Column {
                 *d = if (y as i32) < lo { -(UNIT as i16) } else if y as i32 > hi { UNIT as i16 } else { kept(from_ground(g, y)) };
             }
         }
-        // (A boulder's own material, where it is nearer than the ground.)
-        let mut stone = vec![false; lattice.len()];
+        // (A shape's own material, where it is nearer than the ground, and for wood its direction.)
+        let mut made = vec![(0u8, 0u8); lattice.len()];
         for b in &self.boulders {
             let lo = ((b.centre - b.radii - origin) / s).floor().max(Vec3::ZERO);
             let hi = ((b.centre + b.radii - origin) / s).ceil().min(Vec3::splat(POINTS as f32 - 1.0));
@@ -108,15 +123,35 @@ impl Column {
                         let d = b.distance(origin + Vec3::new(x as f32, y as f32, z as f32) * s);
                         if d < from_ground(&self.ground[x + POINTS * z], y) && kept(d) <= lattice[at(x, y, z)] {
                             lattice[at(x, y, z)] = kept(d);
-                            stone[at(x, y, z)] = true;
+                            made[at(x, y, z)] = (b.material, 0);
                         }
                     }
                 }
             }
         }
-        octree::build(&lattice, |x, y, z| {
-            let of_a_boulder = (0..8).map(|c| at(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))).any(|i| stone[i] && lattice[i] < 0);
-            if of_a_boulder { terrain::ROCK } else { terrain::ground_material(origin.y + (y as f32 + 0.5) * s, self.ground[x + POINTS * z].normal) }
+        // (The wood after the foliage: where both are, it is wood.)
+        for w in &self.sticks {
+            let lo = ((w.a.min(w.b) - w.ra - s - origin) / s).floor().max(Vec3::ZERO);
+            let hi = ((w.a.max(w.b) + w.ra + s - origin) / s).ceil().min(Vec3::splat(POINTS as f32 - 1.0));
+            if hi.cmplt(lo).any() {
+                continue;
+            }
+            for y in lo.y as usize..=hi.y as usize {
+                for z in lo.z as usize..=hi.z as usize {
+                    for x in lo.x as usize..=hi.x as usize {
+                        let d = w.distance(origin + Vec3::new(x as f32, y as f32, z as f32) * s);
+                        if d < s && d < from_ground(&self.ground[x + POINTS * z], y) && kept(d) <= lattice[at(x, y, z)] {
+                            lattice[at(x, y, z)] = kept(d);
+                            made[at(x, y, z)] = (terrain::BARK, w.axis);
+                        }
+                    }
+                }
+            }
+        }
+        octree::build_with(&lattice, |x, y, z| {
+            // (Of the shape that is deepest at one of its corners, if any is inside one.)
+            let of_a_shape = (0..8).map(|c| at(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))).filter(|&i| made[i].0 != 0 && lattice[i] < 0).min_by_key(|&i| lattice[i]);
+            of_a_shape.map_or_else(|| (terrain::ground_material(origin.y + (y as f32 + 0.5) * s, self.ground[x + POINTS * z].normal), 0), |i| made[i])
         })
     }
 }

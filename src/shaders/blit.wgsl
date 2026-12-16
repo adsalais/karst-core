@@ -6,8 +6,7 @@ struct Hud {
     size: vec2<u32>,
     // 1: the readout, 2: the loading screen, 4: it is ready, 8: the
     // crosshair, 16: the colours are to be made ready for the screen here,
-    // 32: the clock, 64: the sliders, 128: the texture viewer's list and
-    // the snow's slider.
+    // 32: the clock, 128: the viewer's menu.
     flags: u32,
     frame: u32,
     done: f32,   // how much is loaded, 0 to 1
@@ -15,11 +14,12 @@ struct Hud {
     hour: f32,   // negative: the sun is placed by hand
     month: f32,  // 0 to 12
     temp_here: f32,   // degrees where the camera stands
-    temp_lake: f32,   // and at the lake
-    weather: f32,     // 0 clear to 1 storm
     word: u32,        // which of WEATHER_WORDS says it
-    snow: f32,        // how much snow lies (cm)
-    picked: u32,      // which line of the viewer's list is chosen
+    picked: u32,      // which line of the viewer's menu is chosen
+    scroll: u32,      // and how many lines it is turned down
+    sliders: vec4<u32>,   // x: how many sliders there are
+    kinds: array<vec4<u32>, 2>,   // which each is: its name in SLIDER_NAMES, its ticks in SLIDER_PARTS
+    along: array<vec4<f32>, 2>,   // how far along its knob is, 0 to 1
     readout: array<vec4<u32>, READOUT_COLS * READOUT_ROWS / 4u>,
 };
 @group(0) @binding(0) var<uniform> hud: Hud;
@@ -69,29 +69,43 @@ fn readout(x: i32, y: i32) -> f32 {
     return f32(glyph(FONT[hud.readout[k / 4u][k % 4u]], gx % (4 * sc), gy % (7 * sc), sc));
 }
 
-// The texture viewer's list, down the left: 1 on the chosen line's
-// lettering, less on the others', 0 on the panel behind them, -1
-// outside. (Which line the mouse is on is hud.rs's: `texture_at`.)
-fn textures(x: i32, y: i32) -> f32 {
+// The viewer's menu, down the left: 1 on the chosen line's lettering,
+// less on the others' and on the bar that says which part of it shows,
+// 0 on the panel behind them, -1 outside. (Which line the mouse is on is
+// hud.rs's: `menu_at`.)
+fn menu(x: i32, y: i32) -> f32 {
     let sc = max(i32(hud.size.y) / 360, 1);
     let s2 = 2 * sc;
     let gx = x - 8 * sc;
-    let gy = y - TEXTURES_TOP * sc;
-    if ((hud.flags & 128u) == 0u || gx < -2 * sc || gy < -2 * sc || gx >= TEXTURE_COLS * 4 * s2 || gy >= (TEXTURES * 7 - 1) * s2) {
+    let gy = y - MENU_TOP * sc;
+    let shown = min(MENU_LINES, MENU_SHOWN);
+    let wide = MENU_COLS * 4 * s2;
+    if ((hud.flags & 128u) == 0u || gx < -2 * sc || gy < -2 * sc || gx >= wide + s2 || gy >= (shown * 7 - 1) * s2) {
         return -1.0;
     }
     if (gx < 0 || gy < 0) {
         return 0.0;
     }
-    let line = gy / (7 * s2);
-    let on = glyph(FONT[TEXTURE_NAMES[line * TEXTURE_COLS + gx / (4 * s2)]], gx % (4 * s2), gy % (7 * s2), s2);
-    return f32(on) * select(0.4, 1.0, u32(line) == hud.picked);
+    if (gx >= wide) {
+        // The bar, when there are more lines than show.
+        let high = (shown * 7 - 2) * s2;
+        let first = high * i32(hud.scroll) / MENU_LINES;
+        let last = high * (i32(hud.scroll) + shown) / MENU_LINES;
+        return select(0.0, 0.5, MENU_LINES > MENU_SHOWN && gy >= first && gy < last && gx < wide + sc);
+    }
+    let line = gy / (7 * s2) + i32(hud.scroll);
+    let on = glyph(FONT[MENU_NAMES[line * MENU_COLS + gx / (4 * s2)]], gx % (4 * s2), gy % (7 * s2), s2);
+    var bright = select(0.4, 1.0, u32(line) == hud.picked);
+    if (MENU_HEADINGS[line] == 1u) {
+        bright = 0.7;
+    }
+    return f32(on) * bright;
 }
 
 // The clock and the calendar in the top right corner, with the
 // temperature where the camera stands and the weather in a word under
-// them, and, while the mouse is free, the sliders at the bottom: the time
-// of day, the date, the weather and the temperature at the lake. 1 on
+// them, and, while the mouse is free, the sliders at the bottom (which,
+// and where their knobs are, is the program's: hud.rs). 1 on
 // lettering and knobs, 0.5 on a slider's track, 0 on the panel behind
 // them, -1 outside. (Where the sliders are is hud.rs's, which reads the
 // mouse: `slider_at`.)
@@ -138,45 +152,27 @@ fn clock(x: i32, y: i32) -> f32 {
         }
         return f32(glyph(FONT[text[k]], x - left - k * 4 * s2, y - top - (line - first) * 7 * s2, s2));
     }
-    if ((hud.flags & 64u) == 0u) {
-        return -1.0;
-    }
+    let count = i32(hud.sliders.x);
     let x0 = (w * SLIDER_SPAN.x) / SLIDER_SPAN.z;
     let x1 = (w * SLIDER_SPAN.y) / SLIDER_SPAN.z;
-    // (The last, the snow's, is the texture viewer's only.)
-    let count = select(SLIDERS - 1, SLIDERS, (hud.flags & 128u) != 0u);
-    if (x < x0 - 38 * sc || x >= x1 + 8 * sc || y < h - (SLIDER_ROW * count + 8) * sc || y >= h - 6 * sc) {
+    if (count == 0 || x < x0 - 38 * sc || x >= x1 + 8 * sc || y < h - (SLIDER_ROW * count + 8) * sc || y >= h - 6 * sc) {
         return -1.0;
     }
     for (var k = 0; k < count; k++) {
+        let kind = i32(hud.kinds[k / 4][k % 4]);
         let ty = h - SLIDER_ROW * (k + 1) * sc;
         let nx = x - (x0 - 34 * sc);
         let ny = y - (ty - 2 * sc);
-        if (nx >= 0 && nx < 28 * sc && glyph(FONT[SLIDER_NAMES[k * 7 + nx / (4 * sc)]], nx % (4 * sc), ny, sc)) {
+        if (nx >= 0 && nx < 28 * sc && glyph(FONT[SLIDER_NAMES[kind * 7 + nx / (4 * sc)]], nx % (4 * sc), ny, sc)) {
             return 1.0;
         }
-        var along = f32(minutes) / 1440.0;
-        if (k == 0 && hud.hour < 0.0) {
-            // The sun is placed by hand: the knob waits where the clock
-            // would start from. Hidden, the slider looked as if it were missing.
-            along = BY_HAND / 24.0;
-        }
-        if (k == 1) {
-            along = hud.month / 12.0;
-        } else if (k == 2) {
-            along = clamp(hud.weather, 0.0, 1.0);
-        } else if (k == 3) {
-            along = clamp((hud.temp_lake - TEMP_LOW) / (TEMP_HIGH - TEMP_LOW), 0.0, 1.0);
-        } else if (k == 4) {
-            along = clamp(hud.snow / SNOW_MOST, 0.0, 1.0);
-        }
-        let knob = x0 + i32(along * f32(x1 - x0));
+        let knob = x0 + i32(hud.along[k / 4][k % 4] * f32(x1 - x0));
         if (abs(x - knob) <= sc && abs(y - ty) <= 4 * sc) {
             return 1.0;
         }
         if (x >= x0 && x <= x1) {
             // The track, with its ticks: every three hours, every month, every tenth, every five degrees.
-            let parts = SLIDER_PARTS[k];
+            let parts = SLIDER_PARTS[kind];
             let tick = (x - x0) * parts % (x1 - x0) < parts;
             if (abs(y - ty) < max(sc / 2, 1) || (tick && abs(y - ty) <= 2 * sc)) {
                 return 0.5;
@@ -252,7 +248,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     if (ck >= 0.0) {
         c = mix(c * 0.3, LETTERS, ck);
     }
-    let list = textures(x, y);
+    let list = menu(x, y);
     if (list >= 0.0) {
         c = mix(c * 0.3, LETTERS, list);
     }

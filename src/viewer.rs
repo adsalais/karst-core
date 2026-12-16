@@ -1,35 +1,42 @@
-//! The texture viewer (the program `karst8_textures`): one ground at a
-//! time on a flat floor, a cube and a ball, drawn by the game's own
-//! renderer, to look at a texture and change it without loading the world.
+//! The viewer (the program `karst8_viewer`): a texture or a tree at a
+//! time, drawn by the game's own renderer, to look at one and change it
+//! without loading the world.
 //!
 //! The scene is terrain.rs's (`VIEWER`): there is no land, only a floor
-//! some metres wide with the cube and the ball on it, so that only the
-//! few chunks they are in are made. Which ground is shown is told to the shader (mesh.wgsl), not
-//! written in the voxels: choosing another loads nothing.
+//! some metres wide, with a cube and a ball on it for a texture, or the
+//! tree. Which ground a texture's scene is shown as is told to the shader
+//! (mesh.wgsl), not written in the voxels: choosing another loads
+//! nothing. A tree is written in the voxels, and another tree, seed or
+//! age loads the scene again.
 //!
 //! Mouse
-//!   Left           choose a texture in the list; drag a slider: the time
-//!                  of day, the date, the weather, the temperature, and how
-//!                  much snow lies (cm)
+//!   Left           choose a line of the menu; drag a slider: the time of
+//!                  day and the date, then for a texture the weather, the
+//!                  temperature and how much snow lies (cm), for a tree
+//!                  its seed and its age
 //!   Right, held    turn round the scene
-//!   Wheel          nearer / further
+//!   Wheel          nearer / further; over the menu, turns the menu
 //! Keys
-//!   1 to 4         choose a texture
+//!   Up, Down       the line before, the next
 //!   T              the frames blended into one another / each as it is drawn
 //!   F1             readout
 //!   Esc            leave
 //!
 //! Options (and --hour, --month, --weather, --temp, --pixels, --screenshot,
 //! --width, --height, --frames, --no-taa, --ui, --overlay as in the game)
-//!   --texture NAME             grass, rock, sand or snow
+//!   --texture NAME             grass, rock, sand, snow, bark or leaves
+//!   --tree NAME                oak or fir
+//!   --seed N --age A           the tree's seed (0 to 99) and its age (0.1 to 1)
 //!   --orbit " yaw,pitch,m"     where from: the angles in radians, and how far (metres)
 //!   --snow CM                  how much snow lies
+//!   --scroll N                 the menu turned N lines down
 
 use crate::Start;
 use crate::game::Game;
 use crate::gpu::Renderer;
 use crate::hud;
-use crate::terrain::{FLOOR, GRASS, ROCK, SAND, SNOW};
+use crate::terrain::{BARK, FLOOR, GRASS, LEAVES, ROCK, SAND, SNOW};
+use crate::trees::{self, Species};
 use glam::DVec3;
 use std::sync::Arc;
 use std::time::Instant;
@@ -39,8 +46,54 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
-/// The textures, as the list names them, and the ground each is.
-pub const TEXTURES: [(&str, u8); 4] = [("GRASS", GRASS), ("ROCK", ROCK), ("SAND", SAND), ("SNOW", SNOW)];
+/// A line of the menu.
+#[derive(Clone, Copy)]
+pub enum Entry {
+    Heading(&'static str),
+    /// A ground, shown on the floor, the cube and the ball.
+    Texture(&'static str, u8),
+    Tree(&'static str, Species),
+}
+
+impl Entry {
+    /// As the menu writes it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Entry::Heading(name) | Entry::Texture(name, _) | Entry::Tree(name, _) => name,
+        }
+    }
+
+    pub fn heading(&self) -> bool {
+        matches!(self, Entry::Heading(_))
+    }
+
+    /// The ground every surface is shown as, for a texture.
+    pub fn ground(&self) -> Option<u8> {
+        match self {
+            Entry::Texture(_, ground) => Some(*ground),
+            _ => None,
+        }
+    }
+}
+
+/// The menu: a new texture or tree is a line here, and nothing else.
+pub const MENU: [Entry; 10] = [
+    Entry::Heading("TEXTURES"),
+    Entry::Texture(" GRASS", GRASS),
+    Entry::Texture(" ROCK", ROCK),
+    Entry::Texture(" SAND", SAND),
+    Entry::Texture(" SNOW", SNOW),
+    Entry::Texture(" BARK", BARK),
+    Entry::Texture(" LEAVES", LEAVES),
+    Entry::Heading("TREES"),
+    Entry::Tree(" OAK", Species::Oak),
+    Entry::Tree(" FIR", Species::Fir),
+];
+
+/// The line of the menu called `name` (a texture's, or a tree's if `tree`).
+fn line_called(name: &str, tree: bool) -> usize {
+    MENU.iter().position(|e| matches!(e, Entry::Tree(..)) == tree && !e.heading() && e.name().trim().eq_ignore_ascii_case(name)).unwrap_or_else(|| panic!("the menu has no {name}"))
+}
 
 /// How many rings the viewer loads: to cells of 32 cm, which reach
 /// further than the camera goes.
@@ -58,9 +111,9 @@ pub struct Orbit {
 }
 
 impl Orbit {
-    /// What the camera looks at: between the cube and the ball, at half their height.
-    fn middle() -> DVec3 {
-        DVec3::new(0.0, FLOOR as f64 + 50.0, 0.0)
+    /// How high over the floor the camera looks (cm): half the height of the cube and the ball, or of the tree.
+    fn middle() -> f32 {
+        trees::shown().map_or(50.0, |tree| tree.height * 0.5)
     }
 
     /// Turns by this many dots of the mouse.
@@ -72,35 +125,41 @@ impl Orbit {
     /// Puts the game's camera there. (Never under the floor: the camera
     /// looks up from just over it at the lowest.)
     pub fn place(&mut self, game: &mut Game) {
+        let middle = Self::middle();
         self.far = self.far.clamp(NEAREST, FURTHEST);
-        self.pitch = self.pitch.clamp(-1.5, ((50.0 - 8.0) / self.far).min(1.0).asin());
+        self.pitch = self.pitch.clamp(-1.5, ((middle - 8.0) / self.far).min(1.0).asin());
         (game.yaw, game.pitch) = (self.yaw, self.pitch);
         let (forward, _, _) = game.basis();
-        game.eye = Self::middle() - forward.as_dvec3() * self.far as f64;
+        game.eye = DVec3::new(0.0, (FLOOR + middle) as f64, 0.0) - forward.as_dvec3() * self.far as f64;
     }
 }
 
 /// What the viewer starts with, as the command line says.
 pub struct Viewer {
     pub orbit: Orbit,
-    /// Which of `TEXTURES`.
+    /// Which line of `MENU`.
     pub picked: usize,
+    /// The tree's seed and age.
+    pub tree: (u32, f32),
     /// How much snow lies (cm).
     pub snow: f32,
+    pub scroll: usize,
 }
 
 impl Viewer {
     pub fn new(args: &[String]) -> Viewer {
-        let name: Option<String> = crate::arg(args, "--texture");
-        let picked = name.map_or(0, |n| TEXTURES.iter().position(|t| t.0.eq_ignore_ascii_case(&n)).unwrap_or_else(|| panic!("no texture is called {n}")));
-        let orbit = crate::numbers(args, "--orbit", 3).unwrap_or(vec![0.5, -0.35, 4.5]);
-        Viewer { orbit: Orbit { yaw: orbit[0] as f32, pitch: orbit[1] as f32, far: orbit[2] as f32 * 100.0 }, picked, snow: crate::arg(args, "--snow").unwrap_or(0.0) }
+        let (texture, tree): (Option<String>, Option<String>) = (crate::arg(args, "--texture"), crate::arg(args, "--tree"));
+        let picked = tree.as_ref().map_or_else(|| line_called(texture.as_deref().unwrap_or("grass"), false), |name| line_called(name, true));
+        // (A tree is looked at from further.)
+        let orbit = crate::numbers(args, "--orbit", 3).unwrap_or(if tree.is_some() { vec![0.5, -0.1, 22.0] } else { vec![0.5, -0.35, 4.5] });
+        Viewer { orbit: Orbit { yaw: orbit[0] as f32, pitch: orbit[1] as f32, far: orbit[2] as f32 * 100.0 }, picked, tree: (crate::arg(args, "--seed").unwrap_or(1), crate::arg(args, "--age").unwrap_or(1.0)), snow: crate::arg(args, "--snow").unwrap_or(0.0), scroll: crate::arg(args, "--scroll").unwrap_or(0) }
     }
 
     /// Makes `game` the viewer's: its scene is terrain.rs's (set before the game was made).
     pub fn set(&self, game: &mut Game) {
-        game.viewer = Some(self.picked);
+        (game.viewer, game.tree, game.menu_scroll) = (Some(self.picked), self.tree, self.scroll.min(hud::menu_scroll_most()));
         game.weather.snow_held = Some(self.snow);
+        game.rescene();
         let mut orbit = self.orbit;
         orbit.place(game);
     }
@@ -122,7 +181,7 @@ struct Show {
 
 impl Show {
     fn open(el: &ActiveEventLoop, start: &Start) -> Show {
-        let attrs = Window::default_attributes().with_title("karst8 textures").with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
+        let attrs = Window::default_attributes().with_title("karst8 viewer").with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
         let window = Arc::new(el.create_window(attrs).expect("create window"));
         let size = window.inner_size();
         let screen = window.current_monitor().map_or(size.height, |m| m.size().height).max(size.height);
@@ -137,7 +196,7 @@ impl Show {
     /// The left button on a slider, or dragging one. `press`: it has just gone down.
     fn slide(&mut self, press: bool) -> bool {
         let (Some((x, y)), size) = (self.cursor, self.window.inner_size()) else { return false };
-        let Some((slider, along)) = hud::slider_at(size.width, size.height, x, y, if press { None } else { self.drag }, hud::SLIDERS.len()) else { return false };
+        let Some((slider, along)) = hud::slider_at(size.width, size.height, x, y, if press { None } else { self.drag }, self.game.sliders().len()) else { return false };
         self.game.slide(slider, along);
         self.drag = Some(slider);
         true
@@ -151,9 +210,14 @@ impl Show {
                 PhysicalKey::Code(KeyCode::Escape) => el.exit(),
                 PhysicalKey::Code(KeyCode::KeyT) => self.game.taa = !self.game.taa,
                 PhysicalKey::Code(KeyCode::F1) => self.game.readout = !self.game.readout,
-                PhysicalKey::Code(code) => {
-                    if let Some(k) = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4].iter().position(|c| *c == code) {
-                        self.game.viewer = Some(k);
+                PhysicalKey::Code(code @ (KeyCode::ArrowUp | KeyCode::ArrowDown)) => {
+                    // (The line before or the next that is not a heading, and the menu turned to show it.)
+                    let mut lines = (0..MENU.len()).filter(|&k| !MENU[k].heading());
+                    let now = self.game.viewer.unwrap_or(0);
+                    let to = if code == KeyCode::ArrowUp { lines.rev().find(|&k| k < now) } else { lines.find(|&k| k > now) };
+                    if let Some(line) = to {
+                        self.game.pick(line);
+                        self.game.menu_scroll = self.game.menu_scroll.clamp((line + 1).saturating_sub(hud::MENU_SHOWN), line);
                     }
                 }
                 _ => {}
@@ -161,8 +225,8 @@ impl Show {
             WindowEvent::MouseInput { state, button: MouseButton::Right, .. } => self.turning = state == ElementState::Pressed,
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 let size = self.window.inner_size();
-                if let Some(k) = self.cursor.and_then(|(x, y)| hud::texture_at(size.height, x, y)) {
-                    self.game.viewer = Some(k);
+                if let Some(line) = self.cursor.and_then(|(x, y)| hud::menu_at(size.height, x, y, self.game.menu_scroll)) {
+                    self.game.pick(line);
                 } else {
                     self.slide(true);
                 }
@@ -183,7 +247,13 @@ impl Show {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
                 };
-                self.orbit.far *= 0.9f32.powf(notches);
+                let size = self.window.inner_size();
+                if self.cursor.is_some_and(|(x, y)| hud::menu_at(size.height, x, y, 0).is_some()) {
+                    // (Over the menu: a line a notch.)
+                    self.game.menu_scroll = (self.game.menu_scroll as f32 - notches).round().clamp(0.0, hud::menu_scroll_most() as f32) as usize;
+                } else {
+                    self.orbit.far *= 0.9f32.powf(notches);
+                }
             }
             WindowEvent::RedrawRequested => {
                 let now = Instant::now();

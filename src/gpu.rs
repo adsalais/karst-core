@@ -124,7 +124,7 @@ pub struct View {
     pub taa: bool,
     /// The last ring that is loaded.
     pub last_ring: usize,
-    /// (The texture viewer) every ground is shown as this one.
+    /// (The viewer) every ground is shown as this one.
     pub ground: Option<u8>,
 }
 
