@@ -597,6 +597,14 @@ Update this list with each piece.
   alternated). The oak's pictures are the same to the pixel without
   the blending of frames; the fir's differ by as much as two runs of
   one build do (some 70 pixels).
+- Load times of a tree with the timer put right (see "Measurements
+  that misled"; the times in the notes below it are 0.7 s too long,
+  on both sides): the oak from 1.6 m 4.28 s, from 7 m 2.73 s, from
+  16 m 0.67 s, the fir from 7 m 1.2 s. Before any of the loading work
+  they were 7.2, 5.2, 1.8 and 2.2 s.
+- The octree's cells and cubes are classed by rows of the lattice
+  (`octree::build_with`), not one at a time through closures: 0.1 s
+  off the oak's load from 1.6 m and from 7 m, the same octrees.
 - Inside a mass of foliage, the grid's cells that are a ring's cell
   deep at every corner are written a row at a time without being
   interpolated (`Foliage::near`), and distances are rounded without
