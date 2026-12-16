@@ -576,7 +576,9 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
 
 // (A ray toward the sun starts BIAS cells off the surface: the triangles
 // are not quite where the octree's surface is. The program writes it,
-// from how far the simplified mesh may be off: mesh.rs.)
+// from how far the simplified mesh may be off: mesh.rs. BIAS_COARSER
+// is the same for every ring but the finest, whose meshes may be
+// further off.)
 // A ray toward the sun stays in a ring for this many of the ring's cells,
 // so that the steps a ray along a slope can take have an end. (With 160
 // steps and no such rule, a slope in the shade of a low sun was lit in
@@ -592,7 +594,7 @@ const SUN: f32 = 0.004625;
 // `material`: what is there (a leaf's ray starts inside its foliage).
 fn sun_ray(at: vec4<f32>, n: vec3<f32>, material: u32) -> Hit {
     // (In the ring whose cells are that wide.)
-    return trace(at.xyz + n * at.w * BIAS, globals.sun.xyz, u32(log2(at.w) + 0.5), REACH, SUN, false, select(0u, material, material == 14u || material == 15u));
+    return trace(at.xyz + n * at.w * select(BIAS, BIAS_COARSER, at.w > 1.5), globals.sun.xyz, u32(log2(at.w) + 0.5), REACH, SUN, false, select(0u, material, material == 14u || material == 15u));
 }
 
 // How much of the sun that ray says gets there (0 to 1), but for the

@@ -53,6 +53,16 @@ fn vertex(cell: &Cell) -> (Vec3, Vec3) {
 /// the rays starting 0.25 of a cell off: no speck at 0.1, dark specks on
 /// the boulders at 0.3.
 pub const TOLERANCE: f32 = 0.1;
+/// The same for every ring but the finest. A cell of those is one to two
+/// pixels wide where it is seen (`rings::PIXELS`), so this is a quarter
+/// to half a pixel, where a tenth of a cell was a tenth to a fifth: the
+/// start view has 9.4 M triangles for 15.5 M, 505 MB on the graphics
+/// card for 638, a mesh pass of 0.48 ms for 0.75, and loads in 3.45 s
+/// for 3.75. Against the whole mesh, 592 pixels are more than 24 levels
+/// off for 62, none of them a dark speck that could be found: the rays
+/// start further off these meshes (`BIAS_COARSER` in octree.wgsl). At
+/// 0.4 it is 7.7 M triangles and 1130 pixels.
+pub const TOLERANCE_COARSER: f32 = 0.25;
 /// How much the way the surface faces counts against joining two
 /// vertices, beside how far it moves: without it (0) half as many
 /// triangles are left, and the light on gentle ground changes in 8 times
@@ -81,7 +91,7 @@ impl meshopt::DecodePosition for Vertex {
 /// surface, and at the same tolerance it left dark specks on the boulders
 /// and 1920 pixels more than 24 levels off (84 here). What needs a mesh
 /// at once, a tree just cut, can show `net`'s first and this one after.
-fn simplify(mesh: &mut Mesh) {
+fn simplify(mesh: &mut Mesh, tolerance: f32) {
     let mut stays = vec![false; mesh.verts.len()];
     for t in mesh.idx.chunks_exact(3) {
         let material = |i: u32| mesh.verts[i as usize].normal[3];
@@ -98,10 +108,10 @@ fn simplify(mesh: &mut Mesh) {
     // for 3.30; 1.64 M for 2.29 M from 7 m, in 2.06 s for 2.21.
     let bark = mesh.verts.iter().filter(|v| v.normal[3] as u8 == crate::terrain::BARK).count() * 2 > mesh.verts.len();
     mesh.idx = if bark {
-        meshopt::simplify_with_locks_decoder(&mesh.idx, &mesh.verts, &stays, 0, TOLERANCE, options, None)
+        meshopt::simplify_with_locks_decoder(&mesh.idx, &mesh.verts, &stays, 0, tolerance, options, None)
     } else {
         let normals: Vec<f32> = mesh.verts.iter().flat_map(|v| [v.normal[0], v.normal[1], v.normal[2]].map(|n| n as f32 / 127.0)).collect();
-        meshopt::simplify_with_attributes_and_locks_decoder(&mesh.idx, &mesh.verts, &normals, &[FACING; 3], 12, &stays, 0, TOLERANCE, options, None)
+        meshopt::simplify_with_attributes_and_locks_decoder(&mesh.idx, &mesh.verts, &normals, &[FACING; 3], 12, &stays, 0, tolerance, options, None)
     };
 }
 
@@ -138,11 +148,13 @@ pub fn with_cards(cards: &[crate::trees::Card], mut mesh: Mesh) -> Mesh {
     mesh
 }
 
-/// The surface in a chunk, made simpler. See `net` for `near`, and for `leaves`.
-pub fn mesh(near: [Option<&Tree>; 8], leaves: bool) -> Mesh {
+/// The surface in a chunk, made simpler. See `net` for `near`, and for
+/// `leaves`; `finest`: whether it is a chunk of the finest ring.
+pub fn mesh(near: [Option<&Tree>; 8], leaves: bool, finest: bool) -> Mesh {
     let (mut mesh, open) = net(near, leaves);
-    joined(&mut mesh, &open, 2);
-    simplify(&mut mesh);
+    let tolerance = if finest { TOLERANCE } else { TOLERANCE_COARSER };
+    joined(&mut mesh, &open, 2, tolerance);
+    simplify(&mut mesh, tolerance);
     used_only(mesh)
 }
 
@@ -239,7 +251,7 @@ fn net(near: [Option<&Tree>; 8], leaves: bool) -> (Mesh, Vec<u32>) {
 /// the mesh's edge stay (the cells before the chunk and its last ones,
 /// and `open`: where a quad was left out), and those where two materials
 /// meet. A block is left as it was if joining it would turn a triangle
-/// over, or take one further than `TOLERANCE` from a corner it had.
+/// over, or take one further than `tolerance` from a corner it had.
 ///
 /// It is done before `simplify`, which then has a quarter of the
 /// triangles to go through where the surface is smooth: the library's
@@ -254,7 +266,7 @@ fn net(near: [Option<&Tree>; 8], leaves: bool) -> (Mesh, Vec<u32>) {
 /// alone; 64 with the rule. Moving the vertex to the block's middle,
 /// as Karst did, or not, made no difference to them (206 and 217). A
 /// second pass with blocks of 4, and a third of 8, gave 0.02 s more.
-fn joined(mesh: &mut Mesh, open: &[u32], wide: u32) {
+fn joined(mesh: &mut Mesh, open: &[u32], wide: u32, tolerance: f32) {
     const SAME: f32 = 0.97;
     const FLAT: f32 = 0.05;
     let last = CHUNK as f32 - 1.0;
@@ -312,7 +324,7 @@ fn joined(mesh: &mut Mesh, open: &[u32], wide: u32) {
             let across = (b - a).cross(c - a);
             // (Nor may it leave the corners it had: they are on the surface, and it would pass over or under it there.)
             let off = [a0, b0, c0].iter().map(|&p| (p - a).dot(across.normalize_or_zero()).abs()).fold(0.0, f32::max);
-            if across.dot(toward) <= 0.0 && (b0 - a0).cross(c0 - a0).dot(toward) > 0.0 || off > TOLERANCE {
+            if across.dot(toward) <= 0.0 && (b0 - a0).cross(c0 - a0).dot(toward) > 0.0 || off > tolerance {
                 left.extend(to);
             }
         }
@@ -381,7 +393,7 @@ mod tests {
             for near in [[Some(&shape), None, None, None, None, None, None, None], [Some(&shape); 8]] {
                 let (whole, open) = net(near, true);
                 let mut fewer = Mesh { verts: whole.verts.clone(), idx: whole.idx.clone(), leaves: false };
-                joined(&mut fewer, &open, 2);
+                joined(&mut fewer, &open, 2, TOLERANCE);
                 assert!(edge_and_seams(&whole).0 == edge_and_seams(&fewer).0, "{name}: the mesh's edge has changed");
                 let mut turned = 0;
                 for t in fewer.idx.chunks_exact(3) {
@@ -435,7 +447,7 @@ mod tests {
         let Voxels::Tree(tree) = octree::build(&lattice, |x, y, z| if (x as f32 - 30.0).abs() < 11.0 && (z as f32 - 30.0).abs() < 11.0 && y > 27 { 3 } else { 1 }) else { panic!("neither empty nor solid") };
         let whole = net([Some(&tree), None, None, None, None, None, None, None], true).0;
         let mut simpler = Mesh { verts: whole.verts.clone(), idx: whole.idx.clone(), leaves: false };
-        simplify(&mut simpler);
+        simplify(&mut simpler, TOLERANCE);
         assert!(simpler.idx.len() * 2 < whole.idx.len(), "{} triangles of {} are left", simpler.idx.len() / 3, whole.idx.len() / 3);
         let ((edge, seams), (edge_after, seams_after)) = (edge_and_seams(&whole), edge_and_seams(&simpler));
         assert!(!edge.is_empty() && !seams.is_empty());

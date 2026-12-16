@@ -611,6 +611,15 @@ Update this list with each piece.
   alternated). The oak's pictures are the same to the pixel without
   the blending of frames; the fir's differ by as much as two runs of
   one build do (some 70 pixels).
+- Where the start view's triangles and meshing time are, ring by
+  ring: each ring makes 3 to 4 M triangles whole; the five finest are
+  left with 0.3 to 0.6 M each and the five coarsest, the mountains,
+  with 1.9 to 2.6 M each: 11.7 M of 15.5 M, and 15 s of the 24 s of
+  the threads' time the library takes. So every ring but the finest
+  has a looser tolerance, a quarter of a cell, which is a quarter to
+  half a pixel there (`mesh::TOLERANCE_COARSER`, with its numbers).
+  The bare oak from 16 m has 0.67 M triangles for 0.89 M, its twigs
+  whole. Not looked at in motion.
 - The mesher joins the vertices of each block of 2 x 2 x 2 cells into
   one where they are one smooth sheet, before the library makes the
   mesh simpler (`mesh::joined`): the library's time goes by the
