@@ -310,6 +310,10 @@ fn look_of(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, ey
                 look.colour *= season_leaf(LEAF, own) / max(season_leaf(LEAF, 0.5), vec3<f32>(1e-4));
             }
             look.normal = n;
+        } else {
+            // The mass that stands for them from far: no finer relief than its own lean, and the sprays' mean tint.
+            look.colour *= 1.07;
+            look.normal = n;
         }
     }
     let r = recipe(m);

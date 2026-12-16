@@ -500,7 +500,8 @@ Update this list with each piece.
   much). The mass is only the room they fill: it is not drawn near, it
   fades in where the cards dissolve by the size of a pixel (`LEAVES_GO`)
   whole (Karst's ragged outline, cut out of it, showed the sky here:
-  back faces are not drawn), and the rings finer than 16 cm make no
+  back faces are not drawn) and lit as its leaves are, leaning out and
+  up, with their mean tint, and the rings finer than 16 cm make no
   triangles of it (`land::Column::draws_foliage`). To a ray toward the
   sun foliage is not a wall: the light gets through, less with depth
   (`through_leaves` in octree.wgsl), so the leaves inside a mass are lit

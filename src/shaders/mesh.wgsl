@@ -160,6 +160,7 @@ fn fs(v: VOut) -> Drawn {
         }
     }
     let px_cm = far * globals.up.w;
+    var lit_as = normalize(v.normal);
     if (v.card != 0u) {
         // A leaf card: it dissolves before its leaves are pixel-sized
         // (they would sparkle), a larger card of a coarser ring later;
@@ -188,11 +189,16 @@ fn fs(v: VOut) -> Drawn {
         if (pattern >= smoothstep(LEAVES_GO.x - 0.5, LEAVES_GO.y - 1.5, px_cm / 2.0)) {
             discard;
         }
+        // It is lit as the leaves it stands for, which face out of the
+        // crown and up (`Card::normal` in trees.rs, the same lean): a
+        // softer falling-off of the light round each lump than a solid
+        // has, and the crown as light from far as with its leaves.
+        lit_as = normalize(lit_as + vec3<f32>(0.0, 0.6, 0.0));
         // (Not Karst's ragged outline, cut out of the mass in pieces
         // the size of a spray: there a gap shows the inside of the
         // crown's far side. Here back faces are not drawn, and the gaps
         // showed the sky, as holes in the crown and as a light line
         // round each lump of it, from 80 to 140 m.)
     }
-    return Drawn(vec4<f32>(v.rel, v.ring.y + f32(v.axis) / AXIS_IN_PLACE), vec4<f32>(normalize(v.normal), f32(v.material)));
+    return Drawn(vec4<f32>(v.rel, v.ring.y + f32(v.axis) / AXIS_IN_PLACE), vec4<f32>(lit_as, f32(v.material)));
 }
