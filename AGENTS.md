@@ -127,7 +127,8 @@ loaded in is taken after its frames are drawn: compare loads with
 `--frames 1`.) Headless it takes `--texture NAME` or `--tree NAME`,
 `--seed N`, `--age A`, `--orbit " yaw,pitch,metres"`, `--look M` (how
 high the camera looks: by default the middle of the tree, which is in
-its crown; `--look 1.5` for the trunk), `--snow CM` and
+its crown; `--look 1.5` for the trunk), `--moved " x,y,z"` (metres:
+where the keys W A S D E Q have flown what it looks at), `--snow CM` and
 the game's `--hour`, `--month`, `--temp`, `--weather`, `--ui`. Which
 ground a texture's scene is shown as is told to mesh.wgsl, not written
 in the voxels. A new texture or tree is a line in `viewer::MENU`. The

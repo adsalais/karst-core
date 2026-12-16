@@ -18,6 +18,11 @@
 //!   Middle, held   look higher or lower (at a tree's foot, at its top)
 //!   Wheel          nearer / further; over the menu, turns the menu
 //! Keys
+//!   W A S D        fly: forward, left, back, right, the way the camera
+//!                  looks; the faster the further it is from what it
+//!                  looks at (the wheel)
+//!   E, Q           up, down
+//!   R              back to where it started looking
 //!   Up, Down       the line before, the next
 //!   T              the frames blended into one another / each as it is drawn
 //!   F1             readout
@@ -30,6 +35,7 @@
 //!   --seed N --age A           the tree's seed (0 to 99) and its age (0.1 to 1)
 //!   --orbit " yaw,pitch,m"     where from: the angles in radians, and how far (metres)
 //!   --look M                   how high over the floor the camera looks (metres)
+//!   --moved " x,y,z"           how far what it looks at has been flown from there (metres)
 //!   --snow CM                  how much snow lies
 //!   --scroll N                 the menu turned N lines down
 
@@ -39,7 +45,7 @@ use crate::gpu::Renderer;
 use crate::hud;
 use crate::terrain::{BARK, FLOOR, GRASS, LEAVES, ROCK, SAND, SNOW};
 use crate::trees::{self, Species};
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 use std::sync::Arc;
 use std::time::Instant;
 use winit::application::ApplicationHandler;
@@ -112,6 +118,8 @@ pub struct Orbit {
     pub far: f32,
     /// How high over the floor it looks (cm), if that was said: if not, at the middle of the scene.
     pub high: Option<f32>,
+    /// How far what it looks at has been flown from there (cm): the keys.
+    pub moved: Vec3,
 }
 
 impl Orbit {
@@ -140,7 +148,19 @@ impl Orbit {
         self.pitch = self.pitch.clamp(-1.5, ((middle - 8.0) / self.far).min(1.0).asin());
         (game.yaw, game.pitch) = (self.yaw, self.pitch);
         let (forward, _, _) = game.basis();
-        game.eye = DVec3::new(0.0, (FLOOR + middle) as f64, 0.0) - forward.as_dvec3() * self.far as f64;
+        game.eye = DVec3::new(0.0, (FLOOR + middle) as f64, 0.0) + self.moved.as_dvec3() - forward.as_dvec3() * self.far as f64;
+        // (Flown, it may be anywhere: over the floor all the same.)
+        game.eye.y = game.eye.y.max((FLOOR + 8.0) as f64);
+    }
+
+    /// Flies what it looks at, and the camera with it, for `dt` seconds:
+    /// `keys` are forward, back, left, right, up, down. A second takes it
+    /// as far as it is from what it looks at.
+    fn fly(&mut self, game: &Game, keys: [bool; 6], dt: f32) {
+        let (forward, right, _) = game.basis();
+        let way = |plus: bool, minus: bool| plus as i32 as f32 - minus as i32 as f32;
+        let step = forward * way(keys[0], keys[1]) + right * way(keys[3], keys[2]) + Vec3::Y * way(keys[4], keys[5]);
+        self.moved = (self.moved + step * self.far * dt).clamp(Vec3::splat(-FURTHEST), Vec3::splat(FURTHEST));
     }
 }
 
@@ -162,7 +182,7 @@ impl Viewer {
         let picked = tree.as_ref().map_or_else(|| line_called(texture.as_deref().unwrap_or("grass"), false), |name| line_called(name, true));
         // (A tree is looked at from further.)
         let orbit = crate::numbers(args, "--orbit", 3).unwrap_or(if tree.is_some() { vec![0.5, -0.1, 22.0] } else { vec![0.5, -0.35, 4.5] });
-        Viewer { orbit: Orbit { yaw: orbit[0] as f32, pitch: orbit[1] as f32, far: orbit[2] as f32 * 100.0, high: crate::arg::<f32>(args, "--look").map(|m| m * 100.0) }, picked, tree: (crate::arg(args, "--seed").unwrap_or(1), crate::arg(args, "--age").unwrap_or(1.0)), snow: crate::arg(args, "--snow").unwrap_or(0.0), scroll: crate::arg(args, "--scroll").unwrap_or(0) }
+        Viewer { orbit: Orbit { yaw: orbit[0] as f32, pitch: orbit[1] as f32, far: orbit[2] as f32 * 100.0, high: crate::arg::<f32>(args, "--look").map(|m| m * 100.0), moved: crate::numbers(args, "--moved", 3).map_or(Vec3::ZERO, |m| Vec3::new(m[0] as f32, m[1] as f32, m[2] as f32) * 100.0) }, picked, tree: (crate::arg(args, "--seed").unwrap_or(1), crate::arg(args, "--age").unwrap_or(1.0)), snow: crate::arg(args, "--snow").unwrap_or(0.0), scroll: crate::arg(args, "--scroll").unwrap_or(0) }
     }
 
     /// Makes `game` the viewer's: its scene is terrain.rs's (set before the game was made).
@@ -176,6 +196,9 @@ impl Viewer {
 }
 
 /// The viewer in its window.
+/// The keys that fly the camera, in the order of `Show::flying`.
+const FLY: [KeyCode; 6] = [KeyCode::KeyW, KeyCode::KeyS, KeyCode::KeyA, KeyCode::KeyD, KeyCode::KeyE, KeyCode::KeyQ];
+
 struct Show {
     game: Game,
     orbit: Orbit,
@@ -185,6 +208,8 @@ struct Show {
     /// The right button is held: the mouse turns the camera.
     turning: bool,
     raising: bool,
+    /// The keys held that fly the camera: forward, back, left, right, up, down.
+    flying: [bool; 6],
     /// The slider the mouse is dragging.
     drag: Option<usize>,
     last_frame: Instant,
@@ -201,7 +226,7 @@ impl Show {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())));
         let renderer = Renderer::new(instance, Some(window.clone()), size.width.max(1), size.height.max(1), game.streamer.width);
         let orbit = start.viewer.as_ref().expect("the viewer's start").orbit;
-        Show { game, orbit, window, renderer, cursor: None, turning: false, raising: false, drag: None, last_frame: Instant::now() }
+        Show { game, orbit, window, renderer, cursor: None, turning: false, raising: false, flying: [false; 6], drag: None, last_frame: Instant::now() }
     }
 
     /// The left button on a slider, or dragging one. `press`: it has just gone down.
@@ -217,7 +242,14 @@ impl Show {
         match event {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Resized(size) => self.renderer.resize(size.width, size.height),
+            WindowEvent::KeyboardInput { event, .. } if FLY.iter().any(|k| PhysicalKey::Code(*k) == event.physical_key) => {
+                let key = FLY.iter().position(|k| PhysicalKey::Code(*k) == event.physical_key).expect("one of them");
+                self.flying[key] = event.state == ElementState::Pressed;
+            }
+            // (The window no longer has the keyboard: no key is held.)
+            WindowEvent::Focused(false) => self.flying = [false; 6],
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && !event.repeat => match event.physical_key {
+                PhysicalKey::Code(KeyCode::KeyR) => self.orbit.moved = Vec3::ZERO,
                 PhysicalKey::Code(KeyCode::Escape) => el.exit(),
                 PhysicalKey::Code(KeyCode::KeyT) => self.game.taa = !self.game.taa,
                 PhysicalKey::Code(KeyCode::F1) => self.game.readout = !self.game.readout,
@@ -276,6 +308,7 @@ impl Show {
                 self.last_frame = now;
                 // (No key is waited for: the scene shows as it arrives.)
                 self.game.entered = true;
+                self.orbit.fly(&self.game, self.flying, dt.min(0.1));
                 self.orbit.place(&mut self.game);
                 self.game.draw(&mut self.renderer, dt);
             }
