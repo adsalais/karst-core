@@ -283,8 +283,6 @@ fn joined(mesh: &mut Mesh, open: &[u32], wide: u32, tolerance: f32) {
     let mut by_block: Vec<(u32, u32)> = mesh.verts.iter().enumerate().filter(|(i, _)| !stays[*i]).map(|(i, v)| (block(v), i as u32)).collect();
     by_block.sort_unstable();
     let mut becomes: Vec<u32> = (0..mesh.verts.len() as u32).collect();
-    // (Which vertex each block that is joined becomes, and where it is.)
-    let mut one: Vec<(u32, Vec3)> = Vec::new();
     for group in by_block.chunk_by(|a, b| a.0 == b.0).filter(|g| g.len() > 1) {
         let of = |n: usize| &mesh.verts[group[n].1 as usize];
         let facing = |v: &Vertex| Vec3::new(v.normal[0] as f32, v.normal[1] as f32, v.normal[2] as f32).normalize_or_zero();
@@ -302,39 +300,35 @@ fn joined(mesh: &mut Mesh, open: &[u32], wide: u32, tolerance: f32) {
         let nearest = (0..group.len()).min_by(|&a, &b| (Vec3::from_array(of(a).pos) - middle).length_squared().total_cmp(&(Vec3::from_array(of(b).pos) - middle).length_squared())).unwrap();
         let first = group[nearest].1;
         group.iter().for_each(|&(_, v)| becomes[v as usize] = first);
-        one.push((first, Vec3::from_array(of(nearest).pos)));
     }
     // A triangle that would be turned over (its corners gone round the
     // other way, seen from where they face): the blocks of its corners
     // are left as they were. Until there is none, for leaving one block
     // can turn another's triangle.
-    let place = |one: &[(u32, Vec3)], v: u32| one.binary_search_by_key(&v, |o| o.0).map_or(Vec3::from_array(mesh.verts[v as usize].pos), |n| one[n].1);
+    let place = |v: u32| Vec3::from_array(mesh.verts[v as usize].pos);
     let facing = |v: u32| { let n = mesh.verts[v as usize].normal; Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32) };
-    one.sort_unstable_by_key(|o| o.0);
+    let mut left = vec![false; mesh.verts.len()];
     loop {
-        let mut left: Vec<u32> = Vec::new();
+        let mut any = false;
         for t in mesh.idx.chunks_exact(3) {
             let to = [becomes[t[0] as usize], becomes[t[1] as usize], becomes[t[2] as usize]];
             if to == [t[0], t[1], t[2]] || to[0] == to[1] || to[1] == to[2] || to[0] == to[2] {
                 continue;
             }
-            let [a, b, c] = to.map(|v| place(&one, v));
-            let [a0, b0, c0] = [t[0], t[1], t[2]].map(|v| Vec3::from_array(mesh.verts[v as usize].pos));
+            let ([a, b, c], [a0, b0, c0]) = (to.map(place), [t[0], t[1], t[2]].map(place));
             let toward = facing(t[0]) + facing(t[1]) + facing(t[2]);
             let across = (b - a).cross(c - a);
             // (Nor may it leave the corners it had: they are on the surface, and it would pass over or under it there.)
             let off = [a0, b0, c0].iter().map(|&p| (p - a).dot(across.normalize_or_zero()).abs()).fold(0.0, f32::max);
             if across.dot(toward) <= 0.0 && (b0 - a0).cross(c0 - a0).dot(toward) > 0.0 || off > tolerance {
-                left.extend(to);
+                to.iter().for_each(|&v| left[v as usize] = true);
+                any = true;
             }
         }
-        if left.is_empty() {
+        if !any {
             break;
         }
-        left.sort_unstable();
-        left.dedup();
-        becomes.iter_mut().enumerate().filter(|(_, to)| left.binary_search(to).is_ok()).for_each(|(v, to)| *to = v as u32);
-        one.retain(|o| left.binary_search(&o.0).is_err());
+        becomes.iter_mut().enumerate().filter(|(_, to)| left[**to as usize]).for_each(|(v, to)| *to = v as u32);
     }
     let mut idx = Vec::with_capacity(mesh.idx.len());
     for t in mesh.idx.chunks_exact(3) {
