@@ -53,7 +53,9 @@ fn fs(v: VOut) -> Drawn {
         discard;   // this far out, the next ring is drawn
     }
     // (Not where the ring before has not all arrived yet: there this one is drawn in its place.)
-    if (v.ring.x > 0.0 && v.ring.z == 0.0) {
+    // (Nor a tree's foliage in the ring whose cells are as wide as its
+    // own: the rings before do not draw it, there is nothing finer in it.)
+    if (v.ring.x > 0.0 && v.ring.z == 0.0 && !(v.material == 14u && v.ring.y == FOLIAGE_CELL)) {
         // (The ring before this one: cells half as wide.)
         let in_at = out_at * 0.5;
         // The two rings' surfaces are not at exactly the same distance, so

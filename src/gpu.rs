@@ -75,6 +75,8 @@ pub struct ChunkMesh {
     buffer: wgpu::Buffer,
     vertex_bytes: u64,
     pub indices: u32,
+    /// Whether any of it is a tree's foliage.
+    leaves: bool,
 }
 
 impl ChunkMesh {
@@ -402,7 +404,7 @@ impl Renderer {
         });
         // (The numbers the shaders share with the program are written into them from here.)
         let shared = format!(
-            "const RINGS: u32 = {RINGS}u;\nconst CHUNK: f32 = {}.0;\nconst CHUNK_BITS: u32 = {}u;\nconst WIDTH: u32 = {ring_width}u;\nconst EMPTY: u32 = {}u;\nconst SOLID: u32 = {}u;\nconst MISSING: u32 = {}u;\nconst BIAS: f32 = {};\nconst UNIT: f32 = {}.0;\nconst LAPSE: f32 = {:?};\nconst BAND_CM: f32 = {:?};\nconst AXIS_STEPS: vec2<f32> = vec2<f32>({:?}, {:?});\nconst AXIS_IN_PLACE: f32 = 512.0;\n{}",
+            "const RINGS: u32 = {RINGS}u;\nconst CHUNK: f32 = {}.0;\nconst CHUNK_BITS: u32 = {}u;\nconst WIDTH: u32 = {ring_width}u;\nconst EMPTY: u32 = {}u;\nconst SOLID: u32 = {}u;\nconst MISSING: u32 = {}u;\nconst BIAS: f32 = {};\nconst UNIT: f32 = {}.0;\nconst LAPSE: f32 = {:?};\nconst BAND_CM: f32 = {:?};\nconst AXIS_STEPS: vec2<f32> = vec2<f32>({:?}, {:?});\nconst AXIS_IN_PLACE: f32 = 512.0;\nconst FOLIAGE_CELL: f32 = {:?};\n{}",
             rings::CHUNK,
             rings::CHUNK_BITS,
             stream::EMPTY,
@@ -415,6 +417,7 @@ impl Renderer {
             crate::weather::BAND_CM,
             crate::trees::AXIS_STEPS.0,
             crate::trees::AXIS_STEPS.1,
+            crate::trees::FOLIAGE_CELL,
             include_str!("shaders/octree.wgsl")
         );
         let shader = |label, source: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl((shared.clone() + source).into()) });
@@ -538,7 +541,7 @@ impl Renderer {
         let buffer = buffer(&self.device, "chunk", (verts.len() + idx.len()) as u64, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::INDEX);
         self.queue.write_buffer(&buffer, 0, verts);
         self.queue.write_buffer(&buffer, verts.len() as u64, idx);
-        Some(ChunkMesh { buffer, vertex_bytes: verts.len() as u64, indices: mesh.idx.len() as u32 })
+        Some(ChunkMesh { buffer, vertex_bytes: verts.len() as u64, indices: mesh.idx.len() as u32, leaves: mesh.leaves })
     }
 
     /// Writes a chunk's octree among the nodes, from node `at`.
@@ -650,7 +653,9 @@ impl Renderer {
         for d in draws.iter().filter(|_| !view.voxels) {
             let size = rings::chunk_size(d.ring) as f32;
             let corner = (d.chunk.as_dvec3() * size as f64 - view.eye).as_vec3();
-            if !d.stands_in && rings::covered_by_finer(d.ring, corner, corner + size, view.hand_over) {
+            // (A tree's foliage is drawn by the ring whose cells are as wide as its own, as near as the camera: the finer rings do not draw it. See `mesh::net`.)
+            let foliage = d.mesh.leaves && rings::cell(d.ring) as f32 == crate::trees::FOLIAGE_CELL;
+            if !d.stands_in && !foliage && rings::covered_by_finer(d.ring, corner, corner + size, view.hand_over) {
                 continue;
             }
             // (Round the chunk, a ball: out of view if all of it is further from the way the camera looks than the picture's corner.)

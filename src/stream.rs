@@ -39,6 +39,8 @@ type Key = (usize, i32, i32);
 struct Column {
     first: i32,
     chunks: Vec<Voxels>,
+    /// Which of its chunks draw the foliage in them (`land::Column::draws_foliage`).
+    leaves: Vec<bool>,
 }
 
 impl Column {
@@ -60,7 +62,7 @@ fn column(land: &Land, (l, cx, cz): Key) -> Arc<OnceLock<Column>> {
     slot.get_or_init(|| {
         let written = land::Column::new(l, cx, cz);
         let range = written.chunks();
-        Column { first: *range.start(), chunks: range.map(|cy| written.voxels(cy)).collect() }
+        Column { first: *range.start(), leaves: range.clone().map(|cy| written.draws_foliage(cy)).collect(), chunks: range.map(|cy| written.voxels(cy)).collect() }
     });
     slot
 }
@@ -76,7 +78,7 @@ fn load(land: &Land, (l, cx, cz): Key) -> Loaded {
     // The column, and those before it along x, along z and along both: a chunk's mesh joins theirs.
     let slots: [_; 4] = std::array::from_fn(|n| column(land, (l, cx - (n & 1) as i32, cz - (n >> 1) as i32)));
     let near = slots.each_ref().map(|slot| slot.get().unwrap());
-    let meshes = (0..near[0].chunks.len() as i32).map(|up| mesh::mesh(std::array::from_fn(|n| near[(n & 1) | (n >> 2) << 1].tree(near[0].first + up - (n >> 1 & 1) as i32)))).collect();
+    let meshes = (0..near[0].chunks.len() as i32).map(|up| mesh::mesh(std::array::from_fn(|n| near[(n & 1) | (n >> 2) << 1].tree(near[0].first + up - (n >> 1 & 1) as i32)), near[0].leaves[up as usize])).collect();
     Loaded { key: (l, cx, cz), column: slots[0].clone(), meshes }
 }
 

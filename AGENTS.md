@@ -474,6 +474,27 @@ Update this list with each piece.
   The foliage written a lattice point at a time, each asked of the
   grid, loaded that oak from 7 m in 33.5 s: it is written by the
   grid's cells, and those wholly outside are passed over (`near`).
+- Near foliage: the rings with cells finer than the foliage's 16 cm
+  do not draw it (`mesh::net`), since there is nothing finer in it:
+  the ring of 16 cm does, as near as the camera (mesh.wgsl), and what
+  the finer rings hold of it in their octrees is for the rays. Two
+  things go with it. Near the wood the ring of 16 cm writes too (two of
+  its cells from it), the finer rings draw their own foliage after all
+  (`land::Column::draws_foliage`): that ring's wood is left out near
+  the camera, and its foliage had a hole round each limb wider than
+  the limb, the sky through it. And where a finer ring does not draw
+  its foliage it writes it 8 cm thinner, so that its twigs end inside
+  the foliage that is drawn. An oak from 7 m, under its crown, alone in
+  the viewer: 1.25 M triangles for 5.43 M, 252 MB for 353, loaded in
+  4.9 to 5.0 s for 6.9 to 7.0; the mesh pass 0.17 to 0.18 ms for 0.33
+  to 0.39, the light pass 1.14 to 1.27 ms for 1.38 to 1.63 (A B B A,
+  four runs each). A fir from 6 m: 1.44 M for 2.85 M, 158 MB for 200,
+  2.5 to 2.6 s for 3.2 to 3.5. The foliage's outline near the camera is
+  that of the 16 cm mesh: in a picture from 9 m, 1 008 pixels of
+  921 600 are more than 32 levels from the one before, along outlines
+  and shadows' edges. Not settled: the octrees are as they were, 53.2 M
+  numbers for that oak, of the 96 M there is room for. The finer rings
+  still hold the foliage's surface cell by cell.
 - Bark (`bark` in `shaders/materials.wgsl`): Karst's oak, streaks of
   colour and the ridges and furrows of a third detail texture
   (`detail::fibre`, 34 cm a repeat across and 272 along), with a second,
