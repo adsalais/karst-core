@@ -219,6 +219,19 @@ Measurements that misled:
 
 Tried and dropped:
 
+- Measured and not made, waiting for a decision on the look: bark
+  made simpler without the way it faces counting (`FACING`, the
+  library's plain edge collapse for the meshes that are mostly bark).
+  The oak loads in 3.03 s for 3.30 from 1.6 m, 2.06 for 2.21 from 7 m,
+  0.53 for 0.55 from 16 m, with 2.07 M triangles for 3.13 M, 1.64 for
+  2.29 and 0.89 for 1.02. The light on the trunk changes: 33 654
+  pixels by more than 8 levels from 1.6 m, 1907 from 7 m.
+- What the library's simplifying takes away, the oak from 7 m: of 9.1 M
+  triangles 1.7 M are left, the viewer's flat floor going from 4.5 M to
+  0.3 M and the bark from 4.6 M to 1.4 M, in 6.0 s and 5.5 s of the
+  threads' time. A floor that flat is the viewer's alone: a way of our
+  own that only joins what lies on a plane would be measured on it and
+  give little on real land.
 - A tree's wood (`wood` in land.rs), after the blocks of 8 points:
   a second level of blocks of 2 inside each (10.0 to 8.8 s of the
   threads' time for the oak's foot from 1.6 m), and the joins bounded
