@@ -442,28 +442,36 @@ Update this list with each piece.
   gives) against 1.62 to 1.75 before. Not yet: the rain and the snow
   that fall, the lightning, the lake's ice, the snow's depth, cover
   from the weather under a roof or a tree.
-- Trees (`trees.rs`; not Karst's generator, which was a list of shapes
-  with nothing between them): a tree is a skeleton, straight parts each
+- Trees (`trees.rs`): a tree is a skeleton, straight parts each
   starting on the axis of the one it grows from, roots and trunk to
-  twigs, with the wood's radius round each part, the foliage at the end
-  of each twig, and for every part the box of all the foliage it
-  carries. A species is a few numbers for each order of limb (oak and
-  fir so far). Each ring writes the parts as thick as its cells, and
-  for what it leaves out the foliage that carried, as one mass: the
-  same form at every distance. The direction of a part is kept in its
-  wood's cells (the eight bits that were left in a cell); nothing reads
-  it yet: it is for the bark. The foliage is solid green clumps, a
-  first pass: a mesh of leaves is to come. Trees are in the viewer
-  only, not placed in the world yet.
-  What a tree costs, alone on the viewer's floor, 1280 x 720: from
-  22 m an oak is 4.2 M numbers of octrees and 34 MB, loaded in 0.4 s;
-  from 5 m, where the ring of 1 cm cells holds much of its crown,
-  56.3 M numbers (of the 96 M there is room for), 370 MB and 5.4 s. A
-  fir: 0.8 M and 8 MB from 30 m, 40.0 M and 255 MB from 5 m. It is the
-  surface of the clumps at 1 cm that costs: to be settled before trees
-  stand in the world.
-  Where two rings hand over, their foliage is not the same masses, and
-  the pattern of the hand-over shows on the crown as dots.
+  twigs, with the wood's radius round each part and the masses of
+  foliage the twigs carry. How it divides is the species': the oak is
+  Karst's, grown backwards from the places on its dome where foliage
+  should be (with more of them over the top, where Karst's was thin);
+  the fir is a leader with limbs of each order set by a few numbers.
+  Each ring writes the parts as thick as its cells. The foliage is one
+  shape for the whole tree, on a grid of 16 cm (`trees::Field`): rings
+  with finer cells read it between its points and draw the same
+  surface as one another, rings with coarser cells read it averaged
+  down, eight points into one. (First each ring had its own masses, a
+  twig's or a dropped limb's box: two rings then drew other shapes, and
+  the hand-over showed as dots and as a crown that changed.) The
+  foliage's volume, by a test: oak 2563 m3 at 16 cm, 2566, 2564 and
+  2525 at 32, 64 and 128 cm; fir 138, then 134, 122 and 78 (its thin
+  tiers go first). The direction of a part is kept in its wood's cells
+  (the eight bits that were left in a cell). The foliage is solid
+  green for now: what is finer than 16 cm is to be the leaves' own, not
+  the voxels'. Trees are in the viewer only, not placed in the world.
+  What a tree costs, alone on the viewer's floor, 1280 x 720: an oak
+  from 30 m is 4.0 M numbers of octrees and 30 MB, loaded in 0.4 s;
+  from 7 m, under its crown, 53.2 M numbers (of the 96 M there is room
+  for), 340 MB and 7.3 s. A fir from 6 m: 31.2 M, 193 MB, 3.5 s. It is
+  the foliage's surface in the rings of 1 and 2 cm that costs, though
+  nothing in it is finer than 16 cm: to be settled before trees stand
+  in the world.
+  The foliage written a lattice point at a time, each asked of the
+  grid, loaded that oak from 7 m in 33.5 s: it is written by the
+  grid's cells, and those wholly outside are passed over (`near`).
 - The frames blended into one another (`shaders/taa.wgsl`, from
   Karst): each frame is drawn a part of a pixel aside and blended into
   what the frames before made of the same spot of the world, found from

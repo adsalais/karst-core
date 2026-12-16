@@ -5,7 +5,8 @@
 use crate::octree::{self, POINTS, UNIT, Voxels, at};
 use crate::rings::{self, CHUNK};
 use crate::terrain::{self, Boulder};
-use crate::trees::Stick;
+use crate::trees::{Skeleton, Stick};
+use std::sync::Arc;
 use glam::Vec3;
 
 /// The ground at a lattice point.
@@ -25,6 +26,8 @@ pub struct Column {
     boulders: Vec<Boulder>,
     /// The wood of the trees that reach into it.
     sticks: Vec<Stick>,
+    /// The tree whose foliage reaches into it, and where its foot is.
+    foliage: Option<(Arc<Skeleton>, Vec3)>,
     /// The lowest and highest the surface gets in it (cm).
     low: f32,
     high: f32,
@@ -49,13 +52,14 @@ impl Column {
             boulders.extend(terrain::clutter((x0, z0), (x0 + far, z0 + far), s as f32));
         }
         // The trees: the viewer's only, for now, at the world's origin on its floor. Each ring writes what its cells can show of it.
-        let mut sticks = Vec::new();
+        let (mut sticks, mut foliage) = (Vec::new(), None);
         if let Some(tree) = crate::trees::shown() {
             let foot = Vec3::new(0.0, terrain::FLOOR, 0.0);
             let reaches = |lo: Vec3, hi: Vec3| hi.x >= x0 as f32 && lo.x <= (x0 + far) as f32 && hi.z >= z0 as f32 && lo.z <= (z0 + far) as f32;
-            let (wood, foliage) = tree.shapes(s as f32);
-            sticks.extend(wood.into_iter().map(|w| Stick { a: w.a + foot, b: w.b + foot, ..w }).filter(|w| reaches(w.a.min(w.b) - w.ra, w.a.max(w.b) + w.ra)));
-            boulders.extend(foliage.into_iter().filter(|(c, r)| r.min_element() >= s as f32 * 0.5 && reaches(*c + foot - *r, *c + foot + *r)).map(|(c, r)| Boulder { centre: c + foot, radii: r, boxed: false, material: terrain::LEAVES }));
+            sticks.extend(tree.wood(s as f32).into_iter().map(|w| Stick { a: w.a + foot, b: w.b + foot, ..w }).filter(|w| reaches(w.a.min(w.b) - w.ra, w.a.max(w.b) + w.ra)));
+            if tree.foliage.bounds().is_some_and(|(lo, hi)| reaches(lo + foot, hi + foot)) {
+                foliage = Some((tree, foot));
+            }
         }
         let mut low = ground.iter().map(|g| g.height).fold(f32::MAX, f32::min);
         let mut high = ground.iter().map(|g| g.height).fold(f32::MIN, f32::max);
@@ -65,8 +69,11 @@ impl Column {
             low = sticks.iter().map(|w| w.a.y.min(w.b.y) - w.ra).fold(low, f32::min);
         }
         let top = boulders.iter().map(|b| b.centre.y + b.radii.y).fold(high, f32::max);
-        let top = sticks.iter().map(|w| w.a.y.max(w.b.y) + w.ra).fold(top, f32::max);
-        Column { l, cx, cz, ground, boulders, sticks, low, high: top }
+        let mut top = sticks.iter().map(|w| w.a.y.max(w.b.y) + w.ra).fold(top, f32::max);
+        if let Some((lo, hi)) = foliage.as_ref().and_then(|(tree, foot)| tree.foliage.bounds().map(|(lo, hi)| (lo.y + foot.y, hi.y + foot.y))) {
+            (low, top) = (low.min(lo), top.max(hi));
+        }
+        Column { l, cx, cz, ground, boulders, sticks, foliage, low, high: top }
     }
 
     /// The chunks of the column that the surface may pass through, bottom
@@ -128,6 +135,15 @@ impl Column {
                     }
                 }
             }
+        }
+        // A tree's foliage, from the one shape every ring reads (`trees::Field`).
+        if let Some((tree, foot)) = &self.foliage {
+            tree.foliage.near(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s, s, &mut |[x, y, z], d| {
+                if d < from_ground(&self.ground[x + POINTS * z], y) && kept(d) <= lattice[at(x, y, z)] {
+                    lattice[at(x, y, z)] = kept(d);
+                    made[at(x, y, z)] = (terrain::LEAVES, 0);
+                }
+            });
         }
         // (The wood after the foliage: where both are, it is wood.)
         for w in &self.sticks {
