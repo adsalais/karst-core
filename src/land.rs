@@ -264,7 +264,12 @@ impl Column {
         // keeps it. From the ground: its height above it, made shorter by
         // the slope, which is about the distance straight to it.
         let from_ground = |g: &Ground, y: usize| (origin.y + y as f32 * s - g.height) * g.normal.y;
-        let kept = |d: f32| ((d / s).clamp(-1.0, 1.0) * UNIT).round() as i16;
+        // (To the nearest whole number, halves away from nothing: `round`
+        // itself is a call to the system's library for every point.)
+        let kept = |d: f32| {
+            let d = (d / s).clamp(-1.0, 1.0) * UNIT;
+            (d + 0.5f32.copysign(d)) as i16
+        };
         // The land is a height: over each point of the ground only the
         // few lattice points next to the surface are less than a cell
         // from it, and only those are worked out (with one more each way,

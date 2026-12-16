@@ -397,6 +397,10 @@ impl Foliage {
                     if corners.iter().all(|&d| d >= cell) {
                         continue;
                     }
+                    // A cell of the grid a ring's cell and more inside at every
+                    // corner is as deep at every point in it: none of them is
+                    // worked out, and each is given the least deep corner.
+                    let deep = corners.iter().copied().fold(f32::MIN, f32::max);
                     // The points in this cell of the grid (its far faces are the next cell's).
                     let corner = first + Vec3::new(gx as f32, gy as f32, gz as f32) * wide;
                     let a = ((corner - lo) / step).ceil().max(Vec3::ZERO);
@@ -404,6 +408,10 @@ impl Foliage {
                     for y in a.y as usize..b.y as usize {
                         for z in a.z as usize..b.z as usize {
                             for x in a.x as usize..b.x as usize {
+                                if deep <= -cell {
+                                    found([x, y, z], deep);
+                                    continue;
+                                }
                                 let f = (lo + Vec3::new(x as f32, y as f32, z as f32) * step - corner) / wide;
                                 let along = |a: f32, b: f32, f: f32| a + (b - a) * f;
                                 let along_x: [f32; 4] = std::array::from_fn(|i| along(corners[i * 2], corners[i * 2 + 1], f.x));
