@@ -43,7 +43,10 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 
 @fragment
 fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
-    let at = textureLoad(place, vec2<i32>(fc.xy), 0);
+    // (After the point of the width is the way the wood runs: see mesh.wgsl.)
+    let drawn = textureLoad(place, vec2<i32>(fc.xy), 0);
+    let at = vec4<f32>(drawn.xyz, floor(drawn.w));
+    let axis = u32(fract(drawn.w) * AXIS_IN_PLACE + 0.5);
     if (at.w == 0.0) {
         // The sky, the way this pixel looks, through the haze there is.
         // (Less the part of a pixel this frame is drawn aside: see taa.wgsl.)
@@ -110,7 +113,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let ring = u32(log2(at.w) + 0.5);
     let far = length(at.xyz);
     let base = globals.window[ring].xyz * i32(CHUNK * at.w);
-    let look = look_of(u32(surface.w), base, globals.eye_in_window[ring].xyz * at.w + at.xyz, n, far, -at.xyz / far, far * globals.up.w);
+    let look = look_of(u32(surface.w), base, globals.eye_in_window[ring].xyz * at.w + at.xyz, n, far, -at.xyz / far, far * globals.up.w, axis);
     // What the weather has left on it (not on the land's own snow): the
     // snow that lies, hoar frost, rain. From Karst. The snow is a look
     // only: it whitens the ground and has no depth of its own.

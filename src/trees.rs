@@ -283,17 +283,20 @@ impl Stick {
     }
 }
 
+/// How many steps each of the two numbers of a direction's byte takes (sent to the shaders, which read the byte back).
+pub const AXIS_STEPS: (f32, f32) = (14.0, 15.0);
+
 /// A direction in a byte, either way round (a part's axis has no front): never 0, which is no direction. It comes back within some 8 degrees.
 pub fn axis_code(d: Vec3) -> u8 {
     let d = if d.y < 0.0 { -d } else { d } / (d.x.abs() + d.y.abs() + d.z.abs());
     let to = |v: f32, steps: f32| ((v * 0.5 + 0.5) * steps).round();
-    1 + to(d.x + d.z, 14.0) as u8 + 16 * to(d.x - d.z, 15.0) as u8
+    1 + to(d.x + d.z, AXIS_STEPS.0) as u8 + 16 * to(d.x - d.z, AXIS_STEPS.1) as u8
 }
 
 /// The direction `axis_code` kept.
 #[allow(dead_code)]
 pub fn axis_of(code: u8) -> Vec3 {
-    let (u, v) = (((code - 1) % 16) as f32 / 14.0 * 2.0 - 1.0, (code / 16) as f32 / 15.0 * 2.0 - 1.0);
+    let (u, v) = (((code - 1) % 16) as f32 / AXIS_STEPS.0 * 2.0 - 1.0, (code / 16) as f32 / AXIS_STEPS.1 * 2.0 - 1.0);
     let (x, z) = ((u + v) * 0.5, (u - v) * 0.5);
     Vec3::new(x, (1.0 - x.abs() - z.abs()).max(0.0), z).normalize()
 }

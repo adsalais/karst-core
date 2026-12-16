@@ -75,7 +75,7 @@ fn albedo(material: u32) -> vec3<f32> {
         case 3u: { return vec3<f32>(0.42, 0.40, 0.37); }     // rock
         case 5u: { return vec3<f32>(0.62, 0.55, 0.40); }     // sand
         case 6u: { return vec3<f32>(0.90, 0.93, 0.98); }     // snow
-        case 13u: { return vec3<f32>(0.19, 0.15, 0.11); }    // bark
+        case 13u: { return vec3<f32>(0.285, 0.245, 0.20); }  // bark (Karst's)
         case 14u: { return vec3<f32>(0.075, 0.19, 0.045); }  // leaves
         default: { return vec3<f32>(1.0, 0.0, 1.0); }
     }

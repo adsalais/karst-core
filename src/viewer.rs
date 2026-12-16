@@ -15,6 +15,7 @@
 //!                  temperature and how much snow lies (cm), for a tree
 //!                  its seed and its age
 //!   Right, held    turn round the scene
+//!   Middle, held   look higher or lower (at a tree's foot, at its top)
 //!   Wheel          nearer / further; over the menu, turns the menu
 //! Keys
 //!   Up, Down       the line before, the next
@@ -28,6 +29,7 @@
 //!   --tree NAME                oak or fir
 //!   --seed N --age A           the tree's seed (0 to 99) and its age (0.1 to 1)
 //!   --orbit " yaw,pitch,m"     where from: the angles in radians, and how far (metres)
+//!   --look M                   how high over the floor the camera looks (metres)
 //!   --snow CM                  how much snow lies
 //!   --scroll N                 the menu turned N lines down
 
@@ -108,12 +110,20 @@ pub struct Orbit {
     pub yaw: f32,
     pub pitch: f32,
     pub far: f32,
+    /// How high over the floor it looks (cm), if that was said: if not, at the middle of the scene.
+    pub high: Option<f32>,
 }
 
 impl Orbit {
-    /// How high over the floor the camera looks (cm): half the height of the cube and the ball, or of the tree.
-    fn middle() -> f32 {
-        trees::shown().map_or(50.0, |tree| tree.height * 0.5)
+    /// How high the scene is (cm): the cube and the ball, or the tree.
+    fn height() -> f32 {
+        trees::shown().map_or(100.0, |tree| tree.height)
+    }
+
+    /// Looks higher by this many dots of the mouse: a dot is as much of the scene whatever the distance.
+    fn raise(&mut self, dy: f32) {
+        let high = self.high.unwrap_or(Self::height() * 0.5) + dy * self.far * 0.0015;
+        self.high = Some(high.clamp(10.0, Self::height()));
     }
 
     /// Turns by this many dots of the mouse.
@@ -125,7 +135,7 @@ impl Orbit {
     /// Puts the game's camera there. (Never under the floor: the camera
     /// looks up from just over it at the lowest.)
     pub fn place(&mut self, game: &mut Game) {
-        let middle = Self::middle();
+        let middle = self.high.unwrap_or(Self::height() * 0.5).min(Self::height());
         self.far = self.far.clamp(NEAREST, FURTHEST);
         self.pitch = self.pitch.clamp(-1.5, ((middle - 8.0) / self.far).min(1.0).asin());
         (game.yaw, game.pitch) = (self.yaw, self.pitch);
@@ -152,7 +162,7 @@ impl Viewer {
         let picked = tree.as_ref().map_or_else(|| line_called(texture.as_deref().unwrap_or("grass"), false), |name| line_called(name, true));
         // (A tree is looked at from further.)
         let orbit = crate::numbers(args, "--orbit", 3).unwrap_or(if tree.is_some() { vec![0.5, -0.1, 22.0] } else { vec![0.5, -0.35, 4.5] });
-        Viewer { orbit: Orbit { yaw: orbit[0] as f32, pitch: orbit[1] as f32, far: orbit[2] as f32 * 100.0 }, picked, tree: (crate::arg(args, "--seed").unwrap_or(1), crate::arg(args, "--age").unwrap_or(1.0)), snow: crate::arg(args, "--snow").unwrap_or(0.0), scroll: crate::arg(args, "--scroll").unwrap_or(0) }
+        Viewer { orbit: Orbit { yaw: orbit[0] as f32, pitch: orbit[1] as f32, far: orbit[2] as f32 * 100.0, high: crate::arg::<f32>(args, "--look").map(|m| m * 100.0) }, picked, tree: (crate::arg(args, "--seed").unwrap_or(1), crate::arg(args, "--age").unwrap_or(1.0)), snow: crate::arg(args, "--snow").unwrap_or(0.0), scroll: crate::arg(args, "--scroll").unwrap_or(0) }
     }
 
     /// Makes `game` the viewer's: its scene is terrain.rs's (set before the game was made).
@@ -174,6 +184,7 @@ struct Show {
     cursor: Option<(f64, f64)>,
     /// The right button is held: the mouse turns the camera.
     turning: bool,
+    raising: bool,
     /// The slider the mouse is dragging.
     drag: Option<usize>,
     last_frame: Instant,
@@ -190,7 +201,7 @@ impl Show {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())));
         let renderer = Renderer::new(instance, Some(window.clone()), size.width.max(1), size.height.max(1), game.streamer.width);
         let orbit = start.viewer.as_ref().expect("the viewer's start").orbit;
-        Show { game, orbit, window, renderer, cursor: None, turning: false, drag: None, last_frame: Instant::now() }
+        Show { game, orbit, window, renderer, cursor: None, turning: false, raising: false, drag: None, last_frame: Instant::now() }
     }
 
     /// The left button on a slider, or dragging one. `press`: it has just gone down.
@@ -223,6 +234,7 @@ impl Show {
                 _ => {}
             },
             WindowEvent::MouseInput { state, button: MouseButton::Right, .. } => self.turning = state == ElementState::Pressed,
+            WindowEvent::MouseInput { state, button: MouseButton::Middle, .. } => self.raising = state == ElementState::Pressed,
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 let size = self.window.inner_size();
                 if let Some(line) = self.cursor.and_then(|(x, y)| hud::menu_at(size.height, x, y, self.game.menu_scroll)) {
@@ -235,6 +247,9 @@ impl Show {
             WindowEvent::CursorMoved { position, .. } => {
                 if let (true, Some((x, y))) = (self.turning, self.cursor) {
                     self.orbit.turn((position.x - x) as f32, (position.y - y) as f32);
+                }
+                if let (true, Some((_, y))) = (self.raising, self.cursor) {
+                    self.orbit.raise((position.y - y) as f32);
                 }
                 self.cursor = Some((position.x, position.y));
                 if self.drag.is_some() {

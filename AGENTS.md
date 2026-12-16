@@ -125,7 +125,9 @@ scene loads in 0.3 s where the world takes 7.3 s (a headless run is
 in its window shows as it arrives. (The time a headless run says it
 loaded in is taken after its frames are drawn: compare loads with
 `--frames 1`.) Headless it takes `--texture NAME` or `--tree NAME`,
-`--seed N`, `--age A`, `--orbit " yaw,pitch,metres"`, `--snow CM` and
+`--seed N`, `--age A`, `--orbit " yaw,pitch,metres"`, `--look M` (how
+high the camera looks: by default the middle of the tree, which is in
+its crown; `--look 1.5` for the trunk), `--snow CM` and
 the game's `--hour`, `--month`, `--temp`, `--weather`, `--ui`. Which
 ground a texture's scene is shown as is told to mesh.wgsl, not written
 in the voxels. A new texture or tree is a line in `viewer::MENU`. The
@@ -472,6 +474,24 @@ Update this list with each piece.
   The foliage written a lattice point at a time, each asked of the
   grid, loaded that oak from 7 m in 33.5 s: it is written by the
   grid's cells, and those wholly outside are passed over (`near`).
+- Bark (`bark` in `shaders/materials.wgsl`): Karst's oak, streaks of
+  colour and the ridges and furrows of a third detail texture
+  (`detail::fibre`, 34 cm a repeat across and 272 along), with a second,
+  finer reading of it (9 and 54 cm) for cells of 1 cm. Karst's furrows
+  ran up whatever the limb: here they run the way the part does. The
+  byte of that way goes from the wood's cell to the vertex (four more
+  bytes a vertex, three of them free) and to the light pass after the
+  point of the cell's width in `place`. What it costs the game, where
+  there is no tree yet: 657 MB on the graphics card for 622, the mesh
+  pass 0.71 to 0.73 ms for 0.64 to 0.66 (A B B A, four runs each), the
+  light pass the same (2.18 to 2.23 ms both), the picture the same to
+  the pixel; the program starts 0.12 s later (the texture). Not right
+  yet: where one part of a limb ends and the next begins the pattern
+  has a seam, since it is laid from the place in the world turned to
+  the part's way, and a part's way is all a cell knows of it. To have
+  none, a pixel must know its part (where it starts and ends), not
+  only its way: with the skeleton on the graphics card, which the wind
+  will want too.
 - The frames blended into one another (`shaders/taa.wgsl`, from
   Karst): each frame is drawn a part of a pixel aside and blended into
   what the frames before made of the same spot of the world, found from

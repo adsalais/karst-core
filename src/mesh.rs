@@ -15,6 +15,8 @@ pub struct Vertex {
     pub pos: [f32; 3],
     /// The normal, and the material in the fourth place.
     pub normal: [i8; 4],
+    /// The way the wood runs there (`trees::axis_code`; 0: it is not wood), and three bytes that say nothing yet.
+    pub extra: [u8; 4],
 }
 
 #[derive(Default)]
@@ -153,7 +155,7 @@ fn net(near: [Option<&Tree>; 8]) -> Mesh {
             let n8 = (normal * 127.0).round();
             vertex_of[place(at)] = mesh.verts.len() as u32;
             written.push(place(at));
-            mesh.verts.push(Vertex { pos: (Vec3::new(at[0] as f32, at[1] as f32, at[2] as f32) + pos).to_array(), normal: [n8.x as i8, n8.y as i8, n8.z as i8, cell.material as i8] });
+            mesh.verts.push(Vertex { pos: (Vec3::new(at[0] as f32, at[1] as f32, at[2] as f32) + pos).to_array(), normal: [n8.x as i8, n8.y as i8, n8.z as i8, cell.material as i8], extra: [cell.axis, 0, 0, 0] });
             if n == 0 {
                 own.push((at, [0, 1, 2, 4].map(|c| cell.corners[c] < 0.0)));
             }

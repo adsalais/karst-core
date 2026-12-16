@@ -255,6 +255,7 @@ impl Targets {
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&detail.sampler) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&first) },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&detail.clouds) },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&detail.fibre) },
             ],
         });
         let kept = [target("kept", KEPT, drawn_and_read), target("kept", KEPT, drawn_and_read)];
@@ -295,6 +296,7 @@ fn detail_texture(binding: u32) -> wgpu::BindGroupLayoutEntry {
 struct Detail {
     rock: wgpu::TextureView,
     grain: wgpu::TextureView,
+    fibre: wgpu::TextureView,
     /// The noise of clouds.rs, read the same way.
     clouds: wgpu::TextureView,
     sampler: wgpu::Sampler,
@@ -303,7 +305,7 @@ struct Detail {
 impl Detail {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Detail {
         let detail = crate::detail::SIZE as u32;
-        let [rock, grain, clouds] = [("rock detail", detail, crate::detail::rock()), ("grain detail", detail, crate::detail::grain()), ("cloud noise", crate::clouds::SIZE as u32, crate::clouds::levels())].map(|(label, n, levels)| {
+        let [rock, grain, fibre, clouds] = [("rock detail", detail, crate::detail::rock()), ("grain detail", detail, crate::detail::grain()), ("fibre detail", detail, crate::detail::fibre()), ("cloud noise", crate::clouds::SIZE as u32, crate::clouds::levels())].map(|(label, n, levels)| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d { width: n, height: n, depth_or_array_layers: n },
@@ -336,7 +338,7 @@ impl Detail {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        Detail { rock, grain, clouds, sampler }
+        Detail { rock, grain, fibre, clouds, sampler }
     }
 }
 
@@ -400,7 +402,7 @@ impl Renderer {
         });
         // (The numbers the shaders share with the program are written into them from here.)
         let shared = format!(
-            "const RINGS: u32 = {RINGS}u;\nconst CHUNK: f32 = {}.0;\nconst CHUNK_BITS: u32 = {}u;\nconst WIDTH: u32 = {ring_width}u;\nconst EMPTY: u32 = {}u;\nconst SOLID: u32 = {}u;\nconst MISSING: u32 = {}u;\nconst BIAS: f32 = {};\nconst UNIT: f32 = {}.0;\nconst LAPSE: f32 = {:?};\nconst BAND_CM: f32 = {:?};\n{}",
+            "const RINGS: u32 = {RINGS}u;\nconst CHUNK: f32 = {}.0;\nconst CHUNK_BITS: u32 = {}u;\nconst WIDTH: u32 = {ring_width}u;\nconst EMPTY: u32 = {}u;\nconst SOLID: u32 = {}u;\nconst MISSING: u32 = {}u;\nconst BIAS: f32 = {};\nconst UNIT: f32 = {}.0;\nconst LAPSE: f32 = {:?};\nconst BAND_CM: f32 = {:?};\nconst AXIS_STEPS: vec2<f32> = vec2<f32>({:?}, {:?});\nconst AXIS_IN_PLACE: f32 = 512.0;\n{}",
             rings::CHUNK,
             rings::CHUNK_BITS,
             stream::EMPTY,
@@ -411,6 +413,8 @@ impl Renderer {
             crate::octree::UNIT,
             crate::weather::LAPSE,
             crate::weather::BAND_CM,
+            crate::trees::AXIS_STEPS.0,
+            crate::trees::AXIS_STEPS.1,
             include_str!("shaders/octree.wgsl")
         );
         let shader = |label, source: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl((shared.clone() + source).into()) });
@@ -418,7 +422,7 @@ impl Renderer {
         let voxels_module = shader("voxels", include_str!("shaders/voxels.wgsl"));
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("world"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         // The two that draw the picture, a ray a pixel: the same but for their shader and what they read.
-        let drawn = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("drawn"), entries: &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None }, read_texture(5), detail_texture(6)] });
+        let drawn = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("drawn"), entries: &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None }, read_texture(5), detail_texture(6), detail_texture(7)] });
         let seen = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("seen"), entries: &[read_texture(0), read_texture(1)] });
         let first_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("first"), bind_group_layouts: &[Some(&layout), Some(&seen)], immediate_size: 0 });
         let light_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("light"), bind_group_layouts: &[Some(&layout), Some(&drawn)], immediate_size: 0 });
@@ -446,7 +450,7 @@ impl Renderer {
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
                 buffers: &[
-                    Some(wgpu::VertexBufferLayout { array_stride: size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4] }),
+                    Some(wgpu::VertexBufferLayout { array_stride: size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 4 => Uint8x4] }),
                     Some(wgpu::VertexBufferLayout { array_stride: size_of::<Instance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4] }),
                 ],
             },
