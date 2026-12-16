@@ -518,7 +518,8 @@ Update this list with each piece.
   (land.rs): taken as one solid with it, a limb had no surface inside a
   mass and stopped short there. In the coarser rings wood wholly inside
   a mass is still foliage to the rays. An oak's limbs divide by their
-  sections (`SHARE` 0.5) and leave the trunk one after another up its
+  sections, a little over (`SHARE` 0.44: at 0.5 a divided limb looked
+  starved), and leave the trunk one after another up its
   upper half, the highest-reaching being the trunk going on; the wood
   is conserved there too (the trunk's section above a limb is what the
   limb left of it), and a limb divides before the nearest place it must
@@ -528,6 +529,10 @@ Update this list with each piece.
   twigs at a tip leave it one at a time along it, forward (they left
   its end all together, every way: aerials, in a bare crown). Each leaf card knows the part of the skeleton it grows on
   (`Card::part`), for the wind and for cut limbs.
+- A column is given every stick that reaches it with its swelling at a
+  joint (`Stick::blend`) and two cells more, not only by its plain
+  thickness (land.rs): left out of the column next to it, a bough was
+  torn from its trunk along the chunks' sides, with holes in both.
 - A second oak, `Species::TallOak` (" TALL OAK" in the viewer, `--tree
   "tall oak"`): the first way an oak was grown here, by the orders of
   limb that grow the fir (`Growing::limb`): a trunk that goes on to the

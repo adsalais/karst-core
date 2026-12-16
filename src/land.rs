@@ -59,7 +59,13 @@ impl Column {
         if let Some(tree) = crate::trees::shown() {
             let foot = Vec3::new(0.0, terrain::FLOOR, 0.0);
             let reaches = |lo: Vec3, hi: Vec3| hi.x >= x0 as f32 && lo.x <= (x0 + far) as f32 && hi.z >= z0 as f32 && lo.z <= (z0 + far) as f32;
-            sticks.extend(tree.wood(s as f32).into_iter().map(|w| Stick { a: w.a + foot, b: w.b + foot, ..w }).filter(|w| reaches(w.a.min(w.b) - w.ra, w.a.max(w.b) + w.ra)));
+            sticks.extend(tree.wood(s as f32).into_iter().map(|w| Stick { a: w.a + foot, b: w.b + foot, ..w }));
+            // (A stick is written as far as it swells where it joins another, `blend`, and is known two cells further
+            // still: a column that left it out for being past its plain thickness tore the joint along the chunks' sides.)
+            sticks.retain(|w: &Stick| {
+                let out = w.ra + w.blend + 3.0 * s as f32;
+                reaches(w.a.min(w.b) - out, w.a.max(w.b) + out)
+            });
             let further = trees::Foliage::reach(s as f32);
             if tree.foliage.bounds().is_some_and(|(lo, hi)| reaches(lo + foot - further, hi + foot + further)) {
                 let inside = |p: Vec3| p.x >= x0 as f32 && p.x < (x0 + far) as f32 && p.z >= z0 as f32 && p.z < (z0 + far) as f32;

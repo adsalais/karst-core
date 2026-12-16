@@ -509,8 +509,8 @@ impl Growing {
     }
 }
 
-/// What share of a limb's thickness each of the limbs it divides into takes, as a power of its share of the twigs: at 1 their diameters add up to the limb's, at 0.5 their sections do, which is how wood divides. (Karst had 0.42, and limbs that came out of a trunk nearly as thick as it; at 0.8 five limbs left a trunk each a quarter as thick as it, a pole ending in a broom.)
-const SHARE: f32 = 0.5;
+/// What share of a limb's thickness each of the limbs it divides into takes, as a power of its share of the twigs: at 1 their diameters add up to the limb's, at 0.5 their sections do, which is about how wood divides; a little under, the two together are somewhat more wood than what they leave, as at a real fork, which is swollen (at 0.5, with what a limb thins along its length, a divided limb looked starved). (Karst had 0.42, and limbs that came out of a trunk nearly as thick as it; at 0.8 five limbs left a trunk each a quarter as thick as it, a pole ending in a broom.)
+const SHARE: f32 = 0.44;
 
 /// How far an oak's crown reaches sideways and how big its leaf masses are, of its height (Karst's).
 const OAK_REACH: f32 = 0.64;
@@ -629,8 +629,8 @@ impl Growing {
                 self.oak_limb(on, at, r, &mut sector, height, Vec3::Y, 1);
             } else {
                 // (It leaves along the trunk and bends out: wood that grew out of it, not a stick set in its side.)
-                self.oak_limb(on, at, r * share.sqrt(), &mut sector, height, (out * 0.75 + Vec3::Y).normalize(), 1);
-                let above = r * (1.0 - share).sqrt();
+                self.oak_limb(on, at, r * share.powf(SHARE), &mut sector, height, (out * 0.75 + Vec3::Y).normalize(), 1);
+                let above = r * (1.0 - share).powf(SHARE);
                 let next = at + (Vec3::Y - out * 0.3 * share.sqrt()).normalize() * between;
                 // (Thinning from the one to the other over its length: no step where the limb left.)
                 self.parts.push(Part { parent: Some(on), a: at, b: next, ra: r, rb: above, order: 0, leaves: None });
@@ -673,7 +673,7 @@ impl Growing {
         let aside = run.cross(self.rng.any_way()).normalize_or_zero();
         let bend = from.lerp(to, self.rng.between((0.4, 0.6))) + aside * run.length() * 0.2 + Vec3::Y * run.length() * 0.09;
         let ctrl = bend.lerp(from + heading * run.length() * 0.5, 0.5);
-        let r_end = r * 0.9;
+        let r_end = r * 0.94;
         // (Even the thinnest is bent, in two parts: a straight stick set at an angle is what an aerial is made of.)
         let pieces = if r > 10.0 { 5 } else if r > 4.0 { 3 } else { 2 };
         let last = self.bent(Some(parent), from, ctrl, to, r, r_end, pieces, order);
