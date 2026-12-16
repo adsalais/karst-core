@@ -29,7 +29,7 @@ fn vs(v: VIn) -> VOut {
     o.rel = v.chunk.xyz + v.pos * v.chunk.w;
     o.clip = globals.view_proj * vec4<f32>(o.rel, 1.0);
     o.normal = v.normal.xyz;
-    o.material = u32(round(v.normal.w * 127.0));
+    o.material = select(u32(round(v.normal.w * 127.0)), u32(globals.clock.w), globals.clock.w > 0.0);
     o.ring = vec3<f32>(v.ring.x, v.chunk.w, v.ring.y);
     return o;
 }

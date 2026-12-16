@@ -167,6 +167,8 @@ pub struct Streamer {
     /// How wide a ring's window is (chunks), and each ring's window: its
     /// first chunk. The grid the rays read is laid out by them.
     pub width: i32,
+    /// How many rings are loaded: all of them (the texture viewer: the first few).
+    pub rings: usize,
     pub windows: [IVec3; RINGS],
     /// Where the camera was when each ring's columns were last gone through, and the hand-over then.
     last: [(DVec3, f32); RINGS],
@@ -188,8 +190,9 @@ impl Streamer {
         NODES - self.space.free.iter().map(|run| run.1).sum::<u32>()
     }
 
-    /// With windows `width` chunks wide (`rings::width_for`).
-    pub fn new(width: i32) -> Streamer {
+    /// With windows `width` chunks wide (`rings::width_for`), and only
+    /// the first `rings` rings loaded.
+    pub fn new(width: i32, rings: usize) -> Streamer {
         let shared = Arc::new(Shared { queue: Mutex::new(Queue { jobs: Vec::new(), eye: DVec3::ZERO, quit: false }), wake: Condvar::new(), land: Mutex::new(HashMap::new()) });
         let (send, done) = channel();
         // (One thread is left for drawing.)
@@ -198,14 +201,14 @@ impl Streamer {
             std::thread::spawn(move || work(shared, send));
         }
         // (No window yet: the first `set_camera` asks for everything.)
-        Streamer { shared, done, width, windows: [IVec3::MAX; RINGS], last: [(DVec3::INFINITY, 0.0); RINGS], eye: DVec3::ZERO, hand_over: 0.0, columns: HashMap::new(), asked: HashSet::new(), space: Space { free: vec![(0, NODES)] }, stale: [true; RINGS], left_out: 0 }
+        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [(DVec3::INFINITY, 0.0); RINGS], eye: DVec3::ZERO, hand_over: 0.0, columns: HashMap::new(), asked: HashSet::new(), space: Space { free: vec![(0, NODES)] }, stale: [true; RINGS], left_out: 0 }
     }
 
     /// Brings what is loaded to where the camera is, for rings that hand
     /// over at `hand_over` of their cells: drops the columns no longer
     /// kept and asks for those now wanted.
     pub fn set_camera(&mut self, eye: DVec3, hand_over: f32) {
-        let Streamer { shared, width, windows, last, columns, asked, space, stale, .. } = self;
+        let Streamer { shared, width, windows, last, columns, asked, space, stale, rings: loaded, .. } = self;
         let hand_over = hand_over.min(rings::most_in(*width));
         (self.eye, self.hand_over) = (eye, hand_over);
         let mut queue = shared.queue.lock().unwrap();
@@ -235,7 +238,7 @@ impl Streamer {
             shared.land.lock().unwrap().retain(|&(ring, cx, cz), _| ring != l || (0..4).any(|n| rings::kept(l, cx + (n & 1), cz + (n >> 1), eye, hand_over)));
             for z in window.z..window.z + *width {
                 for x in window.x..window.x + *width {
-                    if rings::wanted(l, x, z, eye, hand_over) && !columns.contains_key(&(l, x, z)) && asked.insert((l, x, z)) {
+                    if l < *loaded && rings::wanted(l, x, z, eye, hand_over) && !columns.contains_key(&(l, x, z)) && asked.insert((l, x, z)) {
                         queue.jobs.push((l, x, z));
                     }
                 }

@@ -122,6 +122,10 @@ pub struct View {
     pub every_pixel: bool,
     /// Each frame is drawn a part of a pixel aside and blended into the frames before (taa.wgsl).
     pub taa: bool,
+    /// The last ring that is loaded.
+    pub last_ring: usize,
+    /// (The texture viewer) every ground is shown as this one.
+    pub ground: Option<u8>,
 }
 
 /// What a frame was drawn of.
@@ -604,14 +608,14 @@ impl Renderer {
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             sun: view.sun.extend(view.every_pixel as u8 as f32).to_array(),
-            rings: [view.hand_over, rings::BLEND_FROM, (RINGS - 1) as f32, view.steps as u8 as f32],
+            rings: [view.hand_over, rings::BLEND_FROM, view.last_ring as f32, view.steps as u8 as f32],
             eye_in_window,
             window: windows.map(|w| w.extend(0).to_array()),
             forward: view.forward.extend(shift.x).to_array(),
             right: right.extend(shift.y).to_array(),
             up: (view.up * half).extend(2.0 * half / self.height as f32).to_array(),
             light: view.light,
-            clock: [view.seconds, view.month, view.above_lake, 0.0],
+            clock: [view.seconds, view.month, view.above_lake, view.ground.unwrap_or(0) as f32],
             sky: view.sky,
             wx: view.wx,
             snow: view.snow,

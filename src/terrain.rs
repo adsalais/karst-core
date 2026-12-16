@@ -92,6 +92,9 @@ fn ridged(x: i32, z: i32, period: i32, n: u32, seed: u32) -> f32 {
 
 /// The height of the ground at (x, z).
 pub fn height(x: i32, z: i32) -> f32 {
+    if VIEWER.load(std::sync::atomic::Ordering::Relaxed) {
+        return FLOOR;
+    }
     let hills = 7000.0 + fbm(x, z, 40960, 5, SEED) * 7500.0 + fbm(x, z, 6400, 3, SEED ^ 77) * 650.0;
     let mountains = smoothstep(-0.12, 0.28, fbm(x.wrapping_add(137_000), z.wrapping_sub(42_000), 81920, 3, SEED ^ 0xAB));
     // Rocky outcrops: sharp ridges a few metres high, in patches, stepped
@@ -125,11 +128,17 @@ pub fn ground_material(y: f32, normal: Vec3) -> u8 {
 pub struct Boulder {
     pub centre: Vec3,
     pub radii: Vec3,
+    /// A box, not an ellipsoid: `radii` is half its width each way.
+    pub boxed: bool,
 }
 
 impl Boulder {
     /// Roughly how far `p` is from its surface (cm), negative inside.
     pub fn distance(&self, p: Vec3) -> f32 {
+        if self.boxed {
+            let q = (p - self.centre).abs() - self.radii;
+            return q.max(Vec3::ZERO).length() + q.max_element().min(0.0);
+        }
         let q = (p - self.centre) / self.radii;
         (q.length() - 1.0) * self.radii.min_element()
     }
@@ -141,6 +150,10 @@ impl Boulder {
 pub fn boulders((x0, z0): (i32, i32), (x1, z1): (i32, i32), least: f32) -> Vec<Boulder> {
     const SQUARE: i32 = 1600;
     const LARGEST: i32 = 200;
+    if VIEWER.load(std::sync::atomic::Ordering::Relaxed) {
+        let reaches = |b: &Boulder| b.radii.min_element() >= least && b.centre.x + b.radii.x >= x0 as f32 && b.centre.x - b.radii.x <= x1 as f32 && b.centre.z + b.radii.z >= z0 as f32 && b.centre.z - b.radii.z <= z1 as f32;
+        return viewer_scene().into_iter().filter(reaches).collect();
+    }
     let mut out = Vec::new();
     for gz in (z0 - LARGEST).div_euclid(SQUARE)..=(z1 + LARGEST).div_euclid(SQUARE) {
         for gx in (x0 - LARGEST).div_euclid(SQUARE)..=(x1 + LARGEST).div_euclid(SQUARE) {
@@ -154,10 +167,26 @@ pub fn boulders((x0, z0): (i32, i32), (x1, z1): (i32, i32), least: f32) -> Vec<B
             let z = gz * SQUARE + (part(16) * SQUARE as f32) as i32;
             let radii = Vec3::new(r * (0.8 + 0.5 * part(24)), r * 0.65, r);
             // Sunk into the ground by a third of its height.
-            out.push(Boulder { centre: Vec3::new(x as f32, height(x, z) + radii.y * 0.35, z as f32), radii });
+            out.push(Boulder { centre: Vec3::new(x as f32, height(x, z) + radii.y * 0.35, z as f32), radii, boxed: false });
         }
     }
     out
+}
+
+/// Whether the land is the texture viewer's scene (viewer.rs): a flat
+/// floor, `FLOOR` high, with a ball and a cube on it and nothing else.
+pub static VIEWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// (Five metres over the lake: the temperature there is the lake's.)
+pub const FLOOR: f32 = WATER + 500.0;
+
+/// The ball and the cube of the viewer's scene, each a little into the
+/// floor, either side of the world's origin. (The cube's faces lie
+/// between the lattice points of the finest ring, not on them.)
+fn viewer_scene() -> [Boulder; 2] {
+    [
+        Boulder { centre: Vec3::new(-105.0, FLOOR + 70.0, 0.0), radii: Vec3::splat(75.0), boxed: false },
+        Boulder { centre: Vec3::new(105.5, FLOOR + 55.5, 0.5), radii: Vec3::splat(60.0), boxed: true },
+    ]
 }
 
 /// Whether the land carries the test scene (`--scene clutter`).
@@ -183,7 +212,7 @@ pub fn clutter((x0, z0): (i32, i32), (x1, z1): (i32, i32), least: f32) -> Vec<Bo
             let foot = Vec3::new(x as f32, height(x, z), z as f32);
             let mut add = |centre: Vec3, radii: Vec3| {
                 if radii.min_element() >= least {
-                    out.push(Boulder { centre, radii });
+                    out.push(Boulder { centre, radii, boxed: false });
                 }
             };
             let (tall, thick) = (400.0 + 500.0 * part(3), 12.0 + 23.0 * part(4));

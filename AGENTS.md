@@ -114,6 +114,19 @@ is a test scene only: nothing of the world is to depend on it. Run it
 with `--pixels 4`: with the usual rings its octrees do not all fit on
 the graphics card, and those left out cast no shadow (see below).
 
+To look at a ground's texture, or to change one, use the texture
+viewer, the second program (`target/release/karst8_textures`,
+`src/viewer.rs`): one ground at a time on a flat floor, a cube and a
+ball, drawn by the game's own renderer and shaders, with the game's
+sliders and one for the snow that lies. Its scene loads in 1.8 to 2.4 s
+headless where the world takes 7.3 s (seven rings of a flat floor), and
+in its window shows as it arrives. Headless it takes `--texture NAME`,
+`--orbit " yaw,pitch,metres"`, `--snow CM` and the game's `--hour`,
+`--month`, `--temp`, `--weather`, `--ui`. Which ground is shown is told
+to mesh.wgsl, not written in the voxels: a new ground is added to
+`viewer::TEXTURES` and nothing else. The viewer's scene and its list
+are for looking only: nothing of the world is to depend on them.
+
 A headless run says how full the octrees' store is and how many octrees
 were left out. Left out must be 0 for a picture or a timing to count.
 
