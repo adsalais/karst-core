@@ -591,6 +591,15 @@ Update this list with each piece.
   alternated). The oak's pictures are the same to the pixel without
   the blending of frames; the fir's differ by as much as two runs of
   one build do (some 70 pixels).
+- Inside a mass of foliage, the grid's cells that are a ring's cell
+  deep at every corner are written a row at a time without being
+  interpolated (`Foliage::near`), and distances are rounded without
+  the system library's `round`: the oak loads in 4.9 to 5.0 s for 5.5
+  from 1.6 m and 3.6 for 3.8 from 7 m; nothing from 16 m (1.4 s) nor
+  for the fir (2.3 s). Where the oak's load goes after that, from the
+  profiler, from 1.6 m: writing a chunk's lattice some 45 %, the
+  library's simplifying of the meshes 17 %, the octree 12 %, the
+  surface taken from the octree 2 %.
 - A stick's distance counts as far out of it as the joins near it
   swell (`known` in land.rs: 1.25 of the largest `blend` near). It was
   dropped two cells out, which cut the hollow of a join off there: a

@@ -323,10 +323,18 @@ impl Column {
             }
         }
         if let Some((tree, foot)) = self.foliage.as_ref().filter(|_| leafy) {
-            tree.foliage.near(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s, s, &mut |[x, y, z], d| {
-                if d < s && d < from_ground(&self.ground[x + POINTS * z], y) && kept(d) <= lattice[at(x, y, z)] {
-                    lattice[at(x, y, z)] = kept(d);
-                    made[at(x, y, z)] = (tree.leaf, 0);
+            tree.foliage.near(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s, s, &mut |[x, y, z], run, d| {
+                // (A row deep in a mass, in a chunk the ground does not reach: nothing to compare.)
+                if run > 1 && over_the_ground {
+                    lattice[at(x, y, z)..at(x + run, y, z)].fill(-(UNIT as i16));
+                    made[at(x, y, z)..at(x + run, y, z)].fill((tree.leaf, 0));
+                    return;
+                }
+                for x in x..x + run {
+                    if d < s && d < from_ground(&self.ground[x + POINTS * z], y) && kept(d) <= lattice[at(x, y, z)] {
+                        lattice[at(x, y, z)] = kept(d);
+                        made[at(x, y, z)] = (tree.leaf, 0);
+                    }
                 }
             });
         }
