@@ -14,7 +14,7 @@ struct Globals {
     // Each ring's window: its first chunk.
     window: array<vec4<i32>, RINGS>,
     // The way the camera looks, and how far the picture reaches to its right and up at one unit ahead.
-    forward: vec4<f32>,
+    forward: vec4<f32>,      // (w, and right's: how far aside this frame is drawn, in the picture's -1 to 1)
     right: vec4<f32>,
     up: vec4<f32>,           // w: how wide a pixel is there
     // The main light, `sun` above: x: not 0 if it is the moon, y: the sine

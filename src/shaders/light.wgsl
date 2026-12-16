@@ -46,7 +46,8 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let at = textureLoad(place, vec2<i32>(fc.xy), 0);
     if (at.w == 0.0) {
         // The sky, the way this pixel looks, through the haze there is.
-        let across = fc.xy / vec2<f32>(textureDimensions(place)) * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+        // (Less the part of a pixel this frame is drawn aside: see taa.wgsl.)
+        let across = fc.xy / vec2<f32>(textureDimensions(place)) * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0) - vec2<f32>(globals.forward.w, globals.right.w);
         let rd = normalize(globals.forward.xyz + globals.right.xyz * across.x + globals.up.xyz * across.y);
         return vec4<f32>(shown(under_clouds(hazed(sky_seen(rd), rd, 1.0e9), rd, 1.0e9, fc.xy)), 1.0);
     }

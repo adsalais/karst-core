@@ -11,6 +11,7 @@
 //!   V              voxel view: the octrees themselves, each chunk in a colour of its own
 //!   R              steps view: how many steps each ray toward the sun took
 //!   P              a ray toward the sun for every pixel / for one in four and where those disagree
+//!   T              the frames blended into one another (steadier) / each as it is drawn
 //!   F1             readout (frame time, GPU time per pass, triangles, memory)
 //!   (The loading screen lists them too: `hud::KEYS`.)
 //!
@@ -35,6 +36,7 @@
 //!   --voxels                   the voxel view
 //!   --steps                    the steps view
 //!   --every-pixel              a ray toward the sun for every pixel
+//!   --no-taa                   each frame as it is drawn, not blended into the frames before
 //!   --overlay                  with the readout
 //!   --ui                       with the clock and the sliders
 //!   --loading F                with the loading screen at F done (0 to 1; 1: ready)
@@ -114,6 +116,7 @@ fn picture(start: Start, args: &[String], file: &str) {
     (game.clock, game.sliders) = (args.iter().any(|a| a == "--ui"), true);
     game.steps = args.iter().any(|a| a == "--steps");
     game.every_pixel = args.iter().any(|a| a == "--every-pixel");
+    game.taa = !args.iter().any(|a| a == "--no-taa");
     // (A second and more of frames: the loading screen fades, and the pass times come back for the readout.)
     let mut drawn = Default::default();
     for _ in 0..arg(args, "--frames").unwrap_or(90) {

@@ -424,6 +424,20 @@ Update this list with each piece.
   gives) against 1.62 to 1.75 before. Not yet: the rain and the snow
   that fall, the lightning, the lake's ice, the snow's depth, cover
   from the weather under a roof or a tree.
+- The frames blended into one another (`shaders/taa.wgsl`, from
+  Karst): each frame is drawn a part of a pixel aside and blended into
+  what the frames before made of the same spot of the world, found from
+  where the mesh pass says the pixel's surface is (the sky: by its
+  direction). The last picture is read with a sharp filter, kept within
+  1.25 deviations of the pixel's neighbours while the camera moves and
+  within their range while it stands. Not while the world loads, nor in
+  the voxel and steps views. T or `--no-taa` shows each frame as it is
+  drawn. Walking 3.5 cm a frame toward far mountains, pixels of them
+  changing by more than 8 levels from one frame to the next: 24 against
+  192; by more than 24: 0.8 against 26.4. A headless picture is now the
+  mean of its 90 frames: pass `--no-taa` to compare with older ones.
+  Not yet: what moves by itself has no place of its own in the last
+  picture (clouds, later a falling tree) and is held by the range alone.
 - The seasons, from Karst, as far as there is anything for them to
   change: the grass's colour (straw from autumn, fresh green in spring:
   `season_grass` in `shaders/octree.wgsl`), with the sun's course and
