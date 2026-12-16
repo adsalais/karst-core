@@ -19,9 +19,10 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // (After the point of the width is the way the wood runs: see mesh.wgsl.)
     let drawn = textureLoad(place, vec2<i32>(fc.xy) * 2, 0);
     let at = vec4<f32>(drawn.xyz, floor(drawn.w));
-    let n = textureLoad(facing, vec2<i32>(fc.xy) * 2, 0).xyz;
+    let faces = textureLoad(facing, vec2<i32>(fc.xy) * 2, 0);
+    let n = faces.xyz;
     if (at.w == 0.0 || dot(n, globals.sun.xyz) <= 0.0 || sun_color().b <= 0.0) {
         return vec4<f32>(-1.0);
     }
-    return vec4<f32>(sun_reaching(sun_ray(at, n)));
+    return vec4<f32>(sun_reaching(sun_ray(at, n, u32(faces.w))));
 }

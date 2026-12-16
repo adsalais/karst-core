@@ -8,8 +8,6 @@ use crate::terrain::{self, Boulder};
 use crate::trees::{self, Skeleton, Stick};
 use std::sync::Arc;
 
-/// How far from the wood the ring of the foliage's cells writes its foliage may be left open, where that wood is not drawn (cm): two of those cells. See `Column::draws_foliage`.
-const NEAR_WOOD: f32 = 2.0 * trees::FOLIAGE_CELL;
 use glam::Vec3;
 
 /// The ground at a lattice point.
@@ -61,7 +59,7 @@ impl Column {
         if let Some(tree) = crate::trees::shown() {
             let foot = Vec3::new(0.0, terrain::FLOOR, 0.0);
             let reaches = |lo: Vec3, hi: Vec3| hi.x >= x0 as f32 && lo.x <= (x0 + far) as f32 && hi.z >= z0 as f32 && lo.z <= (z0 + far) as f32;
-            sticks.extend(tree.wood(s as f32).into_iter().map(|w| Stick { a: w.a + foot, b: w.b + foot, ..w }).filter(|w| reaches(w.a.min(w.b) - w.ra - NEAR_WOOD, w.a.max(w.b) + w.ra + NEAR_WOOD)));
+            sticks.extend(tree.wood(s as f32).into_iter().map(|w| Stick { a: w.a + foot, b: w.b + foot, ..w }).filter(|w| reaches(w.a.min(w.b) - w.ra, w.a.max(w.b) + w.ra)));
             let further = trees::Foliage::reach(s as f32);
             if tree.foliage.bounds().is_some_and(|(lo, hi)| reaches(lo + foot - further, hi + foot + further)) {
                 let inside = |p: Vec3| p.x >= x0 as f32 && p.x < (x0 + far) as f32 && p.z >= z0 as f32 && p.z < (z0 + far) as f32;
@@ -100,24 +98,16 @@ impl Column {
     }
 
     /// Chunk `cy` of the column.
-    /// Whether this chunk of the column draws the foliage in it. A tree's
-    /// foliage has nothing finer than `trees::FOLIAGE_CELL` in it: the ring
-    /// with those cells draws it, as near as the camera (mesh.wgsl), and
-    /// the finer rings do not (`mesh::net`): what they hold of it is for
-    /// the rays. But for the chunks near the wood that ring writes too:
-    /// there it draws wood, coarse, which is left out near the camera for
-    /// the finer rings' own, and its foliage has a hole round the limb
-    /// wider than the limb is. The finer rings fill it: they draw their
-    /// own foliage there, which meets their own wood.
-    pub fn draws_foliage(&self, cy: i32) -> bool {
-        let s = rings::cell(self.l) as f32;
-        if s >= trees::FOLIAGE_CELL {
-            return true;
-        }
-        // (Round the chunk, a ball.)
-        let size = CHUNK as f32 * s;
-        let centre = Vec3::new(self.cx as f32, cy as f32, self.cz as f32) * size + size * 0.5;
-        self.sticks.iter().any(|w| w.ra >= trees::FOLIAGE_CELL * 0.5 && w.distance(centre) < size * 0.87 + NEAR_WOOD)
+    /// Whether this chunk of the column draws the mass of foliage in it.
+    /// Near the camera a crown is its leaf cards, and the mass only the
+    /// room they fill, for the rays: mesh.wgsl draws it from where the
+    /// cards dissolve, which is never nearer than the ring whose cells are
+    /// as wide as the foliage's (at 1280 x 720 the mass comes in from 50 m,
+    /// and that ring begins at 41 m). So the finer rings make no triangles
+    /// of it (`mesh::net`). (In a picture under some 400 pixels high the
+    /// cards would dissolve nearer than that ring, with nothing behind.)
+    pub fn draws_foliage(&self, _cy: i32) -> bool {
+        rings::cell(self.l) as f32 >= trees::FOLIAGE_CELL
     }
 
     /// The leaf cards of one of its chunks (that their feet are in), in the chunk's cells from its corner.
@@ -176,16 +166,7 @@ impl Column {
         }
         // A tree's foliage, from the one shape every ring reads (`trees::Field`).
         if let Some((tree, foot)) = &self.foliage {
-            // Where a finer ring does not draw the foliage it holds (see
-            // `draws_foliage`), it is written half a cell of the foliage's
-            // thinner all round: the twigs it draws then go on into the
-            // foliage that is drawn, and end inside it. Written whole, a
-            // twig's mesh would end where it meets the foliage as the
-            // finer ring has it, which is not to the centimetre where the
-            // coarser ring draws it.
-            let thinner = if self.draws_foliage(cy) { 0.0 } else { trees::FOLIAGE_CELL * 0.5 };
             tree.foliage.near(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s, s, &mut |[x, y, z], d| {
-                let d = d + thinner;
                 if d < s && d < from_ground(&self.ground[x + POINTS * z], y) && kept(d) <= lattice[at(x, y, z)] {
                     lattice[at(x, y, z)] = kept(d);
                     made[at(x, y, z)] = (tree.leaf, 0);

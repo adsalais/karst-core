@@ -116,7 +116,7 @@ fn used_only(mut mesh: Mesh) -> Mesh {
 /// byte (1 to 4: 0 is no card) and its own number in the third.
 pub fn with_cards(cards: &[crate::trees::Card], mut mesh: Mesh) -> Mesh {
     for card in cards {
-        let (first, normal) = (mesh.verts.len() as u32, (card.across.cross(card.along).normalize_or(Vec3::Y) * 127.0).round());
+        let (first, normal) = (mesh.verts.len() as u32, (card.normal * 127.0).round());
         for corner in 0..4u8 {
             let p = card.foot + card.across * ((corner & 1) as f32 - 0.5) + card.along * (corner >> 1) as f32;
             mesh.verts.push(Vertex { pos: p.to_array(), normal: [normal.x as i8, normal.y as i8, normal.z as i8, card.material as i8], extra: [0, 1 + corner, card.hash, 0] });

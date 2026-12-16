@@ -142,6 +142,9 @@ pub struct Card {
     pub along: Vec3,
     /// From its left side to its right.
     pub across: Vec3,
+    /// The way it is lit from: out of the crown and up, not the way the
+    /// card itself faces (leaves mostly face the sky).
+    pub normal: Vec3,
     /// A number of its own, never 0: which rings draw it, and its tint.
     pub hash: u8,
     /// Leaves or needles.
@@ -151,7 +154,7 @@ pub struct Card {
 /// How long and wide a leaf card is (cm), as Karst's.
 const CARD: f32 = 46.0;
 /// How far a card may reach from its foot (cm): the largest, in the ring that draws them twice the size.
-pub const CARD_OUT: f32 = CARD * 1.2 * 2.0 * 1.2;
+pub const CARD_OUT: f32 = CARD * 1.25 * 1.2 * 2.0 * 1.2;
 
 impl Card {
     /// The card as a ring with cells `cell` cm wide draws it, if it does.
@@ -288,26 +291,6 @@ impl Foliage {
                 (d + uneven(self.seed, p, UNEVEN.1) * 2.0 * rough).clamp(-far, far)
             })
             .collect()
-    }
-
-    /// Calls `found` for the points of the grid less than a cell of it
-    /// from the surface: where, how far from it (cm), and which way is out.
-    fn shell(&self, found: &mut dyn FnMut(Vec3, f32, Vec3)) {
-        let Some((first, _)) = self.bounds else { return };
-        self.near(FOLIAGE_CELL, first, first, FOLIAGE_CELL, &mut |_, _| {});
-        let (points, grid) = self.grid.get().expect("the grid");
-        let read = |x: usize, y: usize, z: usize| grid[x + points[0] * (z + points[2] * y)] as f32 * (2.0 * FOLIAGE_CELL / 127.0);
-        for y in 1..points[1] - 1 {
-            for z in 1..points[2] - 1 {
-                for x in 1..points[0] - 1 {
-                    let d = read(x, y, z);
-                    if d.abs() < FOLIAGE_CELL {
-                        let out = Vec3::new(read(x + 1, y, z) - read(x - 1, y, z), read(x, y + 1, z) - read(x, y - 1, z), read(x, y, z + 1) - read(x, y, z - 1));
-                        found(first + Vec3::new(x as f32, y as f32, z as f32) * FOLIAGE_CELL, d, out.normalize_or(Vec3::Y));
-                    }
-                }
-            }
-        }
     }
 
     /// How far `p` is from the foliage's surface, as a ring with cells `cell` cm wide is to see it: in cm, negative inside, and no further than two cells is told.
@@ -678,27 +661,104 @@ pub fn grow(species: Species, seed: u32, age: f32) -> Skeleton {
 }
 
 impl Skeleton {
-    /// The tree's leaf cards: sprays standing a little out of the
-    /// foliage's surface all over it, leaning out, up and aside. They are
-    /// the tree's, made once, and every ring draws some of the same ones
-    /// (`Card::in_ring`).
+    /// The tree's leaf cards, set out as Karst sets them. Each twig that
+    /// bears leaves carries a row of cards along it, the twig up their
+    /// middle, with a side shoot at each. And each mass of foliage is
+    /// filled: twigs too fine to be wood fan out from a hub in it, in
+    /// three tiers, to a little outside it, each with cards along it, a
+    /// side shoot at every step and, every third step, a longer one with
+    /// two more sets of leaves: layers of leaves that follow twigs. The
+    /// mass is only the room they fill (mesh.wgsl does not draw it near).
+    /// They are the tree's, made once, and every ring draws some of the
+    /// same ones (`Card::in_ring`).
     pub fn cards(&self) -> &[Card] {
+        /// Between two cards along a twig (cm), as Karst's.
+        const STEP: f32 = 15.0;
+        // Where in a mass its twigs start (-1 its bottom, 1 its top), the
+        // three elevations they leave at, and the size of its cards. An
+        // oak's rise; a fir's sprays lie flat along the branch. (Karst's `shade_kind`.)
+        let (hub_at, tiers, card_scale) = if self.leaf == crate::terrain::NEEDLES { (0.0, [-0.20, 0.0, 0.22], 0.8) } else { (-0.35, [0.05, 0.45, 0.95], 1.0) };
         self.cards.get_or_init(|| {
             let mut cards = Vec::new();
             let mut rng = Rng(self.foliage.seed.wrapping_mul(0x85EB_CA77) | 1);
-            self.foliage.shell(&mut |p, d, out| {
-                // (Of the grid's points within a cell of the surface, somewhat over one in three.)
-                if rng.next() > 0.38 {
-                    return;
+            let material = self.leaf;
+            let mut card = |rng: &mut Rng, from: Vec3, axis: Vec3, across: Vec3, len: f32, normal: Vec3| {
+                cards.push(Card { foot: from, along: axis * len, across: across * len, normal, hash: 1 + (rng.next() * 254.9) as u8, material });
+            };
+            for part in self.parts.iter().filter(|p| p.leaves.is_some()) {
+                let len = (part.b - part.a).length();
+                let axis = (part.b - part.a) / len.max(1.0);
+                let level = axis.cross(Vec3::Y).normalize_or(Vec3::X);
+                let n = ((len - CARD * 0.35) / STEP).ceil().max(1.0) as u32;
+                for k in 0..n {
+                    // The last card overhangs the tip, for the leaves at the end.
+                    let foot = part.a + axis * (len - CARD * 0.65).max(0.0) * (k as f32 + 0.5) / n as f32;
+                    // Rolled about the twig, alternately one way and the other, so the leaves do not all lie in one plane.
+                    let roll = (rng.next() - 0.5) * std::f32::consts::PI + if k % 2 == 0 { 0.8 } else { -0.8 };
+                    let across = (level * roll.cos() + axis.cross(level) * roll.sin()).normalize_or(level);
+                    let mut up = across.cross(axis);
+                    if up.y < 0.0 {
+                        up = -up;
+                    }
+                    let normal = (up + Vec3::Y * 0.6).normalize_or(Vec3::Y);
+                    let scale = rng.between((0.8, 1.2));
+                    card(&mut rng, foot, axis, across, CARD * scale, normal);
+                    // A side shoot leaves the twig here, to one side and then the other, forward and a little up or down.
+                    let to_side = if k % 2 == 0 { 1.0 } else { -1.0 };
+                    let shoot = (axis * 0.55 + level * to_side * rng.between((0.7, 1.0)) + Vec3::Y * rng.between((-0.25, 0.45))).normalize_or(axis);
+                    let flat = shoot.cross(Vec3::Y + axis * rng.between((-0.4, 0.4))).normalize_or(axis);
+                    card(&mut rng, foot, shoot, flat, CARD * 1.25 * scale, normal);
                 }
-                let foot = p + rng.any_way() * 7.0 + out * (5.0 - d);
-                let aside = out.cross(rng.any_way()).normalize_or_zero();
-                let along = (out * 0.5 + aside * 0.7 + Vec3::Y * 0.35).normalize_or(Vec3::Y);
-                // (It faces out of the crown, more or less.)
-                let across = along.cross(out + rng.any_way() * 0.5).normalize_or(aside);
-                let long = CARD * rng.between((0.8, 1.2));
-                cards.push(Card { foot, along: along * long, across: across * long, hash: 1 + (rng.next() * 254.9) as u8, material: self.leaf });
-            });
+            }
+            for &(c, r) in &self.foliage.masses {
+                // How far out of the mass a point is (cm), along the line from its middle.
+                let out_of = |p: Vec3| {
+                    let q = p - c;
+                    q.length() * (1.0 - 1.0 / (q / r).length().max(1e-3))
+                };
+                let hub = c + Vec3::Y * r.y * hub_at;
+                // (About 23 for a mass 3 m across.)
+                let twigs = ((r.x + r.z) / 13.0) as u32;
+                for ti in 0..twigs {
+                    // Evenly round the hub, in three tiers: nearly level, rising, steep.
+                    let az = (ti as f32 + rng.next()) * 2.399_963;
+                    let el = tiers[(ti % 3) as usize] + rng.between((-0.15, 0.15));
+                    let dir = Vec3::new(az.cos() * el.cos(), el.sin(), az.sin() * el.cos());
+                    let level = dir.cross(Vec3::Y).normalize_or(Vec3::X);
+                    for k in 0..18u32 {
+                        let foot = hub + dir * (10.0 + k as f32 * STEP * 1.25);
+                        // The twig ends a little outside the mass.
+                        if out_of(foot) > 22.0 {
+                            break;
+                        }
+                        let normal = ((foot - c).normalize_or(Vec3::Y) + Vec3::Y * 0.6).normalize_or(Vec3::Y);
+                        // Along the twig, rolled a little one way or the other.
+                        let roll = rng.between((-0.9, 0.9));
+                        let across = (level * roll.cos() + dir.cross(level) * roll.sin()).normalize_or(level);
+                        let scale = rng.between((0.8, 1.2)) * card_scale;
+                        card(&mut rng, foot, dir, across, CARD * scale, normal);
+                        // And a side shoot, left then right, tilted up or down.
+                        let to_side = if k % 2 == 0 { 1.0 } else { -1.0 };
+                        let shoot = (dir * 0.5 + level * to_side * rng.between((0.6, 1.0)) + Vec3::Y * rng.between((-0.4, 0.7))).normalize_or(dir);
+                        let flat = shoot.cross(Vec3::Y + dir * rng.between((-0.5, 0.5)) + level * rng.between((-0.7, 0.7))).normalize_or(dir);
+                        card(&mut rng, foot, shoot, flat, CARD * 1.15 * scale, normal);
+                        // Every third step the side shoot is a longer twig of its own, with two more sets of leaves
+                        // further along it: in a big mass the foliage branches, it does not just radiate.
+                        if k % 3 == 1 {
+                            let turn = rng.between((-0.8, 0.8));
+                            for step in 1..3u32 {
+                                let at = foot + shoot * (CARD * 0.75 * step as f32);
+                                if out_of(at) > 22.0 {
+                                    break;
+                                }
+                                let twist = turn + step as f32;
+                                let across2 = (flat * twist.cos() + shoot.cross(flat) * twist.sin()).normalize_or(flat);
+                                card(&mut rng, at, shoot, across2, CARD * scale, normal);
+                            }
+                        }
+                    }
+                }
+            }
             cards
         })
     }

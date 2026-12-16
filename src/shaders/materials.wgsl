@@ -310,11 +310,6 @@ fn look_of(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, ey
                 look.colour *= season_leaf(LEAF, own) / max(season_leaf(LEAF, 0.5), vec3<f32>(1e-4));
             }
             look.normal = n;
-        } else {
-            // The mass of foliage behind the leaf cards: where they are
-            // drawn it is the dark inside of the crown, seen between
-            // the sprays; where they have dissolved, the crown itself.
-            look.colour *= mix(0.45, 1.0, smoothstep(LEAVES_GO.x, LEAVES_GO.y, pixel));
         }
     }
     let r = recipe(m);

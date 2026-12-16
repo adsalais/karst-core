@@ -110,6 +110,29 @@ fn leaf_gone(ring: u32, p: vec3<f32>, cover: f32) -> bool {
     return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0 >= (cover - 0.3) / 0.7;
 }
 
+// Smooth noise (0 to 1) fixed in the world, with features `wide` cm wide,
+// at `p` (in ring `ring`'s window, in its cells): for what must hold still
+// from frame to frame and as the camera moves.
+fn world_noise(ring: u32, p: vec3<f32>, wide: f32) -> f32 {
+    let cell = f32(1u << ring);
+    // (The window's corner in cm is whole chunks of 64 cells: a whole number of `wide`s for 32 and 128 cm.)
+    let q = p * cell / wide;
+    let base = globals.window[ring].xyz * i32(64.0 * cell / wide) + vec3<i32>(floor(q));
+    let f0 = q - floor(q);
+    let f = f0 * f0 * (3.0 - 2.0 * f0);
+    var sum = 0.0;
+    for (var k = 0u; k < 8u; k++) {
+        let d = vec3<u32>(k & 1u, (k >> 1u) & 1u, k >> 2u);
+        let c = base + vec3<i32>(d);
+        var h = bitcast<u32>(c.x) * 0x9E3779B1u ^ bitcast<u32>(c.y) * 0x85EBCA77u ^ bitcast<u32>(c.z) * 0xC2B2AE3Du;
+        h = (h ^ (h >> 15u)) * 0x2C1B3C6Du;
+        h = (h ^ (h >> 12u)) * 0x297A2D39u;
+        let w = mix(vec3<f32>(1.0) - f, f, vec3<f32>(d));
+        sum += w.x * w.y * w.z * f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
+    }
+    return sum;
+}
+
 // Grass through the year: straw-coloured from autumn, fresh green in spring.
 fn season_grass(c: vec3<f32>) -> vec3<f32> {
     let m = globals.clock.y;
@@ -304,7 +327,19 @@ struct Hit {
     // how far it had gone by then: how wide a cone about it stays clear.
     clear: f32,
     steps: i32,          // how many steps it took (STEPS - 1: it ran out of them)
+    leaves: f32,         // how much foliage it came through on the way (cm)
 };
+// Foliage is not a wall to a ray toward the sun (as in Karst): the mass
+// is the room the leaf cards fill, and the sun gets through it, losing
+// part of its light with depth (`through_leaves`), so that the leaves
+// drawn inside a mass are lit and the shade under a tree is soft. A ray
+// that has come through this much of it (cm) is stopped all the same.
+const LEAVES_DEEP: f32 = 3000.0;
+// The share of the sun's light left after `cm` of foliage: 0.55 of it for
+// each of the first two 70 cm, and half of that deeper in.
+fn through_leaves(cm: f32) -> f32 {
+    return pow(0.55, min(cm, 140.0) / 70.0) * (1.0 - 0.5 * smoothstep(140.0, 210.0, cm));
+}
 // The most steps a ray takes.
 const STEPS: i32 = 512;
 const NO_CELL: u32 = 0xFFFFFFFFu;
@@ -328,8 +363,9 @@ fn corners(cell: u32) -> array<vec4<f32>, 2> {
 // goes to where it leaves it: the largest empty cube, or a cell the surface
 // passes through. There it is tested against the surface itself; or, with
 // `cubes`, the cell counts as a whole cube if most of it is inside, which
-// shows the cells as they are.
-fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cubes: bool) -> Hit {
+// shows the cells as they are. `inside`: the foliage the ray starts in
+// (14 leaves, 15 needles), or 0.
+fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cubes: bool, inside: u32) -> Hit {
     let span = CHUNK * f32(WIDTH);   // a window's width in cells
     // (Never quite along an axis: no division by nothing.)
     let step_dir = dir + select(vec3<f32>(0.0), vec3<f32>(1e-6), abs(dir) < vec3<f32>(1e-6));
@@ -343,9 +379,10 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
     var left = vec3<f32>(0.0, 0.0, -1e9);
     // How many cells of solid it has come through since.
     var through = 0.0;
-    // In autumn and winter: how much of their leaves the trees have, and whether the last surface the ray came to was foliage (what is solid behind it then is foliage too).
+    // How much of their leaves the trees have, and the foliage the ray is in (0: none): that of the last surface it came to (what is solid behind it then is foliage too).
     let cover = leaf_cover(globals.clock.y);
-    var leafy = false;
+    var leafy = inside;
+    hit.leaves = 0.0;
     for (var i = 0; i < STEPS; i++) {
         hit.steps = i;
         while (hit.ring + 1u < RINGS && t > reach * f32(1u << hit.ring)) {
@@ -368,13 +405,13 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
             }
             continue;
         }
-        if (root == SOLID && !(leafy && leaf_gone(hit.ring, p, cover))) {
+        if (root == SOLID && leafy == 0u) {
             return hit;
         }
         var corner = vec3<f32>(chunk) * CHUNK;
         var size = CHUNK;
         var surface = NO_CELL;
-        var solid = false;
+        var solid = root == SOLID;
         if (root != EMPTY && root != SOLID) {
             var node = 0u;
             for (var level = 0u; level < CHUNK_BITS; level++) {
@@ -401,12 +438,21 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
         let far_side = corner + select(vec3<f32>(0.0), vec3<f32>(size), step_dir > vec3<f32>(0.0));
         let out = (far_side - p) / step_dir;
         let across = max(min(out.x, min(out.y, out.z)), 0.0);
-        if (cover < 1.0 && (solid || surface != NO_CELL)) {
-            // Foliage that has lost its leaves here lets the ray by.
+        if (cubes || !(solid || surface != NO_CELL)) {
+            leafy = 0u;
+        } else {
             if (surface != NO_CELL) {
-                leafy = (nodes[surface + 2u] >> 24u) == 14u;
+                let material = nodes[surface + 2u] >> 24u;
+                leafy = select(0u, material, material == 14u || material == 15u);
             }
-            if (leafy && leaf_gone(hit.ring, p, cover)) {
+            if (leafy != 0u) {
+                // Foliage lets the ray by, and counts for nothing where it has lost its leaves.
+                if (!(leafy == 14u && cover < 1.0 && leaf_gone(hit.ring, p, cover))) {
+                    hit.leaves += across * cell * select(1.0, 0.5, surface != NO_CELL);
+                    if (hit.leaves > LEAVES_DEEP) {
+                        return hit;
+                    }
+                }
                 solid = false;
                 surface = NO_CELL;
             }
@@ -477,12 +523,13 @@ const SUN: f32 = 0.004625;
 
 // The ray toward the sun from a surface the mesh pass drew: `at` is where
 // (cm from the camera) with a cell's width there, `n` the way it faces.
-fn sun_ray(at: vec4<f32>, n: vec3<f32>) -> Hit {
+// `material`: what is there (a leaf's ray starts inside its foliage).
+fn sun_ray(at: vec4<f32>, n: vec3<f32>, material: u32) -> Hit {
     // (In the ring whose cells are that wide.)
-    return trace(at.xyz + n * at.w * BIAS, globals.sun.xyz, u32(log2(at.w) + 0.5), REACH, SUN, false);
+    return trace(at.xyz + n * at.w * BIAS, globals.sun.xyz, u32(log2(at.w) + 0.5), REACH, SUN, false, select(0u, material, material == 14u || material == 15u));
 }
 
 // How much of the sun that ray says gets there (0 to 1).
 fn sun_reaching(ray: Hit) -> f32 {
-    return f32(ray.t < 0.0) * clamp(0.5 + 0.5 * ray.clear / SUN, 0.0, 1.0);
+    return f32(ray.t < 0.0) * clamp(0.5 + 0.5 * ray.clear / SUN, 0.0, 1.0) * through_leaves(ray.leaves);
 }

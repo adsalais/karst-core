@@ -47,7 +47,9 @@ fn vs(v: VIn) -> VOut {
     return o;
 }
 
-// A broadleaf's leaf (Karst's oak): half its width at `a`, from 0 at the
+// What follows draws the leaves on a card as Karst does.
+
+// A broadleaf's leaf (an oak's): half its width at `a`, from 0 at the
 // stalk to 1 at the tip, in leaf lengths. Narrow at the stalk, widest
 // past the middle, lobed.
 fn leaf_half(a: f32) -> f32 {
@@ -57,40 +59,61 @@ fn leaf_half(a: f32) -> f32 {
     return 0.40 * pow(a, 0.7) * sqrt(1.0 - a) * (0.78 + 0.22 * cos(a * 25.0));
 }
 
-// Is this point of a leaf card part of the sprig drawn on it (Karst's)?
-// A short twig ending in a rosette of six lobed leaves, as on an oak; for
-// a conifer, a twig with a spray of needles.
-fn sprig(uv: vec2<f32>, needles: bool) -> bool {
+// Is `d` (measured from a leaf's stalk) on a leaf `len` long that points along `dir`?
+fn leaf(d: vec2<f32>, dir: vec2<f32>, len: f32) -> bool {
+    return abs(d.x * dir.y - d.y * dir.x) < len * leaf_half(dot(d, dir) / len);
+}
+
+// A card lies along a twig (the twig runs up its middle): leaves leave
+// the twig alternately left and right, angled toward its tip, and one
+// grows from the end. A thin line stands for the twig itself.
+fn shoot(uv: vec2<f32>) -> bool {
     let p = vec2<f32>(uv.x - 0.5, uv.y);
-    if (needles) {
-        if (abs(p.x) < 0.012 && p.y < 0.80) {
-            return true;
-        }
-        for (var k = 0; k < 13; k++) {
-            let t = (f32(k) + 0.5) / 13.0;
-            var dir = normalize(vec2<f32>(select(-0.85, 0.85, (k & 1) == 1), 0.55));
-            var foot = vec2<f32>(0.0, 0.05 + t * 0.72);
-            if (k == 12) {
-                dir = vec2<f32>(0.0, 1.0);
-                foot = vec2<f32>(0.0, 0.60);
-            }
-            let d = p - (foot + dir * 0.20);
-            let along = dot(d, dir) / 0.20;
-            if (abs(along) < 1.0 && abs(d.x * dir.y - d.y * dir.x) < 0.013 * (1.0 - along * along)) {
-                return true;
-            }
-        }
-        return false;
-    }
-    if (abs(p.x) < 0.012 && p.y < 0.42) {
+    if (abs(p.x) < 0.010 && p.y < 0.66) {
         return true;
     }
-    let d = p - vec2<f32>(0.0, 0.40);
-    for (var k = 0; k < 6; k++) {
-        let a = (f32(k) - 2.5) * 0.82 + 1.5708;
-        let dir = vec2<f32>(cos(a), sin(a));
-        let len = select(0.46, 0.38, k == 0 || k == 5);   // the two that hang back are shorter
-        if (abs(d.x * dir.y - d.y * dir.x) < len * leaf_half(dot(d, dir) / len)) {
+    for (var k = 0; k < 5; k++) {
+        let s = select(-1.0, 1.0, (k & 1) == 1);
+        let foot = vec2<f32>(0.0, 0.04 + f32(k) * 0.125);
+        if (leaf(p - foot, normalize(vec2<f32>(s * 0.80, 0.60)), 0.42)) {
+            return true;
+        }
+    }
+    return leaf(p - vec2<f32>(0.0, 0.62), vec2<f32>(0.0, 1.0), 0.38);
+}
+
+// A conifer twig `len` long up the middle of `p`, with needles `needle`
+// long from `y_from` up, both sides, slanting toward its tip (`slope` =
+// rise per unit sideways), one every `gap`.
+fn frond(p: vec2<f32>, len: f32, y_from: f32, needle: f32, slope: f32, gap: f32) -> bool {
+    if (abs(p.x) < 0.009 && p.y > 0.0 && p.y < len) {
+        return true;
+    }
+    let y0 = p.y - abs(p.x) * slope;   // where on the twig this needle starts
+    if (y0 < y_from || y0 > len) {
+        return false;
+    }
+    // No two needles alike: each has its own length, and a few are missing.
+    let n = floor(y0 / gap + 0.5 * step(0.0, p.x));
+    let own = fract(sin(n * 12.9898 + 4.1 * step(0.0, p.x)) * 43758.5453);
+    if (own < 0.12) {
+        return false;
+    }
+    let reach = needle * (0.62 + 0.38 * own) * (1.0 - 0.45 * (y0 - y_from) / (len - y_from)) / sqrt(1.0 + slope * slope);
+    return abs(p.x) < reach && fract(y0 / gap + 0.5 * step(0.0, p.x)) < 0.46;
+}
+
+// A fir spray: a flat frond of short needles, with four side fronds of unequal length.
+fn fir_spray(uv: vec2<f32>) -> bool {
+    let p = vec2<f32>(uv.x - 0.5, uv.y);
+    if (frond(p, 0.92, 0.04, 0.085, 1.1, 0.021)) {
+        return true;
+    }
+    for (var k = 0; k < 4; k++) {
+        let s = select(-1.0, 1.0, (k & 1) == 1);
+        let q = p - vec2<f32>(0.0, 0.12 + 0.17 * f32(k));
+        let dir = normalize(vec2<f32>(s * (0.80 - 0.08 * f32(k)), 0.62));
+        if (frond(vec2<f32>(q.x * dir.y - q.y * dir.x, dot(q, dir)), 0.46 - 0.07 * f32(k), 0.03, 0.07, 1.1, 0.021)) {
             return true;
         }
     }
@@ -109,11 +132,8 @@ fn fs(v: VOut) -> Drawn {
         discard;   // this far out, the next ring is drawn
     }
     // (Not where the ring before has not all arrived yet: there this one is drawn in its place.)
-    // (Nor a tree's foliage in the ring whose cells are as wide as its
-    // own: the rings before do not draw it, there is nothing finer in it.)
-    // (Its leaf cards are handed over like the rest: every ring to that one has its own.)
     let foliage = v.material == 14u || v.material == 15u;
-    if (v.ring.x > 0.0 && v.ring.z == 0.0 && !(foliage && v.card == 0u && v.ring.y == FOLIAGE_CELL)) {
+    if (v.ring.x > 0.0 && v.ring.z == 0.0) {
         // (The ring before this one: cells half as wide.)
         let in_at = out_at * 0.5;
         // The two rings' surfaces are not at exactly the same distance, so
@@ -135,19 +155,57 @@ fn fs(v: VOut) -> Drawn {
             if (fract(f32(v.card) * 0.754877) >= cover) {
                 discard;
             }
-        } else if (leaf_gone(u32(v.ring.x), v.rel / v.ring.y + globals.eye_in_window[u32(v.ring.x)].xyz, cover)) {
+        } else if (leaf_gone(u32(v.ring.x), v.rel / v.ring.y + globals.eye_in_window[u32(v.ring.x)].xyz, cover)) {  // (see `in_ring` below)
             discard;
         }
     }
+    let px_cm = far * globals.up.w;
+    let in_ring = v.rel / v.ring.y + globals.eye_in_window[u32(v.ring.x)].xyz;
     if (v.card != 0u) {
         // A leaf card: it dissolves before its leaves are pixel-sized
         // (they would sparkle), a larger card of a coarser ring later;
-        // then only the sprig drawn on it is kept. (The card's number
+        // then only the leaves drawn on it are kept. (The card's number
         // goes where wood has its way: light.wgsl tints it by it.)
-        if (pattern < smoothstep(LEAVES_GO.x, LEAVES_GO.y, far * globals.up.w / sqrt(clamp(v.ring.y / 4.0, 1.0, 4.0))) || !sprig(v.uv, v.material == 15u)) {
+        if (pattern < smoothstep(LEAVES_GO.x, LEAVES_GO.y, px_cm / sqrt(clamp(v.ring.y / 4.0, 1.0, 4.0)))) {
+            discard;
+        }
+        var drawn = false;
+        if (v.material == 15u) {
+            drawn = fir_spray(v.uv);
+        } else {
+            drawn = shoot(v.uv);
+        }
+        if (!drawn) {
             discard;
         }
         return Drawn(vec4<f32>(v.rel, v.ring.y + f32(v.card) / AXIS_IN_PLACE), vec4<f32>(normalize(v.normal), f32(v.material)));
+    }
+    if (foliage) {
+        // The mass of foliage is not drawn up close, where its leaves are
+        // drawn instead: it is only the room they fill. It fades in over
+        // the distance at which they fade out, a little before, and is
+        // whole from there on (Karst's). (By the cards of the ring of
+        // 16 cm, twice life size, the last to go.)
+        if (pattern >= smoothstep(LEAVES_GO.x - 0.5, LEAVES_GO.y - 1.5, px_cm / 2.0)) {
+            discard;
+        }
+        // And it keeps a ragged outline from far away too (Karst's):
+        // toward its silhouette most of it is cut away, in pieces the
+        // size of a spray of leaves (bigger ones further off, so that
+        // they never shrink to sparkling pixels), and a few holes are
+        // left in its face. The pieces are fixed in the world.
+        let fade = 1.0 - smoothstep(25.0, 50.0, px_cm);
+        if (fade > 0.0) {
+            let facing = abs(dot(normalize(v.normal), v.rel)) / far;
+            let big = world_noise(u32(v.ring.x), in_ring, 128.0);
+            var k = big;
+            if (px_cm < 16.0) {
+                k = mix(0.55 * world_noise(u32(v.ring.x), in_ring, 32.0) + 0.45 * big, big, smoothstep(6.0, 16.0, px_cm));
+            }
+            if (k < (0.27 + 0.55 * (1.0 - facing) * (1.0 - facing)) * fade) {
+                discard;
+            }
+        }
     }
     return Drawn(vec4<f32>(v.rel, v.ring.y + f32(v.axis) / AXIS_IN_PLACE), vec4<f32>(normalize(v.normal), f32(v.material)));
 }

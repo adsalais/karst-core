@@ -487,29 +487,32 @@ Update this list with each piece.
   at 128 cm, some 500 m off), before its crown does; the last twigs
   are thin straight lines; a limb still leaves the top of the trunk
   with a shoulder.
-- Leaves: what is finer than the foliage's 16 cm is leaf cards, as in
-  Karst, and a shader that cuts a sprig out of each (mesh.wgsl: Karst's
-  oak rosette, and its spray of needles for the fir, whose foliage is
-  now `terrain::NEEDLES`). The cards are the tree's, made once from the
-  surface of its foliage (`Skeleton::cards`), and every ring to 16 cm
-  draws some of the same ones (`Card::in_ring`: all at 4 cm and finer,
-  half at 8 cm, a quarter at 16 cm, larger by as much), so that a crown
-  does not change where a ring hands over. They dissolve by the size
-  of a pixel (`LEAVES_GO`) and the mass behind them, dark between the
-  sprays, takes its full colour there. The seasons are Karst's too: new
-  leaves pale, each spray turning in its own time, sprays falling one
-  by one and the mass a cube of 32 cm at a time, the same cubes for the
-  rays (`leaf_gone` in octree.wgsl), the mass gone when three leaves in
-  ten are left. No wind yet. Cost, an oak alone in the viewer, with
-  cards and without (A B B A, four runs each): from 7 m under its crown
-  the mesh pass 0.57 to 0.61 ms for 0.12 to 0.13, the light pass 1.91
-  to 2.15 ms for 1.75 to 1.77, 1.50 M triangles for 0.99 M, 217 MB for
-  200; from 30 m the mesh pass 0.27 to 0.29 ms for 0.04 to 0.05, 22 MB
-  for 16. Loading is within what two runs differ by. Not right yet: a
-  fir's mass shows as smooth dark pads behind its thin sprays; the
-  last sprays of a nearly bare oak hang in the air off any twig; the
-  rays still meet the mass as a wall, not as leaves.
-- Near foliage: the rings with cells finer than the foliage's 16 cm
+- Leaves: what is finer than the foliage's 16 cm is leaf cards, set out
+  and drawn as in Karst. Each leafy twig carries a row of cards along
+  it with a side shoot at each, and each mass of foliage is filled by
+  twigs too fine to be wood, fanning from a hub in three tiers, with
+  cards along them and side shoots (`Skeleton::cards`: an oak's rise, a
+  fir's lie flat). mesh.wgsl draws Karst's `shoot` on each (leaves left
+  and right of the twig up its middle), or its fir spray; the fir's
+  foliage is `terrain::NEEDLES`. The cards are the tree's, made once,
+  and every ring to 16 cm draws some of the same ones (`Card::in_ring`:
+  all at 4 cm and finer, half at 8 cm, a quarter at 16 cm, larger by as
+  much). The mass is only the room they fill: it is not drawn near, it
+  fades in where the cards dissolve by the size of a pixel (`LEAVES_GO`)
+  with Karst's ragged outline, and the rings finer than 16 cm make no
+  triangles of it (`land::Column::draws_foliage`). To a ray toward the
+  sun foliage is not a wall: the light gets through, less with depth
+  (`through_leaves` in octree.wgsl), so the leaves inside a mass are lit
+  and the shade under a tree is soft. The seasons are Karst's: new
+  leaves pale, each spray turning in its own time, sprays falling one by
+  one and the mass a cube of 32 cm at a time, the same cubes for the
+  rays (`leaf_gone`). No wind yet. Not right yet, and not measured in
+  the A B B A order: the cost. One run each, alone in the viewer: an oak
+  from 9 m, mesh pass 0.53 ms and light pass 4.40 ms; a fir from 7 m,
+  mesh pass 3.58 ms and light pass 8.69 ms (its many cards, and rays
+  that cross foliage cell by cell in the fine rings). Wood wholly inside
+  a mass is foliage to the rays (a solid cube has no material).
+- Near foliage (as it was before the leaf cards, which changed it: see Leaves): the rings with cells finer than the foliage's 16 cm
   do not draw it (`mesh::net`), since there is nothing finer in it:
   the ring of 16 cm does, as near as the camera (mesh.wgsl), and what
   the finer rings hold of it in their octrees is for the rays. Two
