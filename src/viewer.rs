@@ -2,9 +2,9 @@
 //! time on a flat floor, a cube and a ball, drawn by the game's own
 //! renderer, to look at a texture and change it without loading the world.
 //!
-//! The scene is terrain.rs's (`VIEWER`): the land is a flat floor and
-//! nothing else is on it, so that only the rings' few chunks round it are
-//! made. Which ground is shown is told to the shader (mesh.wgsl), not
+//! The scene is terrain.rs's (`VIEWER`): there is no land, only a floor
+//! some metres wide with the cube and the ball on it, so that only the
+//! few chunks they are in are made. Which ground is shown is told to the shader (mesh.wgsl), not
 //! written in the voxels: choosing another loads nothing.
 //!
 //! Mouse
@@ -42,9 +42,9 @@ use winit::window::{Window, WindowId};
 /// The textures, as the list names them, and the ground each is.
 pub const TEXTURES: [(&str, u8); 4] = [("GRASS", GRASS), ("ROCK", ROCK), ("SAND", SAND), ("SNOW", SNOW)];
 
-/// How many rings the viewer loads: to cells of 64 cm, which reach some
-/// 300 m. The floor ends there.
-pub const RINGS: usize = 7;
+/// How many rings the viewer loads: to cells of 32 cm, which reach
+/// further than the camera goes.
+pub const RINGS: usize = 6;
 /// The nearest and the furthest the camera goes from what it looks at (cm).
 const NEAREST: f32 = 40.0;
 const FURTHEST: f32 = 15000.0;

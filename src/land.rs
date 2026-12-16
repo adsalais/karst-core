@@ -45,8 +45,12 @@ impl Column {
         if terrain::CLUTTER.load(std::sync::atomic::Ordering::Relaxed) {
             boulders.extend(terrain::clutter((x0, z0), (x0 + far, z0 + far), s as f32));
         }
-        let low = ground.iter().map(|g| g.height).fold(f32::MAX, f32::min);
-        let high = ground.iter().map(|g| g.height).fold(f32::MIN, f32::max);
+        let mut low = ground.iter().map(|g| g.height).fold(f32::MAX, f32::min);
+        let mut high = ground.iter().map(|g| g.height).fold(f32::MIN, f32::max);
+        if terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed) {
+            // (The texture viewer's scene has no land: only its shapes count, and a column without any has no chunk.)
+            (low, high) = (boulders.iter().map(|b| b.centre.y - b.radii.y).fold(f32::MAX, f32::min), f32::MIN);
+        }
         let top = boulders.iter().map(|b| b.centre.y + b.radii.y).fold(high, f32::max);
         Column { l, cx, cz, ground, boulders, low, high: top }
     }
@@ -54,6 +58,10 @@ impl Column {
     /// The chunks of the column that the surface may pass through, bottom
     /// to top. Those under them are solid, those over them empty.
     pub fn chunks(&self) -> std::ops::RangeInclusive<i32> {
+        if self.low > self.high {
+            // (Nothing in it, the viewer's only: none, from far enough down that all of it counts as over them.)
+            return -(1 << 20)..=-(1 << 20) - 1;
+        }
         let size = rings::chunk_size(self.l) as f32;
         let s = rings::cell(self.l) as f32;
         ((self.low - s) / size).floor() as i32..=((self.high + s) / size).floor() as i32
