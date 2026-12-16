@@ -541,6 +541,21 @@ Update this list with each piece.
   end all together, every way: aerials, in a bare crown; then one at a
   time along its side, and it ended blunt). Each leaf card knows the part of the skeleton it grows on
   (`Card::part`), for the wind and for cut limbs.
+- The shade of foliage is drawn with its leaves (`leaf_shade` in
+  light.wgsl). The sun's ray says how much foliage it came through,
+  from how far, and whether it was needles (first.wgsl keeps the three
+  beside the light); the light pass takes the foliage as layers, one
+  every 30 cm, and draws each layer's sprays with the leaf cards' own
+  functions (`shoot`, `fir_spray`, now in octree.wgsl) over the plane
+  that faces the sun, with clumps half a metre wide. Under thin foliage
+  single sprays show, under a deep crown a mottled shade with the
+  boughs' shadows in it, as dark as 0.04 of the sun. (It was one grey,
+  never under 0.15, beside the black of a bough's.) The sprays fade
+  where a leaf is under a pixel and, in part, far under the foliage.
+  Light pass on three views of the oak, four runs each, A B B A: 2.91
+  to 2.93 ms before and 3.10 to 3.18 after; 2.50 to 2.56 and 2.61 to
+  2.77; 2.32 to 2.41 and 2.50 to 2.54. With a layer every 17.5 cm the
+  whole shade was as dark as the boughs' and they did not show.
 - A column is given every stick that reaches it with its swelling at a
   joint (`Stick::blend`) and two cells more, not only by its plain
   thickness (land.rs): left out of the column next to it, a bough was

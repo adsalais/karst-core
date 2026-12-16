@@ -47,78 +47,9 @@ fn vs(v: VIn) -> VOut {
     return o;
 }
 
-// What follows draws the leaves on a card as Karst does.
-
-// A broadleaf's leaf (an oak's): half its width at `a`, from 0 at the
-// stalk to 1 at the tip, in leaf lengths. Narrow at the stalk, widest
-// past the middle, lobed.
-fn leaf_half(a: f32) -> f32 {
-    if (a <= 0.04 || a >= 1.0) {
-        return 0.0;
-    }
-    return 0.40 * pow(a, 0.7) * sqrt(1.0 - a) * (0.78 + 0.22 * cos(a * 25.0));
-}
-
-// Is `d` (measured from a leaf's stalk) on a leaf `len` long that points along `dir`?
-fn leaf(d: vec2<f32>, dir: vec2<f32>, len: f32) -> bool {
-    return abs(d.x * dir.y - d.y * dir.x) < len * leaf_half(dot(d, dir) / len);
-}
-
-// A card lies along a twig (the twig runs up its middle): leaves leave
-// the twig alternately left and right, angled toward its tip, and one
-// grows from the end. A thin line stands for the twig itself.
-fn shoot(uv: vec2<f32>) -> bool {
-    let p = vec2<f32>(uv.x - 0.5, uv.y);
-    if (abs(p.x) < 0.010 && p.y < 0.66) {
-        return true;
-    }
-    for (var k = 0; k < 5; k++) {
-        let s = select(-1.0, 1.0, (k & 1) == 1);
-        let foot = vec2<f32>(0.0, 0.04 + f32(k) * 0.125);
-        if (leaf(p - foot, normalize(vec2<f32>(s * 0.80, 0.60)), 0.42)) {
-            return true;
-        }
-    }
-    return leaf(p - vec2<f32>(0.0, 0.62), vec2<f32>(0.0, 1.0), 0.38);
-}
-
-// A conifer twig `len` long up the middle of `p`, with needles `needle`
-// long from `y_from` up, both sides, slanting toward its tip (`slope` =
-// rise per unit sideways), one every `gap`.
-fn frond(p: vec2<f32>, len: f32, y_from: f32, needle: f32, slope: f32, gap: f32) -> bool {
-    if (abs(p.x) < 0.009 && p.y > 0.0 && p.y < len) {
-        return true;
-    }
-    let y0 = p.y - abs(p.x) * slope;   // where on the twig this needle starts
-    if (y0 < y_from || y0 > len) {
-        return false;
-    }
-    // No two needles alike: each has its own length, and a few are missing.
-    let n = floor(y0 / gap + 0.5 * step(0.0, p.x));
-    let own = fract(sin(n * 12.9898 + 4.1 * step(0.0, p.x)) * 43758.5453);
-    if (own < 0.12) {
-        return false;
-    }
-    let reach = needle * (0.62 + 0.38 * own) * (1.0 - 0.45 * (y0 - y_from) / (len - y_from)) / sqrt(1.0 + slope * slope);
-    return abs(p.x) < reach && fract(y0 / gap + 0.5 * step(0.0, p.x)) < 0.46;
-}
-
-// A fir spray: a flat frond of short needles, with four side fronds of unequal length.
-fn fir_spray(uv: vec2<f32>) -> bool {
-    let p = vec2<f32>(uv.x - 0.5, uv.y);
-    if (frond(p, 0.92, 0.04, 0.085, 1.1, 0.021)) {
-        return true;
-    }
-    for (var k = 0; k < 4; k++) {
-        let s = select(-1.0, 1.0, (k & 1) == 1);
-        let q = p - vec2<f32>(0.0, 0.12 + 0.17 * f32(k));
-        let dir = normalize(vec2<f32>(s * (0.80 - 0.08 * f32(k)), 0.62));
-        if (frond(vec2<f32>(q.x * dir.y - q.y * dir.x, dot(q, dir)), 0.46 - 0.07 * f32(k), 0.03, 0.07, 1.1, 0.021)) {
-            return true;
-        }
-    }
-    return false;
-}
+// What follows draws the leaves on a card as Karst does (the leaves
+// and their sprays, `shoot` and `fir_spray`, are in octree.wgsl: the light pass draws
+// their shadows with them).
 
 @fragment
 fn fs(v: VOut) -> Drawn {

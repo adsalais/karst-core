@@ -12,8 +12,10 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(f32(i32(i & 1u) * 4 - 1), f32(i32(i >> 1u) * 4 - 1), 0.0, 1.0);
 }
 
-// How much of the sun gets there (0 to 1); -1: no ray was sent (the sky,
-// or ground that faces away from the sun).
+// How much of the sun gets there (0 to 1) but for foliage; -1: no ray was
+// sent (the sky, or ground that faces away from the sun). Then how much
+// foliage the ray came through (cm), how far off it began, and 1 if it
+// was needles.
 @fragment
 fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // (After the point of the width is the way the wood runs: see mesh.wgsl.)
@@ -24,5 +26,6 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     if (at.w == 0.0 || dot(n, globals.sun.xyz) <= 0.0 || sun_color().b <= 0.0) {
         return vec4<f32>(-1.0);
     }
-    return vec4<f32>(sun_reaching(sun_ray(at, n, u32(faces.w))));
+    let ray = sun_ray(at, n, u32(faces.w));
+    return vec4<f32>(sun_reaching(ray), ray.leaves, ray.leaf_from, ray.needles);
 }

@@ -305,6 +305,8 @@ struct Hit {
     clear: f32,
     steps: i32,          // how many steps it took (STEPS - 1: it ran out of them)
     leaves: f32,         // how much foliage it came through on the way (cm)
+    leaf_from: f32,      // how far along it first came into foliage (cm)
+    needles: f32,        // 1 if that foliage was needles
 };
 // Foliage is not a wall to a ray toward the sun (as in Karst): the mass
 // is the room the leaf cards fill, and the sun gets through it, losing
@@ -312,11 +314,92 @@ struct Hit {
 // drawn inside a mass are lit and the shade under a tree is soft. A ray
 // that has come through this much of it (cm) is stopped all the same.
 const LEAVES_DEEP: f32 = 3000.0;
-// The share of the sun's light left after `cm` of foliage: 0.55 of it for
-// each of the first two 70 cm, and half of that deeper in.
+// Foliage is taken as layers of leaves, one every `LEAF_LAYER` cm of it:
+// a spray of leaves covers `LEAF_COVER` of a layer and lets through
+// `LEAF_LETS` of the light. The share of the sun's light left after `cm`
+// of foliage, taken evenly: 0.87 of it every 30 cm, and never less than
+// `LEAF_LEAST`. (The light pass draws the layers' leaves: `leaf_shade`
+// in light.wgsl.)
+const LEAF_LAYER: f32 = 30.0;
+const LEAF_COVER: f32 = 0.19;
+const LEAF_LETS: f32 = 0.3;
+const LEAF_LEAST: f32 = 0.04;
 fn through_leaves(cm: f32) -> f32 {
-    return pow(0.55, min(cm, 140.0) / 70.0) * (1.0 - 0.5 * smoothstep(140.0, 210.0, cm));
+    return max(pow(1.0 - LEAF_COVER * (1.0 - LEAF_LETS), cm / LEAF_LAYER), LEAF_LEAST);
 }
+// What follows draws the leaves on a card as Karst does.
+
+// A broadleaf's leaf (an oak's): half its width at `a`, from 0 at the
+// stalk to 1 at the tip, in leaf lengths. Narrow at the stalk, widest
+// past the middle, lobed.
+fn leaf_half(a: f32) -> f32 {
+    if (a <= 0.04 || a >= 1.0) {
+        return 0.0;
+    }
+    return 0.40 * pow(a, 0.7) * sqrt(1.0 - a) * (0.78 + 0.22 * cos(a * 25.0));
+}
+
+// Is `d` (measured from a leaf's stalk) on a leaf `len` long that points along `dir`?
+fn leaf(d: vec2<f32>, dir: vec2<f32>, len: f32) -> bool {
+    return abs(d.x * dir.y - d.y * dir.x) < len * leaf_half(dot(d, dir) / len);
+}
+
+// A card lies along a twig (the twig runs up its middle): leaves leave
+// the twig alternately left and right, angled toward its tip, and one
+// grows from the end. A thin line stands for the twig itself.
+fn shoot(uv: vec2<f32>) -> bool {
+    let p = vec2<f32>(uv.x - 0.5, uv.y);
+    if (abs(p.x) < 0.010 && p.y < 0.66) {
+        return true;
+    }
+    for (var k = 0; k < 5; k++) {
+        let s = select(-1.0, 1.0, (k & 1) == 1);
+        let foot = vec2<f32>(0.0, 0.04 + f32(k) * 0.125);
+        if (leaf(p - foot, normalize(vec2<f32>(s * 0.80, 0.60)), 0.42)) {
+            return true;
+        }
+    }
+    return leaf(p - vec2<f32>(0.0, 0.62), vec2<f32>(0.0, 1.0), 0.38);
+}
+
+// A conifer twig `len` long up the middle of `p`, with needles `needle`
+// long from `y_from` up, both sides, slanting toward its tip (`slope` =
+// rise per unit sideways), one every `gap`.
+fn frond(p: vec2<f32>, len: f32, y_from: f32, needle: f32, slope: f32, gap: f32) -> bool {
+    if (abs(p.x) < 0.009 && p.y > 0.0 && p.y < len) {
+        return true;
+    }
+    let y0 = p.y - abs(p.x) * slope;   // where on the twig this needle starts
+    if (y0 < y_from || y0 > len) {
+        return false;
+    }
+    // No two needles alike: each has its own length, and a few are missing.
+    let n = floor(y0 / gap + 0.5 * step(0.0, p.x));
+    let own = fract(sin(n * 12.9898 + 4.1 * step(0.0, p.x)) * 43758.5453);
+    if (own < 0.12) {
+        return false;
+    }
+    let reach = needle * (0.62 + 0.38 * own) * (1.0 - 0.45 * (y0 - y_from) / (len - y_from)) / sqrt(1.0 + slope * slope);
+    return abs(p.x) < reach && fract(y0 / gap + 0.5 * step(0.0, p.x)) < 0.46;
+}
+
+// A fir spray: a flat frond of short needles, with four side fronds of unequal length.
+fn fir_spray(uv: vec2<f32>) -> bool {
+    let p = vec2<f32>(uv.x - 0.5, uv.y);
+    if (frond(p, 0.92, 0.04, 0.085, 1.1, 0.021)) {
+        return true;
+    }
+    for (var k = 0; k < 4; k++) {
+        let s = select(-1.0, 1.0, (k & 1) == 1);
+        let q = p - vec2<f32>(0.0, 0.12 + 0.17 * f32(k));
+        let dir = normalize(vec2<f32>(s * (0.80 - 0.08 * f32(k)), 0.62));
+        if (frond(vec2<f32>(q.x * dir.y - q.y * dir.x, dot(q, dir)), 0.46 - 0.07 * f32(k), 0.03, 0.07, 1.1, 0.021)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // The most steps a ray takes.
 const STEPS: i32 = 512;
 const NO_CELL: u32 = 0xFFFFFFFFu;
@@ -360,6 +443,8 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
     let cover = leaf_cover(globals.clock.y);
     var leafy = inside;
     hit.leaves = 0.0;
+    hit.leaf_from = 0.0;
+    hit.needles = 0.0;
     for (var i = 0; i < STEPS; i++) {
         hit.steps = i;
         while (hit.ring + 1u < RINGS && t > reach * f32(1u << hit.ring)) {
@@ -425,6 +510,10 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
             if (leafy != 0u) {
                 // Foliage lets the ray by, and counts for nothing where it has lost its leaves.
                 if (!(leafy == 14u && cover < 1.0 && leaf_gone(hit.ring, p, cover))) {
+                    if (hit.leaves == 0.0) {
+                        hit.leaf_from = t;
+                        hit.needles = f32(leafy == 15u);
+                    }
                     hit.leaves += across * cell * select(1.0, 0.5, surface != NO_CELL);
                     if (hit.leaves > LEAVES_DEEP) {
                         return hit;
@@ -506,7 +595,8 @@ fn sun_ray(at: vec4<f32>, n: vec3<f32>, material: u32) -> Hit {
     return trace(at.xyz + n * at.w * BIAS, globals.sun.xyz, u32(log2(at.w) + 0.5), REACH, SUN, false, select(0u, material, material == 14u || material == 15u));
 }
 
-// How much of the sun that ray says gets there (0 to 1).
+// How much of the sun that ray says gets there (0 to 1), but for the
+// foliage it came through: that is `ray.leaves`, for `leaf_shade`.
 fn sun_reaching(ray: Hit) -> f32 {
-    return f32(ray.t < 0.0) * clamp(0.5 + 0.5 * ray.clear / SUN, 0.0, 1.0) * through_leaves(ray.leaves);
+    return f32(ray.t < 0.0) * clamp(0.5 + 0.5 * ray.clear / SUN, 0.0, 1.0);
 }

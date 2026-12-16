@@ -175,7 +175,7 @@ pub struct Card {
 }
 
 /// How long and wide a leaf card is (cm), as Karst's.
-const CARD: f32 = 46.0;
+pub const CARD: f32 = 46.0;
 /// How far a card may reach from its foot (cm): the largest, in the ring that draws them twice the size.
 pub const CARD_OUT: f32 = CARD * 1.25 * 1.2 * 2.0 * 1.2;
 

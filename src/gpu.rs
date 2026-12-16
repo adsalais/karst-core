@@ -30,7 +30,7 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// never get anywhere.
 const KEPT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The sun's light for one pixel in four (first.wgsl).
-const FIRST: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
+const FIRST: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -404,7 +404,7 @@ impl Renderer {
         });
         // (The numbers the shaders share with the program are written into them from here.)
         let shared = format!(
-            "const RINGS: u32 = {RINGS}u;\nconst CHUNK: f32 = {}.0;\nconst CHUNK_BITS: u32 = {}u;\nconst WIDTH: u32 = {ring_width}u;\nconst EMPTY: u32 = {}u;\nconst SOLID: u32 = {}u;\nconst MISSING: u32 = {}u;\nconst BIAS: f32 = {};\nconst UNIT: f32 = {}.0;\nconst LAPSE: f32 = {:?};\nconst BAND_CM: f32 = {:?};\nconst AXIS_STEPS: vec2<f32> = vec2<f32>({:?}, {:?});\nconst AXIS_IN_PLACE: f32 = 512.0;\nconst FOLIAGE_CELL: f32 = {:?};\n{}",
+            "const RINGS: u32 = {RINGS}u;\nconst CHUNK: f32 = {}.0;\nconst CHUNK_BITS: u32 = {}u;\nconst WIDTH: u32 = {ring_width}u;\nconst EMPTY: u32 = {}u;\nconst SOLID: u32 = {}u;\nconst MISSING: u32 = {}u;\nconst BIAS: f32 = {};\nconst UNIT: f32 = {}.0;\nconst LAPSE: f32 = {:?};\nconst BAND_CM: f32 = {:?};\nconst AXIS_STEPS: vec2<f32> = vec2<f32>({:?}, {:?});\nconst AXIS_IN_PLACE: f32 = 512.0;\nconst FOLIAGE_CELL: f32 = {:?};\nconst LEAF_CARD: f32 = {:?};\n{}",
             rings::CHUNK,
             rings::CHUNK_BITS,
             stream::EMPTY,
@@ -418,6 +418,7 @@ impl Renderer {
             crate::trees::AXIS_STEPS.0,
             crate::trees::AXIS_STEPS.1,
             crate::trees::FOLIAGE_CELL,
+            crate::trees::CARD,
             include_str!("shaders/octree.wgsl")
         );
         let shader = |label, source: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl((shared.clone() + source).into()) });

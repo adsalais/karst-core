@@ -41,6 +41,68 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(f32(i32(i & 1u) * 4 - 1), f32(i32(i >> 1u) * 4 - 1), 0.0, 1.0);
 }
 
+// The share of the sun's light that `cm` of foliage lets through to the
+// point `at` (cm from the camera), the foliage beginning `begins` cm
+// toward the sun (`needles`: a fir's). Not the same everywhere: the foliage is layers of
+// leaves (`LEAF_LAYER`), and each layer is the leaf cards' own sprays
+// (`shoot`, or `fir_spray`), set out over the plane that faces the sun, turned each its
+// own way. A point is in the shadow of the sprays over it, in the light
+// between them: under a thin edge of the crown single sprays show, under
+// its depth what is left is flecks of sun. And the foliage is thicker and
+// thinner in clumps half a metre wide. (It was one grey, the same under
+// the whole crown, beside the black of a bough's shadow.)
+// Far off, where a leaf is under a pixel, and far under the foliage,
+// where the sun's width blurs them, the leaves go and the even share
+// is left.
+const LEAF_LAYERS: i32 = 10;    // the layers whose leaves are drawn; deeper ones are taken evenly
+fn leaf_shade(cm: f32, begins: f32, needles: bool, at: vec3<f32>) -> f32 {
+    if (cm <= 0.0) {
+        return 1.0;
+    }
+    // Where the point is on the plane that faces the sun (cm).
+    let sun = globals.sun.xyz;
+    let level = normalize(cross(sun, select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(sun.y) > 0.99)));
+    let world = vec3<f32>(cam_xz().x + at.x, cam_alt() + at.y, cam_xz().y + at.z);
+    let uv = vec2<f32>(dot(world, level), dot(world, cross(sun, level)));
+    // The clumps: smooth noise, 55 cm across.
+    let c = uv / 55.0;
+    let ci = vec2<i32>(floor(c));
+    let cf = smoothstep(vec2<f32>(0.0), vec2<f32>(1.0), c - floor(c));
+    let corner = vec4<f32>(spot(ci, 0), spot(ci + vec2<i32>(1, 0), 0), spot(ci + vec2<i32>(0, 1), 0), spot(ci + vec2<i32>(1, 1), 0));
+    let clump = mix(mix(corner.x, corner.y, cf.x), mix(corner.z, corner.w, cf.x), cf.y);
+    let layers = cm / LEAF_LAYER * (0.4 + 1.2 * clump);
+    let even = max(pow(1.0 - LEAF_COVER * (1.0 - LEAF_LETS), layers), LEAF_LEAST);
+    let sharp = (1.0 - smoothstep(1.5, 4.0, length(at) * globals.up.w)) * (1.0 - 0.8 * smoothstep(1.0, 5.0, SUN * begins));
+    if (sharp <= 0.0) {
+        return even;
+    }
+    var light = pow(1.0 - LEAF_COVER * (1.0 - LEAF_LETS), max(layers - f32(LEAF_LAYERS), 0.0));
+    for (var k = 0; k < LEAF_LAYERS && f32(k) < layers; k++) {
+        // A layer: its sprays in squares a card wide, the squares of each layer lying another way.
+        let turn = vec2<f32>(cos(f32(k) * 2.4), sin(f32(k) * 2.4));
+        let q = vec2<f32>(uv.x * turn.x - uv.y * turn.y, uv.x * turn.y + uv.y * turn.x) / LEAF_CARD + f32(k) * vec2<f32>(0.37, 0.71);
+        let square = vec2<i32>(floor(q));
+        let way = spot(square, k + 1) * 6.2832;
+        let p = (q - floor(q) - 0.5) * 1.05;
+        let on = vec2<f32>(p.x * cos(way) - p.y * sin(way), p.x * sin(way) + p.y * cos(way)) + 0.5;
+        var covered = false;
+        if (needles) {
+            covered = fir_spray(on);
+        } else {
+            covered = shoot(on);
+        }
+        if (covered) {
+            light *= 1.0 - (1.0 - LEAF_LETS) * min(layers - f32(k), 1.0);
+        }
+    }
+    return mix(even, max(light, LEAF_LEAST), sharp);
+}
+
+// A number from 0 to 1 for square `c` of layer `k`.
+fn spot(c: vec2<i32>, k: i32) -> f32 {
+    return f32(hash_cell(vec3<i32>(c, k)) & 0xFFFFu) / 65535.0;
+}
+
 @fragment
 fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // (After the point of the width is the way the wood runs: see mesh.wgsl.)
@@ -72,23 +134,28 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         var low = 1.0;
         var high = -1.0;
         var alike = true;
+        // (How much foliage their rays came through, and from how far: the mean of the nine.)
+        var leaves = vec3<f32>(0.0);
         for (var k = 0; k < 9; k++) {
             let other = clamp((px + 1) / 2 + vec2<i32>(k % 3, k / 3) - 1, vec2<i32>(0), last);
-            let light = textureLoad(first, other, 0).x;
+            let sent = textureLoad(first, other, 0);
+            // (They agree if the light they get does, the foliage's share taken evenly.)
+            let light = sent.x * through_leaves(sent.y);
             low = min(low, light);
             high = max(high, light);
+            leaves += sent.yzw / 9.0;
             let there = textureLoad(place, other * 2, 0);
             alike = alike && dot(textureLoad(facing, other * 2, 0).xyz, n) > 0.95 && abs(dot(there.xyz - at.xyz, n)) < at.w;
         }
         if (globals.sun.w == 0.0 && alike && low >= 0.0 && high - low < AGREE) {
-            sunlight *= 0.5 * (low + high);
+            sunlight *= 0.5 * (low + high) / through_leaves(leaves.x) * leaf_shade(leaves.x, leaves.y, leaves.z > 0.5, at.xyz);
             if (globals.rings.w > 0.0) {
                 // (The steps view: no ray of its own.)
                 return vec4<f32>(0.0, 0.0, 0.25 + 0.25 * low, 1.0);
             }
         } else {
         let ray = sun_ray(at, n, u32(surface.w));
-        sunlight *= sun_reaching(ray);
+        sunlight *= sun_reaching(ray) * leaf_shade(ray.leaves, ray.leaf_from, ray.needles > 0.5, at.xyz);
         if (globals.rings.w > 0.0) {
             // The steps view: what the ray cost, in place of the picture.
             // The darker half of each colour is where the ray was stopped.
