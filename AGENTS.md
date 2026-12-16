@@ -602,6 +602,15 @@ Update this list with each piece.
   on both sides): the oak from 1.6 m 4.28 s, from 7 m 2.73 s, from
   16 m 0.67 s, the fir from 7 m 1.2 s. Before any of the loading work
   they were 7.2, 5.2, 1.8 and 2.2 s.
+- What a chunk's writing waits for is memory, not arithmetic: each
+  chunk filled and read some 3.6 MB of arrays of its own, on 15
+  threads that share 8 MB of cache. The wood's distances, 2.2 MB of
+  them, are kept only for the blocks of 8 points near wood (`wood`):
+  the oak loads in 3.5 s for 4.15 from 1.6 m, 2.3 for 2.75 from 7 m,
+  0.56 for 0.68 from 16 m, the fir in 1.02 for 1.18 (two runs each,
+  A B B A), the same pictures. A share in the profile says where the
+  processor is, not what a change there will give: the same code
+  with less memory under it is what gave.
 - The octree's cells and cubes are classed by rows of the lattice
   (`octree::build_with`), not one at a time through closures: 0.1 s
   off the oak's load from 1.6 m and from 7 m, the same octrees.
