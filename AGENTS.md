@@ -154,6 +154,12 @@ attempt is measured and dropped. (Karst's own list is in its `AGENTS.md`.)
 
 Measurements that misled:
 
+- The time `--screenshot` printed as "loaded in" was read after the
+  90 frames drawn for the picture, each read back from the graphics
+  card: 0.7 s that had nothing to do with loading, in every load time
+  noted before this (the oak from 16 m said 1.4 s and loads in 0.7 s).
+  Changes that took a tenth of a second off the work seemed to give
+  nothing. It is read when the loading ends now.
 - A net of lit and dark squares on a trunk, taken for a fault of the
   light: three changes to the sun's rays and to the relief's light left
   it as it was. It was the shape itself (the joins of the wood cut
@@ -213,6 +219,19 @@ Measurements that misled:
 
 Tried and dropped:
 
+- Measured and not made, waiting for a decision on the look: bark
+  made simpler without the way it faces counting (`FACING`, the
+  library's plain edge collapse for the meshes that are mostly bark).
+  The oak loads in 3.03 s for 3.30 from 1.6 m, 2.06 for 2.21 from 7 m,
+  0.53 for 0.55 from 16 m, with 2.07 M triangles for 3.13 M, 1.64 for
+  2.29 and 0.89 for 1.02. The light on the trunk changes: 33 654
+  pixels by more than 8 levels from 1.6 m, 1907 from 7 m.
+- What the library's simplifying takes away, the oak from 7 m: of 9.1 M
+  triangles 1.7 M are left, the viewer's flat floor going from 4.5 M to
+  0.3 M and the bark from 4.6 M to 1.4 M, in 6.0 s and 5.5 s of the
+  threads' time. A floor that flat is the viewer's alone: a way of our
+  own that only joins what lies on a plane would be measured on it and
+  give little on real land.
 - A tree's wood (`wood` in land.rs), after the blocks of 8 points:
   a second level of blocks of 2 inside each (10.0 to 8.8 s of the
   threads' time for the oak's foot from 1.6 m), and the joins bounded
@@ -591,6 +610,27 @@ Update this list with each piece.
   alternated). The oak's pictures are the same to the pixel without
   the blending of frames; the fir's differ by as much as two runs of
   one build do (some 70 pixels).
+- Load times of a tree with the timer put right (see "Measurements
+  that misled"; the times in the notes below it are 0.7 s too long,
+  on both sides): the oak from 1.6 m 4.28 s, from 7 m 2.73 s, from
+  16 m 0.67 s, the fir from 7 m 1.2 s. Before any of the loading work
+  they were 7.2, 5.2, 1.8 and 2.2 s.
+- What a chunk's writing waits for is memory, not arithmetic: each
+  chunk filled and read some 3.6 MB of arrays of its own, on 15
+  threads that share 8 MB of cache. The wood's distances, 2.2 MB of
+  them, are kept only for the blocks of 8 points near wood (`wood`):
+  the oak loads in 3.5 s for 4.15 from 1.6 m, 2.3 for 2.75 from 7 m,
+  0.56 for 0.68 from 16 m, the fir in 1.02 for 1.18 (two runs each,
+  A B B A), the same pictures. A share in the profile says where the
+  processor is, not what a change there will give: the same code
+  with less memory under it is what gave.
+- After it, a chunk's lattice written once, not cleared and then
+  written, and no array of materials for a chunk of land alone: 3.40 s
+  for 3.47 from 1.6 m, 2.25 for 2.29 from 7 m, nothing elsewhere nor on
+  the plain land (0.31 s, 324 chunks). Kept, for it is no longer.
+- The octree's cells and cubes are classed by rows of the lattice
+  (`octree::build_with`), not one at a time through closures: 0.1 s
+  off the oak's load from 1.6 m and from 7 m, the same octrees.
 - Inside a mass of foliage, the grid's cells that are a ring's cell
   deep at every corner are written a row at a time without being
   interpolated (`Foliage::near`), and distances are rounded without

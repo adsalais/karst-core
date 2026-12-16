@@ -97,28 +97,39 @@ pub fn build(lattice: &[i16], material: impl Fn(usize, usize, usize) -> u8) -> V
 /// cell. Only the cells the surface passes through are kept.
 pub fn build_with(lattice: &[i16], material: impl Fn(usize, usize, usize) -> (u8, u8)) -> Voxels {
     let width = CHUNK as usize;
-    let place = |i: usize, w: usize| [i % w, i / (w * w), i / w % w];
     let corners = |[x, y, z]: [usize; 3]| std::array::from_fn(|c| lattice[at(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))]);
     // What every cube holds, level by level: the cells first, then cubes twice as wide, up to the chunk.
     // (A row of cells at a time, from the four rows of lattice points along it: a distance is inside if it is below nothing.)
     let mut cells = vec![Fill::Empty; width * width * width];
+    // (The four rows are put together point by point first, then two
+    // points make a cell: loops the compiler turns into wide ones.)
+    let (mut any, mut all) = ([0i16; POINTS], [0i16; POINTS]);
     for (row, cells) in cells.chunks_exact_mut(width).enumerate() {
         let (y, z) = (row / width, row % width);
         let rows = [at(0, y, z), at(0, y, z + 1), at(0, y + 1, z), at(0, y + 1, z + 1)].map(|i| &lattice[i..i + POINTS]);
+        for x in 0..POINTS {
+            any[x] = rows[0][x] | rows[1][x] | rows[2][x] | rows[3][x];
+            all[x] = rows[0][x] & rows[1][x] & rows[2][x] & rows[3][x];
+        }
         for (x, cell) in cells.iter_mut().enumerate() {
-            let (any, all) = rows.iter().fold((0, -1), |(any, all), r| (any | r[x] | r[x + 1], all & r[x] & r[x + 1]));
-            *cell = if all < 0 { Fill::Solid } else if any < 0 { Fill::Mixed } else { Fill::Empty };
+            *cell = if all[x] & all[x + 1] < 0 { Fill::Solid } else if any[x] | any[x + 1] < 0 { Fill::Mixed } else { Fill::Empty };
         }
     }
     let mut levels: Vec<Vec<Fill>> = vec![cells];
     for level in 1..=CHUNK_BITS as usize {
         let (w, below) = (width >> level, &levels[level - 1]);
-        let fill = (0..w * w * w)
-            .map(|i| {
-                let first = child(below, w * 2, place(i, w), 0).0;
-                if first != Fill::Mixed && (1..8).all(|c| child(below, w * 2, place(i, w), c).0 == first) { first } else { Fill::Mixed }
-            })
-            .collect();
+        let mut fill = Vec::with_capacity(w * w * w);
+        for y in 0..w {
+            for z in 0..w {
+                // (A cube's eight children are two and two in four rows of the level below.)
+                let rows = [(2 * y, 2 * z), (2 * y, 2 * z + 1), (2 * y + 1, 2 * z), (2 * y + 1, 2 * z + 1)].map(|(y, z)| &below[2 * w * (z + 2 * w * y)..][..2 * w]);
+                for x in 0..w {
+                    let first = rows[0][2 * x];
+                    let same = rows.iter().all(|r| r[2 * x] == first && r[2 * x + 1] == first);
+                    fill.push(if same { first } else { Fill::Mixed });
+                }
+            }
+        }
         levels.push(fill);
     }
     match levels[CHUNK_BITS as usize][0] {

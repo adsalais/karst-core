@@ -52,7 +52,14 @@ fn known(sticks: &[Stick], s: f32) -> Vec<f32> {
 /// Each stick is run into those before it where they meet
 /// (`Stick::blend`): a limb leaves its trunk, and a root the foot, by a
 /// rounded hollow, not a crease.
-fn wood(sticks: &[Stick], known: &[f32], origin: Vec3, s: f32) -> Vec<(f32, u8)> {
+///
+/// What comes back is kept by blocks of `BLOCK` points each way, and
+/// only for the blocks near wood: each with its first and last point,
+/// and for its points (x first, then z, then y, `BLOCK` to a row
+/// whatever the block holds) how far the wood is and which way it runs.
+/// (As one array for the whole chunk it was 2.2 MB to fill and to read
+/// again for a twig: see AGENTS.md.)
+fn wood(sticks: &[Stick], known: &[f32], origin: Vec3, s: f32) -> Vec<WoodBlock> {
     let sleeve = 2.0 * s;
     // The sticks whose boxes come into the chunk.
     let boxed: Vec<(&Stick, f32, Vec3, Vec3)> = sticks
@@ -84,10 +91,10 @@ fn wood(sticks: &[Stick], known: &[f32], origin: Vec3, s: f32) -> Vec<(f32, u8)>
     // What is written is the same wherever it is less than `sleeve`.
     // (Every point of every box was worked out for every stick: 19.3 s
     // of the threads' time for the oak's foot from 1.6 m, 10.0 s so.)
-    const BLOCK: usize = 8;
     let blocks = POINTS.div_ceil(BLOCK);
     let reach = BLOCK as f32 * 0.5 * s * 3.0f32.sqrt() * 1.5;
-    let mut wood: Vec<(f32, u8)> = Vec::new();
+    let mut wood: Vec<WoodBlock> = Vec::new();
+    let within = |[x, y, z]: [usize; 3], first: [usize; 3]| x - first[0] + BLOCK * (z - first[2] + BLOCK * (y - first[1]));
     let mut here: Vec<(usize, f32)> = Vec::new();
     for i in 0..blocks * blocks * blocks {
         let first = [i % blocks, i / (blocks * blocks), i / blocks % blocks].map(|b| b * BLOCK);
@@ -111,17 +118,11 @@ fn wood(sticks: &[Stick], known: &[f32], origin: Vec3, s: f32) -> Vec<(f32, u8)>
         if !deep && nearest - reach - joins >= sleeve {
             continue;
         }
-        if wood.is_empty() {
-            wood = vec![(f32::MAX, 0); POINTS * POINTS * POINTS];
-        }
         if deep {
-            for y in first[1]..=last[1] {
-                for z in first[2]..=last[2] {
-                    wood[at(first[0], y, z)..=at(last[0], y, z)].fill((-3.0 * s, axis));
-                }
-            }
+            wood.push((first, last, vec![(-3.0 * s, axis); BLOCK * BLOCK * BLOCK]));
             continue;
         }
+        let mut block = vec![(f32::MAX, 0); BLOCK * BLOCK * BLOCK];
         for &(k, d) in here.iter().filter(|(_, d)| d - reach <= nearest + reach + most) {
             let (w, known, lo, hi) = boxed[k];
             if d - reach >= sleeve + known {
@@ -132,18 +133,30 @@ fn wood(sticks: &[Stick], known: &[f32], origin: Vec3, s: f32) -> Vec<(f32, u8)>
                 for z in lo.z as usize..=hi.z as usize {
                     for x in lo.x as usize..=hi.x as usize {
                         let d = w.distance(origin + Vec3::new(x as f32, y as f32, z as f32) * s);
-                        let (was, axis) = wood[at(x, y, z)];
+                        let (was, axis) = block[within([x, y, z], first)];
                         if d < sleeve + known && d < was + w.blend {
                             // (Where the two are less than `blend` apart, less far than either.)
                             let near = if w.blend > 0.0 { (w.blend - (d - was).abs()).max(0.0) / w.blend } else { 0.0 };
-                            wood[at(x, y, z)] = (d.min(was) - near * near * w.blend * 0.25, if d < was { w.axis } else { axis });
+                            block[within([x, y, z], first)] = (d.min(was) - near * near * w.blend * 0.25, if d < was { w.axis } else { axis });
                         }
                     }
                 }
             }
         }
+        wood.push((first, last, block));
     }
     wood
+}
+
+/// A block of a chunk's points near wood: see `wood`.
+type WoodBlock = ([usize; 3], [usize; 3], Vec<(f32, u8)>);
+const BLOCK: usize = 8;
+
+/// The points of the blocks, each with its place in the chunk's lattice.
+fn points(wood: &[WoodBlock]) -> impl Iterator<Item = (usize, (f32, u8))> + '_ {
+    wood.iter().flat_map(|(first, last, block)| {
+        (first[1]..=last[1]).flat_map(move |y| (first[2]..=last[2]).flat_map(move |z| (first[0]..=last[0]).map(move |x| (at(x, y, z), block[x - first[0] + BLOCK * (z - first[2] + BLOCK * (y - first[1]))]))))
+    })
 }
 
 /// The land in one column of chunks of ring `l`.
@@ -293,17 +306,24 @@ impl Column {
         let wood = wood(&self.sticks, &self.known, origin, s);
         let over_the_ground = near.iter().all(|&(_, hi)| hi < 0);
         let reaches = |lo: Vec3, hi: Vec3| lo.cmple(origin + (POINTS - 1) as f32 * s).all() && hi.cmpge(origin).all();
-        if over_the_ground && !leafy && wood.iter().all(|w| w.0 >= s) && !self.boulders.iter().any(|b| reaches(b.centre - b.radii, b.centre + b.radii)) {
+        if over_the_ground && !leafy && wood.iter().all(|w| w.2.iter().all(|w| w.0 >= s)) && !self.boulders.iter().any(|b| reaches(b.centre - b.radii, b.centre + b.radii)) {
             return Voxels::Empty;
         }
-        let mut lattice = vec![0i16; POINTS * POINTS * POINTS];
-        for (y, level) in lattice.chunks_exact_mut(POINTS * POINTS).enumerate() {
-            for ((d, g), &(lo, hi)) in level.iter_mut().zip(&self.ground).zip(&near) {
-                *d = if (y as i32) < lo { -(UNIT as i16) } else if y as i32 > hi { UNIT as i16 } else { kept(from_ground(g, y)) };
+        // (Each array is written once, and only if the chunk needs it:
+        // what a chunk waits for is the memory it goes through.)
+        let mut lattice = if over_the_ground {
+            vec![UNIT as i16; POINTS * POINTS * POINTS]
+        } else {
+            let mut lattice = Vec::with_capacity(POINTS * POINTS * POINTS);
+            for y in 0..POINTS {
+                lattice.extend(self.ground.iter().zip(&near).map(|(g, &(lo, hi))| if (y as i32) < lo { -(UNIT as i16) } else if y as i32 > hi { UNIT as i16 } else { kept(from_ground(g, y)) }));
             }
-        }
-        // (A shape's own material, where it is nearer than the ground, and for wood its direction.)
-        let mut made = vec![(0u8, 0u8); lattice.len()];
+            lattice
+        };
+        // A shape's own material, where it is nearer than the ground, and
+        // for wood its direction: none where the chunk is land alone.
+        let shapes = leafy || !wood.is_empty() || !self.boulders.is_empty();
+        let mut made = vec![(0u8, 0u8); if shapes { lattice.len() } else { 0 }];
         for b in &self.boulders {
             let lo = ((b.centre - b.radii - origin) / s).floor().max(Vec3::ZERO);
             let hi = ((b.centre + b.radii - origin) / s).ceil().min(Vec3::splat(POINTS as f32 - 1.0));
@@ -339,7 +359,7 @@ impl Column {
             });
         }
         // The wood, after the foliage: where both are, it is wood.
-        for (i, &(d, axis)) in wood.iter().enumerate().filter(|(_, w)| w.0 < sleeve) {
+        for (i, (d, axis)) in points(&wood).filter(|(_, w)| w.0 < sleeve) {
             // Wood inside a mass of foliage: taken together they are one
             // solid, with no surface where the wood is, and where the mass
             // is not drawn (near, where the leaf cards are; anywhere, when
@@ -364,7 +384,7 @@ impl Column {
         }
         octree::build_with(&lattice, |x, y, z| {
             // (Of the shape that is deepest at one of its corners, if any is inside one.)
-            let of_a_shape = (0..8).map(|c| at(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))).filter(|&i| made[i].0 != 0 && lattice[i] < 0).min_by_key(|&i| lattice[i]);
+            let of_a_shape = (0..8).filter(|_| shapes).map(|c| at(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))).filter(|&i| made[i].0 != 0 && lattice[i] < 0).min_by_key(|&i| lattice[i]);
             of_a_shape.map_or_else(|| (terrain::ground_material(origin.y + (y as f32 + 0.5) * s, self.ground[x + POINTS * z].normal), 0), |i| made[i])
         })
     }
@@ -373,6 +393,13 @@ impl Column {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The wood at every point of a chunk, far where no block says.
+    fn whole(wood: &[WoodBlock]) -> Vec<(f32, u8)> {
+        let mut whole = vec![(f32::MAX, 0); POINTS * POINTS * POINTS];
+        points(wood).for_each(|(i, w)| whole[i] = w);
+        whole
+    }
     use std::time::Instant;
 
     /// Where a root or a limb joins, the wood is one rounded shape: a
@@ -385,7 +412,7 @@ mod tests {
         let known = known(&sticks, s);
         let mut seen = 0;
         for origin in [Vec3::new(0.0, 64.0, -128.0), Vec3::new(0.0, 0.0, 64.0), Vec3::new(-64.0, 64.0, -64.0)] {
-            let wood = wood(&sticks, &known, origin, s);
+            let wood = whole(&wood(&sticks, &known, origin, s));
             for y in 1..POINTS - 1 {
                 for z in 1..POINTS - 1 {
                     for x in 1..POINTS - 1 {
@@ -419,7 +446,7 @@ mod tests {
                 let size = CHUNK as f32 * s;
                 for chunk in [[0, 0, 0], [-1, 0, 0], [0, 1, -1], [1, 2, 0], [-1, 4, 1], [0, 6, 0], [2, 5, -2]] {
                     let origin = Vec3::new(chunk[0] as f32, chunk[1] as f32, chunk[2] as f32) * size;
-                    let wood = wood(&sticks, &known, origin, s);
+                    let wood = whole(&wood(&sticks, &known, origin, s));
                     for i in (0..POINTS * POINTS * POINTS).step_by(7) {
                         let p = origin + Vec3::new((i % POINTS) as f32, (i / (POINTS * POINTS)) as f32, (i / POINTS % POINTS) as f32) * s;
                         let mut plain = f32::MAX;
