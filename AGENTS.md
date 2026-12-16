@@ -219,7 +219,8 @@ Measurements that misled:
 
 Tried and dropped:
 
-- Measured and not made, waiting for a decision on the look: bark
+- Made (the difference was judged invisible; it is no dropped
+  attempt, and stays here for its numbers): bark
   made simpler without the way it faces counting (`FACING`, the
   library's plain edge collapse for the meshes that are mostly bark).
   The oak loads in 3.03 s for 3.30 from 1.6 m, 2.06 for 2.21 from 7 m,
