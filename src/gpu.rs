@@ -653,13 +653,12 @@ impl Renderer {
         for d in draws.iter().filter(|_| !view.voxels) {
             let size = rings::chunk_size(d.ring) as f32;
             let corner = (d.chunk.as_dvec3() * size as f64 - view.eye).as_vec3();
-            // (A tree's foliage is drawn by the ring whose cells are as wide as its own, as near as the camera: the finer rings do not draw it. See `mesh::net`.)
-            let foliage = d.mesh.leaves && rings::cell(d.ring) as f32 == crate::trees::FOLIAGE_CELL;
-            if !d.stands_in && !foliage && rings::covered_by_finer(d.ring, corner, corner + size, view.hand_over) {
+            if !d.stands_in && rings::covered_by_finer(d.ring, corner, corner + size, view.hand_over) {
                 continue;
             }
             // (Round the chunk, a ball: out of view if all of it is further from the way the camera looks than the picture's corner.)
-            let (centre, radius) = (corner + size * 0.5, size * 0.87);
+            // (And for foliage what its leaf cards stand out of the chunk, at most.)
+            let (centre, radius) = (corner + size * 0.5, size * 0.87 + if d.mesh.leaves { crate::trees::CARD_OUT } else { 0.0 });
             let far = centre.length();
             if far > radius && centre.angle_between(view.forward) > widest + (radius / far).asin() {
                 continue;

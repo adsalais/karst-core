@@ -87,7 +87,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
                 return vec4<f32>(0.0, 0.0, 0.25 + 0.25 * low, 1.0);
             }
         } else {
-        let ray = sun_ray(at, n);
+        let ray = sun_ray(at, n, u32(surface.w));
         sunlight *= sun_reaching(ray);
         if (globals.rings.w > 0.0) {
             // The steps view: what the ray cost, in place of the picture.

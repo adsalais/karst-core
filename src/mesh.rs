@@ -105,8 +105,25 @@ fn used_only(mut mesh: Mesh) -> Mesh {
         }
         *i = new_place[*i as usize];
     }
-    mesh.leaves = kept.iter().any(|v| v.normal[3] as u8 == crate::terrain::LEAVES);
+    mesh.leaves = kept.iter().any(|v| crate::terrain::foliage(v.normal[3] as u8));
     mesh.verts = kept;
+    mesh
+}
+
+/// A chunk's mesh with its leaf cards added (in the chunk's cells): two
+/// triangles a card, and the same two turned over, for a card is seen
+/// from both sides. A card's corner is told in a vertex's second spare
+/// byte (1 to 4: 0 is no card) and its own number in the third.
+pub fn with_cards(cards: &[crate::trees::Card], mut mesh: Mesh) -> Mesh {
+    for card in cards {
+        let (first, normal) = (mesh.verts.len() as u32, (card.normal * 127.0).round());
+        for corner in 0..4u8 {
+            let p = card.foot + card.across * ((corner & 1) as f32 - 0.5) + card.along * (corner >> 1) as f32;
+            mesh.verts.push(Vertex { pos: p.to_array(), normal: [normal.x as i8, normal.y as i8, normal.z as i8, card.material as i8], extra: [0, 1 + corner, card.hash, 0] });
+        }
+        mesh.idx.extend([0, 1, 2, 2, 1, 3, 0, 2, 1, 2, 3, 1].map(|i| first + i));
+    }
+    mesh.leaves |= !cards.is_empty();
     mesh
 }
 
@@ -159,7 +176,7 @@ fn net(near: [Option<&Tree>; 8], leaves: bool) -> Mesh {
         let before = |axis: usize| n >> axis & 1 == 1;
         let (lo, hi) = (std::array::from_fn(|axis| if before(axis) { last } else { 0 }), [last; 3]);
         tree.cells(lo, hi, &mut |at, cell| {
-            if !leaves && cell.material == crate::terrain::LEAVES {
+            if !leaves && crate::terrain::foliage(cell.material) {
                 return;
             }
             let at: [i32; 3] = std::array::from_fn(|axis| at[axis] as i32 - if before(axis) { CHUNK } else { 0 });

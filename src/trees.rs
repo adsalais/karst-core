@@ -16,14 +16,16 @@
 //! inside the parent's wood (a test holds it to that).
 //!
 //! Every ring writes the same tree. Of the wood, the parts that are as
-//! thick as its cells (`wood`). The foliage is one shape for the whole
-//! tree (`Field`): how far every point of a grid of 16 cm is from the
-//! leaf masses round the twigs. Rings with finer cells read it between
-//! its points, and so draw the very same surface as one another; rings
-//! with coarser cells read the grid averaged down to their cells, eight
-//! points into one, so that what is too thin for them thins out and the
-//! mass of the crown stays. Detail finer than 16 cm is not the voxels':
-//! it will be the leaves' own.
+//! thick as its cells (`wood`), run into one another where they fork.
+//! The foliage is one formula for the whole tree (`Foliage`): each mass
+//! round a twig is a soft ball, the balls add up, and the surface is
+//! where the sum passes a level. A ring with wide cells takes the same
+//! balls blurred to its cells, which is the same formula with other
+//! radii: nothing is sampled and averaged for it, and a tree far away
+//! costs its few masses. The rings with cells of 16 cm and finer read
+//! the formula from a grid of 16 cm, made when a tree first comes that
+//! near, and so draw the very same surface as one another. Detail finer
+//! than 16 cm is not the voxels': it will be the leaves' own.
 //!
 //! How a skeleton divides is the species': an oak is grown backwards,
 //! from the places on its dome where foliage should be to limbs that
@@ -123,116 +125,220 @@ pub struct Part {
 pub struct Skeleton {
     pub parts: Vec<Part>,
     pub height: f32,
-    pub foliage: Field,
+    pub foliage: Foliage,
+    /// What its foliage is made of: `terrain::LEAVES` or `terrain::NEEDLES`.
+    pub leaf: u8,
+    /// Its leaf cards, made when first asked for (`cards`).
+    cards: std::sync::OnceLock<Vec<Card>>,
+}
+
+/// A leaf card: a flat square that mesh.wgsl draws a sprig of leaves on.
+/// What is finer than the foliage's cells is the cards', not the voxels'.
+#[derive(Clone, Copy)]
+pub struct Card {
+    /// The foot of its twig: the middle of its lower side.
+    pub foot: Vec3,
+    /// From its foot to the middle of its upper side.
+    pub along: Vec3,
+    /// From its left side to its right.
+    pub across: Vec3,
+    /// The way it is lit from: out of the crown and up, not the way the
+    /// card itself faces (leaves mostly face the sky).
+    pub normal: Vec3,
+    /// A number of its own, never 0: which rings draw it, and its tint.
+    pub hash: u8,
+    /// Leaves or needles.
+    pub material: u8,
+}
+
+/// How long and wide a leaf card is (cm), as Karst's.
+const CARD: f32 = 46.0;
+/// How far a card may reach from its foot (cm): the largest, in the ring that draws them twice the size.
+pub const CARD_OUT: f32 = CARD * 1.25 * 1.2 * 2.0 * 1.2;
+
+impl Card {
+    /// The card as a ring with cells `cell` cm wide draws it, if it does.
+    /// The rings to 4 cm draw them all; that of 8 cm half of them, and
+    /// that of 16 cm a quarter, each as much larger about its middle as
+    /// covers what is left out: the same sprays, fewer and larger, so
+    /// that a crown keeps its look from ring to ring. Beyond, the crown
+    /// is its mass alone.
+    pub fn in_ring(&self, cell: f32) -> Option<Card> {
+        let fewer = (cell / 4.0).clamp(1.0, 4.0);
+        if cell > FOLIAGE_CELL || self.hash as f32 > 255.0 / fewer {
+            return None;
+        }
+        let larger = fewer.sqrt();
+        Some(Card { foot: self.foot - self.along * (larger - 1.0) * 0.5, along: self.along * larger, across: self.across * larger, ..*self })
+    }
 }
 
 /// How wide the cells of a tree's foliage are (cm): finer than this, the voxels say nothing of it.
 pub const FOLIAGE_CELL: f32 = 16.0;
-/// How far round each other two masses of foliage run into one (cm).
-const MELT: f32 = 24.0;
+/// How far out of a mass, in its radii, what it adds is still counted.
+const REACH: f32 = 2.0;
+/// How uneven the foliage's surface is made (cm each way), and how wide its unevenness (cm).
+const UNEVEN: (f32, f32) = (22.0, 75.0);
 
-/// A tree's foliage: how far (cm, negative inside) the points of a grid
-/// are from its surface, and the same grid averaged down, eight points
-/// into one, again and again, for the rings whose cells are wider.
-pub struct Field {
-    /// The first point of the finest grid.
-    lo: Vec3,
-    levels: Vec<Level>,
+/// A tree's foliage. Each mass is a soft ball: exp(-(q/r)^2) at `q`
+/// from its middle, `r` its radii, so that alone its surface, where that
+/// is 1/e, is the ellipsoid of those radii. The balls add up: two near
+/// each other run into one. For cells `cell` cm wide the balls are
+/// blurred by `blur(cell)`: radii sqrt(r^2 + blur^2), and less high by
+/// as much as keeps a mass alone its volume. What is thin for the cells
+/// rounds off and runs into what is next to it, and the crown stays.
+pub struct Foliage {
+    /// The middle of each mass and how far it reaches each way.
+    masses: Vec<(Vec3, Vec3)>,
+    seed: u32,
+    /// The box all of it is in.
+    bounds: Option<(Vec3, Vec3)>,
+    /// The formula on a grid of `FOLIAGE_CELL`, from `bounds.0`: for the rings with cells that wide and finer. Made when first asked for. (A byte a point, 127 for two cells out: a quarter of a centimetre a step.)
+    grid: std::sync::OnceLock<([usize; 3], Vec<i8>)>,
 }
 
-struct Level {
-    points: [usize; 3],
-    d: Vec<f32>,
+/// How much the masses are blurred for cells this wide (cm).
+fn blur(cell: f32) -> f32 {
+    if cell > FOLIAGE_CELL { cell * 0.5 } else { 0.0 }
 }
 
-impl Field {
-    /// From the masses: the middle of each and how far it reaches each way.
-    fn new(masses: &[(Vec3, Vec3)]) -> Field {
+/// Smooth noise from -0.5 to 0.5, with features `wide` cm wide.
+fn uneven(seed: u32, p: Vec3, wide: f32) -> f32 {
+    let q = p / wide;
+    let (first, f) = (q.floor(), q - q.floor());
+    let f = f * f * (3.0 - 2.0 * f);
+    let corner = |c: usize| {
+        let at = (first + Vec3::new((c & 1) as f32, (c >> 1 & 1) as f32, (c >> 2) as f32)).as_ivec3();
+        let mut h = seed ^ (at.x as u32).wrapping_mul(0x9E37_79B1) ^ (at.y as u32).wrapping_mul(0x85EB_CA77) ^ (at.z as u32).wrapping_mul(0xC2B2_AE3D);
+        h = (h ^ h >> 15).wrapping_mul(0x2C1B_3C6D);
+        h = (h ^ h >> 12).wrapping_mul(0x297A_2D39);
+        ((h ^ h >> 15) >> 8) as f32 / (1 << 24) as f32
+    };
+    let along = |a: f32, b: f32, f: f32| a + (b - a) * f;
+    let x: [f32; 4] = std::array::from_fn(|i| along(corner(i * 2), corner(i * 2 + 1), f.x));
+    along(along(x[0], x[1], f.y), along(x[2], x[3], f.y), f.z) - 0.5
+}
+
+impl Foliage {
+    fn new(masses: Vec<(Vec3, Vec3)>, seed: u32) -> Foliage {
         let far = 2.0 * FOLIAGE_CELL;
-        if masses.is_empty() {
-            return Field { lo: Vec3::ZERO, levels: Vec::new() };
-        }
-        let lo = masses.iter().map(|(c, r)| *c - *r).fold(Vec3::MAX, Vec3::min) - far;
-        let hi = masses.iter().map(|(c, r)| *c + *r).fold(Vec3::MIN, Vec3::max) + far;
-        let points = ((hi - lo) / FOLIAGE_CELL).ceil().to_array().map(|n| n as usize + 1);
-        let at = |x: usize, y: usize, z: usize| x + points[0] * (z + points[2] * y);
-        let mut d = vec![far; points[0] * points[1] * points[2]];
-        for (c, r) in masses {
-            let from = ((*c - *r - far - lo) / FOLIAGE_CELL).floor().max(Vec3::ZERO).to_array().map(|v| v as usize);
-            let to = ((*c + *r + far - lo) / FOLIAGE_CELL).ceil().to_array().map(|v| v as usize);
-            for y in from[1]..=to[1].min(points[1] - 1) {
-                for z in from[2]..=to[2].min(points[2] - 1) {
-                    for x in from[0]..=to[0].min(points[0] - 1) {
-                        // (Roughly how far from an ellipsoid; and two masses near each other run into one.)
-                        let q = lo + Vec3::new(x as f32, y as f32, z as f32) * FOLIAGE_CELL - *c;
-                        let (k0, k1) = ((q / *r).length(), (q / (*r * *r)).length());
-                        let own = if k1 > 0.0 { k0 * (k0 - 1.0) / k1 } else { -r.min_element() };
-                        let was = d[at(x, y, z)];
-                        let h = (MELT - (was - own).abs()).max(0.0) / MELT;
-                        d[at(x, y, z)] = was.min(own) - h * h * MELT * 0.25;
+        let bounds = (!masses.is_empty()).then(|| {
+            let lo = masses.iter().map(|(c, r)| *c - *r).fold(Vec3::MAX, Vec3::min) - far - UNEVEN.0;
+            let hi = masses.iter().map(|(c, r)| *c + *r).fold(Vec3::MIN, Vec3::max) + far + UNEVEN.0;
+            // (Whole cells of the grid.)
+            (lo, lo + ((hi - lo) / FOLIAGE_CELL).ceil() * FOLIAGE_CELL)
+        });
+        Foliage { masses, seed, bounds, grid: std::sync::OnceLock::new() }
+    }
+
+    /// The box all the foliage is in, if there is any, for the rings with cells of `FOLIAGE_CELL` and finer. (For wider cells it is `reach(cell)` more each way.)
+    pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        self.bounds
+    }
+
+    /// How much further than `bounds` the foliage may go for cells `cell` cm wide.
+    pub fn reach(cell: f32) -> f32 {
+        blur(cell) * REACH
+    }
+
+    /// The formula at the points from `lo`, every `step` cm, `n` of them
+    /// along each axis, for cells `cell` cm wide: how far each is from the
+    /// surface (cm, negative inside; `far` where it is further out than
+    /// can be told). A mass is added only to the points it reaches.
+    fn sampled(&self, cell: f32, lo: Vec3, step: f32, n: [usize; 3], far: f32) -> Vec<f32> {
+        let blur = blur(cell);
+        // (For each point: the sum, and the sum times the least radius of what made it.)
+        let mut sum = vec![(0.0f32, 0.0f32); n[0] * n[1] * n[2]];
+        for (c, r) in &self.masses {
+            let wide = (*r * *r + blur * blur).powf(0.5);
+            // (Lower by as much as keeps a mass alone its volume: a true blur makes it lower still, and a far tree vanish.)
+            let high = ((r.x * r.y * r.z / (wide.x * wide.y * wide.z)).powf(2.0 / 3.0) - 1.0).exp();
+            let from = ((*c - wide * REACH - lo) / step).ceil().max(Vec3::ZERO);
+            let to = ((*c + wide * REACH - lo) / step).floor().min(Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32) - 1.0);
+            if to.cmplt(from).any() {
+                continue;
+            }
+            let least = wide.min_element();
+            for y in from.y as usize..=to.y as usize {
+                for z in from.z as usize..=to.z as usize {
+                    for x in from.x as usize..=to.x as usize {
+                        let q = (lo + Vec3::new(x as f32, y as f32, z as f32) * step - *c) / wide;
+                        let u = q.length_squared();
+                        if u < REACH * REACH {
+                            let g = high * (-u).exp();
+                            let at = &mut sum[x + n[0] * (z + n[2] * y)];
+                            *at = (at.0 + g, at.1 + g * least);
+                        }
                     }
                 }
             }
         }
-        d.iter_mut().for_each(|d| *d = d.clamp(-far, far));
-        let mut levels = vec![Level { points, d }];
-        // Averaged down until there is nothing left to average. (A point with nothing under it on one side counts as far outside.)
-        while levels.last().unwrap().points.iter().any(|&n| n > 2) {
-            let fine = levels.last().unwrap();
-            let points = fine.points.map(|n| n.div_ceil(2));
-            let far = far * (1 << levels.len()) as f32;
-            let read = |x: usize, y: usize, z: usize| if x < fine.points[0] && y < fine.points[1] && z < fine.points[2] { fine.d[x + fine.points[0] * (z + fine.points[2] * y)] } else { far * 0.5 };
-            let d = (0..points[0] * points[1] * points[2])
-                .map(|i| {
-                    let (x, y, z) = (i % points[0], i / (points[0] * points[2]), i / points[0] % points[2]);
-                    // (Twice as far counts for as much in cells twice as wide.)
-                    (0..8).map(|c| read(2 * x + (c & 1), 2 * y + (c >> 1 & 1), 2 * z + (c >> 2))).sum::<f32>() / 8.0 * 2.0
-                })
-                .collect::<Vec<f32>>();
-            levels.push(Level { points, d: d.into_iter().map(|d| d.clamp(-far, far)).collect() });
-        }
-        Field { lo, levels }
+        // (The unevenness goes as the cells come to cover it.)
+        let rough = UNEVEN.0 * (-(cell / UNEVEN.1).powi(2)).exp();
+        sum.iter()
+            .enumerate()
+            .map(|(i, &(g, weighed))| {
+                if g < 0.05 {
+                    return far;
+                }
+                // (For one mass alone, how far from its ellipsoid along its least radius; inside, the same the other way.)
+                let level = -g.ln();
+                let d = (level.abs().sqrt() * level.signum() - 1.0) * weighed / g;
+                if rough < 0.5 || d.abs() > far + rough {
+                    return d.clamp(-far, far);
+                }
+                let p = lo + Vec3::new((i % n[0]) as f32, (i / (n[0] * n[2])) as f32, (i / n[0] % n[2]) as f32) * step;
+                (d + uneven(self.seed, p, UNEVEN.1) * 2.0 * rough).clamp(-far, far)
+            })
+            .collect()
     }
 
-    /// The box all the foliage is in, if there is any.
-    pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        let finest = self.levels.first()?;
-        Some((self.lo, self.lo + Vec3::from_array(finest.points.map(|n| (n - 1) as f32)) * FOLIAGE_CELL))
-    }
-
-    /// Which of the grids a ring with cells `cell` cm wide reads, how wide that grid's cells are, and where its first point is.
-    fn level(&self, cell: f32) -> Option<(&Level, f32, Vec3)> {
-        let k = ((cell / FOLIAGE_CELL).log2().ceil().max(0.0) as usize).min(self.levels.len().checked_sub(1)?);
-        let wide = FOLIAGE_CELL * (1 << k) as f32;
-        // (A point of a coarser grid is in the middle of the points it was averaged from.)
-        Some((&self.levels[k], wide, self.lo + (wide - FOLIAGE_CELL) * 0.5))
-    }
-
-    /// How far `p` is from the foliage's surface, as a ring with cells `cell` cm wide is to see it: in cm, negative inside, and no further than two of the grid's cells is told.
+    /// How far `p` is from the foliage's surface, as a ring with cells `cell` cm wide is to see it: in cm, negative inside, and no further than two cells is told.
     #[allow(dead_code)]
     pub fn distance(&self, cell: f32, p: Vec3) -> f32 {
-        let mut found = f32::MAX;
-        self.near(cell, p, p, cell * 1e-3, &mut |_, d| found = d);
-        if found == f32::MAX { self.level(cell).map_or(found, |(_, wide, _)| 2.0 * wide) } else { found }
+        let mut found = 2.0 * cell.max(FOLIAGE_CELL);
+        self.near(cell, p, p, cell.max(1.0), &mut |_, d| found = d);
+        found
     }
 
     /// Calls `found` for the points from `lo`, every `step` cm along each
     /// axis, as far as `hi`, that are inside the foliage or less than
     /// `cell` cm out of it: which point (how many steps along each axis)
-    /// and how far it is from the surface (see `distance`). It goes by
-    /// the grid's cells, and passes over those that are wholly outside:
-    /// what it costs follows the foliage's surface, not the box.
+    /// and how far it is from the surface (see `distance`).
     pub fn near(&self, cell: f32, lo: Vec3, hi: Vec3, step: f32, found: &mut dyn FnMut([usize; 3], f32)) {
-        let Some((level, wide, first)) = self.level(cell) else { return };
+        let Some((first, last)) = self.bounds else { return };
+        if cell > FOLIAGE_CELL {
+            // The formula itself, at the points that are in the box.
+            let reach = Self::reach(cell);
+            let a = ((first - reach - lo) / step).ceil().max(Vec3::ZERO);
+            let b = ((last + reach - lo) / step).floor().min(((hi - lo) / step + 1e-3).floor());
+            if b.cmplt(a).any() {
+                return;
+            }
+            let n = (b - a + 1.0).to_array().map(|v| v as usize);
+            let d = self.sampled(cell, lo + a * step, step, n, 2.0 * cell);
+            for (i, &d) in d.iter().enumerate().filter(|(_, d)| **d < cell) {
+                found([a.x as usize + i % n[0], a.y as usize + i / (n[0] * n[2]), a.z as usize + i / n[0] % n[2]], d);
+            }
+            return;
+        }
+        // From the grid, by its cells: those wholly outside are passed
+        // over, so that what it costs follows the foliage's surface, not
+        // the box.
+        let wide = FOLIAGE_CELL;
         let far = 2.0 * wide;
+        let (points, grid) = self.grid.get_or_init(|| {
+            let points = ((last - first) / wide).round().to_array().map(|n| n as usize + 1);
+            (points, self.sampled(wide, first, wide, points, far).into_iter().map(|d| (d / far * 127.0).round() as i8).collect())
+        });
         let read = |x: i32, y: i32, z: i32| {
-            if x < 0 || y < 0 || z < 0 || x >= level.points[0] as i32 || y >= level.points[1] as i32 || z >= level.points[2] as i32 {
+            if x < 0 || y < 0 || z < 0 || x >= points[0] as i32 || y >= points[1] as i32 || z >= points[2] as i32 {
                 return far;
             }
-            level.d[x as usize + level.points[0] * (z as usize + level.points[2] * y as usize)]
+            grid[x as usize + points[0] * (z as usize + points[2] * y as usize)] as f32 * (far / 127.0)
         };
         let from = ((lo - first) / wide).floor().as_ivec3().max(glam::IVec3::splat(-1));
-        let to = ((hi - first) / wide).floor().as_ivec3().min(glam::IVec3::from_array(level.points.map(|n| n as i32)) - 1);
+        let to = ((hi - first) / wide).floor().as_ivec3().min(glam::IVec3::from_array(points.map(|n| n as i32)) - 1);
         for gy in from.y..=to.y {
             for gz in from.z..=to.z {
                 for gx in from.x..=to.x {
@@ -263,7 +369,6 @@ impl Field {
     }
 }
 
-
 /// The wood round a part, as a ring writes it.
 pub struct Stick {
     pub a: Vec3,
@@ -272,6 +377,8 @@ pub struct Stick {
     pub rb: f32,
     /// The part's direction, as the wood's cells keep it.
     pub axis: u8,
+    /// How far round where it meets the wood written before it the two run into each other (cm): nothing along a limb, most where one leaves another at a wide angle.
+    pub blend: f32,
 }
 
 impl Stick {
@@ -379,9 +486,12 @@ impl Growing {
     }
 }
 
+/// What share of a limb's thickness each of the limbs it divides into takes, as a power of its share of the twigs: at 1 their diameters add up to the limb's, at 0.5 their sections do. (Karst had 0.42, and limbs that came out of a trunk nearly as thick as it.)
+const SHARE: f32 = 0.8;
+
 /// How far an oak's crown reaches sideways and how big its leaf masses are, of its height (Karst's).
 const OAK_REACH: f32 = 0.64;
-const OAK_PAD: f32 = 0.098;
+const OAK_PAD: f32 = 0.085;
 
 impl Growing {
     /// A way along the ground, of length 1.
@@ -406,15 +516,24 @@ impl Growing {
         last.unwrap()
     }
 
-    /// The roots that show: out from inside the foot, and down.
-    fn roots(&mut self, girth: f32, count: u32) {
+    /// The roots that show, as Karst grew them: each begins inside the
+    /// foot as a ridge down the trunk's flank, runs out along the ground
+    /// half buried, thinning, and sinks into the soil.
+    fn roots(&mut self, girth: f32, count: u32, on: u32) {
         let turn = self.rng.next() * std::f32::consts::TAU;
         for k in 0..count {
-            let spin = turn + (k as f32 + 0.6 * self.rng.next()) * std::f32::consts::TAU / count as f32;
-            let way = Vec3::new(spin.cos(), -0.3, spin.sin()).normalize();
-            let start = Vec3::Y * girth * 0.9;
-            let reach = girth * self.rng.between((3.4, 5.2));
-            self.parts.push(Part { parent: Some(0), a: start, b: start + way * reach, ra: girth * 0.6, rb: girth * 0.15, order: 1, leaves: None });
+            let spin = turn + (k as f32 + self.rng.between((-0.3, 0.3))) * std::f32::consts::TAU / count as f32;
+            let out = Vec3::new(spin.cos(), 0.0, spin.sin());
+            let side = Vec3::new(-out.z, 0.0, out.x);
+            let big = self.rng.between((0.7, 1.25));
+            let (thick, reach) = (girth * 0.5 * big, girth * self.rng.between((3.0, 4.8)) * big);
+            let start = out * girth * 0.45 + Vec3::Y * girth * self.rng.between((1.0, 1.5));
+            let heel = out * girth * 1.15 + Vec3::Y * thick * 0.3;
+            let run = (out + side * self.rng.between((-0.4, 0.4))).normalize();
+            let end = heel + run * reach - Vec3::Y * thick * 0.9;
+            let ridge = self.bent(Some(on), start, start.lerp(heel, 0.6) - out * girth * 0.1, heel, thick, thick, 2, 1);
+            let bend = heel.lerp(end, 0.5) + side * reach * self.rng.between((-0.12, 0.12)) + Vec3::Y * thick * 0.5;
+            self.bent(Some(ridge), heel, bend, end, thick, thick * 0.2, 4, 1);
         }
     }
 
@@ -429,10 +548,12 @@ impl Growing {
         let fork = Vec3::Y * fork_h;
         // The trunk: wider toward the soil, and not quite straight.
         let lean = self.around() * girth * 0.25;
-        let trunk = self.bent(None, Vec3::ZERO, fork * 0.5 + lean, fork, girth * 1.3, girth * 0.86, 4, 0);
+        // (A bell: wider and wider toward the soil.)
+        let foot = self.bent(None, Vec3::ZERO - Vec3::Y * 20.0, Vec3::Y * girth * 0.7, Vec3::Y * girth * 1.6, girth * 1.4, girth * 1.02, 2, 0);
+        let trunk = self.bent(Some(foot), Vec3::Y * girth * 1.6, fork * 0.5 + lean, fork, girth * 1.02, girth * 0.86, 4, 0);
         if age > 0.45 {
             let count = 6 + (self.rng.next() * 3.0) as u32;
-            self.roots(girth, count);
+            self.roots(girth, count, foot);
         }
         // The places on the dome, evenly spread (a spiral), from a little over the fork up to the top; and some more over the top, where the spiral leaves few.
         let n = ((30.0 * age.powf(1.5)) as usize).clamp(5, 38);
@@ -442,10 +563,10 @@ impl Growing {
         let mut ends: Vec<(f32, Vec3)> = (0..n + n / 4)
             .map(|i| {
                 let top = i >= n;
-                let az = turn + i as f32 * 2.399_963 + self.rng.between((-0.25, 0.25));
+                let az = turn + i as f32 * 2.399_963 + self.rng.between((-0.5, 0.5));
                 let y = if top { self.rng.between((0.72, 0.98)) } else { 0.14 + 0.86 * (i as f32 + self.rng.next()) / n as f32 };
                 let flat = (1.0 - y * y).max(0.0).sqrt() * if top { self.rng.between((0.25, 0.9)) } else { 1.0 };
-                let k = self.rng.between((0.84, 1.0));
+                let k = self.rng.between((0.7, 1.0));
                 (az.rem_euclid(std::f32::consts::TAU), fork + Vec3::new(az.cos() * flat * rx, y * ry * 0.96, az.sin() * flat * rx * squash) * k)
             })
             .collect();
@@ -457,13 +578,14 @@ impl Growing {
         for sector in all.chunks(n.div_ceil(limbs)) {
             let mut sector = sector.to_vec();
             let c = sector.iter().copied().sum::<Vec3>() / sector.len() as f32;
-            let r = girth * 0.85 * (sector.len() as f32 / n as f32).powf(0.42);
+            // (Where wood divides, what leaves is about as thick, taken together, as what came: `SHARE`.)
+            let r = girth * 0.86 * (sector.len() as f32 / n as f32).powf(SHARE);
             let heading = ((c - fork).normalize_or(Vec3::Y) * 0.45 + Vec3::Y).normalize();
             let first = self.parts.len();
             // The body of the crown: one mass a limb, set back from the dome, that the masses at the twig ends stand out from as lumps.
             let body = (sector.len() >= 3).then(|| {
                 let reach = sector.iter().map(|e| (*e - c).length()).fold(0.0, f32::max);
-                (c.lerp(fork + Vec3::Y * ry * 0.5, 0.22), Vec3::new(reach * 0.66, (reach * 0.55).min(ry * 0.4), reach * 0.66))
+                (c.lerp(fork + Vec3::Y * ry * 0.5, 0.3), Vec3::new(reach * 0.42, (reach * 0.34).min(ry * 0.3), reach * 0.42))
             });
             self.oak_limb(trunk, fork - Vec3::Y * girth * 0.5, r, &mut sector, height, heading, 1);
             self.parts[first].leaves = body;
@@ -484,19 +606,19 @@ impl Growing {
         let aside = run.cross(self.rng.any_way()).normalize_or_zero();
         let bend = from.lerp(to, self.rng.between((0.4, 0.6))) + aside * run.length() * 0.2 + Vec3::Y * run.length() * 0.09;
         let ctrl = bend.lerp(from + heading * run.length() * 0.5, 0.5);
-        let r_end = r * 0.8;
+        let r_end = r * 0.9;
         let pieces = if r > 10.0 { 5 } else if r > 4.0 { 3 } else { 1 };
         let last = self.bent(Some(parent), from, ctrl, to, r, r_end, pieces, order);
         let heading = (to - ctrl).normalize_or(heading);
         if n == 1 {
-            // A twig's end: a mass of leaves, and two smaller ones round and behind it, each on a twig of its own, so that the dome's outline is lumpy.
-            let rp = height * OAK_PAD * self.rng.between((0.85, 1.25));
-            let pad = |g: &mut Growing, k: f32| Vec3::new(rp * k * g.rng.between((0.9, 1.35)), rp * k * g.rng.between((0.65, 0.9)), rp * k * g.rng.between((0.9, 1.35)));
+            // A twig's end: a mass of leaves, and one to three smaller ones round and behind it, each on a twig of its own, of sizes that differ, so that the dome's outline is lumpy and no two ends alike.
+            let rp = height * OAK_PAD * self.rng.between((0.6, 1.2));
+            let pad = |g: &mut Growing, k: f32| Vec3::new(rp * k * g.rng.between((0.85, 1.4)), rp * k * g.rng.between((0.5, 0.85)), rp * k * g.rng.between((0.85, 1.4)));
             self.parts[last as usize].leaves = Some((to + Vec3::Y * rp * 0.3, pad(self, 1.0)));
-            for _ in 0..2 {
-                let at = to + self.around() * rp * self.rng.between((0.8, 1.3)) + Vec3::Y * rp * self.rng.between((-0.45, 0.5));
-                let k = self.rng.between((0.55, 0.85));
-                let twig = r_end.min(1.2);
+            for _ in 0..1 + (self.rng.next() * 3.0) as u32 {
+                let at = to + self.around() * rp * self.rng.between((0.9, 1.7)) + Vec3::Y * rp * self.rng.between((-0.6, 0.5));
+                let k = self.rng.between((0.35, 0.8));
+                let twig = r_end * 0.8;
                 let leaves = Some((at, pad(self, k)));
                 self.parts.push(Part { parent: Some(last), a: to, b: at, ra: twig, rb: twig * 0.6, order: 3, leaves });
             }
@@ -510,7 +632,7 @@ impl Growing {
         let (a, b) = ends.split_at_mut(cut);
         for half in [a, b] {
             // (Never thicker than the wood it leaves.)
-            let rc = (r_end * 1.04 * (half.len() as f32 / n as f32).powf(0.42)).max(2.2).min(r_end);
+            let rc = (r_end * (half.len() as f32 / n as f32).powf(SHARE)).max(3.0).min(r_end);
             self.oak_limb(last, to, rc, half, height, heading, (order + 1).min(3));
         }
     }
@@ -531,21 +653,135 @@ pub fn grow(species: Species, seed: u32, age: f32) -> Skeleton {
             let lean = (Vec3::Y + g.rng.any_way() * g.form.orders[0].wander * 0.3).normalize();
             g.limb(0, None, Vec3::ZERO, lean, height, girth);
             let roots = g.form.roots;
-            g.roots(girth, roots);
+            g.roots(girth, roots, 0);
         }
     }
     let masses: Vec<(Vec3, Vec3)> = g.parts.iter().filter_map(|p| p.leaves).collect();
-    Skeleton { foliage: Field::new(&masses), parts: g.parts, height }
+    Skeleton { foliage: Foliage::new(masses, seed), parts: g.parts, height, leaf: if species == Species::Fir { crate::terrain::NEEDLES } else { crate::terrain::LEAVES }, cards: std::sync::OnceLock::new() }
 }
 
 impl Skeleton {
+    /// The tree's leaf cards, set out as Karst sets them. Each twig that
+    /// bears leaves carries a row of cards along it, the twig up their
+    /// middle, with a side shoot at each. And each mass of foliage is
+    /// filled: twigs too fine to be wood fan out from a hub in it, in
+    /// three tiers, to a little outside it, each with cards along it, a
+    /// side shoot at every step and, every third step, a longer one with
+    /// two more sets of leaves: layers of leaves that follow twigs. The
+    /// mass is only the room they fill (mesh.wgsl does not draw it near).
+    /// They are the tree's, made once, and every ring draws some of the
+    /// same ones (`Card::in_ring`).
+    pub fn cards(&self) -> &[Card] {
+        /// Between two cards along a twig (cm), as Karst's.
+        const STEP: f32 = 15.0;
+        // Where in a mass its twigs start (-1 its bottom, 1 its top), the
+        // three elevations they leave at, and the size of its cards. An
+        // oak's rise; a fir's sprays lie flat along the branch. (Karst's `shade_kind`.)
+        let (hub_at, tiers, card_scale) = if self.leaf == crate::terrain::NEEDLES { (0.0, [-0.20, 0.0, 0.22], 0.8) } else { (-0.35, [0.05, 0.45, 0.95], 1.0) };
+        self.cards.get_or_init(|| {
+            let mut cards = Vec::new();
+            let mut rng = Rng(self.foliage.seed.wrapping_mul(0x85EB_CA77) | 1);
+            let material = self.leaf;
+            let mut card = |rng: &mut Rng, from: Vec3, axis: Vec3, across: Vec3, len: f32, normal: Vec3| {
+                cards.push(Card { foot: from, along: axis * len, across: across * len, normal, hash: 1 + (rng.next() * 254.9) as u8, material });
+            };
+            for part in self.parts.iter().filter(|p| p.leaves.is_some()) {
+                let len = (part.b - part.a).length();
+                let axis = (part.b - part.a) / len.max(1.0);
+                let level = axis.cross(Vec3::Y).normalize_or(Vec3::X);
+                let n = ((len - CARD * 0.35) / STEP).ceil().max(1.0) as u32;
+                for k in 0..n {
+                    // The last card overhangs the tip, for the leaves at the end.
+                    let foot = part.a + axis * (len - CARD * 0.65).max(0.0) * (k as f32 + 0.5) / n as f32;
+                    // Rolled about the twig, alternately one way and the other, so the leaves do not all lie in one plane.
+                    let roll = (rng.next() - 0.5) * std::f32::consts::PI + if k % 2 == 0 { 0.8 } else { -0.8 };
+                    let across = (level * roll.cos() + axis.cross(level) * roll.sin()).normalize_or(level);
+                    let mut up = across.cross(axis);
+                    if up.y < 0.0 {
+                        up = -up;
+                    }
+                    let normal = (up + Vec3::Y * 0.6).normalize_or(Vec3::Y);
+                    let scale = rng.between((0.8, 1.2));
+                    card(&mut rng, foot, axis, across, CARD * scale, normal);
+                    // A side shoot leaves the twig here, to one side and then the other, forward and a little up or down.
+                    let to_side = if k % 2 == 0 { 1.0 } else { -1.0 };
+                    let shoot = (axis * 0.55 + level * to_side * rng.between((0.7, 1.0)) + Vec3::Y * rng.between((-0.25, 0.45))).normalize_or(axis);
+                    let flat = shoot.cross(Vec3::Y + axis * rng.between((-0.4, 0.4))).normalize_or(axis);
+                    card(&mut rng, foot, shoot, flat, CARD * 1.25 * scale, normal);
+                }
+            }
+            for &(c, r) in &self.foliage.masses {
+                // How far out of the mass a point is (cm), along the line from its middle.
+                let out_of = |p: Vec3| {
+                    let q = p - c;
+                    q.length() * (1.0 - 1.0 / (q / r).length().max(1e-3))
+                };
+                let hub = c + Vec3::Y * r.y * hub_at;
+                // (About 23 for a mass 3 m across.)
+                let twigs = ((r.x + r.z) / 13.0) as u32;
+                for ti in 0..twigs {
+                    // Evenly round the hub, in three tiers: nearly level, rising, steep.
+                    let az = (ti as f32 + rng.next()) * 2.399_963;
+                    let el = tiers[(ti % 3) as usize] + rng.between((-0.15, 0.15));
+                    let dir = Vec3::new(az.cos() * el.cos(), el.sin(), az.sin() * el.cos());
+                    let level = dir.cross(Vec3::Y).normalize_or(Vec3::X);
+                    for k in 0..18u32 {
+                        let foot = hub + dir * (10.0 + k as f32 * STEP * 1.25);
+                        // The twig ends a little outside the mass.
+                        if out_of(foot) > 22.0 {
+                            break;
+                        }
+                        let normal = ((foot - c).normalize_or(Vec3::Y) + Vec3::Y * 0.6).normalize_or(Vec3::Y);
+                        // Along the twig, rolled a little one way or the other.
+                        let roll = rng.between((-0.9, 0.9));
+                        let across = (level * roll.cos() + dir.cross(level) * roll.sin()).normalize_or(level);
+                        let scale = rng.between((0.8, 1.2)) * card_scale;
+                        card(&mut rng, foot, dir, across, CARD * scale, normal);
+                        // And a side shoot, left then right, tilted up or down.
+                        let to_side = if k % 2 == 0 { 1.0 } else { -1.0 };
+                        let shoot = (dir * 0.5 + level * to_side * rng.between((0.6, 1.0)) + Vec3::Y * rng.between((-0.4, 0.7))).normalize_or(dir);
+                        let flat = shoot.cross(Vec3::Y + dir * rng.between((-0.5, 0.5)) + level * rng.between((-0.7, 0.7))).normalize_or(dir);
+                        card(&mut rng, foot, shoot, flat, CARD * 1.15 * scale, normal);
+                        // Every third step the side shoot is a longer twig of its own, with two more sets of leaves
+                        // further along it: in a big mass the foliage branches, it does not just radiate.
+                        if k % 3 == 1 {
+                            let turn = rng.between((-0.8, 0.8));
+                            for step in 1..3u32 {
+                                let at = foot + shoot * (CARD * 0.75 * step as f32);
+                                if out_of(at) > 22.0 {
+                                    break;
+                                }
+                                let twist = turn + step as f32;
+                                let across2 = (flat * twist.cos() + shoot.cross(flat) * twist.sin()).normalize_or(flat);
+                                card(&mut rng, at, shoot, across2, CARD * scale, normal);
+                            }
+                        }
+                    }
+                }
+            }
+            cards
+        })
+    }
+
     /// The wood a ring with cells `cell` cm wide writes: the parts that
     /// are as thick as a cell. (A part is never thicker than the one it
     /// grows from: what is kept holds together down to the trunk.)
     pub fn wood(&self, cell: f32) -> Vec<Stick> {
-        self.parts.iter().filter(|p| p.ra >= cell * 0.5).map(|p| Stick { a: p.a, b: p.b, ra: p.ra, rb: p.rb, axis: axis_code(p.b - p.a) }).collect()
+        let way = |p: &Part| (p.b - p.a).normalize_or_zero();
+        self.parts
+            .iter()
+            .filter(|p| p.ra >= cell * 0.5)
+            .map(|p| {
+                // (By how much it turns from the part it grows from.)
+                let turn = p.parent.map_or(0.0, |parent| way(p).cross(way(&self.parts[parent as usize])).length());
+                Stick { a: p.a, b: p.b, ra: p.ra, rb: p.rb, axis: axis_code(p.b - p.a), blend: p.ra * BLEND * turn }
+            })
+            .collect()
     }
 }
+
+/// How far a part runs into the wood it leaves, of its radius, where it leaves it squarely.
+const BLEND: f32 = 1.2;
 
 /// The tree the viewer shows (viewer.rs), standing on its floor at the
 /// world's origin: the only tree there is, until trees are placed in the world.
@@ -577,7 +813,7 @@ mod tests {
                     let Some(parent) = p.parent else { continue };
                     assert!((parent as usize) < i, "part {i} comes before its parent");
                     let on = &tree.parts[parent as usize];
-                    let stick = Stick { a: on.a, b: on.b, ra: on.ra, rb: on.rb, axis: 1 };
+                    let stick = Stick { a: on.a, b: on.b, ra: on.ra, rb: on.rb, axis: 1, blend: 0.0 };
                     assert!(stick.distance(p.a) < 0.0, "{species:?} seed {seed}: part {i} starts {} cm out of its parent's wood", stick.distance(p.a));
                     assert!(p.ra <= on.ra + 1e-3, "{species:?} seed {seed}: part {i} is thicker than its parent");
                 }
@@ -597,25 +833,27 @@ mod tests {
         for species in ALL {
             let tree = grow(species, 3, 1.0);
             let (lo, hi) = tree.foliage.bounds().unwrap();
-            // How much of the foliage's box is inside it (m3), as a ring with these cells sees it.
-            let volume = |cell: f32| {
+            let grid = ((hi - lo) / FOLIAGE_CELL + 1.0).to_array().iter().product::<f32>() / 1e6;
+            // How much of the sky the foliage hides seen from the side (m2), as a ring with these cells sees it: its outline.
+            let outline = |cell: f32| {
                 let step = cell.max(FOLIAGE_CELL);
-                let n = ((hi - lo) / step).ceil();
-                let mut inside = 0;
-                for i in 0..(n.x * n.y * n.z) as usize {
-                    let p = lo + (Vec3::new((i % n.x as usize) as f32, (i / (n.x * n.z) as usize) as f32, (i / n.x as usize % n.z as usize) as f32) + 0.5) * step;
-                    inside += (tree.foliage.distance(cell, p) < 0.0) as usize;
+                let (lo, n) = (lo - Foliage::reach(cell), ((hi - lo + 2.0 * Foliage::reach(cell)) / step).ceil());
+                let mut hidden = 0;
+                for i in 0..(n.x * n.y) as usize {
+                    let at = |z: usize| lo + (Vec3::new((i % n.x as usize) as f32, (i / n.x as usize) as f32, z as f32) + 0.5) * step;
+                    hidden += (0..n.z as usize).any(|z| tree.foliage.distance(cell, at(z)) < 0.0) as usize;
                 }
-                inside as f32 * step.powi(3) / 1e6
+                hidden as f32 * step * step / 1e4
             };
-            let fine = volume(1.0);
-            assert!(fine > 5.0, "{species:?} has {fine} m3 of foliage");
-            assert_eq!(volume(4.0), volume(16.0), "the fine rings do not read the same foliage");
+            let fine = outline(1.0);
+            assert!(fine > 5.0, "{species:?} hides {fine} m2");
+            assert_eq!(outline(4.0), outline(16.0), "the fine rings do not read the same foliage");
             let mut wood = tree.wood(1.0).len();
-            for cell in [32.0, 64.0, 128.0] {
-                let coarse = volume(cell);
-                println!("{species:?}: {fine:.0} m3 of foliage at 16 cm and finer, {coarse:.0} m3 at {cell} cm");
-                assert!(coarse > fine * 0.5 && coarse < fine * 1.6, "{species:?} at {cell} cm: {coarse} m3 of foliage for {fine}");
+            for cell in [32.0, 64.0, 128.0, 256.0] {
+                let coarse = outline(cell);
+                println!("{species:?}: the foliage hides {fine:.0} m2 at 16 cm and finer, {coarse:.0} m2 at {cell} cm; its grid is {grid:.1} MB");
+                // (At 256 cm a fir is a cell and a half wide: said, not held to.)
+                assert!(cell > 128.0 || coarse > fine * 0.75 && coarse < fine * 1.5, "{species:?} at {cell} cm: {coarse} m2 hidden for {fine}");
                 assert!(tree.wood(cell).len() <= wood, "{species:?}: more wood at {cell} cm");
                 wood = tree.wood(cell).len();
             }
