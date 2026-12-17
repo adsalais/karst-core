@@ -122,6 +122,8 @@ pub struct View {
     pub steps: bool,
     /// A ray toward the sun for every pixel, not for one in four and where those disagree.
     pub every_pixel: bool,
+    /// Leave out the chunks hidden behind nearer ones (occlusion.rs).
+    pub occlusion: bool,
     /// Each frame is drawn a part of a pixel aside and blended into the frames before (taa.wgsl).
     pub taa: bool,
     /// The last ring that is loaded.
@@ -135,6 +137,8 @@ pub struct View {
 pub struct Drawn {
     pub chunks: usize,
     pub triangles: usize,
+    /// Chunks left out for being hidden behind nearer ones (occlusion.rs).
+    pub hidden: usize,
 }
 
 /// Measures how long the graphics card spends in each pass, where it can.
@@ -180,6 +184,9 @@ pub struct Renderer {
     blended: u32,
     detail: Detail,
     targets: Targets,
+    /// Occlusion culling (occlusion.rs): the pass that reduces each frame's depth, and the last grid that came back.
+    reduce: crate::occlusion::DepthReduce,
+    occluders: Option<crate::occlusion::Occluders>,
     timer: Option<Timer>,
     frame: u32,
     nodes: wgpu::Buffer,
@@ -519,7 +526,8 @@ impl Renderer {
             ns_per_tick: queue.get_timestamp_period(),
             ms: [0.0; 3],
         });
-        Renderer { device, queue, target, pipeline, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, kept: 0, before: None, blended: 0, detail, targets, timer, frame: 0, nodes, grid, instances, width, height }
+        let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
+        Renderer { device, queue, target, pipeline, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, width, height }
     }
 
     /// The window has changed size.
@@ -532,6 +540,7 @@ impl Renderer {
         surface.configure(&self.device, config);
         (self.width, self.height) = (width, height);
         self.targets = Targets::new(&self.device, &self.first_rays, &self.light, &self.blit, &self.hud, &self.taa, &self.taa_told, &self.detail, width, height);
+        (self.reduce, self.occluders) = (crate::occlusion::DepthReduce::new(&self.device, &self.targets.place, width, height), None);
         self.before = None;
     }
 
@@ -653,6 +662,10 @@ impl Renderer {
         // The widest angle from the way the camera looks at which anything is seen: a corner of the picture.
         let widest = (half * (1.0 + aspect * aspect).sqrt()).atan();
         let (mut seen, mut instances, mut drawn) = (Vec::new(), Vec::new(), Drawn::default());
+        if let Some(grid) = self.reduce.collect() {
+            self.occluders = Some(grid);
+        }
+        let occluders = self.occluders.as_ref().filter(|_| view.occlusion);
         for d in draws.iter().filter(|_| !view.voxels) {
             let size = rings::chunk_size(d.ring) as f32;
             let corner = (d.chunk.as_dvec3() * size as f64 - view.eye).as_vec3();
@@ -664,6 +677,12 @@ impl Renderer {
             let (centre, radius) = (corner + size * 0.5, size * 0.87 + if d.mesh.leaves { crate::trees::CARD_OUT } else { 0.0 });
             let far = centre.length();
             if far > radius && centre.angle_between(view.forward) > widest + (radius / far).asin() {
+                continue;
+            }
+            // (Not what is hidden behind nearer things: its box, with what its leaf cards stand out of it.)
+            let (lo, out) = (d.chunk.as_dvec3() * size as f64, if d.mesh.leaves { crate::trees::CARD_OUT as f64 } else { 0.0 });
+            if occluders.is_some_and(|o| o.hides(lo - out, lo + size as f64 + out, view.eye)) {
+                drawn.hidden += 1;
                 continue;
             }
             instances.push(Instance { chunk: corner.extend(rings::cell(d.ring) as f32).to_array(), ring: [d.ring as f32, d.stands_in as u8 as f32, 0.0, 0.0] });
@@ -718,6 +737,10 @@ impl Renderer {
                 pass.set_index_buffer(mesh.buffer.slice(mesh.vertex_bytes..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..mesh.indices, 0, i as u32..i as u32 + 1);
             }
+        }
+        if view.occlusion && !view.voxels {
+            let right = view.forward.cross(view.up).normalize();
+            self.reduce.encode(&mut encoder, &self.queue, crate::occlusion::Seen { pos: view.eye, fwd: view.forward, right, up: right.cross(view.forward), tan_x: half * aspect, tan_y: half });
         }
         let first_rays = !view.voxels && !view.every_pixel;
         if first_rays {
@@ -789,6 +812,7 @@ impl Renderer {
             encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.read, 0, 48);
         }
         self.queue.submit([encoder.finish()]);
+        self.reduce.submitted();
         if let Some(t) = timed {
             t.state.store(1, Ordering::Release);
             let state = t.state.clone();

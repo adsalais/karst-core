@@ -52,6 +52,7 @@ mod gpu;
 mod hud;
 mod land;
 mod mesh;
+mod occlusion;
 mod octree;
 mod rings;
 mod sky;
@@ -127,6 +128,7 @@ fn picture(start: Start, args: &[String], file: &str) {
     (game.clock, game.sliders) = (args.iter().any(|a| a == "--ui"), true);
     game.steps = args.iter().any(|a| a == "--steps");
     game.every_pixel = args.iter().any(|a| a == "--every-pixel");
+    game.occlusion = !args.iter().any(|a| a == "--no-occlusion");
     game.taa = !args.iter().any(|a| a == "--no-taa");
     // (A second and more of frames: the loading screen fades, and the pass times come back for the readout.)
     let mut drawn = Default::default();
@@ -170,7 +172,7 @@ fn picture(start: Start, args: &[String], file: &str) {
         game.held_at = Some(done);
         drawn = game.draw(&mut r, 1.0 / 60.0);
     }
-    println!("drew {} chunks, {:.2} M triangles", drawn.chunks, drawn.triangles as f64 / 1e6);
+    println!("drew {} chunks, {:.2} M triangles; {} chunks hidden behind nearer ones", drawn.chunks, drawn.triangles as f64 / 1e6, drawn.hidden);
     if let Some([mesh, light, display]) = r.pass_ms() {
         println!("the graphics card's time: mesh pass {mesh:.2} ms, light pass {light:.2} ms, display pass {display:.2} ms");
     }
