@@ -74,24 +74,55 @@ const LEAF_LAYERS: i32 = 10;    // the layers whose leaves are drawn; deeper one
 // let 0.95 through a layer where the even one lets 0.87, and where a
 // fir's shade met an oak's there was an edge.)
 const NEEDLE_COVER: f32 = 0.076;
-const SHADE_GRID: i32 = 1048576;   // 2 to the 20th: see `leaf_shade`
+// The squares the leaves' shadows are placed in (cm, 2 to the `SHADE_SHIFT`th), and how far from an edge the next one's come in: see `leaf_shade`.
+const SHADE_SHIFT: u32 = 20u;
+const SHADE_GRID: i32 = 1 << SHADE_SHIFT;
+const SHADE_SEAM: f32 = 2000.0;
+
+// The leaves' shadows at a point `at` from the camera.
+//
+// Their pattern is not worked out from the world's origin, where a point
+// 1000 km out is known to 8 cm only and the shadows would swim as the
+// camera moves: the world is in squares of `SHADE_GRID` cm, and a point's
+// place is taken from the middle of its own square, in whole numbers:
+// exact to 0.03 cm anywhere. Each square has the pattern over again, so
+// that it would break along their edges: within `SHADE_SEAM` of an edge
+// the pattern of the square beside goes over into it, half of each on
+// the edge itself. That is fixed on the ground: nothing changes as the
+// camera goes over an edge. (Taken from the camera's own square it
+// changed all at once there.) Within 5 km of the origin, less the seam,
+// it is what it was. (Seen with squares of 10 m and a seam of 1.5 m:
+// no edge in the picture, and the picture differs from the one without
+// a seam in bands along the edges only.)
 fn leaf_shade(cm: f32, begins: f32, needles: bool, at: vec3<f32>) -> f32 {
     if (cm <= 0.0) {
         return 1.0;
     }
+    let loose = globals.eye_in_window[0].xz + at.xz;
+    let whole = globals.window[0].xz * i32(CHUNK) + vec2<i32>(floor(loose));
+    let square = (whole + SHADE_GRID / 2) >> vec2<u32>(SHADE_SHIFT);
+    let within = vec2<f32>(whole - square * SHADE_GRID) + loose - floor(loose);
+    let side = select(vec2<f32>(-1.0), vec2<f32>(1.0), within >= vec2<f32>(0.0));
+    // How much of the square beside, along x and along z.
+    let beside = 0.5 * clamp(1.0 - (0.5 * f32(SHADE_GRID) - abs(within)) / SHADE_SEAM, vec2<f32>(0.0), vec2<f32>(1.0));
+    var light = 0.0;
+    for (var n = 0; n < 4; n++) {
+        let over = vec2<f32>(f32(n & 1), f32(n >> 1));
+        let share = mix(1.0 - beside, beside, over);
+        if (share.x * share.y > 0.0) {
+            let place = within - over * side * f32(SHADE_GRID);
+            light += share.x * share.y * leaf_shade_in(cm, begins, needles, at, vec3<f32>(place.x, cam_alt() + at.y, place.y));
+        }
+    }
+    return light;
+}
+
+// What the leaves between a point and the sun leave of its light, as a
+// pattern of shadows: `at` from the camera, at `world` in its square.
+fn leaf_shade_in(cm: f32, begins: f32, needles: bool, at: vec3<f32>, world: vec3<f32>) -> f32 {
     // Where the point is on the plane that faces the sun (cm).
     let sun = globals.sun.xyz;
     let level = normalize(cross(sun, select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(sun.y) > 0.99)));
-    // (Not from the world's origin, where a point 1000 km out is known
-    // to 8 cm only and the leaves' shadows would swim as the camera
-    // moves: from the nearest corner of a grid of `SHADE_GRID` cm, worked
-    // out in whole numbers, so that the place is exact to 0.03 cm
-    // anywhere. The pattern is another on each square of that grid: it
-    // changes all at once when the camera's window goes from one to
-    // the next, every 10 km. Within 5 km of the origin it is what it
-    // was.)
-    let anchor = ((globals.window[0].xz * i32(CHUNK) + SHADE_GRID / 2) & vec2<i32>(SHADE_GRID - 1)) - SHADE_GRID / 2;
-    let world = vec3<f32>(f32(anchor.x) + globals.eye_in_window[0].x + at.x, cam_alt() + at.y, f32(anchor.y) + globals.eye_in_window[0].z + at.z);
     let uv = vec2<f32>(dot(world, level), dot(world, cross(sun, level)));
     // The clumps: smooth noise, 55 cm across.
     let c = uv / 55.0;
