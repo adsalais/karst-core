@@ -38,7 +38,7 @@ struct VOut {
 // One leaf card in how many is drawn at a distance, told in units of
 // where the ring of 4 cm hands over (`Card::fewer` in trees.rs, the same).
 fn fewer_at(far: f32) -> f32 {
-    return clamp(far * far, 1.0, 4.0);
+    return clamp(2.0 * far * far, 1.0, 8.0);
 }
 
 @vertex
