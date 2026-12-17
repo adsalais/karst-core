@@ -613,7 +613,14 @@ impl Growing {
         let foot = self.bent(None, Vec3::ZERO - Vec3::Y * 20.0, Vec3::Y * girth * 0.7, Vec3::Y * girth * 1.6, girth * 1.4, girth * 1.02, 2, 0);
         // (To where its first limb leaves it; from there on see below.)
         let first_limb = fork * 0.52 + lean;
-        let trunk = self.bent(Some(foot), Vec3::Y * girth * 1.6, first_limb * 0.6, first_limb, girth * 1.02, girth * 0.9, 3, 0);
+        // (Bent a little on its way, about a point between its two ends.
+        // It was bent about a point six tenths of the way from the soil
+        // to its end, which on a tree whose first limb is low is under
+        // where it begins: its first piece ran 5 cm sideways, and wood
+        // swells where a part turns from the one before (`blend`). That
+        // made a barrel of the foot, with a shoulder round it.)
+        let begins = Vec3::Y * girth * 1.6;
+        let trunk = self.bent(Some(foot), begins, begins.lerp(first_limb, 0.5) - lean * 0.2, first_limb, girth * 1.02, girth * 0.9, 3, 0);
         if age > 0.45 {
             let count = 6 + (self.rng.next() * 3.0) as u32;
             self.roots(girth, count, foot);
