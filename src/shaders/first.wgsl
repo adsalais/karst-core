@@ -18,8 +18,8 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 // was needles.
 struct Sent {
     @location(0) sun: vec4<f32>,
-    // How much of the sky's light gets there: `sky_open`.
-    @location(1) open: f32,
+    // How much of the sky's light gets there, and whether rain does: `sky_open`.
+    @location(1) open: vec2<f32>,
 }
 
 @fragment
@@ -30,7 +30,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> Sent {
     let faces = textureLoad(facing, vec2<i32>(fc.xy) * 2, 0);
     let n = faces.xyz;
     if (at.w == 0.0) {
-        return Sent(vec4<f32>(-1.0), 1.0);
+        return Sent(vec4<f32>(-1.0), vec2<f32>(1.0));
     }
     let open = sky_open(at, n, u32(faces.w));
     if (dot(n, globals.sun.xyz) <= 0.0 || sun_color().b <= 0.0) {

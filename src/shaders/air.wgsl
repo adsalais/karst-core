@@ -143,6 +143,30 @@ fn unshown(d: vec3<f32>) -> vec3<f32> {
 // 5 582 before there was a sky.
 const SENT_BACK: f32 = 0.2;
 
+// How rough the ground is, dry (chalky: it has no shine of its own
+// here) and soaked. 1 would be chalk, 0 a mirror.
+const DRY_ROUGH: f32 = 0.85;
+const WET_ROUGH: f32 = 0.32;
+
+// The sun's glint on a surface facing `n`, seen from `v`, the sun toward
+// `l` (GGX, not a metal; with the share of the sun's light that falls on
+// it). From Karst.
+fn sun_glint(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, rough: f32) -> f32 {
+    let ndl = dot(n, l);
+    let ndv = max(dot(n, v), 1e-3);
+    if (ndl <= 0.0) {
+        return 0.0;
+    }
+    let h = normalize(v + l);
+    let ndh = max(dot(n, h), 0.0);
+    let a = rough * rough;
+    let a2 = a * a;
+    let d = ndh * ndh * (a2 - 1.0) + 1.0;
+    let spread = a2 / (3.14159265 * d * d);
+    let seen = 0.5 / (ndl * sqrt(ndv * ndv * (1.0 - a2) + a2) + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2));
+    return spread * seen * (0.04 + 0.96 * pow(1.0 - max(dot(v, h), 0.0), 5.0)) * ndl * 3.14159265;
+}
+
 // The light off a surface of colour `colour` facing `n` that gets
 // `sunlight` of the main light (0 to 1). `relief`: the way its finer
 // relief faces there (`n` where there is none).

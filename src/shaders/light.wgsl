@@ -295,11 +295,35 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let far = length(at.xyz);
     let base = globals.window[ring].xyz * i32(CHUNK * at.w);
     let look = look_of(u32(surface.w), base, globals.eye_in_window[ring].xyz * at.w + at.xyz, n, far, -at.xyz / far, far * globals.up.w, axis);
+    // The sky's light, and whether rain gets there (`sky_open`), are known
+    // for one pixel in four too: from the ones
+    // this pixel lies between, each by how near it is on the screen and
+    // in the world (a leaf in front of far ground takes nothing from it).
+    var open = vec2<f32>(0.0);
+    if (globals.sun.w != 0.0) {
+        // (A ray for every pixel: the first pass was not run.)
+        open = sky_open(at, n, u32(surface.w));
+    } else {
+        let px = vec2<i32>(fc.xy);
+        let last = vec2<i32>(textureDimensions(sky_opens)) - 1;
+        var weight = 0.0;
+        for (var k = 0; k < 4; k++) {
+            let other = clamp(px / 2 + vec2<i32>(k % 2, k / 2), vec2<i32>(0), last);
+            let apart = max(vec2<f32>(0.0), 1.0 - abs(vec2<f32>(other * 2 - px)) * 0.5);
+            let there = textureLoad(place, other * 2, 0);
+            let off = length(there.xyz - at.xyz) / (OPEN_NEAR + far * 0.01);
+            let w = (apart.x * apart.y + 1e-4) * f32(there.w >= 1.0) / (1.0 + off * off);
+            open += textureLoad(sky_opens, other, 0).xy * w;
+            weight += w;
+        }
+        open = select(vec2<f32>(1.0), open / weight, weight > 0.0);
+    }
     // What the weather has left on it (not on the land's own snow): the
     // snow that lies, hoar frost, rain. From Karst. The snow is a look
     // only: it whitens the ground and has no depth of its own.
     var colour = look.colour;
     var relief = look.normal;
+    var wet = 0.0;
     if (u32(surface.w) != 6u) {
         let local = globals.eye_in_window[ring].xyz * at.w + at.xyz;
         let above = cam_alt() + at.y;
@@ -320,8 +344,12 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // (A little blue in the hollows of the snow's surface, so that it is not one flat white.)
         colour = mix(colour, vec3<f32>(0.90, 0.93, 0.98) * (0.93 + 0.07 * vnoise(base, local, 60)), snowy);
         relief = normalize(mix(relief, n, snowy * 0.8));
-        // Rain: wet things are darker.
-        colour *= 1.0 - 0.38 * globals.wx[1].y * smoothstep(-1.0, 1.0, cold) * (1.0 - snowy);
+        // Rain: wet things are darker, and shine (below). Where the rain
+        // gets to: not under a roof or a bough, and under foliage by how
+        // much of the sky it leaves. (Foliage itself is wet all through.)
+        let rained = select(open.y * clamp((open.x - SKY_LEAST) / (1.0 - SKY_LEAST), 0.0, 1.0), 1.0, is_foliage(u32(surface.w)));
+        wet = globals.wx[1].y * smoothstep(-1.0, 1.0, cold) * (1.0 - snowy) * rained;
+        colour *= 1.0 - 0.38 * wet;
     }
     // (The ray was sent, or not, by the way the mesh faces; the light it brings falls on the finer relief.)
     sunlight *= max(dot(relief, globals.sun.xyz), 0.0) / max(dot(n, globals.sun.xyz), 1e-3);
@@ -330,27 +358,26 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let rd = at.xyz / far;
     // (And the sky lights a leaf card from either side as well: the side that faces up.)
     let turned = select(1.0, sign(n.y), axis != 0u && is_foliage(u32(surface.w)));
-    // The sky's light is known for one pixel in four too: from the ones
-    // this pixel lies between, each by how near it is on the screen and
-    // in the world (a leaf in front of far ground takes nothing from it).
-    var open = 0.0;
-    if (globals.sun.w != 0.0) {
-        // (A ray for every pixel: the first pass was not run.)
-        open = sky_open(at, n, u32(surface.w));
-    } else {
-        let px = vec2<i32>(fc.xy);
-        let last = vec2<i32>(textureDimensions(sky_opens)) - 1;
-        var weight = 0.0;
-        for (var k = 0; k < 4; k++) {
-            let other = clamp(px / 2 + vec2<i32>(k % 2, k / 2), vec2<i32>(0), last);
-            let apart = max(vec2<f32>(0.0), 1.0 - abs(vec2<f32>(other * 2 - px)) * 0.5);
-            let there = textureLoad(place, other * 2, 0);
-            let off = length(there.xyz - at.xyz) / (OPEN_NEAR + far * 0.01);
-            let w = (apart.x * apart.y + 1e-4) * f32(there.w >= 1.0) / (1.0 + off * off);
-            open += textureLoad(sky_opens, other, 0).x * w;
-            weight += w;
-        }
-        open = select(1.0, open / weight, weight > 0.0);
+    // Wet ground shines: the sky in it where it is seen at a low angle,
+    // and the sun's glint. From Karst, less its traced mirror image. (Not
+    // a mass of leaves, which looked like plastic there.) Grass a third
+    // as much as rock, sand or bark: blades do not make a mirror, and
+    // with the whole of it a soaked meadow was a pale grey film. The
+    // sky is mirrored in the surface with a quarter of its relief, the
+    // sun's glint with half: with all of it the film was streaked along
+    // every ridge of the ground's grain, and every grain glinted alone.
+    var shine = vec3<f32>(0.0);
+    if (wet > 0.0 && !is_foliage(u32(surface.w))) {
+        let much = select(1.0, 0.35, u32(surface.w) == 1u);
+        let rough = mix(DRY_ROUGH, WET_ROUGH, 0.75 * wet * much);
+        let level = normalize(3.0 * n + relief);
+        let low = pow(1.0 - max(dot(level, -rd), 0.0), 5.0);
+        var mirrored = reflect(rd, level);
+        mirrored = normalize(vec3<f32>(mirrored.x, max(mirrored.y, 0.02), mirrored.z));
+        shine = plain_sky(mirrored, false) * (0.04 + 0.96 * low) * ((1.0 - rough) * (1.0 - rough) - (1.0 - DRY_ROUGH) * (1.0 - DRY_ROUGH)) * open.x;
+        let facing = normalize(n + relief);
+        let reaching = sunlight / max(dot(relief, globals.sun.xyz), 1e-3);
+        shine += sun_color() * reaching * max(sun_glint(facing, -rd, globals.sun.xyz, rough) - sun_glint(facing, -rd, globals.sun.xyz, DRY_ROUGH), 0.0);
     }
-    return vec4<f32>(struck(shown(exposure() * under_clouds(fogged(lit(colour, n * turned, relief * turned, sunlight, open), rd, far), rd, far, fc.xy)), rd, far), 1.0);
+    return vec4<f32>(struck(shown(exposure() * under_clouds(fogged(lit(colour, n * turned, relief * turned, sunlight, open.x) + shine, rd, far), rd, far, fc.xy)), rd, far), 1.0);
 }

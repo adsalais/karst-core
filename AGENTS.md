@@ -767,6 +767,13 @@ Update this list with each piece.
   roof or a bough, fewer under foliage. With the display pass, which
   they are timed with: 0.30 ms in a shower for 0.09 ms without, one run
   each.
+- Wet ground is darker and shines (the sky at a low angle, the sun's
+  glint: the end of `shaders/light.wgsl`), where the rain gets to: the
+  first rays' pass sends a ray straight up for solid cover while it
+  rains or the ground is wet (`rain_reaches` in `shaders/rays.wgsl`),
+  and under foliage it is by how much of the sky the foliage leaves.
+  Light pass 6.72 to 6.91 ms against 5.53 to 5.74 in rain, nine trees
+  in view, and the same as before in fair weather.
 - The sky, from Karst: the sun's course by the hour and the date, the
   moon as the light once the sun has set, its phases, the stars, the
   Milky Way and the shooting stars (`sky.rs`, tested there;
