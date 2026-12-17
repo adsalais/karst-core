@@ -439,20 +439,26 @@ fn fir_spray_soft(uv: vec2<f32>, blur: f32) -> f32 {
 
 // A frond as it is drawn, where a pixel is `pixel` of the card across:
 // nothing of it thinner than a pixel and a half (as a ring's wood is
-// never thinner than its cells: `Skeleton::wood`). Near, its needles.
-// As a needle comes down to a pixel they widen until they close, and
-// the frond is the strip they fill, narrower, so that it covers what
-// they did; further off the strip is kept as wide as that.
-// (A needle is 0.36 cm wide and 0.8 cm from the next: from 5 m on a
-// pixel was on one or between two as it fell, and a fir flickered,
-// standing or walking, most under snow, white on dark.)
-// Under a snowy fir in a wood of 100, pixels that change by more than
-// 8 levels from one frame to the next, standing: 4 415 to 8 642 for
-// 16 527 to 31 783; by more than 24 with the camera 2 mm on, one frame
-// each: 45 621 for 117 984. A fir is fuller for it from 13 m on, and
-// its boughs show less. With the strip a pixel wide at the least:
-// 10 756 to 14 816 and 52 868, and as full. With no least width the
-// fir is as it was to look at: 15 569 to 21 970 and 63 202.
+// never thinner than its cells: `Skeleton::wood`). Its needles are
+// drawn one by one only where each is two pixels wide and more, within
+// a metre of the eye; from there to 2 m they widen until they close,
+// and the frond is the strip they fill, narrower, so that it covers
+// what they did; further off the strip is kept as wide as that.
+// (A needle is 0.36 cm wide and 0.8 cm from the next: from 2 m on a
+// pixel was on one or between two as it fell, and each frame falls a
+// part of a pixel aside of the last: a fir flickered, standing or
+// walking, most under snow, white on dark.)
+// By a snowy fir 5 m off, standing, pixels that change by more than 4
+// levels from one frame to the next of one run (three pairs): 479 to
+// 3 517 for 3 804 to 7 900; by more than 8: 54 to 599 for 391 to
+// 1 432. Closed from 2.3 m to 7 m, as it first was: 1 964 to 2 908 and
+// 279 to 307; and with the camera 2 mm on, one frame each, 30 526
+// pixels off by more than 24 for 17 235 closed by 2 m.
+// A fir is fuller for it from 13 m on, and its fronds are strips from
+// 2 m. With the strip a pixel wide at the least it flickered more and
+// was as full; with no least width it was as it had been to look at,
+// and flickered as much standing. Needles 1.3 cm apart for 0.8: no
+// better.
 // (Half a strip's least width, in pixels.)
 const THIN: f32 = 0.75;
 fn frond_seen(p: vec2<f32>, len: f32, y_from: f32, needle: f32, slope: f32, gap: f32, pixel: f32) -> bool {
@@ -463,7 +469,7 @@ fn frond_seen(p: vec2<f32>, len: f32, y_from: f32, needle: f32, slope: f32, gap:
     if (y0 < y_from || y0 > len) {
         return false;
     }
-    let closed = smoothstep(0.3 * gap, 0.9 * gap, pixel);
+    let closed = smoothstep(0.1 * gap, 0.25 * gap, pixel);
     let n = floor(y0 / gap + 0.5 * step(0.0, p.x));
     let own = fract(sin(n * 12.9898 + 4.1 * step(0.0, p.x)) * 43758.5453);
     let shorter = (1.0 - 0.45 * (y0 - y_from) / (len - y_from)) / sqrt(1.0 + slope * slope);
