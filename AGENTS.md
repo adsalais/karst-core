@@ -744,6 +744,17 @@ Weighed and not made:
 - Cubes drawn a cube or its eight with nothing behind: bright threads
   where two levels meet (see "What has been migrated").
 
+- The fallen leaves' two loops made cheaper without changing a pixel
+  (`leaf_carpet`): the single leaves are 1.2 ms of the light pass
+  looking down at them (6.65 to 6.72 ms for 5.51 without, the wood of
+  100 in November), and it is the asking of 27 leaves twice, three
+  hashes each, not what is done with those found. Kept: a leaf too far
+  to reach the place is left before its outline is worked out, and the
+  part of the hash the nine squares share is worked out once: 6.64 to
+  6.88 ms for 6.74 to 6.97. Dropped: the leaves that lie there kept in
+  an array of 27 for the second loop, 8.86 to 8.95 ms. What is left is
+  the loops themselves; fewer leaves asked would be another carpet.
+
 # What has been migrated
 
 Update this list with each piece.
