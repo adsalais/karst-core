@@ -263,7 +263,7 @@ impl Column {
     /// cards dissolve, which is never nearer than the ring whose cells are
     /// as wide as the foliage's (at 1280 x 720 the mass comes in from 50 m,
     /// and that ring begins at 41 m). So the finer rings make no triangles
-    /// of it (`mesh::net`). (In a picture under some 400 pixels high the
+    /// of it (`mesh::cells`). (In a picture under some 400 pixels high the
     /// cards would dissolve nearer than that ring, with nothing behind.)
     pub fn draws_foliage(&self, _cy: i32) -> bool {
         rings::cell(self.l) as f32 >= trees::FOLIAGE_CELL

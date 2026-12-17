@@ -154,13 +154,14 @@ not exist yet.
 ## What must come at once is not made simpler
 
 When trees can be cut: the mesh of what has just been cut (the falling
-piece, the stump, the chunks the cut went through) is made without
-simplification, `mesh::net`'s whole surface, and shown at once. Making a
-chunk's mesh simpler is six times the work of making it (6.7 ms against
-1.1 ms, measured over a load), and a cut must not wait for it. The
-simpler mesh may take its place afterwards, when a thread has had the
-time. The same goes for anything else the player does and must see
-answered in the next frames, edits above all.
+piece, the stump, the chunks the cut went through) is shown at once,
+made without simplification if making it simpler would make it wait.
+(Written when the processor made the meshes, and making one simpler was
+six times the work of making it, 6.7 ms against 1.1 ms. The graphics
+card makes them now, mesher.rs, simpler in the same pass: what a cut
+must not wait for there is the chunks still loading ahead of it.) The
+same goes for anything else the player does and must see answered in
+the next frames, edits above all.
 
 # Reuse
 
@@ -638,7 +639,7 @@ Tried and dropped:
     collapse.
 
 - The meshes made on the graphics card (mesher.rs, merged: it is how
-  meshes are made, and `--cpu-mesh` gives the processor's). What it
+  meshes are made; the processor's mesher it replaced is gone). What it
   is and what it costs:
   - the threads send a chunk's cells, three numbers each; a compute
     shader makes the surface nets, makes them simpler (in rounds:
@@ -727,9 +728,9 @@ Update this list with each piece.
   number, and nothing may count on it being one.
 - A chunk as an octree, with the surface in its cells: `octree.rs`. The
   land written into it: `land.rs`. Its mesh, made from the octrees:
-  `mesh.rs`, then made simpler where the surface is flat or bends
-  gently (the meshoptimizer library's edge collapse, not Karst's blocks
-  of vertices: the reasons and the measurements are in `mesh.rs`).
+  the cells in `mesh.rs`, the triangles on the graphics card
+  (`mesher.rs`), where they are made simpler where the surface is flat
+  or bends gently.
 - A chunk made from the eight chunks of the ring before it, from their
   octrees alone: `octree::coarser`. Nothing uses it yet; it is how an
   edit will reach the coarser rings.
@@ -1185,7 +1186,7 @@ Update this list with each piece.
   limbs are a fixed share of the wood they leave, not yet by their
   sections as the other oak's.
 - Near foliage (as it was before the leaf cards, which changed it: see Leaves): the rings with cells finer than the foliage's 16 cm
-  do not draw it (`mesh::net`), since there is nothing finer in it:
+  do not draw it (`mesh::cells`), since there is nothing finer in it:
   the ring of 16 cm does, as near as the camera (mesh.wgsl), and what
   the finer rings hold of it in their octrees is for the rays. Two
   things go with it. Near the wood the ring of 16 cm writes too (two of

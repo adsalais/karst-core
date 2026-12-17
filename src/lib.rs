@@ -46,8 +46,6 @@
 //!   --overlay                  with the readout
 //!   --ui                       with the clock and the sliders
 //!   --loading F                with the loading screen at F done (0 to 1; 1: ready)
-//!   --cpu-mesh                 the chunks' meshes made by the processor, not
-//!                              by the graphics card (mesher.rs)
 //!   --run M_PER_S --metres M   first go forward that far at that speed, on
 //!                              foot, in real time, and say how the loading kept up
 
@@ -236,9 +234,6 @@ pub fn run(viewer: bool) {
     // (A wood to try loading on: so many trees round the start, one to a square of so many metres.)
     if let Some(count) = arg::<usize>(&args, "--forest") {
         trees::plant(count, cam[0] as f32 * 100.0, cam[2] as f32 * 100.0, arg::<f32>(&args, "--spacing").unwrap_or(8.0) * 100.0);
-    }
-    if args.iter().any(|a| a == "--cpu-mesh") {
-        mesh::ON_THE_CARD.store(false, std::sync::atomic::Ordering::Relaxed);
     }
     let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], pixels: arg(&args, "--pixels").unwrap_or(rings::PIXELS), cache: (arg::<usize>(&args, "--cache").unwrap_or(CACHE_MB) << 20, arg::<u64>(&args, "--parked").unwrap_or(PARKED_MB) << 20), viewer: None };
     if viewer {
