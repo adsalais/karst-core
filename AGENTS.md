@@ -530,6 +530,11 @@ Tried and dropped:
   batch for 64, as many columns waiting as with the processor's
   meshes.
 
+- On the card's mesher, for trees seen from near: bark vertices
+  made one whichever way they face. The oak from 3 m has 3.53 M
+  triangles for 3.52 M: nothing. (It has 1.29 M with the processor's
+  meshes; what holds the others has not been found.)
+
 Weighed and not made:
 
 - The rays finding a cube by going down one tree of pointers, in
