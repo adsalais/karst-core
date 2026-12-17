@@ -10,6 +10,9 @@
 // How far apart (of the sun's whole light) the pixels around may be for
 // one between them to take their light and send no ray.
 const AGREE: f32 = 0.02;
+// And how far apart those right beside a pixel may be for it to take
+// what lies between them, by how near each is.
+const SMOOTH: f32 = 0.25;
 // How many of the nine must be of a pixel's surface for it to take their light.
 const MOST_OF_NINE: f32 = 3.0;
 
@@ -162,6 +165,12 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         let leaf = surface.w == 14.0 || surface.w == 15.0;
         var theirs = vec4<f32>(0.0);
         var count = 0.0;
+        // Those right beside it (itself, or the two or four it lies
+        // between), each by how near it is.
+        var beside = vec4<f32>(0.0);
+        var near = 0.0;
+        var least = 1.0;
+        var most = -1.0;
         for (var k = 0; k < 9; k++) {
             let other = clamp((px + 1) / 2 + vec2<i32>(k % 3, k / 3) - 1, vec2<i32>(0), last);
             let sent = textureLoad(first, other, 0);
@@ -176,6 +185,13 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
                 high = max(high, light);
                 theirs += sent;
                 count += 1.0;
+                let apart = max(vec2<f32>(0.0), 1.0 - abs(vec2<f32>(other * 2 - px)) * 0.5);
+                if (apart.x * apart.y > 0.0) {
+                    beside += sent * apart.x * apart.y;
+                    near += apart.x * apart.y;
+                    least = min(least, light);
+                    most = max(most, light);
+                }
             }
         }
         theirs /= max(count, 1.0);
@@ -188,6 +204,17 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             if (globals.rings.w > 0.0) {
                 // (The steps view: no ray of its own.)
                 return vec4<f32>(0.0, 0.0, 0.25 + 0.25 * low, 1.0);
+            }
+        } else if (globals.sun.w == 0.0 && !leaf && near > 0.99 && most - least < SMOOTH) {
+            // They do not agree, and the light changes slowly here: the
+            // soft edge of a shadow cast from far off. Under bare trees
+            // and a low sun that is most of the ground, every twig's
+            // shadow as wide as the sun makes it from up there, and
+            // each of those pixels sent its own ray.
+            beside /= near;
+            sunlight *= beside.x * leaf_shade(beside.y, beside.z, beside.w > 0.5, at.xyz);
+            if (globals.rings.w > 0.0) {
+                return vec4<f32>(0.0, 0.25, 0.25 + 0.25 * least, 1.0);
             }
         } else {
         let ray = sun_ray(at, n, u32(surface.w));
