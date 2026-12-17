@@ -56,6 +56,7 @@ fn nth(id: vec3<u32>) -> u32 {
 const STAYS: u32 = 1u;
 const UNDONE: u32 = 2u;
 const USED: u32 = 4u;
+const REFUSED: u32 = 8u;
 const NONE: u32 = 0xffffffffu;
 
 fn slot_of(word: u32) -> u32 {
@@ -237,11 +238,12 @@ fn cost(a: u32, b: u32, tolerance: f32) -> f32 {
     return (here.c + there.c) / (tolerance * tolerance);
 }
 
-// A round of joining, in three passes. First no vertex has a best neighbour.
+// A round of joining, in four passes. First no vertex has a best neighbour.
 @compute @workgroup_size(64)
 fn forget(@builtin(global_invocation_id) id: vec3<u32>) {
     if (nth(id) < arrayLength(&cells) / 3u) {
         atomicStore(&best[nth(id)], NONE);
+        atomicAnd(&flags[nth(id)], ~REFUSED);
     }
 }
 
@@ -278,6 +280,10 @@ fn propose(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         let c = cost(mine, theirs, slots[slot].tolerance);
         if (c <= 1.0) {
+            // (The cost in eight steps only: a vertex whose best
+            // joining is refused then tries another the round after.
+            // In 62 steps an oak from 3 m had 2.53 M triangles for
+            // 2.20 M, in two steps 2.24 M.)
             // (Among those that cost as much, by a number drawn for the
             // pair and the round, the same from both sides: by the
             // cells' own numbers, which run along the surface, each
@@ -287,7 +293,60 @@ fn propose(@builtin(global_invocation_id) id: vec3<u32>) {
             drawn ^= drawn >> 15u;
             drawn *= 0x2c1b3c6du;
             drawn ^= drawn >> 12u;
-            atomicMin(&best[mine], (u32(c * 62.0) << 26u) | ((drawn & 63u) << 20u) | theirs);
+            atomicMin(&best[mine], (u32(c * 7.0) << 29u) | ((drawn & 511u) << 20u) | theirs);
+        }
+    }
+}
+
+// Whether two vertices have chosen each other.
+fn chosen(cell: u32) -> u32 {
+    let found = atomicLoad(&best[cell]);
+    if (found == NONE) {
+        return NONE;
+    }
+    let other = found & 0xfffffu;
+    let theirs = atomicLoad(&best[other]);
+    if (theirs == NONE || (theirs & 0xfffffu) != cell) {
+        return NONE;
+    }
+    return other;
+}
+
+// Then every triangle looks at each of its corners that is to go to
+// another vertex's place: if that turns the triangle over (seen from
+// where its corners face), the joining is refused.
+@compute @workgroup_size(64)
+fn refuse(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (!own(nth(id))) {
+        return;
+    }
+    for (var axis = 0u; axis < 3u; axis++) {
+        let q = quad_of(nth(id), axis);
+        if (!whole(q)) {
+            continue;
+        }
+        for (var n = 0u; n < 2u; n++) {
+            let was = corners(q, n);
+            let now = vec3<u32>(became(was.x).x, became(was.y).x, became(was.z).x);
+            if (now.x == now.y || now.y == now.z || now.x == now.z) {
+                continue;
+            }
+            let toward = facing(was.x) + facing(was.y) + facing(was.z);
+            var at = array<vec3<f32>, 3>(point(now.x), point(now.y), point(now.z));
+            if (dot(cross(at[1] - at[0], at[2] - at[0]), toward) <= 0.0) {
+                continue;
+            }
+            for (var i = 0u; i < 3u; i++) {
+                let to = chosen(now[i]);
+                if (to == NONE || to > now[i] || to == now[(i + 1u) % 3u] || to == now[(i + 2u) % 3u]) {
+                    continue;
+                }
+                var then = at;
+                then[i] = point(to);
+                if (dot(cross(then[1] - then[0], then[2] - then[0]), toward) <= 0.0) {
+                    atomicOr(&flags[now[i]], REFUSED);
+                }
+            }
         }
     }
 }
@@ -300,13 +359,8 @@ fn pair(@builtin(global_invocation_id) id: vec3<u32>) {
     if (cell >= arrayLength(&cells) / 3u || cells[cell * 3u] == NONE) {
         return;
     }
-    let found = atomicLoad(&best[cell]);
-    if (found == NONE) {
-        return;
-    }
-    let other = found & 0xfffffu;
-    let theirs = atomicLoad(&best[other]);
-    if (theirs == NONE || (theirs & 0xfffffu) != cell) {
+    let other = chosen(cell);
+    if (other == NONE || (atomicLoad(&flags[max(cell, other)]) & REFUSED) != 0u) {
         return;
     }
     if (cell > other) {

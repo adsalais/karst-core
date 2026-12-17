@@ -43,8 +43,8 @@ fn dispatch(pass: &mut wgpu::ComputePass, threads: usize) {
 pub struct Mesher {
     /// The passes, in the order they are run, and whether each goes by the cells (or by the blocks of a level).
     passes: Vec<wgpu::ComputePipeline>,
-    /// A round of joining: its three passes.
-    round: [wgpu::ComputePipeline; 3],
+    /// A round of joining: its four passes.
+    round: [wgpu::ComputePipeline; 4],
     bind: wgpu::BindGroup,
     /// For each level of blocks, what tells `cluster` which it is at.
     levels: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
@@ -102,7 +102,7 @@ impl Mesher {
         let mut passes = vec![pipeline("scatter"), pipeline("mark")];
         passes.extend((0..CHECKS).map(|_| pipeline("check")));
         passes.extend(["used", "number_them", "join"].map(pipeline));
-        Mesher { passes, round: ["forget", "propose", "pair"].map(pipeline), levels, bind, cells, slots, table, counts, indices, vertices, read, waiting: VecDeque::new(), flying: Vec::new(), state: Arc::new(AtomicU8::new(0)), next: 0 }
+        Mesher { passes, round: ["forget", "propose", "refuse", "pair"].map(pipeline), levels, bind, cells, slots, table, counts, indices, vertices, read, waiting: VecDeque::new(), flying: Vec::new(), state: Arc::new(AtomicU8::new(0)), next: 0 }
     }
 
     /// Asks for the mesh of the chunk that has these cells. The ticket is what `made` will call it.
