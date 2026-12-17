@@ -188,7 +188,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // (Less the part of a pixel this frame is drawn aside: see taa.wgsl.)
         let across = fc.xy / vec2<f32>(textureDimensions(place)) * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0) - vec2<f32>(globals.forward.w, globals.right.w);
         let rd = normalize(globals.forward.xyz + globals.right.xyz * across.x + globals.up.xyz * across.y);
-        return vec4<f32>(shown(exposure() * under_clouds(hazed(sky_seen(rd), rd, 1.0e9), rd, 1.0e9, fc.xy)), 1.0);
+        return vec4<f32>(struck(shown(exposure() * under_clouds(hazed(sky_seen(rd), rd, 1.0e9), rd, 1.0e9, fc.xy)), rd, -1.0), 1.0);
     }
     let surface = textureLoad(facing, vec2<i32>(fc.xy), 0);
     let n = surface.xyz;
@@ -352,5 +352,5 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         }
         open = select(1.0, open / weight, weight > 0.0);
     }
-    return vec4<f32>(shown(exposure() * under_clouds(fogged(lit(colour, n * turned, relief * turned, sunlight, open), rd, far), rd, far, fc.xy)), 1.0);
+    return vec4<f32>(struck(shown(exposure() * under_clouds(fogged(lit(colour, n * turned, relief * turned, sunlight, open), rd, far), rd, far, fc.xy)), rd, far), 1.0);
 }
