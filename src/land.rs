@@ -171,8 +171,8 @@ pub struct Column {
     sticks: Vec<Stick>,
     /// How far out of each one's surface its distance counts (cm): see `Column::new`.
     known: Vec<f32>,
-    /// The tree whose foliage reaches into it, and where its foot is.
-    foliage: Option<(Arc<Skeleton>, Vec3)>,
+    /// The trees whose foliage reaches into it, and where their feet are.
+    foliage: Vec<(Arc<Skeleton>, Vec3)>,
     /// The leaf cards whose feet are in it, as its ring draws them.
     cards: Vec<trees::Card>,
     /// The lowest and highest the surface gets in it (cm).
@@ -198,26 +198,31 @@ impl Column {
         if terrain::CLUTTER.load(std::sync::atomic::Ordering::Relaxed) {
             boulders.extend(terrain::clutter((x0, z0), (x0 + far, z0 + far), s as f32));
         }
-        // The trees: the viewer's only, for now, at the world's origin on its floor. Each ring writes what its cells can show of it.
-        let (mut sticks, mut foliage, mut cards) = (Vec::new(), None, Vec::new());
-        if let Some(tree) = crate::trees::shown() {
-            let foot = Vec3::new(0.0, terrain::FLOOR, 0.0);
-            let reaches = |lo: Vec3, hi: Vec3| hi.x >= x0 as f32 && lo.x <= (x0 + far) as f32 && hi.z >= z0 as f32 && lo.z <= (z0 + far) as f32;
-            sticks.extend(tree.wood(s as f32).into_iter().map(|w| Stick { a: w.a + foot, b: w.b + foot, ..w }));
+        // The trees: the viewer's, at the world's origin on its floor, and those planted (`trees::standing`). Each ring writes what its cells can show of them.
+        let (mut sticks, mut foliage, mut cards) = (Vec::new(), Vec::new(), Vec::new());
+        let reaches = |lo: Vec3, hi: Vec3| hi.x >= x0 as f32 && lo.x <= (x0 + far) as f32 && hi.z >= z0 as f32 && lo.z <= (z0 + far) as f32;
+        for (tree, foot) in crate::trees::standing() {
+            // (Not a tree that is nowhere near: none is wider than it is tall, either way from its foot.)
+            let all = Vec3::new(tree.height, 0.0, tree.height) + 4.0 * s as f32;
+            if !reaches(foot - all, foot + all) {
+                continue;
+            }
+            let mut wood: Vec<Stick> = tree.wood(s as f32).into_iter().map(|w| Stick { a: w.a + foot, b: w.b + foot, ..w }).collect();
             // (A stick is written as far as it swells where it joins another, `blend`, and is known two cells further
             // still: a column that left it out for being past its plain thickness tore the joint along the chunks' sides.)
-            let most = sticks.iter().map(|w: &Stick| w.blend).fold(0.0, f32::max);
-            sticks.retain(|w: &Stick| {
+            let most = wood.iter().map(|w: &Stick| w.blend).fold(0.0, f32::max);
+            wood.retain(|w: &Stick| {
                 let out = w.ra + FILLET * most + 3.0 * s as f32;
                 reaches(w.a.min(w.b) - out, w.a.max(w.b) + out)
             });
+            sticks.extend(wood);
             let further = trees::Foliage::reach(s as f32);
             if tree.foliage.bounds().is_some_and(|(lo, hi)| reaches(lo + foot - further, hi + foot + further)) {
                 let inside = |p: Vec3| p.x >= x0 as f32 && p.x < (x0 + far) as f32 && p.z >= z0 as f32 && p.z < (z0 + far) as f32;
                 if (s as f32) <= trees::FOLIAGE_CELL && tree.foliage.bounds().is_some_and(|(lo, hi)| reaches(lo + foot, hi + foot)) {
                     cards.extend(tree.cards().iter().filter(|c| inside(c.foot + foot)).filter_map(|c| c.in_ring(s as f32)).map(|c| trees::Card { foot: c.foot + foot, ..c }));
                 }
-                foliage = Some((tree, foot));
+                foliage.push((tree, foot));
             }
         }
         let known = known(&sticks, s as f32);
@@ -230,7 +235,7 @@ impl Column {
         }
         let top = boulders.iter().map(|b| b.centre.y + b.radii.y).fold(high, f32::max);
         let mut top = sticks.iter().map(|w| w.a.y.max(w.b.y) + w.ra + w.blend * 0.25).fold(top, f32::max);
-        if let Some((lo, hi)) = foliage.as_ref().and_then(|(tree, foot)| tree.foliage.bounds().map(|(lo, hi)| (lo.y + foot.y - trees::Foliage::reach(s as f32), hi.y + foot.y + trees::Foliage::reach(s as f32)))) {
+        for (lo, hi) in foliage.iter().filter_map(|(tree, foot)| tree.foliage.bounds().map(|(lo, hi)| (lo.y + foot.y - trees::Foliage::reach(s as f32), hi.y + foot.y + trees::Foliage::reach(s as f32)))) {
             (low, top) = (low.min(lo), top.max(hi));
         }
         Column { l, cx, cz, ground, boulders, sticks, known, foliage, cards, low, high: top }
@@ -302,7 +307,8 @@ impl Column {
         // materials and the octree: see AGENTS.md for what that cost.)
         // (And only in the rings whose cells are as wide as the foliage's own
         // or wider: the rays read it from there, `leaves_near` in octree.wgsl.)
-        let leafy = s >= trees::FOLIAGE_CELL && self.foliage.as_ref().is_some_and(|(tree, foot)| tree.foliage.touches(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s));
+        let touches = |(tree, foot): &(Arc<Skeleton>, Vec3)| tree.foliage.touches(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s);
+        let leafy = s >= trees::FOLIAGE_CELL && self.foliage.iter().any(touches);
         // (The wood is known this much further out than it is written, to clear the foliage from round it: below.)
         let sleeve = 2.0 * s;
         let wood = wood(&self.sticks, &self.known, origin, s);
@@ -344,7 +350,7 @@ impl Column {
                 }
             }
         }
-        if let Some((tree, foot)) = self.foliage.as_ref().filter(|_| leafy) {
+        for (tree, foot) in self.foliage.iter().filter(|tree| leafy && touches(tree)) {
             tree.foliage.near(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s, s, &mut |[x, y, z], run, d| {
                 // (A row deep in a mass, in a chunk the ground does not reach: nothing to compare.)
                 if run > 1 && over_the_ground {
