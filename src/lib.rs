@@ -278,7 +278,7 @@ pub fn run(viewer: bool) {
     }
     // (A wood to try loading on: so many trees round the start, one to a square of so many metres.)
     if let Some(count) = arg::<usize>(&args, "--forest") {
-        trees::plant(count, cam[0] as f32 * 100.0, cam[2] as f32 * 100.0, arg::<f32>(&args, "--spacing").unwrap_or(8.0) * 100.0);
+        trees::plant(count, cam[0] * 100.0, cam[2] * 100.0, arg::<f32>(&args, "--spacing").unwrap_or(8.0) * 100.0);
     }
     let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], pixels: arg(&args, "--pixels-per-cell").unwrap_or(rings::PIXELS), cache: (arg::<usize>(&args, "--cache").unwrap_or(CACHE_MB) << 20, arg::<u64>(&args, "--parked").unwrap_or(PARKED_MB) << 20), viewer: None };
     if viewer {
