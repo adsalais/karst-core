@@ -55,6 +55,8 @@ pub struct Game {
     pub occlusion: bool,
     /// The frames are blended into one another, each drawn a part of a pixel aside.
     pub taa: bool,
+    /// The exposure follows how bright the picture is.
+    pub exposure: bool,
     pub streamer: Streamer,
     /// The world is still loading for the first time.
     loading: bool,
@@ -99,7 +101,7 @@ impl Game {
     #[allow(clippy::too_many_arguments)]
     pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), height: u32, pixels: f32, loaded: usize, cache: (usize, u64)) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
-        Game { eye: DVec3::new(x, ground(x, z) + above * 100.0, z), yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, occlusion: true, taa: true, streamer: Streamer::new(ring_width(height, pixels), loaded, cache.0, cache.1), loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
+        Game { eye: DVec3::new(x, ground(x, z) + above * 100.0, z), yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(ring_width(height, pixels), loaded, cache.0, cache.1), loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
     }
 
     /// The ways the camera looks, to its right and up.
@@ -284,7 +286,7 @@ impl Game {
         self.weather.update(dt, self.month, self.hour, sun_height, self.eye, self.yaw);
         let (wx, snow) = self.weather.uniforms(self.eye, terrain::WATER as f64);
         let above_lake = (self.eye.y - terrain::WATER as f64) as f32;
-        let view = View { eye: self.eye, forward, up, fov_y: FOV_Y, hand_over: self.hand_over, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, every_pixel: self.every_pixel, occlusion: self.occlusion, taa: self.taa, last_ring: self.streamer.rings - 1, ground: self.viewer.and_then(|line| MENU[line].ground()) };
+        let view = View { eye: self.eye, forward, up, fov_y: FOV_Y, hand_over: self.hand_over, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, every_pixel: self.every_pixel, occlusion: self.occlusion, taa: self.taa, exposure: self.exposure, last_ring: self.streamer.rings - 1, ground: self.viewer.and_then(|line| MENU[line].ground()) };
         let draws = if self.loading && self.viewer.is_none() { Vec::new() } else { self.streamer.draws() };
         let playing = loading.is_none() && self.held_at.is_none();
         let screen = Screen { crosshair: playing && self.crosshair, clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp - weather::LAPSE * above_lake, word: wx[6][1] as u32 }), sliders: if playing && self.clock && self.sliders { self.sliders().into_iter().map(|s| (s, self.along(s))).collect() } else { Vec::new() }, menu: self.viewer.filter(|_| playing).map(|line| (line, self.menu_scroll)), loading, readout: self.readout.then_some(&self.lines[..]) };

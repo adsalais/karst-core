@@ -74,6 +74,7 @@ impl Play {
             KeyCode::KeyR => self.game.steps = !self.game.steps,
             KeyCode::KeyP => self.game.every_pixel = !self.game.every_pixel,
             KeyCode::KeyT => self.game.taa = !self.game.taa,
+            KeyCode::KeyX => self.game.exposure = !self.game.exposure,
             // (The weather goes its own way again, after the slider held it.)
             KeyCode::KeyY => self.game.weather.manual = None,
             KeyCode::F1 => self.game.readout = !self.game.readout,
