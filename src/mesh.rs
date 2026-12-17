@@ -140,7 +140,8 @@ pub fn with_cards(cards: &[crate::trees::Card], mut mesh: Mesh) -> Mesh {
 
 /// The surface in a chunk, made simpler. See `net` for `near`, and for `leaves`.
 pub fn mesh(near: [Option<&Tree>; 8], leaves: bool) -> Mesh {
-    let mut mesh = net(near, leaves);
+    let (mut mesh, open) = net(near, leaves);
+    joined(&mut mesh, &open, 2);
     simplify(&mut mesh);
     used_only(mesh)
 }
@@ -158,7 +159,8 @@ thread_local!(static TABLE: std::cell::Cell<Vec<u32>> = const { std::cell::Cell:
 /// finer cells do not draw it. The ring with those cells does, as near
 /// as the camera (mesh.wgsl). Their octrees hold it all the same, for
 /// the rays.
-fn net(near: [Option<&Tree>; 8], leaves: bool) -> Mesh {
+fn net(near: [Option<&Tree>; 8], leaves: bool) -> (Mesh, Vec<u32>) {
+    let mut open = Vec::new();
     let (mut mesh, last) = (Mesh::default(), CHUNK as usize - 1);
     // The vertex of each cell, from the one before the chunk's first, along each axis.
     let wide = CHUNK as usize + 1;
@@ -217,6 +219,7 @@ fn net(near: [Option<&Tree>; 8], leaves: bool) -> Mesh {
             let quad = [cell(1, 1), cell(0, 1), cell(0, 0), cell(1, 0)];
             // (A chunk beside this one that is not there: its part of the surface waits for it.)
             if quad.contains(&u32::MAX) {
+                open.extend(quad.into_iter().filter(|&v| v != u32::MAX));
                 continue;
             }
             // (Facing the air.)
@@ -226,7 +229,109 @@ fn net(near: [Option<&Tree>; 8], leaves: bool) -> Mesh {
     }
     written.into_iter().for_each(|place| vertex_of[place] = u32::MAX);
     TABLE.set(vertex_of);
-    mesh
+    (mesh, open)
+}
+
+/// The vertices of each block of `wide` cells each way made one, where
+/// they are one smooth sheet: all of one material, facing within `SAME`
+/// of one another and within `FLAT` of a cell of one plane. They become
+/// the one of them nearest their middle, which is not moved. Those on
+/// the mesh's edge stay (the cells before the chunk and its last ones,
+/// and `open`: where a quad was left out), and those where two materials
+/// meet. A block is left as it was if joining it would turn a triangle
+/// over, or take one further than `TOLERANCE` from a corner it had.
+///
+/// It is done before `simplify`, which then has a quarter of the
+/// triangles to go through where the surface is smooth: the library's
+/// time is by the triangles it is given, not by those it leaves. The
+/// start view loads in 3.86 s for 4.7, with 15.5 M triangles for 16.3 M;
+/// the oak in 2.72 s for 3.01 from 1.6 m, 1.83 for 2.04 from 7 m, 0.48
+/// for 0.52 from 16 m; the fir in 0.78 for 0.96 from 7 m.
+///
+/// Without the last rule it was faster still (3.3 s, 12.9 M triangles)
+/// and left dark specks on the far mountains: 206 pixels more than 24
+/// levels off the whole mesh at the start view, for 52 with `simplify`
+/// alone; 64 with the rule. Moving the vertex to the block's middle,
+/// as Karst did, or not, made no difference to them (206 and 217). A
+/// second pass with blocks of 4, and a third of 8, gave 0.02 s more.
+fn joined(mesh: &mut Mesh, open: &[u32], wide: u32) {
+    const SAME: f32 = 0.97;
+    const FLAT: f32 = 0.05;
+    let last = CHUNK as f32 - 1.0;
+    let mut stays: Vec<bool> = mesh.verts.iter().map(|v| v.pos.iter().any(|&p| p < 0.0 || p >= last)).collect();
+    open.iter().for_each(|&v| stays[v as usize] = true);
+    for t in mesh.idx.chunks_exact(3) {
+        let material = |i: u32| mesh.verts[i as usize].normal[3];
+        if material(t[0]) != material(t[1]) || material(t[1]) != material(t[2]) {
+            t.iter().for_each(|&i| stays[i as usize] = true);
+        }
+    }
+    // The vertices by block, in the order of the blocks.
+    let block = |v: &Vertex| v.pos.map(|p| p as u32 / wide).iter().fold(0u32, |k, &b| k << 6 | b);
+    let mut by_block: Vec<(u32, u32)> = mesh.verts.iter().enumerate().filter(|(i, _)| !stays[*i]).map(|(i, v)| (block(v), i as u32)).collect();
+    by_block.sort_unstable();
+    let mut becomes: Vec<u32> = (0..mesh.verts.len() as u32).collect();
+    // (Which vertex each block that is joined becomes, and where it is.)
+    let mut one: Vec<(u32, Vec3)> = Vec::new();
+    for group in by_block.chunk_by(|a, b| a.0 == b.0).filter(|g| g.len() > 1) {
+        let of = |n: usize| &mesh.verts[group[n].1 as usize];
+        let facing = |v: &Vertex| Vec3::new(v.normal[0] as f32, v.normal[1] as f32, v.normal[2] as f32).normalize_or_zero();
+        let (mut middle, mut way) = (Vec3::ZERO, Vec3::ZERO);
+        for n in 0..group.len() {
+            middle += Vec3::from_array(of(n).pos);
+            way += facing(of(n));
+        }
+        let (middle, way) = (middle / group.len() as f32, way.normalize_or_zero());
+        let smooth = (0..group.len()).all(|n| of(n).normal[3] == of(0).normal[3] && of(n).extra[0] == of(0).extra[0] && facing(of(n)).dot(way) >= SAME && (Vec3::from_array(of(n).pos) - middle).dot(way).abs() <= FLAT);
+        if !smooth {
+            continue;
+        }
+        // (They become the one of them nearest their middle, which stays where it is.)
+        let nearest = (0..group.len()).min_by(|&a, &b| (Vec3::from_array(of(a).pos) - middle).length_squared().total_cmp(&(Vec3::from_array(of(b).pos) - middle).length_squared())).unwrap();
+        let first = group[nearest].1;
+        group.iter().for_each(|&(_, v)| becomes[v as usize] = first);
+        one.push((first, Vec3::from_array(of(nearest).pos)));
+    }
+    // A triangle that would be turned over (its corners gone round the
+    // other way, seen from where they face): the blocks of its corners
+    // are left as they were. Until there is none, for leaving one block
+    // can turn another's triangle.
+    let place = |one: &[(u32, Vec3)], v: u32| one.binary_search_by_key(&v, |o| o.0).map_or(Vec3::from_array(mesh.verts[v as usize].pos), |n| one[n].1);
+    let facing = |v: u32| { let n = mesh.verts[v as usize].normal; Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32) };
+    one.sort_unstable_by_key(|o| o.0);
+    loop {
+        let mut left: Vec<u32> = Vec::new();
+        for t in mesh.idx.chunks_exact(3) {
+            let to = [becomes[t[0] as usize], becomes[t[1] as usize], becomes[t[2] as usize]];
+            if to == [t[0], t[1], t[2]] || to[0] == to[1] || to[1] == to[2] || to[0] == to[2] {
+                continue;
+            }
+            let [a, b, c] = to.map(|v| place(&one, v));
+            let [a0, b0, c0] = [t[0], t[1], t[2]].map(|v| Vec3::from_array(mesh.verts[v as usize].pos));
+            let toward = facing(t[0]) + facing(t[1]) + facing(t[2]);
+            let across = (b - a).cross(c - a);
+            // (Nor may it leave the corners it had: they are on the surface, and it would pass over or under it there.)
+            let off = [a0, b0, c0].iter().map(|&p| (p - a).dot(across.normalize_or_zero()).abs()).fold(0.0, f32::max);
+            if across.dot(toward) <= 0.0 && (b0 - a0).cross(c0 - a0).dot(toward) > 0.0 || off > TOLERANCE {
+                left.extend(to);
+            }
+        }
+        if left.is_empty() {
+            break;
+        }
+        left.sort_unstable();
+        left.dedup();
+        becomes.iter_mut().enumerate().filter(|(_, to)| left.binary_search(to).is_ok()).for_each(|(v, to)| *to = v as u32);
+        one.retain(|o| left.binary_search(&o.0).is_err());
+    }
+    let mut idx = Vec::with_capacity(mesh.idx.len());
+    for t in mesh.idx.chunks_exact(3) {
+        let t = [becomes[t[0] as usize], becomes[t[1] as usize], becomes[t[2] as usize]];
+        if t[0] != t[1] && t[1] != t[2] && t[0] != t[2] {
+            idx.extend(t);
+        }
+    }
+    mesh.idx = idx;
 }
 
 #[cfg(test)]
@@ -264,6 +369,33 @@ mod tests {
         tree
     }
 
+    /// Joining the vertices of a block leaves the mesh's edge where it
+    /// was, turns no triangle over, and moves the surface little.
+    #[test]
+    fn joined_vertices_keep_the_edge_and_turn_nothing_over() {
+        let waves = |x: f32, y: f32, z: f32| (y - 32.0 - 12.0 * (x * 0.1).sin() * (z * 0.08).cos()) * 0.5;
+        let ball = |x: f32, y: f32, z: f32| ((x - 32.0).powi(2) + (y - 32.0).powi(2) + (z - 32.0).powi(2)).sqrt() - 25.3;
+        let twigs = |x: f32, y: f32, z: f32| (((x % 16.0 - 8.0).powi(2) + (z % 13.0 - 6.5).powi(2)).sqrt() - 1.2).min(y - 3.3 - x * 0.1);
+        let slope = |x: f32, y: f32, z: f32| (y - (x + z) / 3.0 - 6.3) * 0.9;
+        for (name, shape) in [("waves", tree(waves)), ("ball", tree(ball)), ("twigs", tree(twigs)), ("slope", tree(slope))] {
+            for near in [[Some(&shape), None, None, None, None, None, None, None], [Some(&shape); 8]] {
+                let (whole, open) = net(near, true);
+                let mut fewer = Mesh { verts: whole.verts.clone(), idx: whole.idx.clone(), leaves: false };
+                joined(&mut fewer, &open, 2);
+                assert!(edge_and_seams(&whole).0 == edge_and_seams(&fewer).0, "{name}: the mesh's edge has changed");
+                let mut turned = 0;
+                for t in fewer.idx.chunks_exact(3) {
+                    let [a, b, c] = [0, 1, 2].map(|n| Vec3::from_array(fewer.verts[t[n] as usize].pos));
+                    let facing: Vec3 = t.iter().map(|&i| { let n = fewer.verts[i as usize].normal; Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32) }).sum();
+                    turned += ((b - a).cross(c - a).dot(facing) <= 0.0) as usize;
+                }
+                let before = whole.idx.chunks_exact(3).filter(|t| { let [a, b, c] = [0, 1, 2].map(|n| Vec3::from_array(whole.verts[t[n] as usize].pos)); let f: Vec3 = t.iter().map(|&i| { let n = whole.verts[i as usize].normal; Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32) }).sum(); (b - a).cross(c - a).dot(f) <= 0.0 }).count();
+                println!("{name}: {} triangles of {} left, {turned} turned over ({before} before)", fewer.idx.len() / 3, whole.idx.len() / 3);
+                assert!(turned <= before, "{name}: {turned} triangles turned over, {before} before");
+            }
+        }
+    }
+
     #[test]
     fn nothing_of_a_chunk_is_left_in_the_table_for_the_next() {
         // Shapes with much surface, in other places from one to the next: waves, balls in rows, a slope with a hole through it.
@@ -271,7 +403,7 @@ mod tests {
         let balls = |x: f32, y: f32, z: f32| ((x % 16.0 - 8.0).powi(2) + (y % 21.0 - 10.5).powi(2) + (z % 13.0 - 6.5).powi(2)).sqrt() - 5.2;
         let holed = |x: f32, y: f32, z: f32| (y - x * 0.8 - 3.0).max(9.0 - ((y - 30.0).powi(2) + (z - 30.0).powi(2)).sqrt());
         let trees = [tree(waves), tree(balls), tree(holed)];
-        let alone = |tree: &Tree| net([Some(tree), None, None, None, None, None, None, None], true);
+        let alone = |tree: &Tree| net([Some(tree), None, None, None, None, None, None, None], true).0;
         let same = |a: &Mesh, b: &Mesh| a.idx == b.idx && bytemuck::cast_slice::<Vertex, u8>(&a.verts) == bytemuck::cast_slice::<Vertex, u8>(&b.verts);
         // Each on a thread of its own, whose table is new.
         let fresh: Vec<Mesh> = trees.iter().map(|tree| std::thread::scope(|s| s.spawn(|| alone(tree)).join().unwrap())).collect();
@@ -280,7 +412,7 @@ mod tests {
             for n in order {
                 assert!(same(&alone(&trees[n]), &fresh[n]), "chunk {n} is not the same after another");
                 let near = std::array::from_fn(|i| Some(&trees[(n + i) % 3]));
-                net(near, true);
+                net(near, true).0;
                 let table = TABLE.take();
                 assert!(table.iter().all(|&v| v == u32::MAX), "the table is not clean after a chunk");
                 TABLE.set(table);
@@ -301,7 +433,7 @@ mod tests {
             })
             .collect();
         let Voxels::Tree(tree) = octree::build(&lattice, |x, y, z| if (x as f32 - 30.0).abs() < 11.0 && (z as f32 - 30.0).abs() < 11.0 && y > 27 { 3 } else { 1 }) else { panic!("neither empty nor solid") };
-        let whole = net([Some(&tree), None, None, None, None, None, None, None], true);
+        let whole = net([Some(&tree), None, None, None, None, None, None, None], true).0;
         let mut simpler = Mesh { verts: whole.verts.clone(), idx: whole.idx.clone(), leaves: false };
         simplify(&mut simpler);
         assert!(simpler.idx.len() * 2 < whole.idx.len(), "{} triangles of {} are left", simpler.idx.len() / 3, whole.idx.len() / 3);

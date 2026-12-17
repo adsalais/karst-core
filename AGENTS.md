@@ -611,6 +611,15 @@ Update this list with each piece.
   alternated). The oak's pictures are the same to the pixel without
   the blending of frames; the fir's differ by as much as two runs of
   one build do (some 70 pixels).
+- The mesher joins the vertices of each block of 2 x 2 x 2 cells into
+  one where they are one smooth sheet, before the library makes the
+  mesh simpler (`mesh::joined`): the library's time goes by the
+  triangles it is given. The start view loads in 3.86 s for 4.7 with
+  15.5 M triangles for 16.3 M; the oak in 2.72 s for 3.01 from 1.6 m,
+  1.83 for 2.04 from 7 m, 0.48 for 0.52 from 16 m; the fir in 0.78 for
+  0.96. What was tried round it, and why a joined block must not take
+  a triangle off the corners it had, is in its comment. Not looked at
+  in motion.
 - Load times of a tree with the timer put right (see "Measurements
   that misled"; the times in the notes below it are 0.7 s too long,
   on both sides): the oak from 1.6 m 4.28 s, from 7 m 2.73 s, from
