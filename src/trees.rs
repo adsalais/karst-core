@@ -467,7 +467,6 @@ pub fn axis_code(d: Vec3) -> u8 {
 }
 
 /// The direction `axis_code` kept.
-#[allow(dead_code)]
 pub fn axis_of(code: u8) -> Vec3 {
     let (u, v) = (((code - 1) % 16) as f32 / AXIS_STEPS.0 * 2.0 - 1.0, (code / 16) as f32 / AXIS_STEPS.1 * 2.0 - 1.0);
     let (x, z) = ((u + v) * 0.5, (u - v) * 0.5);
@@ -944,18 +943,34 @@ impl Skeleton {
             (b - a).normalize_or_zero()
         };
         let least = cell * 0.75;
+        // The way each part's bark runs: its parent's, while it runs
+        // within SAME_BARK of that, and else its own. A limb is made of
+        // short straight parts, each turned a little from the last, and
+        // the bark is laid by that way (materials.wgsl): with a way to
+        // each part, the pattern jumped at every one of them, along an
+        // edge that each ring cuts with its own triangles, so that a
+        // fork's bark changed as one walked up to it.
+        let mut bark: Vec<u8> = Vec::with_capacity(self.parts.len());
+        for p in &self.parts {
+            let kept = p.parent.map(|parent| bark[parent as usize]).filter(|&code| axis_of(code).dot(way(p)).abs() > SAME_BARK);
+            bark.push(kept.unwrap_or_else(|| axis_code(way(p))));
+        }
         self.parts
             .iter()
-            .filter(|p| p.ra >= least * 0.5)
-            .map(|p| {
+            .zip(bark)
+            .filter(|(p, _)| p.ra >= least * 0.5)
+            .map(|(p, axis)| {
                 // (By how much it turns from the part it grows from.)
                 let turn = p.parent.map_or(0.0, |parent| way(p).cross(way(&self.parts[parent as usize])).length());
                 let (a, b) = ends(p);
-                Stick { a, b, ra: p.ra.max(least), rb: p.rb.max(least), axis: axis_code(b - a), blend: p.ra.max(least) * BLEND * turn }
+                Stick { a, b, ra: p.ra.max(least), rb: p.rb.max(least), axis, blend: p.ra.max(least) * BLEND * turn }
             })
             .collect()
     }
 }
+
+/// A part's bark runs its parent's way while the cosine of the angle between them is over this (25 degrees).
+const SAME_BARK: f32 = 0.906;
 
 /// How far a part runs into the wood it leaves, of its radius, where it leaves it squarely.
 const BLEND: f32 = 1.6;
