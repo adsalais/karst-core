@@ -72,6 +72,33 @@ struct Cube {
     /// graphics card: made and not yet sent, or come too late to be
     /// wanted. What is sent is not kept here too (`Streamer::pump`).
     finished: Mutex<Option<Finished>>,
+    /// The bytes of it the cache counts, and whether the cache has
+    /// forgotten it: a thread may still hold a forgotten cube, and what
+    /// it then adds to it is not the cache's. (The count went by what
+    /// was added and taken alone: after a run of 300 m and back with
+    /// room for 300 MB it stood 13.8 MB over what the cache held;
+    /// now, at the end of the same run, it is what the cache holds.)
+    counted: Mutex<(usize, bool)>,
+}
+
+impl Cube {
+    /// Counts `bytes` more of it in the cache, if the cache still has it.
+    fn count(&self, cache: &Cache, bytes: usize) {
+        let mut counted = self.counted.lock().unwrap();
+        if !counted.1 {
+            counted.0 += bytes;
+            cache.bytes.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// Counts `bytes` fewer.
+    fn discount(&self, cache: &Cache, bytes: usize) {
+        let mut counted = self.counted.lock().unwrap();
+        if !counted.1 {
+            counted.0 -= bytes;
+            cache.bytes.fetch_sub(bytes, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
 }
 
 /// A column of chunks: its first chunk and how many it has, those the
@@ -150,7 +177,7 @@ impl Cache {
         cube.made.get_or_init(|| {
             let land = self.land(column, (l, cx, cz));
             let made = Made { voxels: land.voxels(cy), leaves: land.draws_foliage(), cards: land.cards(cy) };
-            self.bytes.fetch_add(made.bytes(), std::sync::atomic::Ordering::Relaxed);
+            cube.count(self, made.bytes());
             made
         });
         Some(cube)
@@ -183,7 +210,9 @@ impl Cache {
                 break;
             }
             let cube = cubes.remove(&place).unwrap();
-            self.bytes.fetch_sub(cube.made.get().map_or(0, Made::bytes) + cube.finished.lock().unwrap().as_ref().map_or(0, Finished::bytes), Relaxed);
+            let mut counted = cube.counted.lock().unwrap();
+            self.bytes.fetch_sub(counted.0, Relaxed);
+            *counted = (0, true);
         }
         self.settled.store(self.bytes.load(Relaxed), Relaxed);
     }
@@ -224,7 +253,7 @@ fn load(cache: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Loaded {
             let cube = cache.made(&column, (l, cx, cy, cz)).unwrap();
             cache.asked.fetch_add(1, Relaxed);
             let kept = cube.finished.lock().unwrap().take();
-            let finished = kept.inspect(|finished| { cache.bytes.fetch_sub(finished.bytes(), Relaxed); }).unwrap_or_else(|| {
+            let finished = kept.inspect(|finished| cube.discount(cache, finished.bytes())).unwrap_or_else(|| {
                 cache.made.fetch_add(1, Relaxed);
                 let made = cube.made.get().unwrap();
                 // (The eight chunks a mesh is made from: this one and those before it along x, y and z.)
@@ -556,7 +585,7 @@ impl Streamer {
             // (What is not sent after all goes back to its cube, for when it is wanted.)
             let cache = &self.shared.cache;
             let back = |cube: &Cube, finished: Finished| {
-                cache.bytes.fetch_add(finished.bytes(), std::sync::atomic::Ordering::Relaxed);
+                cube.count(cache, finished.bytes());
                 *cube.finished.lock().unwrap() = Some(finished);
             };
             // (The camera may have gone on since it was asked for.)
