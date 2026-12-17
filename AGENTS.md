@@ -213,7 +213,7 @@ To test what bare land does not show (rays among things, meshes of
 things that stand and hang over), pass `--scene clutter`: the land with
 pillars, lumps in the air and slabs all over it (`terrain::clutter`). It
 is a test scene only: nothing of the world is to depend on it. Run it
-with `--pixels 4`: with the usual rings its octrees do not all fit on
+with `--pixels-per-cell 4`: with the usual rings its octrees do not all fit on
 the graphics card, and those left out cast no shadow (see below).
 
 To look at a ground's texture or at a tree, or to change one, use the
@@ -324,7 +324,7 @@ Measurements that misled:
   Every timing of that scene in this list up to the soft shadows was
   made so, the two sides of each comparison alike. A stepped edge seen
   on those patches was taken for a fault of the soft shadow; with every
-  octree there (`--pixels 4`: 46.8 M numbers) it is not seen.
+  octree there (`--pixels-per-cell 4`: 46.8 M numbers) it is not seen.
 - Views in which the fault does not show. A soft shadow's edge was cut
   into teeth where its ray came into a solid cell, and letting the ray
   go on was tried and dropped for "little gained": 61 abrupt steps to
@@ -721,7 +721,7 @@ Update this list with each piece.
 - The land's height (Karst's `natural_height`): `terrain.rs`. Not yet: the
   house's plot, the rivers, the fine relief, the lakes' water.
 - Rings, chunks and their hand-over: `rings.rs`. A ring hands over where
-  the next one's cells are `PIXELS` wide on the screen (`--pixels N` to
+  the next one's cells are `PIXELS` wide on the screen (`--pixels-per-cell N` to
   try another), a distance in a straight line worked out from the
   picture's height and angle; only the columns a ring reaches into are
   loaded. A ring's width in chunks follows from that: it is no round
@@ -1080,7 +1080,7 @@ Update this list with each piece.
   | 25 | 4 pixels | 3.67 s | 13.7 M | 454 MB | | 17.1 ms |
   | 0 | 4 pixels | 1.18 s | 3.1 M | 111 MB | | 2.7 ms |
 
-  (`--pixels` is how wide a ring's cells are where it hands over: with
+  (`--pixels-per-cell` is how wide a ring's cells are where it hands over: with
   4 every ring is seen half as far and its window is 16 chunks wide
   for 24.) The light pass is what a wood costs most, and wider cells
   do nothing for it: see the entry above for what was done about it
