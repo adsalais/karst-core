@@ -78,7 +78,7 @@ fn cover_from(level: i32, where_cm: vec2<i32>, part: vec2<f32>, h: f32, n: vec3<
         let w = mix(1.0 - f.x, f.x, f32(d.x)) * mix(1.0 - f.y, f.y, f32(d.y));
         found += vec2<f32>(smoothstep(0.3 * col, 0.6 * col, over.x - ground), over.y) * w;
     }
-    return vec2<f32>(smoothstep(0.3, 0.7, found.x), found.y);
+    return vec2<f32>(smoothstep(0.15, 0.85, found.x), found.y);
 }
 
 // The same from both maps: the near one as far as it goes, then the far
@@ -441,15 +441,18 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             over = sheltered(at.xyz, base.xz + whole.xz, local.xz - vec2<f32>(whole.xz), above, n);
         }
         var snowy = 0.0;
-        // None under a roof; under foliage as little as a fifth of it.
-        let depth = fallen * (1.0 - over.x) * (1.0 - 0.8 * over.y);
+        // Under foliage as little as a fifth of it.
+        let depth = fallen * (1.0 - 0.8 * over.y);
         if (depth > 0.0) {
             // Snow settles on what faces up. How much has to fall before
             // a spot is white differs from spot to spot: first a dusting
             // in patches, then all of it; last on steep faces. The edge
             // of a patch is crisp.
             let need = 0.4 + 2.6 * vnoise(base, local, 43) + 1.4 * vnoise(base, local, 9) + (1.0 - n.y) * 14.0;
-            snowy = smoothstep(need, need + 0.8, depth) * smoothstep(0.30, 0.75, n.y);
+            // None under a roof: thinning out over the width the map
+            // tells its edge by. (As less depth, the edge was as crisp as
+            // a patch's, and followed the map's columns.)
+            snowy = smoothstep(need, need + 0.8, depth) * smoothstep(0.30, 0.75, n.y) * (1.0 - over.x);
         }
         let cold = globals.wx[1].x - LAPSE * above;
         // Hoar frost in the cold, where no snow lies: a pale bloom on what faces up.

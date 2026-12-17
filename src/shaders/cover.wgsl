@@ -16,15 +16,20 @@
 // Karst kept such a map from its voxels, on the processor: shelter.rs.)
 //
 // One ray a column, straight down through the octrees. The wood of a
-// tree is not cover: a ray goes on through boughs, and only a trunk it
-// comes down the length of stops it. (A bough as cover left the snow in
-// blots of a column's width under a bare tree.)
+// tree is not cover, none of it: a ray goes on through it, `BOUGH` cm
+// at a go, until it comes out and down to something else; a ray that
+// never does (down a trunk, or through a root into the ground) has no
+// top, and its column is open. (A bough as cover left the snow in blots
+// of a column's width under a bare tree. And while a ray stopped at the
+// third go, as at a trunk, a great limb with about that much wood in
+// its way was cover or not as the camera moved, the map being made
+// again from wherever it is: streaks of bare ground under the limbs,
+// coming and going.)
 
 const COVER_UP: f32 = 3000.0;
 const BARK: u32 = 13u;
-// How much wood a ray goes on through, in so many goes (cm).
 const BOUGH: f32 = 50.0;
-const BOUGHS: i32 = 3;
+const BOUGHS: i32 = 8;
 
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -51,24 +56,23 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let down = normalize(vec3<f32>(0.002, -1.0, 0.003));
     var gone = 0.0;        // how far down the ray has come (cm)
     var top = -1.0e6;
-    var wood = -1.0e6;     // the first wood it came to
-    for (var k = 0; k <= BOUGHS; k++) {
+    var wood = false;      // whether it has come to wood
+    for (var k = 0; k < BOUGHS; k++) {
         let hit = trace(start + down * gone, down, ring, 1024.0, 0.001, false, 0u, 0.0);
         if (hit.t < 0.0) {
-            top = -1.0e6;
             break;
         }
         gone += hit.t;
-        top = cam_alt() + start.y + down.y * gone;
+        // (In a solid cube after wood: still in the wood, or in the ground under it.)
+        if (hit.cell == NO_CELL && wood) {
+            gone += BOUGH;
+            continue;
+        }
         if (hit.cell == NO_CELL || cell_material(hit.cell) != BARK) {
+            top = cam_alt() + start.y + down.y * gone;
             break;
         }
-        if (k == 0) {
-            wood = top;
-        }
-        if (k == BOUGHS) {
-            top = wood;
-        }
+        wood = true;
         gone += BOUGH;
     }
     let leaves = leaves_near(start, down, select(2.0 * up, start.y - (top - cam_alt()), top > -1.0e5), 0u, SKY_COARSER).x;
