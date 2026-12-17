@@ -145,16 +145,31 @@ fn used_only(mut mesh: Mesh) -> Mesh {
     mesh
 }
 
+/// A direction in two bytes (the octahedron's eight faces laid flat), as mesh.wgsl reads it back.
+fn towards(d: Vec3) -> [u8; 2] {
+    let d = d / (d.x.abs() + d.y.abs() + d.z.abs()).max(1e-6);
+    let (x, z) = if d.y >= 0.0 { (d.x, d.z) } else { ((1.0 - d.z.abs()).copysign(d.x), (1.0 - d.x.abs()).copysign(d.z)) };
+    [((x * 0.5 + 0.5) * 255.0).round() as u8, ((z * 0.5 + 0.5) * 255.0).round() as u8]
+}
+
 /// A chunk's mesh with its leaf cards added (in the chunk's cells): two
 /// triangles a card, and the same two turned over, for a card is seen
 /// from both sides. A card's corner is told in a vertex's second spare
 /// byte (1 to 4: 0 is no card) and its own number in the third.
-pub fn with_cards(cards: &[crate::trees::Card], mut mesh: Mesh) -> Mesh {
+///
+/// A corner also says where the card's middle is from it, for the
+/// shader draws a card smaller about its middle (mesh.wgsl): which way,
+/// in the first and last spare bytes (`towards`), and how far, in the
+/// five bits over the corner's number, in steps of a 32nd of
+/// `trees::CARD_OUT`.
+pub fn with_cards(cards: &[crate::trees::Card], cell: f32, mut mesh: Mesh) -> Mesh {
     for card in cards {
         let (first, normal) = (mesh.verts.len() as u32, (card.normal * 127.0).round());
         for corner in 0..4u8 {
             let p = card.foot + card.across * ((corner & 1) as f32 - 0.5) + card.along * (corner >> 1) as f32;
-            mesh.verts.push(Vertex { pos: p.to_array(), normal: [normal.x as i8, normal.y as i8, normal.z as i8, card.material as i8], extra: [0, 1 + corner, card.hash, 0] });
+            let to_middle = card.foot + card.along * 0.5 - p;
+            let (way, far) = (towards(to_middle), ((to_middle.length() * cell / crate::trees::CARD_OUT * 32.0) as u8).min(31));
+            mesh.verts.push(Vertex { pos: p.to_array(), normal: [normal.x as i8, normal.y as i8, normal.z as i8, card.material as i8], extra: [way[0], 1 + corner + (far << 3), card.hash, way[1]] });
         }
         mesh.idx.extend([0, 1, 2, 2, 1, 3, 0, 2, 1, 2, 3, 1].map(|i| first + i));
     }

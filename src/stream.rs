@@ -234,7 +234,7 @@ fn load(cache: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Loaded {
                     let other = if dx + dz == 0 { &column } else { before[(dx + 2 * dz - 1) as usize].get_or_init(|| cache.column(beside)) };
                     cache.made(other, (l, cx - dx, cy - dy, cz - dz))
                 });
-                let mesh = mesh::with_cards(&made.cards, mesh::mesh(std::array::from_fn(|n| near[n].as_ref().and_then(|cube| cube.made.get().unwrap().voxels.tree())), made.leaves, l));
+                let mesh = mesh::with_cards(&made.cards, rings::cell(l) as f32, mesh::mesh(std::array::from_fn(|n| near[n].as_ref().and_then(|cube| cube.made.get().unwrap().voxels.tree())), made.leaves, l));
                 Finished { mesh, rays: made.voxels.tree().map(Tree::for_rays) }
             });
             (cy, cube, finished)
