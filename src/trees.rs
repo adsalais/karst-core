@@ -34,7 +34,7 @@
 //!
 //! Lengths are in centimetres, from the tree's foot.
 
-use glam::Vec3;
+use glam::{DVec3, Vec3};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1008,6 +1008,8 @@ impl Skeleton {
     pub fn wood_on(&self, cell: f32, foot: Vec3, ground: impl Fn(f32, f32) -> f32) -> Vec<Stick> {
         self.sticks(cell, |p, root| {
             let out = ((p.x.hypot(p.z) / self.girth - 0.3) / 0.85).clamp(0.0, 1.0);
+            // (`exact`: the same wood whichever column's corner `foot` is from.)
+            let p = crate::terrain::exact(p);
             if !root || out == 0.0 {
                 return p + foot;
             }
@@ -1071,29 +1073,31 @@ pub fn shown() -> Option<Arc<Skeleton>> {
 
 /// Trees planted in the land, each with its foot (cm): a wood to try
 /// loading on (`--forest`), until trees are placed by the land itself.
-static PLANTED: Mutex<Option<Arc<Vec<(Arc<Skeleton>, Vec3)>>>> = Mutex::new(None);
+static PLANTED: Mutex<Option<Arc<Vec<(Arc<Skeleton>, DVec3)>>>> = Mutex::new(None);
 
 /// Plants `count` trees round (`x`, `z`) (cm), one to a square `spacing`
 /// cm wide, each somewhere in its square, of six trees grown once (two
 /// oaks, two firs, two tall oaks). None within 3 m of the middle.
-pub fn plant(count: usize, x: f32, z: f32, spacing: f32) {
+pub fn plant(count: usize, x: f64, z: f64, spacing: f32) {
     let grown: Vec<Arc<Skeleton>> = [(Species::Oak, 3), (Species::Fir, 3), (Species::TallOak, 3), (Species::Oak, 5), (Species::Fir, 5), (Species::TallOak, 5)].into_iter().map(|(species, seed)| Arc::new(grow(species, seed, 1.0))).collect();
     let side = (count as f32).sqrt().ceil() as usize;
     let mut rng = Rng(0x5EED);
     let mut planted = Vec::new();
     for i in 0..side * side {
-        let at = Vec3::new(x + ((i % side) as f32 - side as f32 * 0.5 + 0.15 + 0.7 * rng.next()) * spacing, 0.0, z + ((i / side) as f32 - side as f32 * 0.5 + 0.15 + 0.7 * rng.next()) * spacing);
-        if planted.len() < count && (at.x - x).hypot(at.z - z) > 300.0 {
+        let aside = Vec3::new(((i % side) as f32 - side as f32 * 0.5 + 0.15 + 0.7 * rng.next()) * spacing, 0.0, ((i / side) as f32 - side as f32 * 0.5 + 0.15 + 0.7 * rng.next()) * spacing);
+        // (A foot is at a 64th of a cm, in 64 bits: the same tree 1000 km out as here. See `land::Column`.)
+        let at = DVec3::new(((x + aside.x as f64) * 64.0).round() / 64.0, 0.0, ((z + aside.z as f64) * 64.0).round() / 64.0);
+        if planted.len() < count && aside.x.hypot(aside.z) > 300.0 {
             // (A little into the ground, for the slope: its trunk's foot is level. Its roots follow the ground, `wood_on`.)
-            planted.push((grown[i % grown.len()].clone(), at.with_y(crate::terrain::height(at.x as i32, at.z as i32) - 20.0)));
+            planted.push((grown[i % grown.len()].clone(), at.with_y(crate::terrain::height(at.x as i32, at.z as i32) as f64 - 20.0)));
         }
     }
     *PLANTED.lock().unwrap() = Some(Arc::new(planted));
 }
 
 /// Every tree there is with its foot: the viewer's on its floor, and those planted.
-pub fn standing() -> Vec<(Arc<Skeleton>, Vec3)> {
-    let mut all: Vec<_> = shown().into_iter().map(|tree| (tree, Vec3::new(0.0, crate::terrain::FLOOR, 0.0))).collect();
+pub fn standing() -> Vec<(Arc<Skeleton>, DVec3)> {
+    let mut all: Vec<_> = shown().into_iter().map(|tree| (tree, DVec3::new(0.0, crate::terrain::FLOOR as f64, 0.0))).collect();
     if let Some(planted) = PLANTED.lock().unwrap().as_ref() {
         all.extend(planted.iter().cloned());
     }

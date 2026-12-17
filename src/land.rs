@@ -161,10 +161,18 @@ fn points(wood: &[WoodBlock]) -> impl Iterator<Item = (usize, (f32, u8))> + '_ {
 }
 
 /// The land in one column of chunks of ring `l`.
+///
+/// Every place in it is from its own corner, the least x and z of the
+/// column, and not from the world's origin: 32-bit numbers tell whole
+/// centimetres apart up to 168 km only, and past that the trunks, the
+/// limbs and the boulders would come out in steps of 2 cm, then 4 and 8.
+/// The corner is taken off in whole numbers (a boulder's place) or in 64
+/// bits (a tree's foot), and what is added to them is at a 64th of a cm
+/// (`terrain::exact`), so that a stick's ends are the very same places
+/// whichever column works them out: two columns that both write a limb
+/// must agree where it is, to the last bit, along the side they share.
 pub struct Column {
     l: usize,
-    cx: i32,
-    cz: i32,
     /// At every lattice point of a chunk seen from above, x first.
     ground: Vec<Ground>,
     boulders: Vec<Boulder>,
@@ -201,8 +209,9 @@ impl Column {
         }
         // The trees: the viewer's, at the world's origin on its floor, and those planted (`trees::standing`). Each ring writes what its cells can show of them.
         let (mut sticks, mut foliage, mut cards) = (Vec::new(), Vec::new(), Vec::new());
-        let reaches = |lo: Vec3, hi: Vec3| hi.x >= x0 as f32 && lo.x <= (x0 + far) as f32 && hi.z >= z0 as f32 && lo.z <= (z0 + far) as f32;
+        let reaches = |lo: Vec3, hi: Vec3| hi.x >= 0.0 && lo.x <= far as f32 && hi.z >= 0.0 && lo.z <= far as f32;
         for (tree, foot) in crate::trees::standing() {
+            let foot = Vec3::new((foot.x - x0 as f64) as f32, foot.y as f32, (foot.z - z0 as f64) as f32);
             // (Not a tree that is nowhere near: none is wider than it is tall, either way from its foot.)
             let all = Vec3::new(tree.height, 0.0, tree.height) + 4.0 * s as f32;
             if !reaches(foot - all, foot + all) {
@@ -210,7 +219,7 @@ impl Column {
             }
             // (The viewer's tree stands on a floor, not on land.)
             let viewer = terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed);
-            let mut wood = tree.wood_on(s as f32, foot, |x, z| if viewer { foot.y } else { terrain::height(x as i32, z as i32) });
+            let mut wood = tree.wood_on(s as f32, foot, |x, z| if viewer { foot.y } else { terrain::height((x0 as f64 + x as f64) as i32, (z0 as f64 + z as f64) as i32) });
             // (A stick is written as far as it swells where it joins another, `blend`, and is known two cells further
             // still: a column that left it out for being past its plain thickness tore the joint along the chunks' sides.)
             let most = wood.iter().map(|w: &Stick| w.blend).fold(0.0, f32::max);
@@ -221,9 +230,9 @@ impl Column {
             sticks.extend(wood);
             let further = trees::Foliage::reach(s as f32);
             if tree.foliage.bounds().is_some_and(|(lo, hi)| reaches(lo + foot - further, hi + foot + further)) {
-                let inside = |p: Vec3| p.x >= x0 as f32 && p.x < (x0 + far) as f32 && p.z >= z0 as f32 && p.z < (z0 + far) as f32;
+                let inside = |p: Vec3| p.x >= 0.0 && p.x < far as f32 && p.z >= 0.0 && p.z < far as f32;
                 if (s as f32) <= trees::FOLIAGE_CELL && tree.foliage.bounds().is_some_and(|(lo, hi)| reaches(lo + foot, hi + foot)) {
-                    cards.extend(tree.cards().iter().filter(|c| inside(c.foot + foot)).filter_map(|c| c.in_ring(s as f32)).map(|c| trees::Card { foot: c.foot + foot, ..c }));
+                    cards.extend(tree.cards().iter().filter(|c| inside(terrain::exact(c.foot) + foot)).filter_map(|c| c.in_ring(s as f32)).map(|c| trees::Card { foot: terrain::exact(c.foot) + foot, ..c }));
                 }
                 foliage.push((tree, foot));
             }
@@ -241,7 +250,7 @@ impl Column {
         for (lo, hi) in foliage.iter().filter_map(|(tree, foot)| tree.foliage.bounds().map(|(lo, hi)| (lo.y + foot.y - trees::Foliage::reach(s as f32), hi.y + foot.y + trees::Foliage::reach(s as f32)))) {
             (low, top) = (low.min(lo), top.max(hi));
         }
-        Column { l, cx, cz, ground, boulders, sticks, known, foliage, cards, low, high: top }
+        Column { l, ground, boulders, sticks, known, foliage, cards, low, high: top }
     }
 
     /// The chunks of the column that the surface may pass through, bottom
@@ -272,7 +281,7 @@ impl Column {
     /// The leaf cards of one of its chunks (that their feet are in), in the chunk's cells from its corner.
     pub fn cards(&self, cy: i32) -> Vec<trees::Card> {
         let s = rings::cell(self.l) as f32;
-        let origin = Vec3::new((self.cx * CHUNK) as f32, (cy * CHUNK) as f32, (self.cz * CHUNK) as f32) * s;
+        let origin = Vec3::new(0.0, (cy * CHUNK) as f32, 0.0) * s;
         let high = origin.y + CHUNK as f32 * s;
         self.cards.iter().filter(|c| c.foot.y >= origin.y && c.foot.y < high).map(|c| trees::Card { foot: (c.foot - origin) / s, along: c.along / s, across: c.across / s, ..*c }).collect()
     }
@@ -280,7 +289,7 @@ impl Column {
     /// Chunk `cy` of the column.
     pub fn voxels(&self, cy: i32) -> Voxels {
         let s = rings::cell(self.l) as f32;
-        let origin = Vec3::new((self.cx * CHUNK) as f32, (cy * CHUNK) as f32, (self.cz * CHUNK) as f32) * s;
+        let origin = Vec3::new(0.0, (cy * CHUNK) as f32, 0.0) * s;
         // How far every lattice point is from the surface, as the octree
         // keeps it. From the ground: its height above it, made shorter by
         // the slope, which is about the distance straight to it.

@@ -133,6 +133,13 @@ pub fn ground_material(y: f32, normal: Vec3) -> u8 {
     }
 }
 
+/// `p` with its x and z brought to the nearest 64th of a cm. Added to a
+/// place that is one too, and no further than 2.6 km, the sum is exact:
+/// the same place whatever it is counted from (see `land::Column`).
+pub fn exact(p: Vec3) -> Vec3 {
+    Vec3::new((p.x * 64.0).round() / 64.0, p.y, (p.z * 64.0).round() / 64.0)
+}
+
 /// A boulder lying on the ground: an ellipsoid.
 #[derive(Clone, Copy)]
 pub struct Boulder {
@@ -159,12 +166,15 @@ impl Boulder {
 /// The boulders that can reach into the box from (x0, z0) to (x1, z1), and
 /// are no smaller than `least` (a shape smaller than a cell is left out).
 /// They lie one to a square of 16 m, in some of the squares.
+///
+/// Their places are from `(x0, z0)`, not from the world's origin: see `land::Column`.
 pub fn boulders((x0, z0): (i32, i32), (x1, z1): (i32, i32), least: f32) -> Vec<Boulder> {
     const SQUARE: i32 = 1600;
     const LARGEST: i32 = 200;
     if VIEWER.load(std::sync::atomic::Ordering::Relaxed) {
+        let from = |b: Boulder| Boulder { centre: b.centre - Vec3::new(x0 as f32, 0.0, z0 as f32), ..b };
         let reaches = |b: &Boulder| b.radii.min_element() >= least && b.centre.x + b.radii.x >= x0 as f32 && b.centre.x - b.radii.x <= x1 as f32 && b.centre.z + b.radii.z >= z0 as f32 && b.centre.z - b.radii.z <= z1 as f32;
-        return viewer_scene().into_iter().filter(reaches).collect();
+        return viewer_scene().into_iter().filter(reaches).map(from).collect();
     }
     let mut out = Vec::new();
     for gz in (z0 - LARGEST).div_euclid(SQUARE)..=(z1 + LARGEST).div_euclid(SQUARE) {
@@ -179,7 +189,7 @@ pub fn boulders((x0, z0): (i32, i32), (x1, z1): (i32, i32), least: f32) -> Vec<B
             let z = gz * SQUARE + (part(16) * SQUARE as f32) as i32;
             let radii = Vec3::new(r * (0.8 + 0.5 * part(24)), r * 0.65, r);
             // Sunk into the ground by a third of its height.
-            out.push(Boulder { centre: Vec3::new(x as f32, height(x, z) + radii.y * 0.35, z as f32), radii, boxed: false, material: ROCK });
+            out.push(Boulder { centre: Vec3::new((x - x0) as f32, height(x, z) + radii.y * 0.35, (z - z0) as f32), radii, boxed: false, material: ROCK });
         }
     }
     out
@@ -232,10 +242,10 @@ pub fn clutter((x0, z0): (i32, i32), (x1, z1): (i32, i32), least: f32) -> Vec<Bo
             }
             let x = gx * SQUARE + (part(1) * SQUARE as f32) as i32;
             let z = gz * SQUARE + (part(2) * SQUARE as f32) as i32;
-            let foot = Vec3::new(x as f32, height(x, z), z as f32);
+            let foot = Vec3::new((x - x0) as f32, height(x, z), (z - z0) as f32);
             let mut add = |centre: Vec3, radii: Vec3| {
                 if radii.min_element() >= least {
-                    out.push(Boulder { centre, radii, boxed: false, material: ROCK });
+                    out.push(Boulder { centre: foot + exact(centre - foot), radii, boxed: false, material: ROCK });
                 }
             };
             let (tall, thick) = (400.0 + 500.0 * part(3), 12.0 + 23.0 * part(4));
