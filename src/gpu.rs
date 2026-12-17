@@ -262,6 +262,8 @@ pub struct Renderer {
     queue: wgpu::Queue,
     target: Target,
     pipeline: wgpu::RenderPipeline,
+    /// The same for the leaf cards, which are seen from both sides.
+    cards_pipeline: wgpu::RenderPipeline,
     first_rays: wgpu::RenderPipeline,
     meter: wgpu::RenderPipeline,
     /// What is overhead (cover.wgsl, and the picture its two maps are
@@ -662,8 +664,8 @@ impl Renderer {
         };
         let fall_picture = fall_pipeline("fall: the picture", "vs_picture", "fs_picture", None);
         let fall = fall_pipeline("fall", "vs", "fs", Some(wgpu::BlendState::ALPHA_BLENDING));
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mesh"),
+        let mesh_pipeline = |label, cull_mode| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &module,
@@ -675,13 +677,16 @@ impl Renderer {
                 ],
             },
             fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(PLACE.into()), Some(FACING.into())] }),
-            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+            primitive: wgpu::PrimitiveState { cull_mode, ..Default::default() },
             // (Depth the other way round, from 1 near to 0 at the horizon: precise from a few centimetres to any distance.)
             depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
             multisample: Default::default(),
             multiview_mask: None,
             cache: None,
         });
+        let pipeline = mesh_pipeline("mesh", Some(wgpu::Face::Back));
+        // A leaf card is seen from both its sides: drawn whichever way it is turned. (Each was two triangles more, turned over.)
+        let cards_pipeline = mesh_pipeline("mesh: leaf cards", None);
 
         let globals = buffer(&device, "globals", size_of::<Globals>() as u64, wgpu::BufferUsages::UNIFORM);
         let nodes = buffer(&device, "octrees", stream::NODES as u64 * 4, wgpu::BufferUsages::STORAGE);
@@ -734,7 +739,7 @@ impl Renderer {
             ms: [0.0; 3],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, metered: 0, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, metered: 0, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), width, height }
     }
 
     /// The window has changed size.
@@ -1033,10 +1038,15 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.bind, &[]);
-            pass.set_pipeline(&self.pipeline);
             pass.set_vertex_buffer(1, self.instances.slice(..));
+            // (A chunk's leaf cards, then its surface: each by its own pipeline, set when the last drawn was the other's.)
+            let mut set = usize::MAX;
             for (i, mesh) in seen.iter().enumerate() {
-                for part in mesh.parts.iter().flatten() {
+                for (which, part) in mesh.parts.iter().enumerate().filter_map(|(which, part)| Some((which, part.as_ref()?))) {
+                    if set != which {
+                        pass.set_pipeline(if which == 0 { &self.cards_pipeline } else { &self.pipeline });
+                        set = which;
+                    }
                     let (slab, from, indices) = (&self.slabs[part.slab].0, part.at as u64, (part.at + part.vertex_bytes) as u64);
                     pass.set_vertex_buffer(0, slab.slice(from..indices));
                     pass.set_index_buffer(slab.slice(indices..indices + part.indices as u64 * 4), wgpu::IndexFormat::Uint32);
