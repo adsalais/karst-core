@@ -154,6 +154,11 @@ attempt is measured and dropped. (Karst's own list is in its `AGENTS.md`.)
 
 Measurements that misled:
 
+- Two pictures of the card's meshes compared as if a build made one
+  picture: two runs of one build differ, on the start view, in 6500
+  to 7500 pixels by more than 8 levels and in 760 to 800 by more than
+  24 (the meshes depend on which chunks were there when each was
+  made). A difference of that size between two builds says nothing.
 - The time `--screenshot` printed as "loaded in" was read after the
   90 frames drawn for the picture, each read back from the graphics
   card: 0.7 s that had nothing to do with loading, in every load time
@@ -536,6 +541,12 @@ Tried and dropped:
   rounds: 10.2 M triangles on the start view (366 MB, mesh pass 0.90
   ms), 26.7 M in the wood of 25 (899 MB, 2.8 ms), the loads as
   before (2.1 and 5.2 s), an oak from 3 m 2.99 M for 3.52 M.
+  The vertices and triangles written in the order of the cells
+  (each cell told how many those before it write, by sums over runs
+  of 1024 cells) and not in the order the threads came to them: the
+  same triangles, a mesh pass of 0.45 ms for 0.88 on the start view
+  (0.49 with the processor's meshes) and 2.20 ms for 2.75 in the
+  wood of 25 (A B B A), the loads and the run the same.
   Tried with the rounds and dropped:
   - the cost of a joining as the mean of the squares and not their
     sum, or its limit twice as far: 8 % fewer triangles on the oak

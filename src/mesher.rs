@@ -69,7 +69,7 @@ impl Mesher {
         let source = format!("const WIDE: u32 = {WIDE}u;\nconst SLOTS: u32 = {SLOTS}u;\nconst MOST: u32 = {MOST}u;\nconst ROW: u32 = {ROW}u;\nconst ROUNDS: u32 = {ROUNDS}u;\n{}", include_str!("shaders/mesher.wgsl"));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("mesher"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let storage = |binding, read_only| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None }, count: None };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("mesher"), entries: &[storage(0, true), storage(1, true), storage(2, false), storage(3, false), storage(4, false), storage(5, false), storage(6, false), storage(7, false), storage(8, false), storage(9, false), storage(11, false)] });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("mesher"), entries: &[storage(0, true), storage(1, true), storage(2, false), storage(3, false), storage(4, false), storage(5, false), storage(6, false), storage(7, false), storage(8, false), storage(9, false), storage(10, false), storage(11, false)] });
         let level_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("mesher level"), entries: &[wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None }] });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("mesher"), bind_group_layouts: &[Some(&layout), Some(&level_layout)], immediate_size: 0 });
         let pipeline = |entry| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(entry), layout: Some(&pipeline_layout), module: &module, entry_point: Some(entry), compilation_options: Default::default(), cache: None });
@@ -82,6 +82,8 @@ impl Mesher {
         let number = buffer("mesher number", CELLS * 4, U::STORAGE);
         let blocks = buffer("mesher best", CELLS * 4, U::STORAGE);
         let planes = buffer("mesher planes", CELLS * 48, U::STORAGE);
+        // (For each run of 1024 cells, `RUN` in the shader, two numbers.)
+        let sums = buffer("mesher sums", CELLS / 1024 * 8, U::STORAGE);
         let table = buffer("mesher table", SLOTS * WIDE * WIDE * WIDE * 4, U::STORAGE | U::COPY_DST);
         let counts = buffer("mesher counts", SLOTS * 8, U::STORAGE | U::COPY_SRC | U::COPY_DST);
         let indices = buffer("mesher indices", SLOTS * MOST * 4, U::STORAGE | U::COPY_SRC);
@@ -90,7 +92,7 @@ impl Mesher {
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("mesher"),
             layout: &layout,
-            entries: &[&cells, &slots, &table, &counts, &indices, &vertices, &flags, &becomes, &number, &blocks, &planes].iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: if i == 10 { 11 } else { i as u32 }, resource: b.as_entire_binding() }).collect::<Vec<_>>(),
+            entries: &[&cells, &slots, &table, &counts, &indices, &vertices, &flags, &becomes, &number, &blocks, &sums, &planes].iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect::<Vec<_>>(),
         });
         let levels = (1..=ROUNDS)
             .map(|_| {
@@ -101,7 +103,7 @@ impl Mesher {
             .collect();
         let mut passes = vec![pipeline("scatter"), pipeline("mark")];
         passes.extend((0..CHECKS).map(|_| pipeline("check")));
-        passes.extend(["used", "number_them", "join"].map(pipeline));
+        passes.extend(["used", "count_runs", "add_runs", "number_them", "join"].map(pipeline));
         Mesher { passes, round: ["forget", "propose", "refuse", "pair"].map(pipeline), levels, bind, cells, slots, table, counts, indices, vertices, read, waiting: VecDeque::new(), flying: Vec::new(), state: Arc::new(AtomicU8::new(0)), next: 0 }
     }
 
@@ -157,7 +159,7 @@ impl Mesher {
         queue.write_buffer(&self.cells, 0, bytemuck::cast_slice(&all));
         queue.write_buffer(&self.slots, 0, bytemuck::cast_slice(&slots));
         for (l, (told, _)) in self.levels.iter().enumerate() {
-            queue.write_buffer(told, 0, bytemuck::cast_slice(&[l as u32 + 1, self.flying.len() as u32, 0, 0]));
+            queue.write_buffer(told, 0, bytemuck::cast_slice(&[l as u32 + 1, self.flying.len() as u32, count as u32, 0]));
         }
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("mesher") });
         encoder.clear_buffer(&self.table, 0, Some((self.flying.len() * WIDE * WIDE * WIDE * 4) as u64));
