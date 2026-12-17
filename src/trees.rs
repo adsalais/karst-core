@@ -195,29 +195,45 @@ pub const CARD_OUT: f32 = CARD * 1.25 * 1.2 * 2.0 * 1.2;
 /// took over, with three in five left out and the rest larger: a
 /// smaller step than there was, and still seen.
 pub const RING_OUT: f32 = 1.7;
+/// And how near, of where the ring before it hands over, a ring's chunks
+/// are first drawn: where that ring's are no longer wanted, a chunk past
+/// its hand-over (578 cells for 514).
+pub const RING_IN: f32 = 1.125;
 
 impl Card {
     /// The card as a ring with cells `cell` cm wide holds it, if it does.
-    /// The rings to 4 cm hold them all; that of 8 cm half of them, and
-    /// that of 16 cm a quarter. With distance fewer are drawn, each as
-    /// much larger about its middle as covers what is left out: the same
-    /// sprays, fewer and larger, so that a crown keeps its look. Beyond,
-    /// the crown is its mass alone.
+    /// With distance fewer cards are drawn, each as much larger about
+    /// its middle as covers what is left out: the same sprays, fewer and
+    /// larger, so that a crown keeps its look. Beyond, the crown is its
+    /// mass alone.
     ///
     /// How many and how large goes by the distance, not by the ring
-    /// (mesh.wgsl, `fewer`): a ring holds each card as large as it is
-    /// drawn at the ring's far side, and the shader draws it smaller
-    /// nearer. (By the ring, a crown 20 m off went at one step from all
-    /// its sprays to half of them, each twice the area, as the ring of
-    /// 4 cm took it over from that of 8 cm, and back only some steps
-    /// further off, when the window let it go.)
+    /// (`Card::fewer`, and the same in mesh.wgsl): a ring holds the
+    /// cards that are drawn at its near side, each as large as it is
+    /// drawn at its far side, and the shader draws them smaller nearer.
+    /// (By the ring, a crown 20 m off went at one step from all its
+    /// sprays to half of them, each twice the area, as the ring of 4 cm
+    /// took it over from that of 8 cm, and back only some steps further
+    /// off, when the window let it go.)
     pub fn in_ring(&self, cell: f32) -> Option<Card> {
-        let fewer = (cell / 4.0).clamp(1.0, 4.0);
-        if cell > FOLIAGE_CELL || self.hash as f32 > 255.0 / fewer {
+        // (In units of where the ring of 4 cm hands over: this ring's near side and its far side.)
+        let (near, far) = (RING_IN * cell / 8.0, RING_OUT * cell / 4.0);
+        if cell > FOLIAGE_CELL || self.hash as f32 > 255.0 / Self::fewer(near) {
             return None;
         }
-        let larger = (cell / 2.0 * RING_OUT).clamp(1.0, 4.0).sqrt();
+        let larger = Self::fewer(far).sqrt();
         Some(Card { foot: self.foot - self.along * (larger - 1.0) * 0.5, along: self.along * larger, across: self.across * larger, ..*self })
+    }
+
+    /// One card in how many is drawn at a distance, told in units of
+    /// where the ring of 4 cm hands over (20.56 m at 1280 x 720): all of
+    /// them to there, at life size, then fewer as the square of the
+    /// distance, to one in four at twice as far, where they dissolve
+    /// into the mass. (It was one in two already at 20.56 m, from 10 m
+    /// on: a tree walked up to changed its sprays from 40 m to 10 m.
+    /// Now it does further off, where it is smaller in the picture.)
+    pub fn fewer(far: f32) -> f32 {
+        (far * far).clamp(1.0, 4.0)
     }
 }
 
