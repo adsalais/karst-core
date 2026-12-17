@@ -315,8 +315,12 @@ struct Hit {
 // is the room the leaf cards fill, and the sun gets through it, losing
 // part of its light with depth (`through_leaves`), so that the leaves
 // drawn inside a mass are lit and the shade under a tree is soft. A ray
-// that has come through this much of it (cm) is stopped all the same.
-const LEAVES_DEEP: f32 = 3000.0;
+// that has come through this much of it (cm) goes no further, and counts
+// as one that got through: the light left is the least there is by then
+// (`LEAF_LEAST`, even where the foliage is thinnest: `leaf_shade`),
+// whatever is behind. (It went on to 30 m and was then stopped: in a
+// wood of 100 trees the light pass was 10.6 ms, and is 10.0.)
+const LEAVES_DEEP: f32 = 1700.0;
 // Foliage is taken as layers of leaves, one every `LEAF_LAYER` cm of it:
 // a spray of leaves covers `LEAF_COVER` of a layer and lets through
 // `LEAF_LETS` of the light. The share of the sun's light left after `cm`
@@ -557,6 +561,7 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
                     }
                     hit.leaves += across * cell * select(1.0, 0.5, surface != NO_CELL);
                     if (hit.leaves > LEAVES_DEEP) {
+                        hit.t = -1.0;
                         return hit;
                     }
                 }
@@ -757,9 +762,6 @@ fn sun_ray(at: vec4<f32>, n: vec3<f32>, material: u32) -> Hit {
         ray.leaves += near.x;
         ray.leaf_from = near.y;
         ray.needles = near.z;
-    }
-    if (ray.leaves > LEAVES_DEEP) {
-        ray.t = ray.leaf_from;
     }
     return ray;
 }

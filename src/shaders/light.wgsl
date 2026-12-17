@@ -10,6 +10,8 @@
 // How far apart (of the sun's whole light) the pixels around may be for
 // one between them to take their light and send no ray.
 const AGREE: f32 = 0.02;
+// How many of the nine must be of a pixel's surface for it to take their light.
+const MOST_OF_NINE: f32 = 3.0;
 
 // `c`, which is `seen_to` cm away toward `rd` (the sky: a large number),
 // with the clouds over it, as far as it: a peak in the cloud fades into
@@ -133,22 +135,38 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         let last = vec2<i32>(textureDimensions(first)) - 1;
         var low = 1.0;
         var high = -1.0;
-        var alike = true;
-        // (How much foliage their rays came through, and from how far: the mean of the nine.)
-        var leaves = vec3<f32>(0.0);
+        // Those of the nine that count: the ones of its surface that sent
+        // a ray; for a leaf, the leaves that did (no two leaves are one
+        // surface). What their rays say together, and how many they are.
+        // (All nine had to count: in a wood, where every other pixel is
+        // an outline or a leaf, nearly every pixel sent its own ray, and
+        // the pass was 17.8 ms for 2.9 without trees.)
+        let leaf = surface.w == 14.0 || surface.w == 15.0;
+        var theirs = vec4<f32>(0.0);
+        var count = 0.0;
         for (var k = 0; k < 9; k++) {
             let other = clamp((px + 1) / 2 + vec2<i32>(k % 3, k / 3) - 1, vec2<i32>(0), last);
             let sent = textureLoad(first, other, 0);
-            // (They agree if the light they get does, the foliage's share taken evenly.)
-            let light = sent.x * through_leaves(sent.y);
-            low = min(low, light);
-            high = max(high, light);
-            leaves += sent.yzw / 9.0;
             let there = textureLoad(place, other * 2, 0);
-            alike = alike && dot(textureLoad(facing, other * 2, 0).xyz, n) > 0.95 && abs(dot(there.xyz - at.xyz, n)) < at.w;
+            let faces = textureLoad(facing, other * 2, 0);
+            let leaf_too = faces.w == 14.0 || faces.w == 15.0;
+            let alike = dot(faces.xyz, n) > 0.95 && abs(dot(there.xyz - at.xyz, n)) < at.w;
+            if (sent.x >= 0.0 && ((leaf && leaf_too) || (!leaf && alike))) {
+                // (They agree if the light they get does, the foliage's share taken evenly.)
+                let light = sent.x * through_leaves(sent.y);
+                low = min(low, light);
+                high = max(high, light);
+                theirs += sent;
+                count += 1.0;
+            }
         }
-        if (globals.sun.w == 0.0 && alike && low >= 0.0 && high - low < AGREE) {
-            sunlight *= 0.5 * (low + high) / through_leaves(leaves.x) * leaf_shade(leaves.x, leaves.y, leaves.z > 0.5, at.xyz);
+        theirs /= max(count, 1.0);
+        // They agree if their light is the same, or all of it is no more
+        // than the least that foliage leaves (a ray stopped by a bough
+        // behind deep foliage, beside one that got through: 0 and 0.04).
+        // Leaves take what the leaves round them get whatever it is.
+        if (globals.sun.w == 0.0 && count >= select(MOST_OF_NINE, 1.0, leaf) && (leaf || high - low < AGREE || high <= LEAF_LEAST * 1.01)) {
+            sunlight *= select(0.5 * (low + high) / through_leaves(theirs.y), theirs.x, leaf) * leaf_shade(theirs.y, theirs.z, theirs.w > 0.5, at.xyz);
             if (globals.rings.w > 0.0) {
                 // (The steps view: no ray of its own.)
                 return vec4<f32>(0.0, 0.0, 0.25 + 0.25 * low, 1.0);

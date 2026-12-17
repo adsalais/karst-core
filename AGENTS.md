@@ -655,6 +655,29 @@ Update this list with each piece.
   alternated). The oak's pictures are the same to the pixel without
   the blending of frames; the fir's differ by as much as two runs of
   one build do (some 70 pixels).
+- Which pixels send their own ray toward the sun (light.wgsl): a
+  pixel takes the light of those of the nine rays round it that are
+  of its own surface, if three at least are and they agree; a leaf
+  takes what the leaves round it get. All nine had to be of its
+  surface and agree, and in a wood, where every other pixel is an
+  outline or a leaf, nearly every pixel sent its own: 12.7 of the
+  pass's 17.8 ms with 100 trees. They agree, too, when none gets more
+  than the least that foliage leaves (`LEAF_LEAST`): a ray stopped by
+  a bough behind deep foliage beside one that got through, 0 and
+  0.04. And a ray that has crossed 17 m of foliage ends as one that
+  got through (`LEAVES_DEEP`, 30 m before, and stopped): past that
+  the light left is the least whatever follows. The light pass with
+  100 trees is 8.1 ms for 17.8; step by step, 13.1 with the leaves'
+  rule, 10.6 with the least light's, 10.0 with the 17 m, 8.1 with
+  three of nine. The start view 1.99 ms for 2.33; six views of one
+  tree 2.59 for 2.99, 1.44 for 1.49, 2.39 for 3.17, 2.66 for 3.41,
+  3.34 for 3.53 and 2.10 for 3.52 (four runs each, A B B A). The
+  pictures: 3 pixels of the start view more than 24 levels off, 0 to
+  87 of five views of a tree and 484 of a crown seen from under it,
+  whose leaves are lit a little more evenly; none of the wood's. Of
+  the 8.1 ms left with 100 trees, about 4 are the rays of one pixel in
+  four, 3 the pixels' own and 1.6 the foliage of a ray's first 10 m
+  (each left out in turn). Not looked at in motion.
 - A wood to try loading on: `--forest N` plants N trees round the
   start, one to a square of `--spacing` metres (8 if not said), of six
   trees grown once (`trees::plant`). A column holds every tree that
@@ -674,12 +697,8 @@ Update this list with each piece.
   (`--pixels` is how wide a ring's cells are where it hands over: with
   4 every ring is seen half as far and its window is 16 chunks wide
   for 24.) The light pass is what a wood costs most, and wider cells
-  do nothing for it. A ray toward the sun goes on through foliage
-  until it has crossed 30 m of it (`LEAVES_DEEP`): stopped at 17 m the
-  pass is 15.6 to 15.9 ms for 17.9 to 18.6, at 7 m 11.0 ms, pictures
-  not compared. Not made: past some 7 to 17 m of foliage the light
-  left is the least there is (`LEAF_LEAST`) whatever follows, so the
-  ray could end there as one that got through.
+  do nothing for it: see the entry above for what was done about it
+  since this table was made.
 - The graphics card has an octree's cells as one number each, not
   three: the plane nearest to the cell's eight corners, with its
   material (`Tree::for_rays` in octree.rs, made by the threads that
