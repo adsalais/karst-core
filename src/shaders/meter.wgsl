@@ -76,7 +76,9 @@ fn fs() -> @location(0) vec4<f32> {
     if (old.x > 0.0 && globals.meter.y == 0.0) {
         let slow = select(TO_DARK, TO_LIGHT, goal < old.x);
         let takes = mix(SOON, slow, smoothstep(0.2, 0.7, abs(log(goal / old.x))));
-        e = mix(old.x, goal, 1.0 - exp(-max(globals.clock.x - old.y, 0.0) / takes));
+        // (The clock starts again from 0 every `CLOCK_TURN` seconds.)
+        let since = globals.clock.x - old.y;
+        e = mix(old.x, goal, 1.0 - exp(-(since + select(0.0, CLOCK_TURN, since < 0.0)) / takes));
     }
     return vec4<f32>(e, globals.clock.x, 0.0, 0.0);
 }

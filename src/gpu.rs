@@ -178,7 +178,7 @@ pub struct View {
     /// The night sky, as globals.wgsl's `Globals` says.
     pub sky: [[f32; 4]; 5],
     /// Seconds since the start, and the month (0 to 12).
-    pub seconds: f32,
+    pub seconds: f64,
     pub month: f32,
     /// How high the eye is above the lake (cm).
     pub above_lake: f32,
@@ -201,6 +201,14 @@ pub struct View {
     /// (The viewer) every ground is shown as this one.
     pub ground: Option<u8>,
 }
+
+/// The shaders' clock starts again from 0 after this many seconds: it is
+/// a 32-bit number there, and one that only grew would tell the frames
+/// apart less and less well (after 36 hours at 144 frames a second, not
+/// at all: the game's own clock, which was such a number too, stopped).
+/// At most 4096, it is known to 0.5 ms. (A whole number of the
+/// meteors' slots, for sky.wgsl.)
+const CLOCK_TURN: f64 = 4096.0;
 
 /// What a frame was drawn of.
 #[derive(Default, Clone, Copy)]
@@ -517,6 +525,7 @@ impl Renderer {
         // The numbers the shaders share with the program, written before every shader: each is in one place.
         let numbers = [
             ("RINGS: u32", format!("{RINGS}u")),
+            ("CLOCK_TURN: f32", format!("{CLOCK_TURN:?}")),
             ("CHUNK: f32", format!("{}.0", rings::CHUNK)),
             ("CHUNK_BITS: u32", format!("{}u", rings::CHUNK_BITS)),
             ("WIDTH: u32", format!("{ring_width}u")),
@@ -851,7 +860,7 @@ impl Renderer {
             right: right.extend(shift.y).to_array(),
             up: (view.up * half).extend(2.0 * half / self.height as f32).to_array(),
             light: view.light,
-            clock: [view.seconds, view.month, view.above_lake, view.ground.unwrap_or(0) as f32],
+            clock: [(view.seconds % CLOCK_TURN) as f32, view.month, view.above_lake, view.ground.unwrap_or(0) as f32],
             sky: view.sky,
             wx: view.wx,
             snow: view.snow,
