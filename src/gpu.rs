@@ -70,10 +70,47 @@ struct Instance {
     ring: [f32; 4],
 }
 
-/// A chunk's mesh on the graphics card: its vertices, then its indices, in one buffer.
+/// Bytes on their way to a buffer, gathered so that what follows on in
+/// the buffer goes in one write. The chunks that come in a frame are
+/// mostly given places one after the other, and each write of its own
+/// is a buffer made, copied from and let go by the library.
+#[derive(Default)]
+struct ToSend {
+    /// The byte of the buffer the first of `bytes` goes to.
+    at: u64,
+    bytes: Vec<u8>,
+}
+
+impl ToSend {
+    /// Adds `parts`, to be written one after the other from byte `at` of `buffer`.
+    fn add(&mut self, queue: &wgpu::Queue, buffer: &wgpu::Buffer, at: u64, parts: &[&[u8]]) {
+        if self.at + self.bytes.len() as u64 != at {
+            self.send(queue, buffer);
+        }
+        if self.bytes.is_empty() {
+            self.at = at;
+        }
+        parts.iter().for_each(|part| self.bytes.extend_from_slice(part));
+    }
+
+    fn send(&mut self, queue: &wgpu::Queue, buffer: &wgpu::Buffer) {
+        if !self.bytes.is_empty() {
+            queue.write_buffer(buffer, self.at, &self.bytes);
+            self.bytes.clear();
+        }
+    }
+}
+
+/// How many bytes a slab of meshes holds (`Renderer::upload`).
+const SLAB: u32 = 64 << 20;
+
+/// A chunk's mesh on the graphics card: its vertices, then its indices,
+/// from byte `at` of one of the slabs (`Renderer::upload`). It is given
+/// back with `Renderer::free`.
 pub struct ChunkMesh {
-    buffer: wgpu::Buffer,
-    vertex_bytes: u64,
+    slab: usize,
+    at: u32,
+    vertex_bytes: u32,
     pub indices: u32,
     /// Whether any of it is a tree's foliage.
     leaves: bool,
@@ -81,7 +118,7 @@ pub struct ChunkMesh {
 
 impl ChunkMesh {
     pub fn bytes(&self) -> u64 {
-        self.buffer.size()
+        self.vertex_bytes as u64 + self.indices as u64 * 4
     }
 }
 
@@ -195,6 +232,12 @@ pub struct Renderer {
     grid: wgpu::Buffer,
     /// The chunks drawn this frame, as the shader is told of them.
     instances: wgpu::Buffer,
+    /// The buffers the chunks' meshes are in, and the room left in each (`upload`).
+    slabs: Vec<(wgpu::Buffer, stream::Space)>,
+    meshes_to_send: ToSend,
+    /// The slab what `meshes_to_send` holds is for.
+    slab_to_send: usize,
+    nodes_to_send: ToSend,
     pub width: u32,
     pub height: u32,
 }
@@ -529,7 +572,7 @@ impl Renderer {
             ms: [0.0; 3],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { device, queue, target, pipeline, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, width, height }
+        Renderer { device, queue, target, pipeline, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), width, height }
     }
 
     /// The window has changed size.
@@ -547,20 +590,51 @@ impl Renderer {
     }
 
     /// Puts a mesh on the graphics card. None if it has no triangle.
-    pub fn upload(&self, mesh: &Mesh) -> Option<ChunkMesh> {
+    ///
+    /// The meshes are in a few large buffers, the slabs, each mesh in a
+    /// run of bytes of one of them. They had a buffer each, and to let
+    /// one go took 0.14 ms (the library goes through all its buffers,
+    /// some 20 000, each time one is dropped): the frame in which the
+    /// parked chunks were over their room let go of a tenth of them at
+    /// once and took 19 to 39 ms for it with 200 MB of room, a stutter
+    /// every few seconds of a run.
+    pub fn upload(&mut self, mesh: &Mesh) -> Option<ChunkMesh> {
         if mesh.idx.is_empty() {
             return None;
         }
         let (verts, idx): (&[u8], &[u8]) = (bytemuck::cast_slice(&mesh.verts), bytemuck::cast_slice(&mesh.idx));
-        let buffer = buffer(&self.device, "chunk", (verts.len() + idx.len()) as u64, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::INDEX);
-        self.queue.write_buffer(&buffer, 0, verts);
-        self.queue.write_buffer(&buffer, verts.len() as u64, idx);
-        Some(ChunkMesh { buffer, vertex_bytes: verts.len() as u64, indices: mesh.idx.len() as u32, leaves: mesh.leaves })
+        let bytes = (verts.len() + idx.len()) as u32;
+        let found = self.slabs.iter_mut().enumerate().find_map(|(i, (_, space))| space.take(bytes).map(|at| (i, at)));
+        let (slab, at) = found.unwrap_or_else(|| {
+            let size = SLAB.max(bytes);
+            self.slabs.push((buffer(&self.device, "meshes", size as u64, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::INDEX), stream::Space { free: vec![(bytes, size - bytes)] }));
+            (self.slabs.len() - 1, 0)
+        });
+        // (What is gathered is for one slab at a time.)
+        if slab != self.slab_to_send {
+            self.meshes_to_send.send(&self.queue, &self.slabs[self.slab_to_send].0);
+            self.slab_to_send = slab;
+        }
+        self.meshes_to_send.add(&self.queue, &self.slabs[slab].0, at as u64, &[verts, idx]);
+        Some(ChunkMesh { slab, at, vertex_bytes: verts.len() as u32, indices: mesh.idx.len() as u32, leaves: mesh.leaves })
+    }
+
+    /// Gives back the room a mesh took.
+    pub fn free(&mut self, mesh: ChunkMesh) {
+        self.slabs[mesh.slab].1.give(mesh.at, mesh.bytes() as u32);
     }
 
     /// Writes a chunk's octree among the nodes, from node `at`.
-    pub fn write_nodes(&self, at: u32, tree: &[u32]) {
-        self.queue.write_buffer(&self.nodes, at as u64 * 4, bytemuck::cast_slice(tree));
+    pub fn write_nodes(&mut self, at: u32, tree: &[u32]) {
+        self.nodes_to_send.add(&self.queue, &self.nodes, at as u64 * 4, &[bytemuck::cast_slice(tree)]);
+    }
+
+    /// Sends what `upload` and `write_nodes` have gathered (`ToSend`).
+    fn send(&mut self) {
+        if let Some((slab, _)) = self.slabs.get(self.slab_to_send) {
+            self.meshes_to_send.send(&self.queue, slab);
+        }
+        self.nodes_to_send.send(&self.queue, &self.nodes);
     }
 
     /// Writes ring `l`'s part of the grid (`Streamer::grid`).
@@ -593,6 +667,7 @@ impl Renderer {
     /// Draws those of the chunks that are in view, and `screen` over them.
     /// `windows` is each ring's window, as the grid was written for it.
     pub fn render(&mut self, view: &View, windows: &[IVec3; RINGS], draws: &[Draw], screen: &Screen) -> Drawn {
+        self.send();
         self.collect_times();
         self.frame += 1;
         let aspect = self.width as f32 / self.height as f32;
@@ -738,8 +813,9 @@ impl Renderer {
             pass.set_pipeline(&self.pipeline);
             pass.set_vertex_buffer(1, self.instances.slice(..));
             for (i, mesh) in seen.iter().enumerate() {
-                pass.set_vertex_buffer(0, mesh.buffer.slice(..mesh.vertex_bytes));
-                pass.set_index_buffer(mesh.buffer.slice(mesh.vertex_bytes..), wgpu::IndexFormat::Uint32);
+                let (slab, from, indices) = (&self.slabs[mesh.slab].0, mesh.at as u64, (mesh.at + mesh.vertex_bytes) as u64);
+                pass.set_vertex_buffer(0, slab.slice(from..indices));
+                pass.set_index_buffer(slab.slice(indices..indices + mesh.indices as u64 * 4), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..mesh.indices, 0, i as u32..i as u32 + 1);
             }
         }
