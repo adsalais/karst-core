@@ -45,9 +45,9 @@ struct Globals {
 @group(0) @binding(1) var<storage, read> nodes: array<u32>;
 @group(0) @binding(2) var<storage, read> grid: array<u32>;
 
-// The seasons, from Karst. (Of what the month changes there, the grass's
-// colour is all that is here yet: the rest is of the blades, the flowers,
-// the trees and their fallen leaves, and the weather.)
+// The seasons, from Karst: what the month does to the grass's colour and
+// to the leaves, which turn and fall. (Not here yet: the blades, the
+// flowers, the leaves on the ground.)
 
 // How dry the grass is: green in summer, straw by November, and green again
 // from March to mid-May.
@@ -350,7 +350,9 @@ const LEAF_LEAST: f32 = 0.04;
 fn through_leaves(cm: f32) -> f32 {
     return max(pow(1.0 - LEAF_COVER * (1.0 - LEAF_LETS), cm / LEAF_LAYER), LEAF_LEAST);
 }
-// What follows draws the leaves on a card as Karst does.
+
+// The leaves on a card, drawn as Karst draws them: mesh.wgsl draws them,
+// and light.wgsl their shadows.
 
 // A broadleaf's leaf (an oak's): half its width at `a`, from 0 at the
 // stalk to 1 at the tip, in leaf lengths. Narrow at the stalk, widest

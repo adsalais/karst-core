@@ -68,7 +68,7 @@ pub struct Game {
     pub entered: bool,
     /// How much of the loading screen is still over the picture (1, then fading to 0).
     veil: f32,
-    /// The readout is shown, and what it says (written again every few frames).
+    /// The readout is shown.
     pub readout: bool,
     /// The mark at the middle of the window is shown.
     pub crosshair: bool,

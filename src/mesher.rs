@@ -41,12 +41,12 @@ fn dispatch(pass: &mut wgpu::ComputePass, threads: usize) {
 }
 
 pub struct Mesher {
-    /// The passes, in the order they are run, and whether each goes by the cells (or by the blocks of a level).
+    /// The passes, in the order they are run.
     passes: Vec<wgpu::ComputePipeline>,
     /// A round of joining: its four passes.
     round: [wgpu::ComputePipeline; 4],
     bind: wgpu::BindGroup,
-    /// For each level of blocks, what tells `cluster` which it is at.
+    /// For each round of joining, what tells its passes which it is.
     levels: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
     cells: wgpu::Buffer,
     slots: wgpu::Buffer,

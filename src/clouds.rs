@@ -1,7 +1,7 @@
 //! The noise Karst's clouds are carved from: one small 3D texture that
-//! repeats in every direction, made once at start-up. There are no clouds
-//! here yet: the night sky uses it, for the Milky Way's mottling and the
-//! moon's face (shaders/sky.wgsl).
+//! repeats in every direction, made once at start-up. The night sky uses
+//! it too, for the Milky Way's mottling and the moon's face
+//! (shaders/sky.wgsl).
 //!
 //! Its four channels, each 0 to 255:
 //! - R: billows. Smooth noise (Perlin) with the round cells of a Worley

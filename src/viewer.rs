@@ -209,10 +209,10 @@ impl Viewer {
     }
 }
 
-/// The viewer in its window.
 /// The keys that fly the camera, in the order of `Show::flying`.
 const FLY: [KeyCode; 6] = [KeyCode::KeyW, KeyCode::KeyS, KeyCode::KeyA, KeyCode::KeyD, KeyCode::KeyE, KeyCode::KeyQ];
 
+/// The viewer in its window.
 struct Show {
     game: Game,
     orbit: Orbit,

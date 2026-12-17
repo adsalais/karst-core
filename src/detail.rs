@@ -6,8 +6,8 @@
 //! two textures (rock, grain) that the materials read at their own scale
 //! and stretch (`shaders/materials.wgsl`). Each holds a height (alpha) and
 //! the height's slope (rgb), with ready-made coarser versions so a distant
-//! surface reads a blurred one instead of shimmering. (Karst has a third,
-//! fibre, for bark and planks: it comes with the trees.)
+//! surface reads a blurred one instead of shimmering. A third, fibre, is
+//! for bark.
 
 /// Texels along each side. With `TILE_CM` in the shader this is 0.25 cm a texel.
 pub const SIZE: usize = 128;

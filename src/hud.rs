@@ -10,8 +10,8 @@ pub const READOUT_ROWS: usize = 11;
 
 /// The project's name, on the loading screen.
 const NAME: &str = "KARST8";
-/// The keys, listed on the loading screen (and at the top of main.rs).
-pub const KEYS: [&str; 15] = [
+/// The keys, listed on the loading screen (and at the top of lib.rs).
+pub const KEYS: [&str; 16] = [
     "CLICK OR TAB   MOUSE LOOK",
     "ESC OR TAB     FREE THE MOUSE",
     "WASD           MOVE     SHIFT  FASTER",
@@ -26,6 +26,7 @@ pub const KEYS: [&str; 15] = [
     "               BLUE TO 64  GREEN TO 128  YELLOW TO 256  ORANGE MORE  RED ALL 512",
     "P              A SUN RAY FOR EVERY PIXEL / FOR ONE IN FOUR",
     "T              FRAMES BLENDED (STEADIER) / EACH AS IT IS DRAWN",
+    "X              THE EXPOSURE FOLLOWS THE PICTURE / STAYS AS IT IS",
     "F1             READOUT",
 ];
 /// The sliders at the bottom of the window while the mouse is free, from

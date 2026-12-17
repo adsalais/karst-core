@@ -243,7 +243,7 @@ pub struct Renderer {
     voxels: wgpu::RenderPipeline,
     globals: wgpu::Buffer,
     bind: wgpu::BindGroup,
-    /// The pass that shows the picture: its pipeline, what it is told (`Hud`), and its bindings.
+    /// The pass that shows the picture: its pipeline and what it is told (`Hud`). (Its bindings: `Targets`.)
     blit: wgpu::RenderPipeline,
     hud: wgpu::Buffer,
     /// The pass that blends the frames (taa.wgsl), what it is told, which
@@ -313,11 +313,11 @@ struct Targets {
     open: wgpu::TextureView,
     /// The first rays', to what the mesh pass drew.
     first_bind: wgpu::BindGroup,
-    /// The light pass's, to what the mesh pass drew and the first rays found.
     /// The exposure, in two pictures of one pixel: each frame reads one and writes the other.
     /// light_bind[k] and meter_bind[k] read meter[k].
     meter: [wgpu::TextureView; 2],
     meter_bind: [wgpu::BindGroup; 2],
+    /// The light pass's, to what the mesh pass drew and the first rays found.
     light_bind: [wgpu::BindGroup; 2],
     /// The two pictures the frames are blended in, each read while the
     /// other is written, and the blend's bindings: [k] reads kept[k].

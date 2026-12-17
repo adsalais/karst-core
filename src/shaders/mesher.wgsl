@@ -1,8 +1,7 @@
 // A chunk's surface made into triangles here, from its cells
-// (mesher.rs): surface nets, as mesh.rs makes them, then made simpler
-// by the blocks of the octree. Several chunks at once, each in a slot.
-// WIDE, SLOTS, MOST, BLOCKS and the rules' numbers are written before
-// this by mesher.rs.
+// (mesher.rs): surface nets, then made simpler in rounds of joining.
+// Several chunks at once, each in a slot. WIDE, SLOTS, MOST, ROW, ROUNDS
+// and the rules' numbers are written before this by mesher.rs.
 //
 // Simpler, in rounds: every vertex looks for the vertex beside it
 // that it could best become one with (of its material, facing its
