@@ -839,8 +839,8 @@ impl Skeleton {
     /// The tree's leaf cards, set out as Karst sets them. Each twig that
     /// bears leaves carries a row of cards along it, the twig up their
     /// middle, with a side shoot at each. And each mass of foliage is
-    /// filled: twigs too fine to be wood fan out from a hub in it, in
-    /// three tiers, to a little outside it, each with cards along it, a
+    /// filled: twigs too fine to be wood fan out from a hub in it, which
+    /// three cards close from below, in three tiers, to a little outside it, each with cards along it, a
     /// side shoot at every step and, every third step, a longer one with
     /// two more sets of leaves: layers of leaves that follow twigs. The
     /// mass is only the room they fill (mesh.wgsl does not draw it near).
@@ -894,6 +894,24 @@ impl Skeleton {
                     q.length() * (1.0 - 1.0 / (q / r).length().max(1e-3))
                 };
                 let hub = c + Vec3::Y * r.y * hub_at;
+                // Three cards close the hub from below, splayed a third of a
+                // turn apart and rising a little, each crossing the hub's
+                // own upright where its leaves are (0.1 of it aside of its
+                // bare middle). The twigs below leave the hub level or
+                // rising, each from 10 cm out, by the narrow foot of its
+                // first card: round the hub nothing was in the way, and
+                // from under it, where the wood that bears the mass ends,
+                // the sky showed in a hole.
+                // (With draws of their own: the other cards are the ones they were.)
+                let mut own = Rng((self.foliage.seed ^ id.wrapping_mul(0x9E37_79B9)).wrapping_mul(0xC2B2_AE35) | 1);
+                let turn = own.next() * std::f32::consts::TAU;
+                for third in 0..3 {
+                    let roll = turn + third as f32 * std::f32::consts::TAU / 3.0;
+                    let aside = Vec3::new(roll.cos(), 0.0, roll.sin());
+                    let len = CARD * card_scale * own.between((0.8, 1.0));
+                    let foot = hub - (Vec3::Y * 0.1 + aside * 0.3) * len + Vec3::Y.cross(aside) * len * if third == 1 { -0.1 } else { 0.1 };
+                    card(id, &mut own, foot, (Vec3::Y * 0.3 + aside).normalize(), Vec3::Y.cross(aside), len, Vec3::Y);
+                }
                 // (About 23 for a mass 3 m across.)
                 let twigs = ((r.x + r.z) / 13.0) as u32;
                 for ti in 0..twigs {
