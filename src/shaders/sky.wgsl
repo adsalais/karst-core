@@ -502,6 +502,76 @@ fn clouds(at: vec2<f32>, alt: f32, rd: vec3<f32>, t_max: f32, steps: i32, jitter
 // the steps show as bands across the clouds. (A number that moved from
 // frame to frame makes the clouds boil, and blending the frames,
 // taa.wgsl, does not average that away.)
+// ----------------------------------------------------------- lightning ---
+// A number of the stroke's own, 0 to 1.
+fn bolt_rand(i: f32, seed: f32) -> f32 {
+    return f32(pcg(pcg(u32(i + 64.0)) ^ u32(seed)) >> 8u) / 16777216.0;
+}
+
+// A point of the lightning's path, from the camera: `f` = 0 at the cloud,
+// 1 at the ground. It wanders more and more from the straight line on its
+// way down. (The ground is taken 3 m under the lake: what is under the
+// land is hidden by the land.)
+fn bolt_at(f: f32, seed: f32) -> vec3<f32> {
+    let top = globals.wx[2].z - cam_alt();
+    let foot = vec3<f32>(globals.wx[4].x, -cam_alt() - 300.0, globals.wx[4].z);
+    let i = floor(f * 12.0 + 0.5);
+    let jag = vec2<f32>(bolt_rand(i, seed), bolt_rand(i, seed + 9.0)) - 0.5;
+    let wander = vec2<f32>(bolt_rand(floor(i / 4.0), seed + 21.0), bolt_rand(floor(i / 4.0), seed + 33.0)) - 0.5;
+    let side = (jag * 0.07 + wander * 0.16) * (top - foot.y) * sin(min(f, 1.0) * 3.14159);
+    return vec3<f32>(foot.x + side.x, mix(top, foot.y, f), foot.z + side.y);
+}
+
+// The stroke: how bright it makes what is seen toward `rd` (a thin white
+// core and a glow round it). Hidden by whatever stands in front of it:
+// `scene` is how far the pixel's surface is, or less than 0 for the sky.
+// From Karst, where it was found on the screen; here by how near the ray
+// passes to each piece.
+fn bolt(rd: vec3<f32>, scene: f32) -> f32 {
+    let seed = globals.wx[4].w;
+    if (globals.wx[1].w <= 0.0 || seed < 0.0) {
+        return 0.0;
+    }
+    var sum = 0.0;
+    // The main channel in 12 pieces, then a side branch that leaves it a third of the way down.
+    for (var k = 0; k < 17; k++) {
+        var a: vec3<f32>;
+        var b: vec3<f32>;
+        var gain = 1.0;
+        if (k < 12) {
+            a = bolt_at(f32(k) / 12.0, seed);
+            b = bolt_at(f32(k + 1) / 12.0, seed);
+        } else {
+            let leaves = 4.0 / 12.0;
+            let f0 = leaves + f32(k - 12) / 12.0;
+            let f1 = f0 + 1.0 / 12.0;
+            let lean = 0.35 * (bolt_rand(3.0, seed + 5.0) - 0.5) * vec3<f32>(1.0, 0.0, -1.0) * (globals.wx[2].z + 300.0);
+            a = bolt_at(f0, seed + f32(min(k - 12, 1)) * 57.0) + lean * (f0 - leaves);
+            b = bolt_at(f1, seed + 57.0) + lean * (f1 - leaves);
+            gain = 0.45 * (1.0 - f32(k - 12) / 5.0);
+        }
+        // Where the piece is nearest the ray, and how far along the ray that is.
+        let u = b - a;
+        let along = dot(u, rd);
+        let h = clamp((along * dot(rd, a) - dot(u, a)) / max(dot(u, u) - along * along, 1e-3), 0.0, 1.0);
+        let nearest = a + u * h;
+        let far = dot(nearest, rd);
+        if (far < 100.0 || (scene > 0.0 && scene < far)) {
+            continue;
+        }
+        // In pixels. (The channel is some 30 cm across: a pixel at least, more when near.)
+        let d = length(nearest - rd * far) / (far * globals.up.w);
+        let core = max(30.0 / (far * globals.up.w), 0.9);
+        sum += gain * (exp(-d * d / (core * core)) + 0.10 / (1.0 + d * d / (core * core * 60.0)));
+    }
+    return sum * globals.wx[1].w;
+}
+
+// A colour as it is shown, with the stroke over it.
+fn struck(c: vec3<f32>, rd: vec3<f32>, scene: f32) -> vec3<f32> {
+    return c + (vec3<f32>(1.0) - c) * min(vec3<f32>(0.85, 0.9, 1.0) * bolt(rd, scene), vec3<f32>(1.0));
+}
+
 fn pixel_jitter(px: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(floor(px), vec2<f32>(0.06711056, 0.00583715))));
 }
