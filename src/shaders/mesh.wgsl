@@ -78,6 +78,14 @@ fn vs(v: VIn) -> VOut {
     o.axis = select(v.extra.x, 0u, corner > 0u);
     o.card = select(0u, v.extra.z, corner > 0u);
     o.uv = vec2<f32>(f32((corner - 1u) & 1u), f32((corner - 1u) >> 1u));
+    // A broadleaf's spray that has fallen (`fs`, which leaves it out a
+    // pixel at a time): its corners are all put at one place outside
+    // the view, and nothing of it is drawn. (Not the masses that have
+    // gone: a mass's corners are also those of the triangles beside it,
+    // wood and needles, which were drawn out across the picture.)
+    if (o.material == 14u && o.card != 0u && fract(f32(o.card) * 0.754877) >= leaf_cover(globals.clock.y)) {
+        o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    }
     return o;
 }
 
