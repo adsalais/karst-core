@@ -300,7 +300,9 @@ impl Column {
         // box a tree stands in hold neither, only air, and are done here.
         // (Each was written in full all the same, the lattice, the
         // materials and the octree: see AGENTS.md for what that cost.)
-        let leafy = self.foliage.as_ref().is_some_and(|(tree, foot)| tree.foliage.touches(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s));
+        // (And only in the rings whose cells are as wide as the foliage's own
+        // or wider: the rays read it from there, `leaves_near` in octree.wgsl.)
+        let leafy = s >= trees::FOLIAGE_CELL && self.foliage.as_ref().is_some_and(|(tree, foot)| tree.foliage.touches(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s));
         // (The wood is known this much further out than it is written, to clear the foliage from round it: below.)
         let sleeve = 2.0 * s;
         let wood = wood(&self.sticks, &self.known, origin, s);

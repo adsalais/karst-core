@@ -383,6 +383,17 @@ Tried and dropped:
   views alike). But in the shader of the 8 x 8 places a `return` inside
   two loops made the pass 67 ms for one ray, and 4.8 ms with `break`s:
   if a new shader is slow beyond reason, look there first.
+- The foliage of a ray's first 10 m (`leaves_near`), other ways:
+  - read from inside the ray's loop, only by the rays that get as far
+    as the 16 cm ring: the light pass 10.7 to 15.7 ms for 3.5 to 4.2,
+    as with a `return` inside two loops above;
+  - read before the ray, for every ray, so that the ray knows what it
+    is in when it comes to the 16 cm ring: 4.18 to 4.39 ms on a view
+    where reading it after, for the rays nothing stopped, is 3.95 to
+    4.42, and no simpler;
+  - a plain half for a cell the mass's surface passes through, in
+    place of the share of the way that is under it: 4.22 to 4.36 ms
+    for the same, nothing.
 
 - Build settings, inline hints and wider instructions, the parts timed
   on one thread (the land's heights of a column, a chunk's octree, a
@@ -611,6 +622,27 @@ Update this list with each piece.
   alternated). The oak's pictures are the same to the pixel without
   the blending of frames; the fir's differ by as much as two runs of
   one build do (some 70 pixels).
+- A foliage mass is written only into the rings whose cells are as
+  wide as its own, 16 cm, or wider (`Column::voxels`). It has nothing
+  finer in it, and written into the finer rings for the sun's rays it
+  was most of what a tree's octrees held: 49.4 M numbers for 14.5 M,
+  the oak from 7 m. A ray toward the sun from a finer ring reads the
+  foliage of its first 10 m from the 16 cm ring (`leaves_near` in
+  octree.wgsl, called by `sun_ray` for the rays nothing stopped), and
+  counts it itself from where it has gone on to that ring. The oak
+  loads in 1.60 s for 2.64 from 1.6 m (149 MB on the card for 325),
+  0.94 for 1.80 from 7 m (99 MB for 245), 0.27 for 0.47 from 16 m
+  (32 MB for 73); the fir in 0.31 for 0.40 from 12 m (58 MB for 96).
+  The pictures: 0 to 6 pixels of five views of the oak more than 24
+  levels off, 152 of the fir's, where a dark stepped patch on the
+  ground is gone. The light pass, A B B A twice: 3.38 ms before and
+  3.78 after, 2.95 and 3.22, 3.70 and 3.97, 2.32 and 2.66 on four
+  views of the oak in leaf, the same in autumn from above (2.48 and
+  2.40), the fir 3.93 and 3.51; the start view, where no tree stands,
+  2.25 and 2.37. An octree's first number says in its top bit whether
+  it holds foliage, so that `leaves_near` goes by a chunk that has
+  none in one step: without it the start view was 2.58 ms. Not looked
+  at in motion, nor while the finer rings load.
 - Where the start view's triangles and meshing time are, ring by
   ring: each ring makes 3 to 4 M triangles whole; the five finest are
   left with 0.3 to 0.6 M each and the five coarsest, the mountains,

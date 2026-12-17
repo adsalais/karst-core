@@ -8,7 +8,9 @@
 //! the surface is made of there: the surface is where that distance,
 //! taken between the corners, is nothing.
 //!
-//! The tree is a list of numbers. The first is how many nodes there are;
+//! The tree is a list of numbers. The first is how many nodes there are
+//! (and its top bit, `FOLIAGE`, whether any of its cells is foliage: a ray
+//! that is only counting foliage goes by a chunk that has none in one step);
 //! then the nodes, the root first (in what order: `build`); then the surface cells, three numbers
 //! each. A node has in its low byte which of its eight children hold
 //! anything; in the next, which of those are solid all through; and in its
@@ -75,6 +77,9 @@ impl Voxels {
         }
     }
 }
+
+/// The bit of a tree's first number that says it has foliage in it.
+const FOLIAGE: u32 = 1 << 31;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Fill {
@@ -147,6 +152,7 @@ pub fn build_with(lattice: &[i16], material: impl Fn(usize, usize, usize) -> (u8
     // against 2.88 to 2.89. Kept for when there are more rays.
     let (mut nodes, mut cells) = (vec![0u32], Vec::new());
     let mut to_do = vec![(0usize, [0usize; 3], CHUNK_BITS as usize)]; // which node, which cube, and its level
+    let mut foliage = false;
     while let Some((node, cube, level)) = to_do.pop() {
         let (w, below) = (width >> (level - 1), &levels[level - 1]);
         let (first, waiting) = (if level == 1 { cells.len() / 3 } else { nodes.len() }, to_do.len());
@@ -160,6 +166,7 @@ pub fn build_with(lattice: &[i16], material: impl Fn(usize, usize, usize) -> (u8
                     word |= 1 << c;
                     if level == 1 {
                         let (material, axis) = material(x, y, z);
+                        foliage |= material == crate::terrain::LEAVES || material == crate::terrain::NEEDLES;
                         cells.extend(pack(corners([x, y, z]), material, axis));
                     } else {
                         to_do.push((nodes.len(), [x, y, z], level - 1));
@@ -172,7 +179,7 @@ pub fn build_with(lattice: &[i16], material: impl Fn(usize, usize, usize) -> (u8
         // (The first of its children is the next to be gone into.)
         to_do[waiting..].reverse();
     }
-    let mut tree = vec![nodes.len() as u32];
+    let mut tree = vec![nodes.len() as u32 | if foliage { FOLIAGE } else { 0 }];
     tree.extend(nodes);
     tree.extend(cells);
     Voxels::Tree(Tree(tree))
@@ -305,7 +312,7 @@ impl Tree {
             let which = (word >> 16) as usize + (divided & ((1 << c) - 1)).count_ones() as usize;
             if half == 1 {
                 // In a cell the surface passes through: between its corners.
-                let at = 1 + self.0[0] as usize + 3 * which;
+                let at = 1 + (self.0[0] & !FOLIAGE) as usize + 3 * which;
                 let (d, f) = (unpack(&self.0[at..at + 3]).corners, (p - corner.as_vec3()).clamp(Vec3::ZERO, Vec3::ONE));
                 let along = |a: f32, b: f32, f: f32| a + (b - a) * f;
                 let along_x: [f32; 4] = std::array::from_fn(|i| along(d[i * 2], d[i * 2 + 1], f.x));
@@ -351,7 +358,7 @@ impl Tree {
             }
             let which = first + (divided & ((1 << c) - 1)).count_ones() as usize;
             if half == 1 {
-                let cell = 1 + self.0[0] as usize + 3 * which;
+                let cell = 1 + (self.0[0] & !FOLIAGE) as usize + 3 * which;
                 found(at, unpack(&self.0[cell..cell + 3]));
             } else {
                 self.walk(which, at, half, lo, hi, found);
@@ -426,7 +433,7 @@ mod tests {
             surface += 1;
         });
         // Only the cells of its surface are kept, and the nodes over them: some 115 000 cells are inside it.
-        let nodes = tree.0[0] as usize;
+        let nodes = (tree.0[0] & !FOLIAGE) as usize;
         assert!(surface > 8000 && surface < 14000 && nodes < surface && tree.0.len() == 1 + nodes + 3 * surface, "{surface} cells and {nodes} nodes for {inside} cells inside");
         println!("a trunk with {inside} cells inside: {surface} cells and {nodes} nodes kept");
     }
