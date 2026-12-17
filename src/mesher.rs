@@ -15,11 +15,16 @@ const SLOTS: usize = 64;
 /// How many cells a batch may have, all its chunks together.
 const CELLS: usize = 1 << 20;
 /// How many indices a chunk's mesh may have.
-const MOST: usize = 3 << 17;
+const MOST: usize = 3 << 18;
 /// The blocks of a slot, all levels together: 32 each way of 2 cells, 16 of 4, down to 2 of 32.
-const BLOCKS: usize = 32 * 32 * 32 + 16 * 16 * 16 + 8 * 8 * 8 + 4 * 4 * 4 + 2 * 2 * 2;
-/// How many levels of blocks there are.
-const LEVELS: u32 = 5;
+const BLOCKS: usize = { let (mut sum, mut l) = (0, 1); while l <= LEVELS { let w = blocks_of(l as usize); sum += w[0] * w[1] * w[2]; l += 1; } sum };
+/// How many levels of blocks there are: each twice as long as the one before along one axis, to blocks of 32 cells each way.
+const LEVELS: u32 = 15;
+
+/// How many blocks a level has each way (`blocks_of` in the shader).
+const fn blocks_of(l: usize) -> [usize; 3] {
+    [(WIDE - 1) >> ((l + 2) / 3), (WIDE - 1) >> ((l + 1) / 3), (WIDE - 1) >> (l / 3)]
+}
 /// The vertices of a block become one if they face within this of one
 /// another (the cosine), and are no further than `FLAT` of a cell from
 /// one plane: for blocks of 2 cells. For the wider ones, no further
@@ -28,7 +33,7 @@ const SAME: f32 = 0.97;
 const FLAT: f32 = 0.05;
 const FLAT_WIDER: f32 = 1.0;
 /// How many times the triangles are gone through for those that joining turned over (`check`).
-const CHECKS: usize = 6;
+const CHECKS: usize = 8;
 /// The places of a slot's table: a chunk's cells and one more before them, each way.
 const WIDE: usize = crate::rings::CHUNK as usize + 1;
 
@@ -38,6 +43,15 @@ pub struct Made {
     /// Where its vertices and its indices are (bytes), and how many bytes of each.
     pub vertices: (u64, u64),
     pub indices: (u64, u64),
+}
+
+/// How many threads of a pass are sent out in a row: a pass may not be sent out more than 65 535 groups wide.
+const ROW: usize = 64 << 15;
+
+/// Sends out a pass of `threads` threads, 64 to a group.
+fn dispatch(pass: &mut wgpu::ComputePass, threads: usize) {
+    let groups = threads.div_ceil(64);
+    pass.dispatch_workgroups(groups.min(ROW / 64) as u32, groups.div_ceil(ROW / 64) as u32, 1);
 }
 
 pub struct Mesher {
@@ -65,7 +79,7 @@ pub struct Mesher {
 
 impl Mesher {
     pub fn new(device: &wgpu::Device) -> Mesher {
-        let source = format!("const WIDE: u32 = {WIDE}u;\nconst SLOTS: u32 = {SLOTS}u;\nconst MOST: u32 = {MOST}u;\nconst BLOCKS: u32 = {BLOCKS}u;\nconst SAME: f32 = {SAME:?};\nconst FLAT: f32 = {FLAT:?};\nconst FLAT_WIDER: f32 = {FLAT_WIDER:?};\n{}", include_str!("shaders/mesher.wgsl"));
+        let source = format!("const WIDE: u32 = {WIDE}u;\nconst SLOTS: u32 = {SLOTS}u;\nconst MOST: u32 = {MOST}u;\nconst BLOCKS: u32 = {BLOCKS}u;\nconst ROW: u32 = {ROW}u;\nconst LEVELS: u32 = {LEVELS}u;\nconst SAME: f32 = {SAME:?};\nconst FLAT: f32 = {FLAT:?};\nconst FLAT_WIDER: f32 = {FLAT_WIDER:?};\n{}", include_str!("shaders/mesher.wgsl"));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("mesher"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let storage = |binding, read_only| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None }, count: None };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("mesher"), entries: &[storage(0, true), storage(1, true), storage(2, false), storage(3, false), storage(4, false), storage(5, false), storage(6, false), storage(7, false), storage(8, false), storage(9, false), storage(10, false)] });
@@ -121,6 +135,10 @@ impl Mesher {
         let made = {
             let Ok(data) = self.read.slice(..).get_mapped_range() else { return Vec::new() };
             let counts: &[u32] = bytemuck::cast_slice(&data);
+            // (A mesh with more indices than a slot has room for is cut short: said, for it shows as holes.)
+            for slot in (0..self.flying.len()).filter(|&slot| counts[slot] > MOST as u32) {
+                eprintln!("a chunk's mesh has {} indices, and the mesher has room for {MOST}: part of it is missing", counts[slot]);
+            }
             self.flying.drain(..).enumerate().map(|(slot, (ticket, first, _))| Made { ticket, vertices: (first as u64 * 20, counts[SLOTS + slot] as u64 * 20), indices: ((slot * MOST) as u64 * 4, (counts[slot].min(MOST as u32) / 3 * 3) as u64 * 4) }).collect()
         };
         self.read.unmap();
@@ -163,14 +181,14 @@ impl Mesher {
             pass.set_bind_group(1, &self.levels[0].1, &[]);
             for (n, pipeline) in self.passes.iter().enumerate() {
                 pass.set_pipeline(pipeline);
-                pass.dispatch_workgroups(count.div_ceil(64) as u32, 1, 1);
+                dispatch(&mut pass, count);
                 // (The blocks, level by level, once the vertices that stay are known.)
                 if n == 1 {
                     pass.set_pipeline(&self.cluster);
                     for (l, (_, bind)) in self.levels.iter().enumerate() {
-                        let wide = (WIDE - 1) >> (l + 1);
+                        let wide = blocks_of(l + 1);
                         pass.set_bind_group(1, bind, &[]);
-                        pass.dispatch_workgroups((self.flying.len() * wide * wide * wide).div_ceil(64) as u32, 1, 1);
+                        dispatch(&mut pass, self.flying.len() * wide[0] * wide[1] * wide[2]);
                     }
                 }
             }

@@ -502,6 +502,35 @@ Tried and dropped:
     and 191 more than 24. So 1.6 times the triangles of the edge
     collapse.
 
+- The meshes made on the graphics card (branch
+  `perf/meshes-from-the-graphics-card`, mesher.rs, not merged; on
+  that branch it is how meshes are made, and `--cpu-mesh` gives the
+  processor's). Kept on the branch:
+  - the threads send a chunk's cells, three numbers each; a compute
+    shader makes the surface nets, makes them simpler by blocks of
+    the octree and writes the mesh, 64 chunks at a time; only how
+    many vertices and indices each has comes back;
+  - the start view loads in 1.99 to 2.03 s for 4.0 to 4.1, a wood of
+    25 trees in 4.8 to 4.9 s for 7.8 to 8.2; on a 60 m run through
+    that wood at most 214 to 229 columns wait for 400, and a coarser
+    chunk is seen in 49 to 54 frames for 131;
+  - it costs triangles: 17.0 M for 10.4 M on the start view (514 MB
+    for 369), 40.4 M for 25.9 M in the wood (1199 MB for 882); the
+    mesh pass 1.42 ms for 0.48 on the start view and 3.7 ms for 2.1
+    in the wood (A B B A, twice); and some 400 MB of the card for the
+    mesher's own buffers;
+  - against the processor's meshes, 3947 pixels of the start view
+    more than 8 levels off and 224 more than 24.
+  Tried on the way and dropped: with no joining undone, 13.9 M
+  triangles and 1491 pixels more than 24 levels off; a bad triangle
+  undoing all the joinings of its corners and not the last, 33.1 M;
+  the surface allowed twice and four times as far off, 17.1 M and
+  16.0 M of 19.5 M, with 361 and 1343 pixels more than 24 levels
+  off; the facing left out of the rule, 19.4 M of 19.5 M: neither
+  how far nor which way is what holds the triangles; 32 chunks a
+  batch for 64, as many columns waiting as with the processor's
+  meshes.
+
 Weighed and not made:
 
 - The rays finding a cube by going down one tree of pointers, in

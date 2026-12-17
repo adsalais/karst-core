@@ -4,15 +4,19 @@
 // WIDE, SLOTS, MOST, BLOCKS and the rules' numbers are written before
 // this by mesher.rs.
 //
-// Simpler: the vertices of a block of 2 cells each way become one of
-// them where they are one smooth sheet (one material, facing nearly
-// one way, nearly on one plane); then the blocks of 4 whose eight
-// blocks of 2 each became one vertex, by the same rule on those eight;
-// and so on to blocks of 32. The vertex kept is not moved. Those on
-// the chunk's edge stay, so that chunks still join exactly, and those
-// where two materials meet. A triangle that would be turned over, or
-// taken further than the tolerance from a corner it had, undoes the
-// last joining of each of its corners.
+// Simpler: two vertices side by side along x become one of them
+// where they are one smooth sheet (one material, facing nearly one
+// way, nearly on one plane); then two such blocks side by side along
+// y, by the same rule on what each became; then along z, and x again,
+// each level's blocks twice as long as the last, up to blocks of 32
+// cells each way. The vertex kept is not moved. Those on the chunk's
+// edge stay, so that chunks still join exactly, and those where two
+// materials meet. A triangle that would be turned over, or taken
+// further than the tolerance from a corner it had, undoes the last
+// joining of each of its corners.
+//
+// (Blocks of 2 cells each way, then 4, then 8, all three axes at once,
+// left 19.5 M triangles on the start view where these leave 17.0 M.)
 
 // A cell: three numbers (mesh::cells).
 @group(0) @binding(0) var<storage, read> cells: array<u32>;
@@ -43,6 +47,11 @@ struct Slot {
 @group(1) @binding(0) var<uniform> level: vec4<u32>;
 
 const PLACES: u32 = WIDE * WIDE * WIDE;
+
+// Which of a pass's threads this is: they are sent out in rows of ROW (mesher.rs).
+fn nth(id: vec3<u32>) -> u32 {
+    return id.x + id.y * ROW;
+}
 const STAYS: u32 = 1u;
 const NOT_UNDONE: u32 = 99u;
 const USED: u32 = 4u;
@@ -82,7 +91,7 @@ fn kind(cell: u32) -> u32 {
 // Every cell says where it is.
 @compute @workgroup_size(64)
 fn scatter(@builtin(global_invocation_id) id: vec3<u32>) {
-    let cell = id.x;
+    let cell = nth(id);
     if (cell >= arrayLength(&cells) / 3u) {
         return;
     }
@@ -138,11 +147,11 @@ fn own(cell: u32) -> bool {
 // this one that is not there.
 @compute @workgroup_size(64)
 fn mark(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (!own(id.x)) {
+    if (!own(nth(id))) {
         return;
     }
     for (var axis = 0u; axis < 3u; axis++) {
-        let q = quad_of(id.x, axis);
+        let q = quad_of(nth(id), axis);
         if (q.way == 0u) {
             continue;
         }
@@ -167,12 +176,19 @@ fn mark(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 }
 
+// How many blocks a level has each way. A level's blocks are twice as
+// long as those of the level before, along x, then y, then z, and x
+// again: level 1 is 2 cells by 1 by 1, level 3 is 2 by 2 by 2.
+fn blocks_of(l: u32) -> vec3<u32> {
+    return vec3<u32>(WIDE - 1u) >> vec3<u32>((l + 2u) / 3u, (l + 1u) / 3u, l / 3u);
+}
+
 // Where a level's blocks begin in `blocks`, for one slot: level 1 first.
 fn level_from(l: u32) -> u32 {
     var start = 0u;
     for (var k = 1u; k < l; k++) {
-        let w = (WIDE - 1u) >> k;
-        start += w * w * w;
+        let w = blocks_of(k);
+        start += w.x * w.y * w.z;
     }
     return start;
 }
@@ -181,19 +197,20 @@ fn level_from(l: u32) -> u32 {
 @compute @workgroup_size(64)
 fn cluster(@builtin(global_invocation_id) id: vec3<u32>) {
     let l = level.x;
-    let w = (WIDE - 1u) >> l;
-    let slot = id.x / (w * w * w);
+    let w = blocks_of(l);
+    let slot = nth(id) / (w.x * w.y * w.z);
     if (slot >= level.y) {
         return;
     }
-    let b = id.x % (w * w * w);
-    let block = vec3<u32>(b % w, b / (w * w), (b / w) % w);
+    let b = nth(id) % (w.x * w.y * w.z);
+    let block = vec3<u32>(b % w.x, b / (w.x * w.z), (b / w.x) % w.z);
     let to = slot * BLOCKS + level_from(l) + b;
-    // What its eight parts have become.
-    var parts: array<u32, 8>;
+    // What its two halves have become.
+    var parts: array<u32, 2>;
     var count = 0u;
-    for (var c = 0u; c < 8u; c++) {
-        let child = block * 2u + vec3<u32>(c & 1u, (c >> 1u) & 1u, c >> 2u);
+    for (var c = 0u; c < 2u; c++) {
+        var child = block;
+        child[(l - 1u) % 3u] = block[(l - 1u) % 3u] * 2u + c;
         var part = 0u;
         if (l == 1u) {
             part = table[place(slot, child + 1u)];
@@ -202,8 +219,8 @@ fn cluster(@builtin(global_invocation_id) id: vec3<u32>) {
                 part = 0u;
             }
         } else {
-            let cw = w * 2u;
-            part = blocks[slot * BLOCKS + level_from(l - 1u) + child.x + cw * (child.z + cw * child.y)];
+            let cw = blocks_of(l - 1u);
+            part = blocks[slot * BLOCKS + level_from(l - 1u) + child.x + cw.x * (child.z + cw.z * child.y)];
         }
         if (part == MIXED) {
             blocks[to] = MIXED;
@@ -230,7 +247,7 @@ fn cluster(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     middle /= f32(count);
     way = normalize(way);
-    let most_off = select(slots[slot].tolerance * FLAT_WIDER, FLAT, l == 1u);
+    let most_off = select(slots[slot].tolerance * FLAT_WIDER, FLAT, l <= 3u);
     var nearest = 0u;
     var least = 1.0e9;
     for (var i = 0u; i < count; i++) {
@@ -258,7 +275,7 @@ fn cluster(@builtin(global_invocation_id) id: vec3<u32>) {
 fn became(cell: u32) -> vec2<u32> {
     var to = cell;
     var last = 0u;
-    for (var i = 0u; i < 6u; i++) {
+    for (var i = 0u; i < LEVELS; i++) {
         let link = becomes[to];
         let next = link & 0xffffffu;
         if (next == to || (link >> 24u) >= atomicLoad(&undone[next])) {
@@ -289,12 +306,12 @@ fn whole(q: Quad) -> bool {
 // (Run several times: undoing one can turn another.)
 @compute @workgroup_size(64)
 fn check(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (!own(id.x)) {
+    if (!own(nth(id))) {
         return;
     }
-    let tolerance = slots[slot_of(cells[id.x * 3u])].tolerance;
+    let tolerance = slots[slot_of(cells[nth(id) * 3u])].tolerance;
     for (var axis = 0u; axis < 3u; axis++) {
-        let q = quad_of(id.x, axis);
+        let q = quad_of(nth(id), axis);
         if (!whole(q)) {
             continue;
         }
@@ -328,11 +345,11 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
 // The vertices the triangles that are left use.
 @compute @workgroup_size(64)
 fn used(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (!own(id.x)) {
+    if (!own(nth(id))) {
         return;
     }
     for (var axis = 0u; axis < 3u; axis++) {
-        let q = quad_of(id.x, axis);
+        let q = quad_of(nth(id), axis);
         if (!whole(q)) {
             continue;
         }
@@ -351,7 +368,7 @@ fn used(@builtin(global_invocation_id) id: vec3<u32>) {
 // Each of them is given its number in its slot's mesh, and written there.
 @compute @workgroup_size(64)
 fn number_them(@builtin(global_invocation_id) id: vec3<u32>) {
-    let cell = id.x;
+    let cell = nth(id);
     if (cell >= arrayLength(&cells) / 3u || cells[cell * 3u] == NONE || (atomicLoad(&flags[cell]) & USED) == 0u) {
         return;
     }
@@ -370,12 +387,12 @@ fn number_them(@builtin(global_invocation_id) id: vec3<u32>) {
 // The triangles that are left, written.
 @compute @workgroup_size(64)
 fn join(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (!own(id.x)) {
+    if (!own(nth(id))) {
         return;
     }
-    let slot = slot_of(cells[id.x * 3u]);
+    let slot = slot_of(cells[nth(id) * 3u]);
     for (var axis = 0u; axis < 3u; axis++) {
-        let q = quad_of(id.x, axis);
+        let q = quad_of(nth(id), axis);
         if (!whole(q)) {
             continue;
         }
