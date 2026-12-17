@@ -80,6 +80,9 @@ fn numbers(args: &[String], name: &str, count: usize) -> Option<Vec<f64>> {
 }
 
 /// Where and how the game starts, as the command line says.
+/// How much the streamer's cache may hold if nothing else is asked, MB.
+const CACHE_MB: usize = 3000;
+
 pub struct Start {
     cam: Vec<f64>,
     sun: Vec<f64>,
@@ -90,6 +93,8 @@ pub struct Start {
     temp: Option<f32>,
     haze: [Option<f32>; 3],
     pixels: f32,
+    /// How many bytes the streamer's cache may hold (`--cache`, MB).
+    cache: usize,
     /// The viewer, not the game (viewer.rs).
     viewer: Option<viewer::Viewer>,
 }
@@ -98,7 +103,7 @@ impl Start {
     /// The game, for pictures up to `height` pixels high.
     pub fn game(&self, height: u32) -> Game {
         let (cam, sun) = (&self.cam, &self.sun);
-        let mut game = Game::new(cam[0], cam[1], cam[2], cam[3] as f32, cam[4] as f32, (sun[0] as f32, sun[1] as f32), height, self.pixels, if self.viewer.is_some() { viewer::RINGS } else { rings::RINGS });
+        let mut game = Game::new(cam[0], cam[1], cam[2], cam[3] as f32, cam[4] as f32, (sun[0] as f32, sun[1] as f32), height, self.pixels, if self.viewer.is_some() { viewer::RINGS } else { rings::RINGS }, self.cache);
         (game.hour, game.month) = (self.hour, self.month);
         game.weather = weather::Weather::new(self.month, self.hour, self.weather, self.temp);
         game.weather.held = self.haze;
@@ -145,28 +150,33 @@ fn picture(start: Start, args: &[String], file: &str) {
         game.set_walk(true);
         let (forward, _, _) = game.basis();
         let flat = Vec3::new(forward.x, 0.0, forward.z).normalize();
-        let (mut gone, mut frames, mut most_waiting, mut lagging, mut worst) = (0.0, 0, 0, 0, 0f32);
-        let (start, mut last) = (Instant::now(), Instant::now());
-        while gone < metres * 100.0 {
-            let dt = last.elapsed().as_secs_f32();
-            last = Instant::now();
-            let from = game.eye;
-            game.go(flat, speed * 100.0, false, dt);
-            gone += (game.eye - from).with_y(0.0).length() as f32;
-            // (Something in the way that cannot be stepped over.)
-            if start.elapsed().as_secs_f32() > 2.0 * metres / speed {
-                println!("stopped after {:.1} m: something is in the way", gone / 100.0);
-                break;
+        // (There, and with `--back` back again the same way: what was left behind is asked for once more.)
+        for (way, name) in [(flat, "went"), (-flat, "came back")].into_iter().take(if args.iter().any(|a| a == "--back") { 2 } else { 1 }) {
+            let (mut gone, mut frames, mut most_waiting, mut lagging, mut worst) = (0.0, 0, 0, 0, 0f32);
+            let (start, mut last) = (Instant::now(), Instant::now());
+            let (_, asked, made) = game.streamer.cache();
+            while gone < metres * 100.0 {
+                let dt = last.elapsed().as_secs_f32();
+                last = Instant::now();
+                let from = game.eye;
+                game.go(way, speed * 100.0, false, dt);
+                gone += (game.eye - from).with_y(0.0).length() as f32;
+                // (Something in the way that cannot be stepped over.)
+                if start.elapsed().as_secs_f32() > 2.0 * metres / speed {
+                    println!("stopped after {:.1} m: something is in the way", gone / 100.0);
+                    break;
+                }
+                drawn = game.draw(&mut r, dt);
+                r.read_image();   // (waits for the frame to be drawn, as a window waits for the screen)
+                frames += 1;
+                most_waiting = most_waiting.max(game.streamer.outstanding());
+                lagging += game.streamer.draws().iter().any(|d| d.stands_in) as usize;
+                worst = worst.max(last.elapsed().as_secs_f32());
             }
-            drawn = game.draw(&mut r, dt);
-            r.read_image();   // (waits for the frame to be drawn, as a window waits for the screen)
-            frames += 1;
-            most_waiting = most_waiting.max(game.streamer.outstanding());
-            lagging += game.streamer.draws().iter().any(|d| d.stands_in) as usize;
-            worst = worst.max(last.elapsed().as_secs_f32());
+            let took = start.elapsed().as_secs_f32();
+            let (bytes, asked, made) = (game.streamer.cache().0, game.streamer.cache().1 - asked, game.streamer.cache().2 - made);
+            println!("{name} {:.1} m at {speed} m/s: {frames} frames in {took:.1} s, the longest {:.0} ms; at most {most_waiting} columns waiting; a coarser chunk was seen in place of finer ones in {lagging} frames; {made} chunks made of {asked} asked for, {} MB kept", gone / 100.0, worst * 1000.0, bytes >> 20);
         }
-        let took = start.elapsed().as_secs_f32();
-        println!("went {:.1} m at {speed} m/s: {frames} frames in {took:.1} s, the longest {:.0} ms; at most {most_waiting} columns waiting; a coarser chunk was seen in place of finer ones in {lagging} frames", gone / 100.0, worst * 1000.0);
     }
     if let Some(done) = arg(args, "--loading") {
         game.held_at = Some(done);
@@ -198,7 +208,7 @@ pub fn run(viewer: bool) {
     if let Some(count) = arg::<usize>(&args, "--forest") {
         trees::plant(count, cam[0] as f32 * 100.0, cam[2] as f32 * 100.0, arg::<f32>(&args, "--spacing").unwrap_or(8.0) * 100.0);
     }
-    let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], pixels: arg(&args, "--pixels").unwrap_or(rings::PIXELS), viewer: None };
+    let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], pixels: arg(&args, "--pixels").unwrap_or(rings::PIXELS), cache: arg::<usize>(&args, "--cache").unwrap_or(CACHE_MB) << 20, viewer: None };
     if viewer {
         // (Its scene in place of the land; a clock that runs, at ten in
         // the morning, and a clear sky, if nothing else is asked.)
