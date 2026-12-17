@@ -33,8 +33,10 @@
 //! Without a window
 //!   --screenshot FILE          load, write a picture and leave
 //!   --width W --height H       the picture's size
-//!   --frames N                 after this many frames, a 60th of a second each (90 if not said):
-//!                              two pictures a frame apart show what moves by itself
+//!   --frames N                 after this many frames, a 60th of a second each (90 if not said)
+//!   --kept K                   the last K of those frames written too, FILE.0.png the last, FILE.1.png
+//!                              the one before: what changes from frame to frame is counted between
+//!                              these, of one run, not between two runs, which differ by themselves
 //!   --voxels                   the voxel view
 //!   --steps                    the steps view
 //!   --every-pixel              a ray toward the sun for every pixel
@@ -148,9 +150,16 @@ fn picture(start: Start, args: &[String], file: &str) {
     game.taa = !args.iter().any(|a| a == "--no-taa");
     // (A second and more of frames: the loading screen fades, and the pass times come back for the readout.)
     let mut drawn = Default::default();
-    for _ in 0..arg(args, "--frames").unwrap_or(90) {
+    // (The last of them are kept, if asked for: what changes from one
+    // frame to the next under a camera that stands is counted between
+    // frames of one run. Two runs differ by themselves.)
+    let (frames, kept) = (arg(args, "--frames").unwrap_or(90u32), arg(args, "--kept").unwrap_or(0u32));
+    for frame in 0..frames {
         drawn = game.draw(&mut r, 1.0 / 60.0);
-        r.read_image();
+        let image = r.read_image();
+        if frame + kept >= frames {
+            write_png(&format!("{file}.{}.png", frames - 1 - frame), width, height, &image);
+        }
     }
     let (columns, chunks, triangles, bytes) = game.streamer.loaded();
     println!("a ring hands over at {:.0} of its cells ({:.2} m for the finest), in windows {} chunks wide", game.hand_over, game.hand_over / 100.0, game.streamer.width);
@@ -198,11 +207,16 @@ fn picture(start: Start, args: &[String], file: &str) {
     if let Some([mesh, light, display]) = r.pass_ms() {
         println!("the graphics card's time: mesh pass {mesh:.2} ms, light pass {light:.2} ms, display pass {display:.2} ms");
     }
+    write_png(file, width, height, &r.read_image());
+    println!("wrote {file}");
+}
+
+/// A picture, three bytes a pixel, written to `file`.
+fn write_png(file: &str, width: u32, height: u32, image: &[u8]) {
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(file).expect("create the picture's file")), width, height);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
-    encoder.write_header().unwrap().write_image_data(&r.read_image()).unwrap();
-    println!("wrote {file}");
+    encoder.write_header().unwrap().write_image_data(image).unwrap();
 }
 
 /// The game, or the viewer (viewer.rs), as the command line says.
