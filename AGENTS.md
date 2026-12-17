@@ -677,6 +677,15 @@ Update this list with each piece.
   octree in place of the rings: selecting cubes through one tree, the
   rays on it, a compact form for what is kept and edits are still to
   do.
+- A chunk no ring shows any more stays on the graphics card, mesh and
+  octree (`parked` in stream.rs), and is taken back from there when it
+  is wanted again: nothing is sent. Parked chunks may take 1000 MB
+  (`--parked`); over that, or when the octrees' room runs out, the
+  furthest from the camera are let go. On the way back of the 40 m
+  walk among 25 trees, 124 chunks were sent to the graphics card and
+  20 767 found still on it (bare land: 26 and 5 454), in 526 frames
+  for 470 without, 13 columns waiting at most for 123; 454 MB were
+  parked at the far end. Sending had taken 0.23 s of that way back.
 - Of a column, a ring loads only the chunks it can show: those within
   its reach of the camera over and under as well as across, a ball
   of chunks and not a column to the top of what stands in it

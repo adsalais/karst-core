@@ -82,6 +82,8 @@ fn numbers(args: &[String], name: &str, count: usize) -> Option<Vec<f64>> {
 /// Where and how the game starts, as the command line says.
 /// How much the streamer's cache may hold if nothing else is asked, MB.
 const CACHE_MB: usize = 3000;
+/// And how much the chunks it keeps on the graphics card when no ring shows them may take, MB.
+const PARKED_MB: u64 = 1000;
 
 pub struct Start {
     cam: Vec<f64>,
@@ -93,8 +95,8 @@ pub struct Start {
     temp: Option<f32>,
     haze: [Option<f32>; 3],
     pixels: f32,
-    /// How many bytes the streamer's cache may hold (`--cache`, MB).
-    cache: usize,
+    /// How many bytes the streamer's cache may hold (`--cache`, MB), and the chunks it keeps on the graphics card when no ring shows them (`--parked`, MB).
+    cache: (usize, u64),
     /// The viewer, not the game (viewer.rs).
     viewer: Option<viewer::Viewer>,
 }
@@ -155,6 +157,7 @@ fn picture(start: Start, args: &[String], file: &str) {
             let (mut gone, mut frames, mut most_waiting, mut lagging, mut worst) = (0.0, 0, 0, 0, 0f32);
             let (start, mut last) = (Instant::now(), Instant::now());
             let (_, asked, made) = game.streamer.cache();
+            let (sent, found) = (game.streamer.sent, game.streamer.found);
             while gone < metres * 100.0 {
                 let dt = last.elapsed().as_secs_f32();
                 last = Instant::now();
@@ -175,7 +178,7 @@ fn picture(start: Start, args: &[String], file: &str) {
             }
             let took = start.elapsed().as_secs_f32();
             let (bytes, asked, made) = (game.streamer.cache().0, game.streamer.cache().1 - asked, game.streamer.cache().2 - made);
-            println!("{name} {:.1} m at {speed} m/s: {frames} frames in {took:.1} s, the longest {:.0} ms; at most {most_waiting} columns waiting; a coarser chunk was seen in place of finer ones in {lagging} frames; {made} chunks made of {asked} asked for, {} MB kept", gone / 100.0, worst * 1000.0, bytes >> 20);
+            println!("{name} {:.1} m at {speed} m/s: {frames} frames in {took:.1} s, the longest {:.0} ms; at most {most_waiting} columns waiting; a coarser chunk was seen in place of finer ones in {lagging} frames; {made} chunks made of {asked} asked for, {} MB kept; {} chunks sent to the graphics card and {} found still on it, where {} MB are parked", gone / 100.0, worst * 1000.0, bytes >> 20, game.streamer.sent - sent, game.streamer.found - found, game.streamer.parked() >> 20);
         }
     }
     if let Some(done) = arg(args, "--loading") {
@@ -208,7 +211,7 @@ pub fn run(viewer: bool) {
     if let Some(count) = arg::<usize>(&args, "--forest") {
         trees::plant(count, cam[0] as f32 * 100.0, cam[2] as f32 * 100.0, arg::<f32>(&args, "--spacing").unwrap_or(8.0) * 100.0);
     }
-    let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], pixels: arg(&args, "--pixels").unwrap_or(rings::PIXELS), cache: arg::<usize>(&args, "--cache").unwrap_or(CACHE_MB) << 20, viewer: None };
+    let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], pixels: arg(&args, "--pixels").unwrap_or(rings::PIXELS), cache: (arg::<usize>(&args, "--cache").unwrap_or(CACHE_MB) << 20, arg::<u64>(&args, "--parked").unwrap_or(PARKED_MB) << 20), viewer: None };
     if viewer {
         // (Its scene in place of the land; a clock that runs, at ten in
         // the morning, and a clear sky, if nothing else is asked.)

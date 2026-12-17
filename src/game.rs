@@ -97,9 +97,9 @@ impl Game {
     /// ground, for pictures up to `height` pixels high (see `ring_width`).
     /// Only the first `loaded` rings are loaded.
     #[allow(clippy::too_many_arguments)]
-    pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), height: u32, pixels: f32, loaded: usize, cache: usize) -> Game {
+    pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), height: u32, pixels: f32, loaded: usize, cache: (usize, u64)) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
-        Game { eye: DVec3::new(x, ground(x, z) + above * 100.0, z), yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, occlusion: true, taa: true, streamer: Streamer::new(ring_width(height, pixels), loaded, cache), loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
+        Game { eye: DVec3::new(x, ground(x, z) + above * 100.0, z), yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, occlusion: true, taa: true, streamer: Streamer::new(ring_width(height, pixels), loaded, cache.0, cache.1), loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
     }
 
     /// The ways the camera looks, to its right and up.
@@ -203,7 +203,7 @@ impl Game {
             Some(Entry::Tree(_, species)) => Some((species, self.tree.0, self.tree.1)),
             _ => None,
         });
-        self.streamer = Streamer::new(self.streamer.width, self.streamer.rings, self.streamer.room());
+        self.streamer = Streamer::new(self.streamer.width, self.streamer.rings, self.streamer.room().0, self.streamer.room().1);
         self.loading = true;
     }
 

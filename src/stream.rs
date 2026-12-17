@@ -207,15 +207,16 @@ struct Loaded {
     chunks: Vec<(i32, Arc<Cube>)>,
 }
 
-/// The chunks of the column from `band.0` to `band.1` (`rings::band`), but for those from `have.0` to `have.1`, which are there already.
-fn load(cache: &Cache, (l, cx, cz): Key, band: (i32, i32), have: (i32, i32)) -> Loaded {
+/// The chunks `wanted` of the column, those of them that it has.
+fn load(cache: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Loaded {
     use std::sync::atomic::Ordering::Relaxed;
     let column = cache.column((l, cx, cz));
     // (The columns before it along x, along z and along both: a chunk's mesh joins theirs. Not asked for unless a mesh is to be made.)
     let before: [OnceLock<Arc<Column>>; 3] = Default::default();
-    let chunks = (band.0.max(column.first)..=band.1.min(column.first + column.count - 1))
-        .filter(|cy| !(have.0..=have.1).contains(cy))
-        .map(|cy| {
+    let chunks = wanted
+        .iter()
+        .filter(|cy| (column.first..column.first + column.count).contains(cy))
+        .map(|&cy| {
             let cube = cache.made(&column, (l, cx, cy, cz)).unwrap();
             cache.asked.fetch_add(1, Relaxed);
             cube.finished.get_or_init(|| {
@@ -255,21 +256,16 @@ struct Stored {
 }
 
 impl Stored {
-    /// The chunks it has, from the lowest to the highest (they are next to one another): none, (1, 0).
-    fn have(&self) -> (i32, i32) {
-        (self.chunks.keys().copied().min().unwrap_or(1), self.chunks.keys().copied().max().unwrap_or(0))
-    }
-
-    /// Has it every chunk of the column from `band.0` to `band.1`?
-    fn whole(&self, band: (i32, i32)) -> bool {
-        (band.0.max(self.first)..=band.1.min(self.first + self.count - 1)).all(|cy| self.chunks.contains_key(&cy))
+    /// The chunks of the column from `band.0` to `band.1` that it has not.
+    fn lacks(&self, band: (i32, i32)) -> Vec<i32> {
+        (band.0.max(self.first)..=band.1.min(self.first + self.count - 1)).filter(|cy| !self.chunks.contains_key(cy)).collect()
     }
 }
 
 /// The columns waiting to be made, and where the camera is.
 struct Queue {
-    /// Each with the chunks wanted of it (`rings::band`), and those that are there already (`Stored::have`).
-    jobs: Vec<(Key, (i32, i32), (i32, i32))>,
+    /// Each with the chunks wanted of it.
+    jobs: Vec<(Key, Vec<i32>)>,
     eye: DVec3,
     quit: bool,
 }
@@ -283,7 +279,7 @@ struct Shared {
 /// A thread's work: the waiting column nearest the camera, again and again.
 fn work(shared: Arc<Shared>, done: Sender<Loaded>) {
     loop {
-        let (key, band, have) = {
+        let (key, wanted) = {
             let mut queue = shared.queue.lock().unwrap();
             while queue.jobs.is_empty() && !queue.quit {
                 queue = shared.wake.wait(queue).unwrap();
@@ -291,14 +287,14 @@ fn work(shared: Arc<Shared>, done: Sender<Loaded>) {
             if queue.quit {
                 return;
             }
-            let far = |&((l, cx, cz), _, _): &(Key, (i32, i32), (i32, i32))| {
+            let far = |&((l, cx, cz), _): &(Key, Vec<i32>)| {
                 let size = rings::chunk_size(l) as f64;
                 ((cx as f64 + 0.5) * size - queue.eye.x).abs().max(((cz as f64 + 0.5) * size - queue.eye.z).abs())
             };
             let nearest = (0..queue.jobs.len()).min_by(|&a, &b| far(&queue.jobs[a]).total_cmp(&far(&queue.jobs[b]))).unwrap();
             queue.jobs.swap_remove(nearest)
         };
-        if done.send(load(&shared.cache, key, band, have)).is_err() {
+        if done.send(load(&shared.cache, key, &wanted)).is_err() {
             return;
         }
     }
@@ -335,6 +331,26 @@ impl Space {
     }
 }
 
+/// Lets go of the parked chunks furthest from `eye`, counted in chunks of their own level, until they take no more than `room` bytes.
+fn release(parked: &mut HashMap<Place, Chunk>, bytes: &mut u64, space: &mut Space, eye: DVec3, room: u64) {
+    let far = |&(l, cx, cy, cz): &Place| {
+        let size = rings::chunk_size(l) as f64;
+        ((DVec3::new(cx as f64, cy as f64, cz as f64) + 0.5) * size - eye).length() / size
+    };
+    let mut all: Vec<(f64, Place)> = parked.keys().map(|place| (far(place), *place)).collect();
+    all.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+    for (_, place) in all {
+        if *bytes <= room {
+            break;
+        }
+        let chunk = parked.remove(&place).unwrap();
+        *bytes -= chunk.bytes();
+        if chunk.nodes > 0 {
+            space.give(chunk.voxels, chunk.nodes);
+        }
+    }
+}
+
 pub struct Streamer {
     shared: Arc<Shared>,
     done: Receiver<Loaded>,
@@ -356,6 +372,25 @@ pub struct Streamer {
     stale: [bool; RINGS],
     /// Octrees that found no room on the graphics card: their chunks cast no shadow.
     pub left_out: usize,
+    /// The chunks no ring shows any more that are still on the graphics
+    /// card, mesh and octree: one that is wanted again is taken from
+    /// here, and nothing is sent. They may take `parked_room` bytes; over
+    /// that, and when the octrees' room runs out, the furthest from the
+    /// camera are let go. (What is in the cache in main memory can be
+    /// sent again; this saves the sending.)
+    parked: HashMap<Place, Chunk>,
+    parked_bytes: u64,
+    parked_room: u64,
+    /// How many chunks were sent to the graphics card, and how many were found still on it.
+    pub sent: usize,
+    pub found: usize,
+}
+
+impl Chunk {
+    /// The bytes it takes on the graphics card.
+    fn bytes(&self) -> u64 {
+        self.mesh.as_ref().map_or(0, |m| m.bytes()) + self.nodes as u64 * 4
+    }
 }
 
 impl Streamer {
@@ -366,8 +401,8 @@ impl Streamer {
 
     /// With windows `width` chunks wide (`rings::width_for`), and only
     /// the first `rings` rings loaded.
-    /// The cache may hold `room` bytes.
-    pub fn new(width: i32, rings: usize, room: usize) -> Streamer {
+    /// The cache may hold `room` bytes, and the chunks kept on the graphics card when no ring shows them `parked_room`.
+    pub fn new(width: i32, rings: usize, room: usize, parked_room: u64) -> Streamer {
         let shared = Arc::new(Shared { queue: Mutex::new(Queue { jobs: Vec::new(), eye: DVec3::ZERO, quit: false }), wake: Condvar::new(), cache: Cache::new(room) });
         let (send, done) = channel();
         // (One thread is left for drawing.)
@@ -376,14 +411,14 @@ impl Streamer {
             std::thread::spawn(move || work(shared, send));
         }
         // (No window yet: the first `set_camera` asks for everything.)
-        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [(DVec3::INFINITY, 0.0); RINGS], eye: DVec3::ZERO, hand_over: 0.0, columns: HashMap::new(), asked: HashSet::new(), space: Space { free: vec![(0, NODES)] }, stale: [true; RINGS], left_out: 0 }
+        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [(DVec3::INFINITY, 0.0); RINGS], eye: DVec3::ZERO, hand_over: 0.0, columns: HashMap::new(), asked: HashSet::new(), space: Space { free: vec![(0, NODES)] }, stale: [true; RINGS], left_out: 0, parked: HashMap::new(), parked_bytes: 0, parked_room, sent: 0, found: 0 }
     }
 
     /// Brings what is loaded to where the camera is, for rings that hand
     /// over at `hand_over` of their cells: drops the columns no longer
     /// kept and asks for those now wanted.
     pub fn set_camera(&mut self, eye: DVec3, hand_over: f32) {
-        let Streamer { shared, width, windows, last, columns, asked, space, stale, rings: loaded, .. } = self;
+        let Streamer { shared, width, windows, last, columns, asked, stale, rings: loaded, parked, parked_bytes, found, .. } = self;
         let hand_over = hand_over.min(rings::most_in(*width));
         (self.eye, self.hand_over) = (eye, hand_over);
         let mut queue = shared.queue.lock().unwrap();
@@ -401,32 +436,40 @@ impl Streamer {
             }
             last[l] = (eye, hand_over);
             let stays = |&(ring, cx, cz): &Key| ring != l || rings::kept(l, cx, cz, eye, hand_over);
+            // (What a ring no longer shows stays on the graphics card: `parked`.)
             columns.retain(|key, stored| {
                 if !stays(key) {
-                    stored.chunks.values().filter(|c| c.nodes > 0).for_each(|c| space.give(c.voxels, c.nodes));
+                    for (cy, chunk) in stored.chunks.drain() {
+                        *parked_bytes += chunk.bytes();
+                        parked.insert((l, key.1, cy, key.2), chunk);
+                    }
                     stale[l] = true;
                 }
                 stays(key)
             });
-            queue.jobs.retain(|(key, _, _)| stays(key) || !asked.remove(key));
+            queue.jobs.retain(|(key, _)| stays(key) || !asked.remove(key));
             // Of each column, the chunks the ring can show from here: it
             // loses those that are no longer kept and is asked for those
             // now wanted that it has not.
             for (key, stored) in columns.iter_mut().filter(|(key, _)| key.0 == l) {
                 let kept = rings::band(l, key.1, key.2, eye, hand_over, 2.0);
-                stored.chunks.retain(|cy, chunk| {
-                    let stays = (kept.0..=kept.1).contains(cy);
-                    if !stays {
-                        if chunk.nodes > 0 {
-                            space.give(chunk.voxels, chunk.nodes);
-                        }
-                        stale[l] = true;
-                    }
-                    stays
-                });
+                for cy in stored.chunks.keys().copied().filter(|cy| !(kept.0..=kept.1).contains(cy)).collect::<Vec<_>>() {
+                    let chunk = stored.chunks.remove(&cy).unwrap();
+                    *parked_bytes += chunk.bytes();
+                    parked.insert((l, key.1, cy, key.2), chunk);
+                    stale[l] = true;
+                }
                 let wanted = rings::band(l, key.1, key.2, eye, hand_over, 1.0);
-                if !stored.whole(wanted) && asked.insert(*key) {
-                    queue.jobs.push((*key, wanted, stored.have()));
+                for cy in stored.lacks(wanted) {
+                    if let Some(chunk) = parked.remove(&(l, key.1, cy, key.2)) {
+                        *parked_bytes -= chunk.bytes();
+                        stored.chunks.insert(cy, chunk);
+                        (*found, stale[l]) = (*found + 1, true);
+                    }
+                }
+                let lacks = stored.lacks(wanted);
+                if !lacks.is_empty() && asked.insert(*key) {
+                    queue.jobs.push((*key, lacks));
                 }
             }
             // (The land of a column no longer kept is let go. That of the columns just before those kept stays: their meshes join them.)
@@ -437,8 +480,32 @@ impl Streamer {
             }
             for z in window.z..window.z + *width {
                 for x in window.x..window.x + *width {
-                    if l < *loaded && rings::wanted(l, x, z, eye, hand_over) && !columns.contains_key(&(l, x, z)) && asked.insert((l, x, z)) {
-                        queue.jobs.push(((l, x, z), rings::band(l, x, z, eye, hand_over, 1.0), (1, 0)));
+                    if l < *loaded && rings::wanted(l, x, z, eye, hand_over) && !columns.contains_key(&(l, x, z)) && !asked.contains(&(l, x, z)) {
+                        let wanted = rings::band(l, x, z, eye, hand_over, 1.0);
+                        // (A column that was here before: what is still on the graphics card of it is taken back, and it is asked for only if that is not all.)
+                        if let Some((first, count)) = shared.cache.columns.lock().unwrap().get(&(l, x, z)).map(|c| (c.first, c.count)) {
+                            let mut stored = Stored { first, count, chunks: HashMap::new() };
+                            for cy in stored.lacks(wanted) {
+                                if let Some(chunk) = parked.remove(&(l, x, cy, z)) {
+                                    *parked_bytes -= chunk.bytes();
+                                    stored.chunks.insert(cy, chunk);
+                                    *found += 1;
+                                }
+                            }
+                            if stored.lacks(wanted).is_empty() {
+                                columns.insert((l, x, z), stored);
+                                stale[l] = true;
+                                continue;
+                            }
+                            // (Not all of it: what was taken goes back, and the column comes as a whole.)
+                            for (cy, chunk) in stored.chunks {
+                                *parked_bytes += chunk.bytes();
+                                parked.insert((l, x, cy, z), chunk);
+                                *found -= 1;
+                            }
+                        }
+                        asked.insert((l, x, z));
+                        queue.jobs.push(((l, x, z), (wanted.0..=wanted.1).collect()));
                     }
                 }
             }
@@ -468,9 +535,23 @@ impl Streamer {
                 if !(kept.0..=kept.1).contains(&cy) || stored.chunks.contains_key(&cy) {
                     continue;
                 }
+                // (Still on the graphics card from before.)
+                if let Some(chunk) = self.parked.remove(&(key.0, key.1, cy, key.2)) {
+                    self.parked_bytes -= chunk.bytes();
+                    stored.chunks.insert(cy, chunk);
+                    self.found += 1;
+                    continue;
+                }
+                self.sent += 1;
+                // (Room for its octree, made if need be by letting go of the parked chunks furthest away.)
+                let mut room = finished.rays.as_ref().map(|tree| self.space.take(tree.len() as u32));
+                if room == Some(None) {
+                    release(&mut self.parked, &mut self.parked_bytes, &mut self.space, self.eye, 0);
+                    room = finished.rays.as_ref().map(|tree| self.space.take(tree.len() as u32));
+                }
                 let (voxels, nodes) = match &finished.rays {
                     None => (if matches!(made.voxels, Voxels::Solid) { SOLID } else { EMPTY }, 0),
-                    Some(tree) => match self.space.take(tree.len() as u32) {
+                    Some(tree) => match room.flatten() {
                         Some(at) => {
                             r.write_nodes(at, tree);
                             (at, tree.len() as u32)
@@ -484,12 +565,15 @@ impl Streamer {
                 stored.chunks.insert(cy, Chunk { mesh: r.upload(&finished.mesh), voxels, nodes });
             }
             // (The camera moved while it was being made: the rest is asked for.)
-            let wanted = rings::band(key.0, key.1, key.2, self.eye, self.hand_over, 1.0);
-            if !stored.whole(wanted) && self.asked.insert(key) {
-                self.shared.queue.lock().unwrap().jobs.push((key, wanted, stored.have()));
+            let lacks = stored.lacks(rings::band(key.0, key.1, key.2, self.eye, self.hand_over, 1.0));
+            if !lacks.is_empty() && self.asked.insert(key) {
+                self.shared.queue.lock().unwrap().jobs.push((key, lacks));
                 self.shared.wake.notify_one();
             }
             self.stale[key.0] = true;
+        }
+        if self.parked_bytes > self.parked_room {
+            release(&mut self.parked, &mut self.parked_bytes, &mut self.space, self.eye, self.parked_room / 10 * 9);
         }
         for l in 0..RINGS {
             if std::mem::take(&mut self.stale[l]) {
@@ -519,9 +603,14 @@ impl Streamer {
         })
     }
 
-    /// How many bytes the cache may hold.
-    pub fn room(&self) -> usize {
-        self.shared.cache.room
+    /// How many bytes the cache may hold, and the chunks parked on the graphics card.
+    pub fn room(&self) -> (usize, u64) {
+        (self.shared.cache.room, self.parked_room)
+    }
+
+    /// The bytes the parked chunks take on the graphics card.
+    pub fn parked(&self) -> u64 {
+        self.parked_bytes
     }
 
     /// The cache: the bytes it holds, how many chunks were asked of it, and how many of those it had to make.
