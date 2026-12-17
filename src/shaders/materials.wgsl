@@ -8,7 +8,7 @@
 // A place is given as `base`, whole cm in the world, and `local`, cm from
 // there: the two together are exact however far from the world's origin.
 //
-// Not yet of Karst's: the seasons, the blades of grass, the flowers, the
+// Not yet of Karst's: the blades of grass, the flowers, the
 // wet shore, the sun's highlight (and with it how polished a ground is).
 
 @group(1) @binding(2) var rock_detail: texture_3d<f32>;

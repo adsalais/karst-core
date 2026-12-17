@@ -5,9 +5,9 @@
 @group(1) @binding(0) var place: texture_2d<f32>;    // what mesh.wgsl drew: see `Drawn` there
 @group(1) @binding(1) var facing: texture_2d<f32>;
 
-@group(1) @binding(9) var metered: texture_2d<f32>;     // the exposure: meter.wgsl
+@group(1) @binding(5) var first: texture_2d<f32>;       // the sun's light for one pixel in four: first.wgsl
 @group(1) @binding(8) var sky_opens: texture_2d<f32>;   // and the sky's, for the same pixels
-@group(1) @binding(5) var first: texture_2d<f32>;    // the sun's light for one pixel in four: first.wgsl
+@group(1) @binding(9) var metered: texture_2d<f32>;     // the exposure: meter.wgsl
 
 // How far apart (of the sun's whole light) the pixels around may be for
 // one between them to take their light and send no ray.
@@ -54,7 +54,7 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 // point `at` (cm from the camera), the foliage beginning `begins` cm
 // toward the sun (`needles`: a fir's). Not the same everywhere: the foliage is layers of
 // leaves (`LEAF_LAYER`), and each layer is the leaf cards' own sprays
-// (`shoot`, or `fir_spray`), set out over the plane that faces the sun, turned each its
+// (`shoot_soft`, or `fir_spray_soft`), set out over the plane that faces the sun, turned each its
 // own way. A point is in the shadow of the sprays over it, in the light
 // between them: under a thin edge of the crown single sprays show, under
 // its depth what is left is flecks of sun. And the foliage is thicker and

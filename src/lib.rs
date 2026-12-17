@@ -15,7 +15,7 @@
 //!   P              a ray toward the sun for every pixel / for one in four and where those disagree
 //!   T              the frames blended into one another (steadier) / each as it is drawn
 //!   X              the exposure follows how bright the picture is / stays as it is
-//!   F1             readout (frame time, GPU time per pass, triangles, memory)
+//!   F1             readout (frame time, the mesh and light passes' time, triangles, memory)
 //!   (The loading screen lists them too: `hud::KEYS`.)
 //!
 //! Options
@@ -30,6 +30,10 @@
 //!   --scene clutter            a scene to test on: the land with pillars, lumps in the air and slabs all over it
 //!   --pixels N                 a ring hands over to the next where the next one's cells are N
 //!                              pixels wide on the screen (2 if not said): smaller is finer and costs more
+//!   --forest N --spacing M     a wood to try things on: N trees round the start, one to a square
+//!                              of M metres (8 if not said)
+//!   --cache MB --parked MB     how much the streamer's cache may hold (3000), and the chunks kept on
+//!                              the graphics card when no ring shows them (1000)
 //!
 //! Without a window
 //!   --screenshot FILE          load, write a picture and leave
@@ -42,12 +46,14 @@
 //!   --steps                    the steps view
 //!   --every-pixel              a ray toward the sun for every pixel
 //!   --no-taa                   each frame as it is drawn, not blended into the frames before
+//!   --no-occlusion             every chunk in view drawn, hidden behind a nearer one or not
 //!   --fixed-exposure           the light shown as it is, whatever the picture's brightness
 //!   --overlay                  with the readout
 //!   --ui                       with the clock and the sliders
 //!   --loading F                with the loading screen at F done (0 to 1; 1: ready)
 //!   --run M_PER_S --metres M   first go forward that far at that speed, on
 //!                              foot, in real time, and say how the loading kept up
+//!   --back                     with --run: and back again the same way
 
 mod clouds;
 mod detail;
@@ -84,12 +90,12 @@ fn numbers(args: &[String], name: &str, count: usize) -> Option<Vec<f64>> {
     text.split(',').map(|v| v.trim().parse().ok()).collect::<Option<Vec<f64>>>().filter(|v| v.len() == count)
 }
 
-/// Where and how the game starts, as the command line says.
 /// How much the streamer's cache may hold if nothing else is asked, MB.
 const CACHE_MB: usize = 3000;
 /// And how much the chunks it keeps on the graphics card when no ring shows them may take, MB.
 const PARKED_MB: u64 = 1000;
 
+/// Where and how the game starts, as the command line says.
 pub struct Start {
     cam: Vec<f64>,
     sun: Vec<f64>,

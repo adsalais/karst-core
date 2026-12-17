@@ -20,8 +20,8 @@
 //! Nothing here jumps: every quantity eases toward where it is going, so
 //! the picture never changes from one frame to the next except in a flash
 //! of lightning. From Karst, whole; of what it works out, the falling rain
-//! and snow, the snow that lies, the lake's ice and the lightning are not
-//! drawn here yet.
+//! and snow, the lake's ice and the lightning's bolt are not drawn here
+//! yet.
 
 use glam::{DVec2, DVec3, Vec3};
 
@@ -34,10 +34,10 @@ const MAX_SNOW_CM: f32 = 100.0;
 /// One day of weather takes this many seconds, whether the clock runs or not.
 const DAY_S: f64 = 480.0;
 
-/// What a value of the weather number means, as the readout and the clock show it.
 /// The words `name` can give, in the order the display shader has them (hud.rs writes them for it).
 pub const NAMES: [&str; 11] = ["CLEAR", "FAIR", "CLOUDY", "GREY", "SHOWER", "RAIN", "STORM", "SNOW", "FLURRY", "FOG", "BLIZZARD"];
 
+/// What a value of the weather number means, as the readout and the clock show it.
 pub fn name(w: f32, precip: f32, snowing: bool, fog: f32) -> &'static str {
     if precip > 0.02 {
         return match (snowing, w > 0.93, precip > 0.55) {
@@ -134,7 +134,7 @@ pub struct Weather {
     rays: f32,
     /// Mist, fog and sun rays held at given strengths (for pictures: `--mist`, `--fog`, `--rays`).
     pub held: [Option<f32>; 3],
-    /// (The viewer) the snow kept at this depth (cm) at every height.
+    /// (The snow slider) the snow kept at this depth (cm) at every height.
     pub snow_held: Option<f32>,
 }
 
@@ -417,8 +417,8 @@ impl Weather {
         self.bolt.map_or(0.0, |b| b.strokes.iter().map(|&(at, gain)| if b.age >= at { gain * (-(b.age - at) / 0.05).exp() } else { 0.0 }).fold(0.0, f32::max))
     }
 
-    /// For the shaders: six rows of numbers (see `Params::wx` in gpu.rs for
-    /// what each is), and the snow depth by height.
+    /// For the shaders: seven rows of numbers (see `Globals::wx` in
+    /// octree.wgsl for what each is), and the snow depth by height.
     pub fn uniforms(&self, cam: DVec3, water: f64) -> ([[f32; 4]; 7], [[f32; 4]; 4]) {
         let (base, depth) = self.base_and_depth();
         let precip = self.precip();

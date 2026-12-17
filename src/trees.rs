@@ -25,7 +25,7 @@
 //! costs its few masses. The rings with cells of 16 cm and finer read
 //! the formula from a grid of 16 cm, made when a tree first comes that
 //! near, and so draw the very same surface as one another. Detail finer
-//! than 16 cm is not the voxels': it will be the leaves' own.
+//! than 16 cm is not the voxels': it is the leaf cards' (`Skeleton::cards`).
 //!
 //! How a skeleton divides is the species': an oak is grown backwards,
 //! from the places on its dome where foliage should be to limbs that
@@ -853,10 +853,11 @@ impl Skeleton {
     /// The tree's leaf cards, set out as Karst sets them. Each twig that
     /// bears leaves carries a row of cards along it, the twig up their
     /// middle, with a side shoot at each. And each mass of foliage is
-    /// filled: twigs too fine to be wood fan out from a hub in it, which
-    /// three cards close from below, in three tiers, to a little outside it, each with cards along it, a
+    /// filled: twigs too fine to be wood fan out from a hub in it, in
+    /// three tiers, to a little outside it, each with cards along it, a
     /// side shoot at every step and, every third step, a longer one with
-    /// two more sets of leaves: layers of leaves that follow twigs. The
+    /// two more sets of leaves: layers of leaves that follow twigs. Three
+    /// cards close the hub from below. The
     /// mass is only the room they fill (mesh.wgsl does not draw it near).
     /// They are the tree's, made once, and every ring draws some of the
     /// same ones (`Card::in_ring`).
@@ -1044,7 +1045,7 @@ const SAME_BARK: f32 = 0.906;
 const BLEND: f32 = 1.6;
 
 /// The tree the viewer shows (viewer.rs), standing on its floor at the
-/// world's origin: the only tree there is, until trees are placed in the world.
+/// world's origin.
 static SHOWN: Mutex<Option<Arc<Skeleton>>> = Mutex::new(None);
 
 /// Shows this tree in the viewer, or none.

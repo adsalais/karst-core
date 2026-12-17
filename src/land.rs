@@ -1,6 +1,7 @@
 //! The land written into the chunks' octrees: where terrain.rs says the
-//! ground and the boulders are, as distances from their surface at the
-//! corners of the cells.
+//! ground and the boulders are, and trees.rs the trees' wood and foliage,
+//! as distances from their surface at the corners of the cells. And the
+//! trees' leaf cards, chunk by chunk.
 
 use crate::octree::{self, POINTS, UNIT, Voxels, at};
 use crate::rings::{self, CHUNK};
@@ -169,7 +170,7 @@ pub struct Column {
     boulders: Vec<Boulder>,
     /// The wood of the trees that reach into it.
     sticks: Vec<Stick>,
-    /// How far out of each one's surface its distance counts (cm): see `Column::new`.
+    /// How far out of each one's surface its distance counts (cm): see `Column::known`.
     known: Vec<f32>,
     /// The trees whose foliage reaches into it, and where their feet are.
     foliage: Vec<(Arc<Skeleton>, Vec3)>,
@@ -256,7 +257,6 @@ impl Column {
         ((self.low - s) / size).floor() as i32..=((self.high + s) / size).floor() as i32
     }
 
-    /// Chunk `cy` of the column.
     /// Whether this chunk of the column draws the mass of foliage in it.
     /// Near the camera a crown is its leaf cards, and the mass only the
     /// room they fill, for the rays: mesh.wgsl draws it from where the
@@ -277,6 +277,7 @@ impl Column {
         self.cards.iter().filter(|c| c.foot.y >= origin.y && c.foot.y < high).map(|c| trees::Card { foot: (c.foot - origin) / s, along: c.along / s, across: c.across / s, ..*c }).collect()
     }
 
+    /// Chunk `cy` of the column.
     pub fn voxels(&self, cy: i32) -> Voxels {
         let s = rings::cell(self.l) as f32;
         let origin = Vec3::new((self.cx * CHUNK) as f32, (cy * CHUNK) as f32, (self.cz * CHUNK) as f32) * s;
@@ -303,7 +304,7 @@ impl Column {
             ((middle - half).floor() as i32 - 1, (middle + half).ceil() as i32 + 1)
         }).collect();
         // A tree's foliage, from the one shape every ring reads
-        // (`trees::Field`), and its wood: first, since most chunks of the
+        // (`trees::Foliage`), and its wood: first, since most chunks of the
         // box a tree stands in hold neither, only air, and are done here.
         // (Each was written in full all the same, the lattice, the
         // materials and the octree: see AGENTS.md for what that cost.)

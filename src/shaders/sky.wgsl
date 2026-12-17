@@ -400,8 +400,8 @@ var<private> cloud_dist: f32;
 // (rgb) and the share of what lies behind that still shows (a).
 // `steps`: how finely the ray is walked. `jitter` (0 to 1) shifts the
 // steps along the ray; it is fixed for a pixel, never changed from frame
-// to frame (see "Weather" in docs/TECHNICAL.md: a changing one makes the clouds
-// boil, and the anti-aliasing does not average that away).
+// to frame (a changing one makes the clouds boil, and the anti-aliasing
+// does not average that away).
 fn clouds(at: vec2<f32>, alt: f32, rd: vec3<f32>, t_max: f32, steps: i32, jitter: f32) -> vec4<f32> {
     cloud_dist = 0.0;
     if (globals.wx[0].x <= 0.001) {
@@ -503,9 +503,9 @@ fn clouds(at: vec2<f32>, alt: f32, rd: vec3<f32>, t_max: f32, steps: i32, jitter
 
 // Where along its steps a ray through cloud takes its samples (0 to 1):
 // an even-looking number for each pixel, the same every frame. Without it
-// the steps show as bands across the clouds. (Karst moves it on every
-// frame and lets its anti-aliasing blend the frames; there is none here,
-// and a number that moved would make the clouds boil.)
+// the steps show as bands across the clouds. (A number that moved from
+// frame to frame makes the clouds boil, and blending the frames,
+// taa.wgsl, does not average that away.)
 fn pixel_jitter(px: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(floor(px), vec2<f32>(0.06711056, 0.00583715))));
 }
