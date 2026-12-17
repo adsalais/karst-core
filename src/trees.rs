@@ -605,14 +605,15 @@ impl Growing {
     /// be, then limbs that divide until each place has its own twig.
     fn oak(&mut self, height: f32, girth: f32) {
         let age = self.age;
-        let fork_h = (height * self.rng.between((0.17, 0.25))).max(330.0 * age);
+        // (The first limb leaves over a walker's head: at 1.7 to 2.4 m the trunk was a stump under its limbs.)
+        let fork_h = (height * self.rng.between((0.19, 0.26))).max(380.0 * age);
         let fork = Vec3::Y * fork_h;
         // The trunk: wider toward the soil, and not quite straight.
         let lean = self.around() * girth * 0.25;
         // (A bell: wider and wider toward the soil.)
         let foot = self.bent(None, Vec3::ZERO - Vec3::Y * 20.0, Vec3::Y * girth * 0.7, Vec3::Y * girth * 1.6, girth * 1.4, girth * 1.02, 2, 0);
         // (To where its first limb leaves it; from there on see below.)
-        let first_limb = fork * 0.52 + lean;
+        let first_limb = fork * 0.68 + lean;
         // (Bent a little on its way, about a point between its two ends.
         // It was bent about a point six tenths of the way from the soil
         // to its end, which on a tree whose first limb is low is under
