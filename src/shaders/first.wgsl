@@ -16,16 +16,26 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 // sent (the sky, or ground that faces away from the sun). Then how much
 // foliage the ray came through (cm), how far off it began, and 1 if it
 // was needles.
+struct Sent {
+    @location(0) sun: vec4<f32>,
+    // How much of the sky's light gets there: `sky_open`.
+    @location(1) open: f32,
+}
+
 @fragment
-fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
+fn fs(@builtin(position) fc: vec4<f32>) -> Sent {
     // (After the point of the width is the way the wood runs: see mesh.wgsl.)
     let drawn = textureLoad(place, vec2<i32>(fc.xy) * 2, 0);
     let at = vec4<f32>(drawn.xyz, floor(drawn.w));
     let faces = textureLoad(facing, vec2<i32>(fc.xy) * 2, 0);
     let n = faces.xyz;
-    if (at.w == 0.0 || dot(n, globals.sun.xyz) <= 0.0 || sun_color().b <= 0.0) {
-        return vec4<f32>(-1.0);
+    if (at.w == 0.0) {
+        return Sent(vec4<f32>(-1.0), 1.0);
+    }
+    let open = sky_open(at, n, u32(faces.w));
+    if (dot(n, globals.sun.xyz) <= 0.0 || sun_color().b <= 0.0) {
+        return Sent(vec4<f32>(-1.0), open);
     }
     let ray = sun_ray(at, n, u32(faces.w));
-    return vec4<f32>(sun_reaching(ray), ray.leaves, ray.leaf_from, ray.needles);
+    return Sent(vec4<f32>(sun_reaching(ray), ray.leaves, ray.leaf_from, ray.needles), open);
 }
