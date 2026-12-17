@@ -68,7 +68,10 @@ struct Finished {
 #[derive(Default)]
 struct Cube {
     made: OnceLock<Made>,
-    finished: OnceLock<Finished>,
+    /// Its mesh and its octree for the rays, while they are not on the
+    /// graphics card: made and not yet sent, or come too late to be
+    /// wanted. What is sent is not kept here too (`Streamer::pump`).
+    finished: Mutex<Option<Finished>>,
 }
 
 /// A column of chunks: its first chunk and how many it has, those the
@@ -180,7 +183,7 @@ impl Cache {
                 break;
             }
             let cube = cubes.remove(&place).unwrap();
-            self.bytes.fetch_sub(cube.made.get().map_or(0, Made::bytes) + cube.finished.get().map_or(0, Finished::bytes), Relaxed);
+            self.bytes.fetch_sub(cube.made.get().map_or(0, Made::bytes) + cube.finished.lock().unwrap().as_ref().map_or(0, Finished::bytes), Relaxed);
         }
         self.settled.store(self.bytes.load(Relaxed), Relaxed);
     }
@@ -199,12 +202,13 @@ impl Finished {
 }
 
 /// What a thread hands back of a column: its first chunk and how many
-/// it has, and each chunk it was asked for.
+/// it has, and each chunk it was asked for, with its mesh and its octree
+/// for the rays: made now, or taken from the cube if they were there.
 struct Loaded {
     key: Key,
     first: i32,
     count: i32,
-    chunks: Vec<(i32, Arc<Cube>)>,
+    chunks: Vec<(i32, Arc<Cube>, Finished)>,
 }
 
 /// The chunks `wanted` of the column, those of them that it has.
@@ -219,7 +223,8 @@ fn load(cache: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Loaded {
         .map(|&cy| {
             let cube = cache.made(&column, (l, cx, cy, cz)).unwrap();
             cache.asked.fetch_add(1, Relaxed);
-            cube.finished.get_or_init(|| {
+            let kept = cube.finished.lock().unwrap().take();
+            let finished = kept.inspect(|finished| { cache.bytes.fetch_sub(finished.bytes(), Relaxed); }).unwrap_or_else(|| {
                 cache.made.fetch_add(1, Relaxed);
                 let made = cube.made.get().unwrap();
                 // (The eight chunks a mesh is made from: this one and those before it along x, y and z.)
@@ -230,11 +235,9 @@ fn load(cache: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Loaded {
                     cache.made(other, (l, cx - dx, cy - dy, cz - dz))
                 });
                 let mesh = mesh::with_cards(&made.cards, mesh::mesh(std::array::from_fn(|n| near[n].as_ref().and_then(|cube| cube.made.get().unwrap().voxels.tree())), made.leaves, l == 0));
-                let finished = Finished { mesh, rays: made.voxels.tree().map(Tree::for_rays) };
-                cache.bytes.fetch_add(finished.bytes(), Relaxed);
-                finished
+                Finished { mesh, rays: made.voxels.tree().map(Tree::for_rays) }
             });
-            (cy, cube)
+            (cy, cube, finished)
         })
         .collect();
     Loaded { key: (l, cx, cz), first: column.first, count: column.count, chunks }
@@ -492,16 +495,15 @@ impl Streamer {
                                     *found += 1;
                                 }
                             }
-                            if stored.lacks(wanted).is_empty() {
+                            // (Only what is not there is asked for: what is on the graphics card is nowhere else.)
+                            let lacks = stored.lacks(wanted);
+                            if !stored.chunks.is_empty() || lacks.is_empty() {
                                 columns.insert((l, x, z), stored);
                                 stale[l] = true;
+                                if !lacks.is_empty() && asked.insert((l, x, z)) {
+                                    queue.jobs.push(((l, x, z), lacks));
+                                }
                                 continue;
-                            }
-                            // (Not all of it: what was taken goes back, and the column comes as a whole.)
-                            for (cy, chunk) in stored.chunks {
-                                *parked_bytes += chunk.bytes();
-                                parked.insert((l, x, cy, z), chunk);
-                                *found -= 1;
                             }
                         }
                         asked.insert((l, x, z));
@@ -523,16 +525,28 @@ impl Streamer {
             && let Ok(Loaded { key, first, count, chunks }) = self.done.try_recv()
         {
             self.asked.remove(&key);
+            // (What is not sent after all goes back to its cube, for when it is wanted.)
+            let cache = &self.shared.cache;
+            let back = |cube: &Cube, finished: Finished| {
+                cache.bytes.fetch_add(finished.bytes(), std::sync::atomic::Ordering::Relaxed);
+                *cube.finished.lock().unwrap() = Some(finished);
+            };
             // (The camera may have gone on since it was asked for.)
             if !rings::kept(key.0, key.1, key.2, self.eye, self.hand_over) {
+                chunks.into_iter().for_each(|(_, cube, finished)| back(&cube, finished));
                 continue;
             }
             let kept = rings::band(key.0, key.1, key.2, self.eye, self.hand_over, 2.0);
             let stored = self.columns.entry(key).or_insert(Stored { first, count, chunks: HashMap::new() });
-            for (cy, cube) in chunks {
-                let (made, finished) = (cube.made.get().unwrap(), cube.finished.get().unwrap());
-                // (A chunk the camera has left behind since, or one that came twice.)
-                if !(kept.0..=kept.1).contains(&cy) || stored.chunks.contains_key(&cy) {
+            for (cy, cube, finished) in chunks {
+                let made = cube.made.get().unwrap();
+                // (One that came twice.)
+                if stored.chunks.contains_key(&cy) {
+                    continue;
+                }
+                // (A chunk the camera has left behind since.)
+                if !(kept.0..=kept.1).contains(&cy) {
+                    back(&cube, finished);
                     continue;
                 }
                 // (Still on the graphics card from before.)

@@ -686,6 +686,18 @@ Update this list with each piece.
   20 767 found still on it (bare land: 26 and 5 454), in 526 frames
   for 470 without, 13 columns waiting at most for 123; 454 MB were
   parked at the far end. Sending had taken 0.23 s of that way back.
+- What is on the graphics card is not in main memory too: a chunk's
+  mesh and its octree for the rays are handed to the card and let go
+  (`Streamer::pump`); the cache keeps the chunk's octree, from which
+  they can be made again. (One that comes too late to be wanted goes
+  back to its cube until it is.) On the 40 m walk out and back the
+  program takes 1.48 GB at most among 25 trees for 2.95 GB, and
+  0.84 GB on bare land for 1.57; the cache holds 821 MB and 474 MB
+  for 1 795 and 897. A chunk the card has let go is meshed again
+  when it is wanted: with 100 MB of parked chunks in place of 1000,
+  18 707 chunks were meshed again on the way back among the trees,
+  in 397 frames for 528, and a coarser chunk was seen in no frame.
+  Not made: reading a mesh back from the card when it lets it go.
 - Of a column, a ring loads only the chunks it can show: those within
   its reach of the camera over and under as well as across, a ball
   of chunks and not a column to the top of what stands in it
