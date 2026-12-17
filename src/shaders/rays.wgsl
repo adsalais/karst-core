@@ -18,6 +18,9 @@ struct Hit {
     // How far it went through solid on coming to where the rings hold
     // foliage, before any surface told it what the solid was (cm).
     unknown: f32,
+    // How much of the cone about it what it came through far off fills
+    // (0 to 1): see `FAR_SOFT`.
+    covered: f32,
 };
 
 // The most steps a ray takes.
@@ -68,14 +71,22 @@ fn cell_material(cell: u32) -> u32 {
 // here, only for the rays that get that far, made the light pass 11 ms
 // for 3.7: the whole of it in every pixel's loop.)
 //
-// `FAR_SOFT`: past where a ray leaves the ring it began in, its cone
-// widens to so many times more than was asked, over as far again. A ray
-// to the sun goes on into rings with coarser and coarser cells, and a
-// bough 10 to 40 m along it is a few of those cells: with the sun's own
-// narrow cone it cast its cells on the ground, dark rhombuses with crisp
-// edges, plain on snow under a low sun. With a cone about as wide as
-// those cells it casts a pale shade with a soft edge, wider than the
-// sun would make it.
+// `FAR_SOFT`: past where a ray leaves the ring it began in, the cone
+// about it widens to so many times more than was asked, over as far
+// again, and what it meets is no longer a surface that stops it or not:
+// the ray goes on through, and what it came through under a surface
+// counts by how much of the cone's width it is (`covered`); it is
+// stopped when that is all of it. A ray to the sun goes on into rings
+// with coarser and coarser cells, and a bough 10 to 40 m along it is a
+// few of those cells: with the sun's own narrow cone it cast its cells
+// on the ground, dark rhombuses with crisp edges, plain on snow under a
+// low sun. And with a wide cone that a cell stopped or not, by how far
+// under its surface the ray was, a cell deep in the wood stopped all of
+// it and the ones beside it a part: pale shade with dark shapes of
+// straight sides in it, a metre across. How far a ray goes through
+// something changes little by little from one ray to the next, whatever
+// the cells: a bough thinner than the cone casts a pale shade with a
+// soft edge, wider than the sun would make it, and a trunk a dark one.
 const FAR_SOFT: f32 = 2.0;
 fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cubes: bool, inside: u32, leaves_from: f32) -> Hit {
     let span = CHUNK * f32(WIDTH);   // a window's width in cells
@@ -86,6 +97,7 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
     hit.normal = -dir;
     hit.cell = NO_CELL;
     hit.clear = 1.0;
+    hit.covered = 0.0;
     var t = 0.0;
     let soft_from = reach * f32(1u << first);
     // Where the ray left the last cell the surface passes through: how far it was from the surface there (in `UNIT`s), how fast that was changing (a cell of the way), and how far along.
@@ -109,8 +121,9 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
             hit.ring += 1u;
         }
         let cell = f32(1u << hit.ring);
-        // The cone about the ray, wider far off than the sun is: see `FAR_SOFT`.
-        let wide = cone * (1.0 + FAR_SOFT * smoothstep(soft_from, 2.0 * soft_from, t));
+        // Far off, the cone about the ray is wider than the sun is, and so many cells across here: see `FAR_SOFT`.
+        let far = cone > 0.0 && !cubes && t > soft_from;
+        let cone_cells = 2.0 * cone * (1.0 + FAR_SOFT * smoothstep(soft_from, 2.0 * soft_from, t)) * t / cell;
         let p = (start + dir * t) / cell + globals.eye_in_window[hit.ring].xyz;
         hit.t = t;
         hit.at = p;
@@ -202,7 +215,12 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
         }
         // (Unsure only as long as it has been in such solid all the way since.)
         unsure = near_to_read || in_unknown;
-        if (solid) {
+        if (solid && far) {
+            hit.covered += across / cone_cells;
+            if (hit.covered >= 1.0) {
+                return hit;
+            }
+        } else if (solid) {
             // A solid cell holds no distance. Come into straight from a
             // cell the surface passes through, with a cone about the
             // ray, the ray is taken to go on sinking as it was, and is
@@ -212,10 +230,10 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
             // surface, in teeth as large as the cells.
             let sunk = left.x + min(left.y, 0.0) * across;
             through += across;
-            if (cone == 0.0 || through > 3.0 || abs(t - left.z) > 0.5 * cell || sunk * cell < -wide * UNIT * (t + across * cell)) {
+            if (cone == 0.0 || through > 3.0 || abs(t - left.z) > 0.5 * cell || sunk * cell < -cone * UNIT * (t + across * cell)) {
                 return hit;
             }
-            hit.clear = min(hit.clear, sunk * cell / (UNIT * (t + across * cell)) * cone / wide);
+            hit.clear = min(hit.clear, sunk * cell / (UNIT * (t + across * cell)));
             left = vec3<f32>(sunk, left.y, t + (across + 0.01) * cell);
         }
         if (surface != NO_CELL) {
@@ -225,6 +243,16 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
                 if (d.w + 0.5 * (d.x + d.y + d.z) < 0.0) {
                     return hit;
                 }
+            } else if (far) {
+                // How much of its way across the cell the ray is under the surface.
+                let coming = dot(d.xyz, clamp(p - corner, vec3<f32>(0.0), vec3<f32>(1.0))) + d.w;
+                let going = dot(d.xyz, clamp(p + step_dir * across - corner, vec3<f32>(0.0), vec3<f32>(1.0))) + d.w;
+                let low = min(coming, going);
+                hit.covered += across * clamp(-low / max(max(coming, going) - low, 1e-6), 0.0, 1.0) / cone_cells;
+                if (hit.covered >= 1.0) {
+                    return hit;
+                }
+                left = vec3<f32>(coming, going, 0.0);
             } else {
                 // Is the ray under the surface anywhere on its way across the cell?
                 // (Where it comes in and where it goes out: between the two the distance to a plane goes straight.)
@@ -232,10 +260,10 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
                     let f = clamp(p + step_dir * (across * f32(k)) - corner, vec3<f32>(0.0), vec3<f32>(1.0));
                     let above = dot(d.xyz, f) + d.w;
                     let clear = above * cell / (UNIT * max(t + across * cell * f32(k), 1e-3));
-                    if (clear < -wide) {
+                    if (clear < -cone) {
                         return hit;
                     }
-                    hit.clear = min(hit.clear, clear * cone / max(wide, 1e-9));
+                    hit.clear = min(hit.clear, clear);
                     left = vec3<f32>(select(left.x, above, k == 0), above, 0.0);
                 }
             }
@@ -438,5 +466,5 @@ const SKY_COARSER: u32 = 3u;
 // How much of the sun that ray says gets there (0 to 1), but for the
 // foliage it came through: that is `ray.leaves`, for `leaf_shade`.
 fn sun_reaching(ray: Hit) -> f32 {
-    return f32(ray.t < 0.0) * clamp(0.5 + 0.5 * ray.clear / SUN, 0.0, 1.0);
+    return f32(ray.t < 0.0) * clamp(0.5 + 0.5 * ray.clear / SUN, 0.0, 1.0) * (1.0 - min(ray.covered, 1.0));
 }
