@@ -33,6 +33,8 @@ const KEPT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const FIRST: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// How much of the sky's light gets to those pixels, under the foliage there is: first.wgsl.
 const OPEN: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+/// The exposure and when it was set: one pixel (meter.wgsl).
+const METER: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -50,6 +52,7 @@ struct Globals {
     sky: [[f32; 4]; 5],
     wx: [[f32; 4]; 7],
     snow: [[f32; 4]; 4],
+    meter: [f32; 4],
 }
 
 /// What taa.wgsl is told (`Taa` there).
@@ -183,6 +186,8 @@ pub struct View {
     pub wx: [[f32; 4]; 7],
     /// The snow lying (cm) at `weather::BANDS` heights above the lake.
     pub snow: [[f32; 4]; 4],
+    /// The exposure follows how bright the picture is (meter.wgsl).
+    pub exposure: bool,
     /// Draw the octrees themselves, not their meshes.
     pub voxels: bool,
     /// Draw what each ray toward the sun cost, not the picture.
@@ -232,6 +237,9 @@ pub struct Renderer {
     target: Target,
     pipeline: wgpu::RenderPipeline,
     first_rays: wgpu::RenderPipeline,
+    meter: wgpu::RenderPipeline,
+    /// Which of the two pictures of the exposure the last frame wrote.
+    metered: usize,
     light: wgpu::RenderPipeline,
     /// The voxel view's, in the light pass's place.
     voxels: wgpu::RenderPipeline,
@@ -308,7 +316,11 @@ struct Targets {
     /// The first rays', to what the mesh pass drew.
     first_bind: wgpu::BindGroup,
     /// The light pass's, to what the mesh pass drew and the first rays found.
-    light_bind: wgpu::BindGroup,
+    /// The exposure, in two pictures of one pixel: each frame reads one and writes the other.
+    /// light_bind[k] and meter_bind[k] read meter[k].
+    meter: [wgpu::TextureView; 2],
+    meter_bind: [wgpu::BindGroup; 2],
+    light_bind: [wgpu::BindGroup; 2],
     /// The two pictures the frames are blended in, each read while the
     /// other is written, and the blend's bindings: [k] reads kept[k].
     kept: [wgpu::TextureView; 2],
@@ -320,7 +332,7 @@ struct Targets {
 
 impl Targets {
     #[allow(clippy::too_many_arguments)]
-    fn new(device: &wgpu::Device, first_rays: &wgpu::RenderPipeline, light: &wgpu::RenderPipeline, blit: &wgpu::RenderPipeline, hud: &wgpu::Buffer, taa: &wgpu::RenderPipeline, taa_told: &wgpu::Buffer, detail: &Detail, width: u32, height: u32) -> Targets {
+    fn new(device: &wgpu::Device, first_rays: &wgpu::RenderPipeline, light: &wgpu::RenderPipeline, blit: &wgpu::RenderPipeline, hud: &wgpu::Buffer, taa: &wgpu::RenderPipeline, taa_told: &wgpu::Buffer, meter_pipeline: &wgpu::RenderPipeline, detail: &Detail, width: u32, height: u32) -> Targets {
         let drawn_and_read = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let target = |label, format, usage| texture(device, label, format, usage, width, height).create_view(&Default::default());
         let (place, facing, scene) = (target("place", PLACE, drawn_and_read), target("facing", FACING, drawn_and_read), target("scene", SCENE, drawn_and_read));
@@ -332,7 +344,13 @@ impl Targets {
             layout: &first_rays.get_bind_group_layout(1),
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&place) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&facing) }],
         });
-        let light_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let meter = [0, 1].map(|_| texture(device, "meter", METER, drawn_and_read, 1, 1).create_view(&Default::default()));
+        let meter_bind = [0, 1].map(|k| device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("meter"),
+            layout: &meter_pipeline.get_bind_group_layout(1),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&scene) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&meter[k]) }],
+        }));
+        let light_bind = [0, 1].map(|k| device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("light"),
             layout: &light.get_bind_group_layout(1),
             entries: &[
@@ -345,8 +363,9 @@ impl Targets {
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&detail.clouds) },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&detail.fibre) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&open) },
+                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&meter[k]) },
             ],
-        });
+        }));
         let kept = [target("kept", KEPT, drawn_and_read), target("kept", KEPT, drawn_and_read)];
         let taa_bind = [0, 1].map(|k: usize| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -367,7 +386,7 @@ impl Targets {
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: hud.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(shown) }],
             })
         });
-        Targets { place, facing, depth: target("depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), scene, first, open, first_bind, light_bind, kept, taa_bind, blit_bind }
+        Targets { place, facing, depth: target("depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), scene, first, open, first_bind, meter, meter_bind, light_bind, kept, taa_bind, blit_bind }
     }
 }
 
@@ -520,7 +539,7 @@ impl Renderer {
         let voxels_module = shader("voxels", include_str!("shaders/voxels.wgsl"));
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("world"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         // The two that draw the picture, a ray a pixel: the same but for their shader and what they read.
-        let drawn = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("drawn"), entries: &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None }, read_texture(5), detail_texture(6), detail_texture(7), read_texture(8)] });
+        let drawn = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("drawn"), entries: &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None }, read_texture(5), detail_texture(6), detail_texture(7), read_texture(8), read_texture(9)] });
         let seen = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("seen"), entries: &[read_texture(0), read_texture(1)] });
         let first_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("first"), bind_group_layouts: &[Some(&layout), Some(&seen)], immediate_size: 0 });
         let light_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("light"), bind_group_layouts: &[Some(&layout), Some(&drawn)], immediate_size: 0 });
@@ -540,6 +559,7 @@ impl Renderer {
         };
         let light = over_the_screen("light", &shader("light", concat!(include_str!("shaders/materials.wgsl"), include_str!("shaders/sky.wgsl"), include_str!("shaders/light.wgsl"))), &light_layout, &[SCENE]);
         let first_rays = over_the_screen("first", &shader("first", include_str!("shaders/first.wgsl")), &first_layout, &[FIRST, OPEN]);
+        let meter = over_the_screen("meter", &shader("meter", include_str!("shaders/meter.wgsl")), &first_layout, &[METER]);
         let voxels = over_the_screen("voxels", &voxels_module, &pipeline_layout, &[SCENE]);
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("mesh"),
@@ -603,7 +623,7 @@ impl Renderer {
         });
         let taa_told = buffer(&device, "taa", size_of::<Taa>() as u64, wgpu::BufferUsages::UNIFORM);
         let detail = Detail::new(&device, &queue);
-        let targets = Targets::new(&device, &first_rays, &light, &blit, &hud, &taa, &taa_told, &detail, width, height);
+        let targets = Targets::new(&device, &first_rays, &light, &blit, &hud, &taa, &taa_told, &meter, &detail, width, height);
         let timer = device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| Timer {
             set: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("pass timers"), ty: wgpu::QueryType::Timestamp, count: 6 }),
             resolve: buffer(&device, "timer resolve", 48, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
@@ -613,7 +633,7 @@ impl Renderer {
             ms: [0.0; 3],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, meter, metered: 0, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), width, height }
     }
 
     /// The window has changed size.
@@ -625,7 +645,7 @@ impl Renderer {
         (config.width, config.height) = (width, height);
         surface.configure(&self.device, config);
         (self.width, self.height) = (width, height);
-        self.targets = Targets::new(&self.device, &self.first_rays, &self.light, &self.blit, &self.hud, &self.taa, &self.taa_told, &self.detail, width, height);
+        self.targets = Targets::new(&self.device, &self.first_rays, &self.light, &self.blit, &self.hud, &self.taa, &self.taa_told, &self.meter, &self.detail, width, height);
         (self.reduce, self.occluders) = (crate::occlusion::DepthReduce::new(&self.device, &self.targets.place, width, height), None);
         self.before = None;
     }
@@ -817,6 +837,8 @@ impl Renderer {
             sky: view.sky,
             wx: view.wx,
             snow: view.snow,
+            // (At once while the world loads: the picture is not yet the view.)
+            meter: [view.exposure as u32 as f32, screen.loading.as_ref().is_some_and(|l| !l.ready) as u32 as f32, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         // For the blend: where this frame's picture lies against the last one's.
@@ -957,9 +979,26 @@ impl Renderer {
                 pass.set_pipeline(&self.voxels);
             } else {
                 pass.set_pipeline(&self.light);
-                pass.set_bind_group(1, &self.targets.light_bind, &[]);
+                pass.set_bind_group(1, &self.targets.light_bind[self.metered], &[]);
             }
             pass.draw(0..3, 0..1);
+        }
+        if !view.voxels && !view.steps {
+            // The exposure for the next frame, from this one's picture.
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("meter"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.targets.meter[1 - self.metered], depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_bind_group(1, &self.targets.meter_bind[self.metered], &[]);
+            pass.set_pipeline(&self.meter);
+            pass.draw(0..3, 0..1);
+            drop(pass);
+            self.metered = 1 - self.metered;
         }
         if blended {
             // (Timed with the display pass: it begins the measure, the display pass ends it.)

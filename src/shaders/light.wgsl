@@ -5,6 +5,7 @@
 @group(1) @binding(0) var place: texture_2d<f32>;    // what mesh.wgsl drew: see `Drawn` there
 @group(1) @binding(1) var facing: texture_2d<f32>;
 
+@group(1) @binding(9) var metered: texture_2d<f32>;     // the exposure: meter.wgsl
 @group(1) @binding(8) var sky_opens: texture_2d<f32>;   // and the sky's, for the same pixels
 @group(1) @binding(5) var first: texture_2d<f32>;    // the sun's light for one pixel in four: first.wgsl
 
@@ -129,6 +130,12 @@ fn spot(c: vec2<i32>, k: i32) -> f32 {
     return f32(hash_cell(vec3<i32>(c, k)) & 0xFFFFu) / 65535.0;
 }
 
+// What the light is multiplied by before it is shown (1 before the first frame has been measured).
+fn exposure() -> f32 {
+    let e = textureLoad(metered, vec2<i32>(0), 0).x;
+    return select(1.0, e, e > 0.0);
+}
+
 @fragment
 fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // (After the point of the width is the way the wood runs: see mesh.wgsl.)
@@ -140,7 +147,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // (Less the part of a pixel this frame is drawn aside: see taa.wgsl.)
         let across = fc.xy / vec2<f32>(textureDimensions(place)) * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0) - vec2<f32>(globals.forward.w, globals.right.w);
         let rd = normalize(globals.forward.xyz + globals.right.xyz * across.x + globals.up.xyz * across.y);
-        return vec4<f32>(shown(under_clouds(hazed(sky_seen(rd), rd, 1.0e9), rd, 1.0e9, fc.xy)), 1.0);
+        return vec4<f32>(shown(exposure() * under_clouds(hazed(sky_seen(rd), rd, 1.0e9), rd, 1.0e9, fc.xy)), 1.0);
     }
     let surface = textureLoad(facing, vec2<i32>(fc.xy), 0);
     let n = surface.xyz;
@@ -304,5 +311,5 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         }
         open = select(1.0, open / weight, weight > 0.0);
     }
-    return vec4<f32>(shown(under_clouds(fogged(lit(colour, n * turned, relief * turned, sunlight, open), rd, far), rd, far, fc.xy)), 1.0);
+    return vec4<f32>(shown(exposure() * under_clouds(fogged(lit(colour, n * turned, relief * turned, sunlight, open), rd, far), rd, far, fc.xy)), 1.0);
 }

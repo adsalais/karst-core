@@ -14,6 +14,7 @@
 //!   R              steps view: how many steps each ray toward the sun took
 //!   P              a ray toward the sun for every pixel / for one in four and where those disagree
 //!   T              the frames blended into one another (steadier) / each as it is drawn
+//!   X              the exposure follows how bright the picture is / stays as it is
 //!   F1             readout (frame time, GPU time per pass, triangles, memory)
 //!   (The loading screen lists them too: `hud::KEYS`.)
 //!
@@ -41,6 +42,7 @@
 //!   --steps                    the steps view
 //!   --every-pixel              a ray toward the sun for every pixel
 //!   --no-taa                   each frame as it is drawn, not blended into the frames before
+//!   --fixed-exposure           the light shown as it is, whatever the picture's brightness
 //!   --overlay                  with the readout
 //!   --ui                       with the clock and the sliders
 //!   --loading F                with the loading screen at F done (0 to 1; 1: ready)
@@ -148,6 +150,7 @@ fn picture(start: Start, args: &[String], file: &str) {
     game.every_pixel = args.iter().any(|a| a == "--every-pixel");
     game.occlusion = !args.iter().any(|a| a == "--no-occlusion");
     game.taa = !args.iter().any(|a| a == "--no-taa");
+    game.exposure = !args.iter().any(|a| a == "--fixed-exposure");
     // (A second and more of frames: the loading screen fades, and the pass times come back for the readout.)
     let mut drawn = Default::default();
     // (The last of them are kept, if asked for: what changes from one

@@ -38,6 +38,8 @@ struct Globals {
     wx: array<vec4<f32>, 7>,
     // The snow lying (cm) at sixteen heights above the lake, BAND_CM apart.
     snow: array<vec4<f32>, 4>,
+    // The exposure (meter.wgsl): x: not 0 if it follows the picture, y: not 0 if it does so at once.
+    meter: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> globals: Globals;
 // The chunks' octrees (octree.rs), and for every chunk of every ring's
