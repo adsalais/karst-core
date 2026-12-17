@@ -24,9 +24,6 @@ pub const RINGS: usize = 12;
 /// A chunk's width in cells: 2^CHUNK_BITS.
 pub const CHUNK_BITS: u32 = 6;
 pub const CHUNK: i32 = 1 << CHUNK_BITS;
-/// The hand-over is gradual: the next ring begins to show at this share of
-/// the distance, and has taken over at all of it.
-pub const BLEND_FROM: f32 = 0.8;
 /// How wide on the screen (pixels) a cell of the next ring is where a ring
 /// hands over to it, if nothing else is asked.
 pub const PIXELS: f32 = 2.0;

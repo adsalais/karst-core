@@ -198,8 +198,6 @@ pub struct View {
     pub occlusion: bool,
     /// Each frame is drawn a part of a pixel aside and blended into the frames before (taa.wgsl).
     pub taa: bool,
-    /// The last ring that is loaded.
-    pub last_ring: usize,
     /// (The viewer) every ground is shown as this one.
     pub ground: Option<u8>,
 }
@@ -710,11 +708,6 @@ impl Renderer {
         true
     }
 
-    /// How many chunks wait for the graphics card to make their surface.
-    pub fn meshing(&self) -> usize {
-        self.mesher.waiting()
-    }
-
     /// Takes the meshes the graphics card has made into the slabs, and sends it more chunks to make (mesher.rs).
     fn mesh_step(&mut self) {
         let made = self.mesher.made();
@@ -826,7 +819,7 @@ impl Renderer {
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             sun: view.sun.extend(view.every_pixel as u8 as f32).to_array(),
-            rings: [view.hand_over, rings::BLEND_FROM, view.last_ring as f32, view.steps as u8 as f32],
+            rings: [view.hand_over, 0.0, 0.0, view.steps as u8 as f32],
             eye_in_window,
             window: windows.map(|w| w.extend(0).to_array()),
             forward: view.forward.extend(shift.x).to_array(),
