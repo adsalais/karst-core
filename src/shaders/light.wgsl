@@ -8,6 +8,7 @@
 @group(1) @binding(5) var first: texture_2d<f32>;       // the sun's light for one pixel in four: first.wgsl
 @group(1) @binding(8) var sky_opens: texture_2d<f32>;   // and the sky's, for the same pixels
 @group(1) @binding(9) var metered: texture_2d<f32>;     // the exposure: meter.wgsl
+@group(1) @binding(10) var crowns: texture_2d<f32>;     // how far under broadleaf crowns the ground is: crowns.wgsl
 
 // How far apart (of the sun's whole light) the pixels around may be for
 // one between them to take their light and send no ray.
@@ -295,11 +296,11 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let far = length(at.xyz);
     let base = globals.window[ring].xyz * i32(CHUNK * at.w);
     let look = look_of(u32(surface.w), base, globals.eye_in_window[ring].xyz * at.w + at.xyz, n, far, -at.xyz / far, far * globals.up.w, axis);
-    // The sky's light, whether rain gets there and how far under crowns it
-    // is (`sky_open`) are known for one pixel in four too: from the ones
+    // The sky's light, and whether rain gets there (`sky_open`), are known
+    // for one pixel in four too: from the ones
     // this pixel lies between, each by how near it is on the screen and
     // in the world (a leaf in front of far ground takes nothing from it).
-    var open = vec3<f32>(0.0);
+    var open = vec2<f32>(0.0);
     if (globals.sun.w != 0.0) {
         // (A ray for every pixel: the first pass was not run.)
         open = sky_open(at, n, u32(surface.w));
@@ -313,10 +314,10 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             let there = textureLoad(place, other * 2, 0);
             let off = length(there.xyz - at.xyz) / (OPEN_NEAR + far * 0.01);
             let w = (apart.x * apart.y + 1e-4) * f32(there.w >= 1.0) / (1.0 + off * off);
-            open += textureLoad(sky_opens, other, 0).xyz * w;
+            open += textureLoad(sky_opens, other, 0).xy * w;
             weight += w;
         }
-        open = select(vec3<f32>(1.0, 1.0, 0.0), open / weight, weight > 0.0);
+        open = select(vec2<f32>(1.0), open / weight, weight > 0.0);
     }
     // What the weather has left on it (not on the land's own snow): the
     // snow that lies, hoar frost, rain. From Karst. The snow is a look
@@ -340,7 +341,15 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             // leaves of one size at one spacing.)
             let heap = clamp(0.5 + 1.1 * (vnoise(base, local, 55) - 0.5) + 0.7 * (vnoise(base, local, 17) - 0.5), 0.0, 1.0);
             let lie = mix(0.25, 1.0, heap) * smoothstep(0.45, 0.85, n.y) * select(1.0, 0.85, material == 3u);
-            let density = fall * mix(0.08, 0.95, open.z) * lie;
+            // How far under the crowns: from the map of them (crowns.wgsl),
+            // read between its columns, which come round (the place in
+            // it is taken in whole numbers first). Toward the map's edge
+            // it counts for less and less: no line where it ends.
+            let where_cm = base.xz + vec2<i32>(floor(local.xz));
+            let in_map = (vec2<f32>(where_cm & vec2<i32>(CROWNS_N * CROWNS_COL - 1)) + fract(local.xz)) / f32(CROWNS_N * CROWNS_COL);
+            let out = max(abs(at.x), abs(at.z)) / (0.5 * f32(CROWNS_N * CROWNS_COL));
+            let under = textureSampleLevel(crowns, detail_sampler, in_map, 0.0).r * (1.0 - smoothstep(0.7, 0.92, out));
+            let density = fall * mix(0.08, 0.95, under) * lie;
             // How much of the ground two layers of leaves that thick hide.
             let hidden = 1.0 - (1.0 - density * 0.62) * (1.0 - density * 0.62);
             let pixel = far * globals.up.w;

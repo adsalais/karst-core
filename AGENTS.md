@@ -779,11 +779,13 @@ Update this list with each piece.
   outline and relief are the trees' own, `shaders/leaves.wgsl`): single
   leaves up close, a colour of their own far off, thick under the
   broadleaf crowns and a scattering in the open. Karst marked its meshes
-  with where the crowns are; here the first rays' pass finds it, every
-  frame in the months leaves lie: the crown straight overhead and four
-  rays leaning out for those to the side (`under_crowns` in
-  `shaders/rays.wgsl`). Light pass 7.04 to 7.12 ms against 5.48 to 5.66
-  in November, nine trees in view.
+  with where the crowns are; here it is a map of the ground 655 m each
+  way round the camera, 1.28 m a column, five rays straight down for
+  each, of which a band of 16 rows is made again each frame
+  (`shaders/crowns.wgsl`). (First by rays from the ground for one pixel
+  in four, every frame: light pass 6.99 to 7.15 ms in November, nine
+  trees in view, for 6.46 to 6.56 with the map and 5.43 to 5.56 without
+  the leaves. The map's own pass is outside that measure.)
 - The sky, from Karst: the sun's course by the hour and the date, the
   moon as the light once the sun has set, its phases, the stars, the
   Milky Way and the shooting stars (`sky.rs`, tested there;
