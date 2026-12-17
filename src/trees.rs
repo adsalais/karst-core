@@ -227,13 +227,16 @@ impl Card {
 
     /// One card in how many is drawn at a distance, told in units of
     /// where the ring of 4 cm hands over (20.56 m at 1280 x 720): all of
-    /// them to there, at life size, then fewer as the square of the
-    /// distance, to one in four at twice as far, where they dissolve
-    /// into the mass. (It was one in two already at 20.56 m, from 10 m
-    /// on: a tree walked up to changed its sprays from 40 m to 10 m.
-    /// Now it does further off, where it is smaller in the picture.)
+    /// them to 0.7 of that (14.5 m), at life size, then fewer as the
+    /// square of the distance: one in two where that ring hands over,
+    /// one in eight at twice as far, where they dissolve into the mass.
+    /// (First one in two from 10 m on: a tree walked up to changed its
+    /// sprays from 40 m to 10 m. Then all of them to 20.56 m and one in
+    /// four at twice that. This is to draw fewer: the wood of 100 has
+    /// 5.89 M triangles in view for 7.43 M, 1144 MB on the graphics
+    /// card for 1486, and a mesh pass of 2.18 ms for 2.72.)
     pub fn fewer(far: f32) -> f32 {
-        (far * far).clamp(1.0, 4.0)
+        (2.0 * far * far).clamp(1.0, 8.0)
     }
 }
 
