@@ -1,6 +1,6 @@
 //! A chunk of the world: an octree, and all there is to know of the chunk.
 //! The land is written into it (land.rs); the mesh is made from it
-//! (mesh.rs, mesher.rs), and the rays go through it (shaders/octree.wgsl).
+//! (mesh.rs, mesher.rs), and the rays go through it (shaders/rays.wgsl).
 //!
 //! A cube of the tree is empty, solid all through, or divided in eight.
 //! The smallest cubes are the cells. A cell the surface passes through

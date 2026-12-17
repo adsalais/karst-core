@@ -1,7 +1,7 @@
 // The sun's light for one pixel in four: the first of each two by two
 // (the pixel at twice this one's place), in a picture half as wide and
 // half as high. light.wgsl sends its own ray only where these do not
-// agree. (octree.wgsl comes before this file.)
+// agree. (rays.wgsl comes before this file.)
 
 @group(1) @binding(0) var place: texture_2d<f32>;    // what mesh.wgsl drew: see `Drawn` there
 @group(1) @binding(1) var facing: texture_2d<f32>;

@@ -1,0 +1,178 @@
+// Foliage: how much light it lets through, and the leaves on a card.
+// (air.wgsl comes before this file.)
+
+// The size of a pixel (cm) between which leaf cards dissolve into the
+// mass of foliage behind them, before their leaves are a pixel wide and
+// sparkle (Karst's). mesh.wgsl drops the cards, light.wgsl's materials
+// give the mass its full colour.
+const LEAVES_GO: vec2<f32> = vec2<f32>(4.5, 7.5);
+
+// Foliage is not a wall to a ray toward the sun (as in Karst): the mass
+// is the room the leaf cards fill, and the sun gets through it, losing
+// part of its light with depth (`through_leaves`), so that the leaves
+// drawn inside a mass are lit and the shade under a tree is soft. A ray
+// that has come through this much of it (cm) goes no further, and counts
+// as one that got through: the light left is the least there is by then
+// (`LEAF_LEAST`, even where the foliage is thinnest: `leaf_shade`),
+// whatever is behind. (It went on to 30 m and was then stopped: in a
+// wood of 100 trees the light pass was 10.6 ms, and is 10.0.)
+const LEAVES_DEEP: f32 = 1700.0;
+// Foliage is taken as layers of leaves, one every `LEAF_LAYER` cm of it:
+// a spray of leaves covers `LEAF_COVER` of a layer and lets through
+// `LEAF_LETS` of the light. The share of the sun's light left after `cm`
+// of foliage, taken evenly: 0.87 of it every 30 cm, and never less than
+// `LEAF_LEAST`. (The light pass draws the layers' leaves: `leaf_shade`
+// in light.wgsl.)
+const LEAF_LAYER: f32 = 30.0;
+const LEAF_COVER: f32 = 0.19;
+const LEAF_LETS: f32 = 0.3;
+const LEAF_LEAST: f32 = 0.04;
+fn through_leaves(cm: f32) -> f32 {
+    return max(pow(1.0 - LEAF_COVER * (1.0 - LEAF_LETS), cm / LEAF_LAYER), LEAF_LEAST);
+}
+
+// The leaves on a card, drawn as Karst draws them: mesh.wgsl draws them,
+// and light.wgsl their shadows.
+
+// A broadleaf's leaf (an oak's): half its width at `a`, from 0 at the
+// stalk to 1 at the tip, in leaf lengths. Narrow at the stalk, widest
+// past the middle, lobed.
+fn leaf_half(a: f32) -> f32 {
+    if (a <= 0.04 || a >= 1.0) {
+        return 0.0;
+    }
+    return 0.40 * pow(a, 0.7) * sqrt(1.0 - a) * (0.78 + 0.22 * cos(a * 25.0));
+}
+
+// How much of a strip `half` wide each side covers a place `inside` of
+// its edge (negative: outside), seen blurred over `blur` each side: 0 to
+// 1. With no blur, 1 inside and 0 outside. (All in the same unit.)
+fn strip(inside: f32, half: f32, blur: f32) -> f32 {
+    let r = max(blur, 1e-5);
+    return clamp((inside + r) / (2.0 * r), 0.0, min(1.0, half / r));
+}
+
+// How much a leaf `len` long that points along `dir` covers `d`
+// (measured from its stalk), blurred over `blur`.
+fn leaf(d: vec2<f32>, dir: vec2<f32>, len: f32, blur: f32) -> f32 {
+    let half = len * leaf_half(dot(d, dir) / len);
+    return strip(half - abs(d.x * dir.y - d.y * dir.x), half, blur) * f32(half > 0.0);
+}
+
+// A card lies along a twig (the twig runs up its middle): leaves leave
+// the twig alternately left and right, angled toward its tip, and one
+// grows from the end. A thin line stands for the twig itself.
+// How much of `uv` the spray covers, blurred over `blur` of the card's
+// width: a card's own leaves with none (`shoot`), their shadow with as
+// much as the sun's width makes it (`leaf_shade` in light.wgsl).
+fn shoot_soft(uv: vec2<f32>, blur: f32) -> f32 {
+    let p = vec2<f32>(uv.x - 0.5, uv.y);
+    var covered = strip(0.010 - abs(p.x), 0.010, blur) * f32(p.y < 0.66);
+    for (var k = 0; k < 5; k++) {
+        let s = select(-1.0, 1.0, (k & 1) == 1);
+        let foot = vec2<f32>(0.0, 0.04 + f32(k) * 0.125);
+        covered = max(covered, leaf(p - foot, normalize(vec2<f32>(s * 0.80, 0.60)), 0.42, blur));
+    }
+    return max(covered, leaf(p - vec2<f32>(0.0, 0.62), vec2<f32>(0.0, 1.0), 0.38, blur));
+}
+
+fn shoot(uv: vec2<f32>) -> bool {
+    return shoot_soft(uv, 0.0) > 0.5;
+}
+
+// The share of a needle's reach that needles cover, seen blurred: 0.46
+// of each gap, 0.88 of the needles there, and what the blur of the band's
+// own edge takes (with 0.405 a fir spray covered 0.054 of its square at
+// a blur of 0.02, for 0.076 sharp).
+const BAND: f32 = 0.57;
+// A conifer twig `len` long up the middle of `p`, with needles `needle`
+// long from `y_from` up, both sides, slanting toward its tip (`slope` =
+// rise per unit sideways), one every `gap`. Blurred over `blur`: past
+// the gap between two needles they are one band, as dark as the share
+// of it they cover.
+fn frond(p: vec2<f32>, len: f32, y_from: f32, needle: f32, slope: f32, gap: f32, blur: f32) -> f32 {
+    let twig = strip(0.009 - abs(p.x), 0.009, blur) * f32(p.y > 0.0 && p.y < len);
+    let y0 = p.y - abs(p.x) * slope;   // where on the twig this needle starts
+    if (y0 < y_from || y0 > len) {
+        return twig;
+    }
+    // No two needles alike: each has its own length, and a few are missing.
+    let n = floor(y0 / gap + 0.5 * step(0.0, p.x));
+    let own = fract(sin(n * 12.9898 + 4.1 * step(0.0, p.x)) * 43758.5453);
+    let shorter = (1.0 - 0.45 * (y0 - y_from) / (len - y_from)) / sqrt(1.0 + slope * slope);
+    let reach = needle * (0.62 + 0.38 * own) * shorter;
+    let each = f32(own >= 0.12 && abs(p.x) < reach && fract(y0 / gap + 0.5 * step(0.0, p.x)) < 0.46);
+    let band = BAND * strip(needle * 0.81 * shorter - abs(p.x), needle * 0.81 * shorter, blur);
+    return max(twig, mix(each, band, smoothstep(0.3 * gap, gap, blur)));
+}
+
+// A fir spray: a flat frond of short needles, with four side fronds of unequal length.
+fn fir_spray_soft(uv: vec2<f32>, blur: f32) -> f32 {
+    let p = vec2<f32>(uv.x - 0.5, uv.y);
+    var covered = frond(p, 0.92, 0.04, 0.085, 1.1, 0.021, blur);
+    for (var k = 0; k < 4; k++) {
+        let s = select(-1.0, 1.0, (k & 1) == 1);
+        let q = p - vec2<f32>(0.0, 0.12 + 0.17 * f32(k));
+        let dir = normalize(vec2<f32>(s * (0.80 - 0.08 * f32(k)), 0.62));
+        covered = max(covered, frond(vec2<f32>(q.x * dir.y - q.y * dir.x, dot(q, dir)), 0.46 - 0.07 * f32(k), 0.03, 0.07, 1.1, 0.021, blur));
+    }
+    return covered;
+}
+
+// A frond as it is drawn, where a pixel is `pixel` of the card across:
+// nothing of it thinner than a pixel and a half (as a ring's wood is
+// never thinner than its cells: `Skeleton::wood`). Its needles are
+// drawn one by one only where each is two pixels wide and more, within
+// a metre of the eye; from there to 2 m they widen until they close,
+// and the frond is the strip they fill, narrower, so that it covers
+// what they did; further off the strip is kept as wide as that.
+// (A needle is 0.36 cm wide and 0.8 cm from the next: from 2 m on a
+// pixel was on one or between two as it fell, and each frame falls a
+// part of a pixel aside of the last: a fir flickered, standing or
+// walking, most under snow, white on dark.)
+// By a snowy fir 5 m off, standing, pixels that change by more than 4
+// levels from one frame to the next of one run (three pairs): 479 to
+// 3 517 for 3 804 to 7 900; by more than 8: 54 to 599 for 391 to
+// 1 432. Closed from 2.3 m to 7 m, as it first was: 1 964 to 2 908 and
+// 279 to 307; and with the camera 2 mm on, one frame each, 30 526
+// pixels off by more than 24 for 17 235 closed by 2 m.
+// A fir is fuller for it from 13 m on, and its fronds are strips from
+// 2 m. With the strip a pixel wide at the least it flickered more and
+// was as full; with no least width it was as it had been to look at,
+// and flickered as much standing. Needles 1.3 cm apart for 0.8: no
+// better.
+// (Half a strip's least width, in pixels.)
+const THIN: f32 = 0.75;
+fn frond_seen(p: vec2<f32>, len: f32, y_from: f32, needle: f32, slope: f32, gap: f32, pixel: f32) -> bool {
+    if (abs(p.x) < max(0.009, THIN * pixel) && p.y > 0.0 && p.y < len) {
+        return true;
+    }
+    let y0 = p.y - abs(p.x) * slope;
+    if (y0 < y_from || y0 > len) {
+        return false;
+    }
+    let closed = smoothstep(0.1 * gap, 0.25 * gap, pixel);
+    let n = floor(y0 / gap + 0.5 * step(0.0, p.x));
+    let own = fract(sin(n * 12.9898 + 4.1 * step(0.0, p.x)) * 43758.5453);
+    let shorter = (1.0 - 0.45 * (y0 - y_from) / (len - y_from)) / sqrt(1.0 + slope * slope);
+    // (Each needle its own length, to the mean of them; all there, the strip half as wide.)
+    let reach = needle * mix(0.62 + 0.38 * own, 0.81, closed) * shorter * mix(1.0, 0.5, closed);
+    return own >= 0.12 * (1.0 - closed) && abs(p.x) < max(reach, THIN * pixel) && fract(y0 / gap + 0.5 * step(0.0, p.x)) < mix(0.46, 1.0, closed);
+}
+
+// A fir spray as the mesh pass draws it (`frond_seen`).
+fn fir_spray_seen(uv: vec2<f32>, pixel: f32) -> bool {
+    let p = vec2<f32>(uv.x - 0.5, uv.y);
+    if (frond_seen(p, 0.92, 0.04, 0.085, 1.1, 0.021, pixel)) {
+        return true;
+    }
+    for (var k = 0; k < 4; k++) {
+        let s = select(-1.0, 1.0, (k & 1) == 1);
+        let q = p - vec2<f32>(0.0, 0.12 + 0.17 * f32(k));
+        let dir = normalize(vec2<f32>(s * (0.80 - 0.08 * f32(k)), 0.62));
+        if (frond_seen(vec2<f32>(q.x * dir.y - q.y * dir.x, dot(q, dir)), 0.46 - 0.07 * f32(k), 0.03, 0.07, 1.1, 0.021, pixel)) {
+            return true;
+        }
+    }
+    return false;
+}

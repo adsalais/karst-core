@@ -1,4 +1,4 @@
-// The sky as it is seen: the plain sky (octree.wgsl) with the sun's disc,
+// The sky as it is seen: the plain sky (air.wgsl) with the sun's disc,
 // the moon, the stars, the Milky Way and the shooting stars over it, and
 // the weather's clouds, their shadows and the sun's rays in the haze.
 // From Karst. (materials.wgsl comes before this file.)

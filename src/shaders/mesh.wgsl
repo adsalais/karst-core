@@ -1,6 +1,6 @@
 // Draws the chunks' meshes: for each pixel, where the surface seen in it
 // is, which way it faces and what it is made of. Nothing is traced here:
-// light.wgsl gives the pixel its light. (octree.wgsl comes before this
+// light.wgsl gives the pixel its light. (rays.wgsl comes before this
 // file, for what the passes are told.)
 
 struct Drawn {
@@ -83,14 +83,14 @@ fn vs(v: VIn) -> VOut {
     // the view, and nothing of it is drawn. (Not the masses that have
     // gone: a mass's corners are also those of the triangles beside it,
     // wood and needles, which were drawn out across the picture.)
-    if (o.material == 14u && o.card != 0u && fract(f32(o.card) * 0.754877) >= leaf_cover(globals.clock.y)) {
+    if (o.material == LEAVES && o.card != 0u && fract(f32(o.card) * 0.754877) >= leaf_cover(globals.clock.y)) {
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     }
     return o;
 }
 
 // (The leaves and their sprays, `shoot` and `fir_spray_seen`, are in
-// octree.wgsl: the light pass draws their shadows with them.)
+// leaves.wgsl: the light pass draws their shadows with them.)
 
 @fragment
 fn fs(v: VOut) -> Drawn {
@@ -100,14 +100,14 @@ fn fs(v: VOut) -> Drawn {
     // (How much of a card a pixel is across, for a fir's needles below: asked here, before anything is left out.)
     let pixel = length(fwidth(v.uv)) * 0.7;
     let pattern = fract(52.9829189 * fract(dot(v.clip.xy, vec2<f32>(0.06711056, 0.00583715))));
-    let foliage = v.material == 14u || v.material == 15u;
+    let foliage = is_foliage(v.material);
     // A broadleaf's leaves through the year: its sprays fall one at a
     // time (each at its own share of the leaves left: not by the number
     // that says which rings draw it, or a far crown would keep its leaves
     // longer than a near one), and the mass behind them goes a cube of
     // 32 cm at a time, as for the rays (`leaf_gone`).
     let cover = leaf_cover(globals.clock.y);
-    if (v.material == 14u && cover < 1.0) {
+    if (v.material == LEAVES && cover < 1.0) {
         if (v.card != 0u) {
             if (fract(f32(v.card) * 0.754877) >= cover) {
                 discard;
@@ -129,7 +129,7 @@ fn fs(v: VOut) -> Drawn {
             discard;
         }
         var drawn = false;
-        if (v.material == 15u) {
+        if (v.material == NEEDLES) {
             drawn = fir_spray_seen(v.uv, pixel);
         } else {
             drawn = shoot(v.uv);

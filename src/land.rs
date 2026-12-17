@@ -309,7 +309,7 @@ impl Column {
         // (Each was written in full all the same, the lattice, the
         // materials and the octree: see AGENTS.md for what that cost.)
         // (And only in the rings whose cells are as wide as the foliage's own
-        // or wider: the rays read it from there, `leaves_near` in octree.wgsl.)
+        // or wider: the rays read it from there, `leaves_near` in rays.wgsl.)
         let touches = |(tree, foot): &(Arc<Skeleton>, Vec3)| tree.foliage.touches(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s);
         let leafy = s >= trees::FOLIAGE_CELL && self.foliage.iter().any(touches);
         // (The wood is known this much further out than it is written, to clear the foliage from round it: below.)

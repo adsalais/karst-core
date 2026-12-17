@@ -16,7 +16,7 @@
 // the flicker there is: pixels changing by more than 4 levels from a
 // frame to the next (the middle of 24 pairs), three views: 251, 242 and
 // 1 539, for 196, 112 and 1 427 at an exposure of 1.
-// (octree.wgsl comes before this file.)
+// (rays.wgsl comes before this file.)
 
 @group(1) @binding(0) var scene: texture_2d<f32>;    // the picture the light pass has just drawn
 @group(1) @binding(1) var before: texture_2d<f32>;   // x: the exposure it was drawn with, y: the seconds then
@@ -66,8 +66,8 @@ fn fs() -> @location(0) vec4<f32> {
     var sum = 0.0;
     for (var j = 0; j < DOWN; j++) {
         for (var k = 0; k < ACROSS; k++) {
-            let d = min(textureLoad(scene, vec2<i32>((2 * k + 1) * size.x / (2 * ACROSS), (2 * j + 1) * size.y / (2 * DOWN)), 0).rgb, vec3<f32>(0.98));
-            sum += log(max(dot(2.0 * d / (1.0 - d), vec3<f32>(0.2126, 0.7152, 0.0722)) / was, 1e-4));
+            let d = textureLoad(scene, vec2<i32>((2 * k + 1) * size.x / (2 * ACROSS), (2 * j + 1) * size.y / (2 * DOWN)), 0).rgb;
+            sum += log(max(dot(unshown(d), vec3<f32>(0.2126, 0.7152, 0.0722)) / was, 1e-4));
         }
     }
     let day = daylight();
