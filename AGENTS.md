@@ -4,6 +4,98 @@ Karst8 is Karst (`../karst`) written again from an empty project, a piece at
 a time, so that nothing is carried over without being read. Karst stays
 beside it as the source to migrate from and the picture to compare with.
 
+## Flickering and clipping are the worst enemies
+
+A picture that flickers, standing or walking, and a thing that changes
+at one step as a ring takes it over from another (clipping), are worse
+than anything else that can be wrong with it. A less realistic look is
+always preferred to either: a fir that is fuller than a fir, a crown
+with fewer and larger sprays, a twig thicker than it is. Read this
+before drawing anything new, and add to it what is learned.
+
+Nothing is drawn thinner than a pixel and a half.
+
+- What is thinner than that is on a pixel or beside it as it falls,
+  and each frame falls a part of a pixel aside of the last
+  (`taa.wgsl`): it flickers with the camera still, and more when it
+  moves. The more its colour differs from what is behind, the more:
+  snow on needles, a twig against the sky.
+- So a thing is made as thick as it is seen, where it is seen. A
+  ring's wood is never thinner than three quarters of its cells
+  (`Skeleton::wood`). Nothing of a fir's spray is thinner than a pixel
+  and a half (`frond_seen` in octree.wgsl).
+- A pattern of fine parts, needles, leaflets, the grain of a texture,
+  is closed into the shape its parts fill before they come down to a
+  pixel: the needles of a frond widen into a strip, a leaf card
+  dissolves into the mass behind it (`LEAVES_GO`). Not cut off, and
+  not left to go under a pixel.
+- It holds a step away as much as far off: the player walks up to
+  things. A row of fine parts, the needles along a frond, is drawn
+  part by part only where each part, and each gap between two, is two
+  pixels wide and more: a fir's needles within a metre of the eye, and
+  closed into the frond's strip by 2 m. Closed from 2.3 m to 7 m the
+  fronds of a fir a few metres off still flickered.
+- A row of thin parts is the worst there is: all of it is edge. What
+  flickers goes by how much edge there is and by how far the two sides
+  of it are apart in colour. Fewer and wider parts do not help while
+  they are still a pixel or two wide (needles 1.3 cm apart for 0.8:
+  the same); what helps is to have no such parts.
+- When it cannot be both as thin as it is and steady, it is thicker.
+
+What changes with the distance changes by the distance, a little at a
+time.
+
+- How many, how large, how thick, how detailed goes by how far the
+  thing is or by how large a pixel is on it, worked out where it is
+  drawn. Never by which ring draws it: a ring takes a place over from
+  another at one step, some metres further when walking away than
+  when coming near, and whatever goes by the ring jumps there.
+- A ring holds what is drawn at its near side, as large as it is drawn
+  at its far side (`Card::in_ring`), and the shader brings it to what
+  the distance asks. A ring is drawn to 1.7 times where it hands over
+  (`RING_OUT`), not only to there.
+- The rings draw the same things: the same cards, fewer of them, not
+  cards of their own. What is added to a tree takes random draws of
+  its own, so that the rest of the tree is what it was.
+- A pattern is laid by the place in the world, never from a ring's
+  window or a chunk's corner: the bark was laid from each ring's
+  window, and changed at every hand-over.
+
+It is what is drawn that is made steady, not the picture afterwards.
+
+- A flicker is not hidden by blending more frames together: what
+  moves would trail, and it does nothing for a camera that moves.
+  (Tried for the firs, a frame counting for 0.004 of a standing
+  picture where it is fine in place of 0.03: it steadied them, and
+  was not taken.)
+- Nothing is random from frame to frame, and nothing is denoised.
+
+How it is measured. Looking at one picture shows neither.
+
+- Standing: the last frames of one run (`--frames N --kept 4`), and
+  the pixels that change from each to the next by more than 4 and by
+  more than 8 levels. Of one run: a frame counts for 0.03 of a standing
+  picture, and nothing changes by 24 levels in a frame. Several pairs:
+  they differ, by where each frame fell.
+- Not two runs a frame apart. Two runs of one build differ by
+  themselves, by thousands of pixels, and that was read as flicker: a
+  standing fir was said to change in 16 000 to 32 000 pixels by more
+  than 8 levels, and in one run it is 400 to 1 400.
+- Moving: two pictures a few millimetres apart, each one frame
+  (`--no-taa`), counted the same way. Not a step that moves the
+  picture by pixels: that counts the picture, not the flicker.
+- Clipping: the same thing from distances either side of each
+  hand-over (5.14, 10.3, 20.6 and 41 m at 1280 x 720), brought to one
+  size, side by side.
+- Where it shows most: under snow, against the sky, under a low sun.
+- Against the build before, the same view and the same frames. Where
+  two runs are compared (moving, clipping), two runs of one build
+  differ too: count that first.
+- From where the player stands: at eye height, a step from the thing
+  and then further off, not only from where it was first seen wrong.
+- What is done against a flicker or a step says so in a comment where
+  it is done, with what was measured.
+
 ## It is an octree, everywhere
 
 Everything that divides space divides it in two along each axis:
@@ -154,6 +246,10 @@ attempt is measured and dropped. (Karst's own list is in its `AGENTS.md`.)
 
 Measurements that misled:
 
+- Flicker under a standing camera counted between two runs of the
+  program, one a frame longer than the other: see "Flickering and
+  clipping are the worst enemies". Between frames of one run
+  (`--kept`).
 - Leaf cards added with draws from the generator's own sequence: every
   card after them changed as well, gaps closed here and opened there,
   and one place before and after said nothing. Cards added to a tree
