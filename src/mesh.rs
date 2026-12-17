@@ -90,8 +90,8 @@ fn towards(d: Vec3) -> [u8; 2] {
 }
 
 /// A chunk's mesh with its leaf cards added (in the chunk's cells): two
-/// triangles a card, and the same two turned over, for a card is seen
-/// from both sides. A card's corner is told in a vertex's second spare
+/// triangles a card, drawn whichever way they are turned, for a card is
+/// seen from both sides (the renderer's pipeline for them). A card's corner is told in a vertex's second spare
 /// byte (1 to 4: 0 is no card) and its own number in the third.
 ///
 /// A corner also says where the card's middle is from it, for the
@@ -108,7 +108,7 @@ pub fn with_cards(cards: &[crate::trees::Card], cell: f32, mut mesh: Mesh) -> Me
             let (way, far) = (towards(to_middle), ((to_middle.length() * cell / crate::trees::CARD_OUT * 32.0) as u8).min(31));
             mesh.verts.push(Vertex { pos: p.to_array(), normal: [normal.x as i8, normal.y as i8, normal.z as i8, card.material as i8], extra: [way[0], 1 + corner + (far << 3), card.hash, way[1]] });
         }
-        mesh.idx.extend([0, 1, 2, 2, 1, 3, 0, 2, 1, 2, 3, 1].map(|i| first + i));
+        mesh.idx.extend([0, 1, 2, 2, 1, 3].map(|i| first + i));
     }
     mesh.leaves |= !cards.is_empty();
     mesh
