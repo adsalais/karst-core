@@ -421,6 +421,12 @@ Tried and dropped:
   distances only at the points of the surface, its trees being shapes
   and not voxels. Nor has it fewer leaf cards: 50 626 on its oak in
   the 4 cm ring, for 47 173 on the oak here (88 949 on the fir).
+- A cell of an octree in two numbers in the program too, seven bits a
+  corner in place of ten (branch `perf/cells-in-two-numbers`, not
+  merged): the start view 421 MB for 505, loads and passes the same,
+  1 to 494 pixels more than 24 levels off and 7623 in the bark's fine
+  shadows from 1.6 m. Dropped: it leaves one byte for the material and
+  the wood's direction together, so 16 materials and no more.
 
 - Build settings, inline hints and wider instructions, the parts timed
   on one thread (the land's heights of a column, a chunk's octree, a
@@ -649,6 +655,24 @@ Update this list with each piece.
   alternated). The oak's pictures are the same to the pixel without
   the blending of frames; the fir's differ by as much as two runs of
   one build do (some 70 pixels).
+- The graphics card has an octree's cells as one number each, not
+  three: the plane nearest to the cell's eight corners, with its
+  material (`Tree::for_rays` in octree.rs, made by the threads that
+  make the meshes; `plane` in octree.wgsl). The program keeps the
+  corners: the mesh is made from them. The idea is hy3d's, a surface
+  kept as where it is and how it faces. The start view's octrees are
+  27.1 M numbers on the card for 67.9 M, and it takes 334 MB for 505;
+  the oak from 1.6 m 90 MB for 149, from 7 m 63 for 99. A ray is
+  tested where it comes into a cell and where it leaves, the distance
+  to a plane going straight between the two, in place of four places
+  between eight corners: the light pass is 2.25 ms for 2.36 on the
+  start view (eight runs, A B B A), 2.97 for 3.23, 2.35 for 2.55,
+  3.10 for 3.45 and 1.46 for 1.59 on four views of trees (four runs
+  each). The start view loads in 3.31 s for 3.25. The pictures: 1
+  pixel of the start view more than 24 levels off, 1 to 76 of the
+  four views; the 76 are the shadow of a far bough, thinner than the
+  cells it is read from, which is a little fuller and darker. Not
+  looked at in motion.
 - A foliage mass is written only into the rings whose cells are as
   wide as its own, 16 cm, or wider (`Column::voxels`). It has nothing
   finer in it, and written into the finer rings for the sun's rays it

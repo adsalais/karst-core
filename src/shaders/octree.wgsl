@@ -407,13 +407,23 @@ fn fir_spray(uv: vec2<f32>) -> bool {
 const STEPS: i32 = 512;
 const NO_CELL: u32 = 0xFFFFFFFFu;
 
-// How far the eight corners of surface cell `cell` are from the surface,
-// in `UNIT`s: corners 0 to 3, then 4 to 7 (bits: 1 for x, 2 for y, 4 for z).
-fn corners(cell: u32) -> array<vec4<f32>, 2> {
-    let a = nodes[cell];
-    let b = nodes[cell + 1u];
-    let c = nodes[cell + 2u];
-    return array<vec4<f32>, 2>(vec4<f32>(vec4<u32>(a, a >> 10u, a >> 20u, b) & vec4<u32>(1023u)) - 512.0, vec4<f32>(vec4<u32>(b >> 10u, b >> 20u, c, c >> 10u) & vec4<u32>(1023u)) - 512.0);
+// How far a place in surface cell `cell` is from the surface, in `UNIT`s.
+// A cell is one number here: the plane nearest to its corners
+// (`Tree::for_rays` in octree.rs).
+// xyz: how fast the distance changes across the cell along each axis; w: the distance at the cell's corner of least x, y and z.
+fn plane(cell: u32) -> vec4<f32> {
+    let word = nodes[cell];
+    let f = vec2<f32>(vec2<u32>(word >> 8u, word >> 16u) & vec2<u32>(255u)) / 127.5 - 1.0;
+    var n = vec3<f32>(f, 1.0 - abs(f.x) - abs(f.y));
+    let fold = max(-n.z, 0.0);
+    n = normalize(vec3<f32>(n.xy + select(vec2<f32>(fold), vec2<f32>(-fold), n.xy >= vec2<f32>(0.0)), n.z));
+    let middle = (f32(word & 255u) / 127.5 - 1.0) * PLANE_REACH;
+    return vec4<f32>(n, middle - 0.5 * (n.x + n.y + n.z)) * UNIT;
+}
+
+// What surface cell `cell` is made of.
+fn cell_material(cell: u32) -> u32 {
+    return nodes[cell] >> 24u;
 }
 
 // What a ray from `start` (cm from the camera) toward `dir` meets first.
@@ -507,7 +517,7 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
                 let divided = word & ~(word >> 8u) & 0xFFu;
                 node = (word >> 16u) + countOneBits(divided & ((1u << child) - 1u));
                 if (size == 1.0) {
-                    surface = root + 1u + (nodes[root] & 0x7FFFFFFFu) + 3u * node;
+                    surface = root + 1u + (nodes[root] & 0x7FFFFFFFu) + node;
                 }
             }
         }
@@ -526,7 +536,7 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
             leafy = 0u;
         } else {
             if (surface != NO_CELL) {
-                let material = nodes[surface + 2u] >> 24u;
+                let material = cell_material(surface);
                 leafy = select(0u, material, material == 14u || material == 15u);
             }
             if (!near_to_read && unsure && leafy == 0u && surface == NO_CELL) {
@@ -574,19 +584,18 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
         }
         if (surface != NO_CELL) {
             hit.cell = surface;
-            let d = corners(surface);
+            let d = plane(surface);
             if (cubes) {
-                if (dot(d[0] + d[1], vec4<f32>(1.0)) < 0.0) {
+                if (d.w + 0.5 * (d.x + d.y + d.z) < 0.0) {
                     return hit;
                 }
             } else {
                 // Is the ray under the surface anywhere on its way across the cell?
-                for (var k = 0; k < 4; k++) {
-                    let f = clamp(p + step_dir * (across * f32(k) / 3.0) - corner, vec3<f32>(0.0), vec3<f32>(1.0));
-                    let along_x = mix(vec4<f32>(d[0].x, d[0].z, d[1].x, d[1].z), vec4<f32>(d[0].y, d[0].w, d[1].y, d[1].w), f.x);
-                    let along_y = mix(along_x.xz, along_x.yw, f.y);
-                    let above = mix(along_y.x, along_y.y, f.z);
-                    let clear = above * cell / (UNIT * max(t + across * cell * f32(k) / 3.0, 1e-3));
+                // (Where it comes in and where it goes out: between the two the distance to a plane goes straight.)
+                for (var k = 0; k < 2; k++) {
+                    let f = clamp(p + step_dir * (across * f32(k)) - corner, vec3<f32>(0.0), vec3<f32>(1.0));
+                    let above = dot(d.xyz, f) + d.w;
+                    let clear = above * cell / (UNIT * max(t + across * cell * f32(k), 1e-3));
                     if (clear < -cone) {
                         return hit;
                     }
@@ -661,7 +670,7 @@ fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32) -> vec4
                 let divided = word & ~(word >> 8u) & 0xFFu;
                 node = (word >> 16u) + countOneBits(divided & ((1u << child) - 1u));
                 if (size == 1.0) {
-                    surface = root + 1u + (nodes[root] & 0x7FFFFFFFu) + 3u * node;
+                    surface = root + 1u + (nodes[root] & 0x7FFFFFFFu) + node;
                 }
             }
         }
@@ -675,17 +684,14 @@ fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32) -> vec4
         } else {
             var share = 1.0;
             if (surface != NO_CELL) {
-                let material = nodes[surface + 2u] >> 24u;
+                let material = cell_material(surface);
                 leafy = select(0u, material, material == 14u || material == 15u);
                 if (leafy != 0u) {
-                    let d = corners(surface);
-                    share = 0.0;
-                    for (var k = 0; k < 4; k++) {
-                        let f = clamp(p + step_dir * (across * (f32(k) + 0.5) / 4.0) - corner, vec3<f32>(0.0), vec3<f32>(1.0));
-                        let along_x = mix(vec4<f32>(d[0].x, d[0].z, d[1].x, d[1].z), vec4<f32>(d[0].y, d[0].w, d[1].y, d[1].w), f.x);
-                        let along_y = mix(along_x.xz, along_x.yw, f.y);
-                        share += 0.25 * f32(mix(along_y.x, along_y.y, f.z) < 0.0);
-                    }
+                    // (The share of the way across it that is under its plane.)
+                    let d = plane(surface);
+                    let coming = dot(d.xyz, clamp(p - corner, vec3<f32>(0.0), vec3<f32>(1.0))) + d.w;
+                    let going = dot(d.xyz, clamp(p + step_dir * across - corner, vec3<f32>(0.0), vec3<f32>(1.0))) + d.w;
+                    share = clamp(max(-coming, 0.0) + max(-going, 0.0), 0.0, 1e9) / max(abs(coming) + abs(going), 1e-6);
                 }
             }
             if (leafy != 0u && share > 0.0 && !(leafy == 14u && cover < 1.0 && leaf_gone(ring, p, cover))) {
