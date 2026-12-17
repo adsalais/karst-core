@@ -279,7 +279,13 @@ fn bark(axis: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, wide: f32, l
     }
     let side = normalize(cross(select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(along.y) < 0.9), along));
     let turned = mat3x3<f32>(side, along, cross(along, side));
-    let at = (vec3<f32>(base % vec3<i32>(BARK_WRAP)) + local) * turned;
+    // (The place in its cube of the world, whatever `base` is: each ring
+    // gives its own, and by `base` alone two rings whose windows began in
+    // two cubes laid the pattern at two places. The bark changed where a
+    // trunk passed from one ring to the next, and all at once on a whole
+    // ring when its window moved into another cube as one walked.)
+    let whole = vec3<f32>(base % vec3<i32>(BARK_WRAP)) + local;
+    let at = (whole - floor(whole / f32(BARK_WRAP)) * f32(BARK_WRAP)) * turned;
     var out = look;
     // Streaks of colour, 4 cm across and 33 along. (Gone where a pixel covers one: see RELIEF_FROM.)
     let streak = vnoise3(vec3<i32>(0), at, vec3<i32>(4, 33, 4)) - 0.5;
