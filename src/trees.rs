@@ -593,6 +593,11 @@ const SHARE: f32 = 0.44;
 /// How far an oak's crown reaches sideways and how big its leaf masses are, of its height (Karst's).
 const OAK_REACH: f32 = 0.64;
 const OAK_PAD: f32 = 0.085;
+/// How far up the trunk one great limb of an oak leaves after another, of the tree's height, at the least.
+const FORK_APART: f32 = 0.07;
+/// How much a great limb begins the way the trunk was running (1: quite; the limbs further out: `ALONG`).
+const FORK_ALONG: f32 = 0.9;
+const ALONG: f32 = 0.5;
 
 impl Growing {
     /// A way along the ground, of length 1.
@@ -700,6 +705,8 @@ impl Growing {
         let count = sectors.len();
         let between = (fork_h * 0.95 - first_limb.y).max(girth) / (count - 1).max(1) as f32;
         let (mut on, mut at, mut r, mut left) = (trunk, first_limb, girth * 0.9, n);
+        // (The way the trunk is running where the next limb leaves it.)
+        let mut running = Vec3::Y;
         for (i, mut sector) in sectors.into_iter().enumerate() {
             let c = middle(&sector);
             let leader = i + 1 == count;
@@ -712,15 +719,24 @@ impl Growing {
                 (c.lerp(fork + Vec3::Y * ry * 0.5, 0.3), Vec3::new(reach * 0.42, (reach * 0.34).min(ry * 0.3), reach * 0.42))
             });
             if leader {
-                self.oak_limb(on, at, r, &mut sector, height, Vec3::Y, 1);
+                self.oak_limb(on, at, r, &mut sector, height, running, 1, FORK_ALONG);
             } else {
-                // (It leaves along the trunk and bends out: wood that grew out of it, not a stick set in its side.)
-                self.oak_limb(on, at, r * share.powf(SHARE), &mut sector, height, (out * 0.75 + Vec3::Y).normalize(), 1);
+                // A fork: the limb and the trunk above it both go on the
+                // way the trunk was running, and bend apart from there,
+                // the limb out and the trunk away from it, the more the
+                // larger the limb. (The limb left at an angle and the
+                // trunk went on nearly straight, all its limbs within
+                // the last third of it: seen from under the tree, a
+                // post with sticks set in its top.)
+                self.oak_limb(on, at, r * share.powf(SHARE), &mut sector, height, running, 1, FORK_ALONG);
                 let above = r * (1.0 - share).powf(SHARE);
-                let next = at + (Vec3::Y - out * 0.3 * share.sqrt()).normalize() * between;
+                let rise = between.max(height * FORK_APART);
+                let next = at + (Vec3::Y * 0.7 + running * 0.3 - out * 0.55 * share.sqrt()).normalize() * rise;
+                let ctrl = at + running * rise * 0.5;
                 // (Thinning from the one to the other over its length: no step where the limb left.)
-                self.parts.push(Part { parent: Some(on), a: at, b: next, ra: r, rb: above, order: 0, leaves: None });
-                (on, at, r, left) = (self.parts.len() as u32 - 1, next, above, left - sector.len());
+                let last = self.bent(Some(on), at, ctrl, next, r, above, 3, 0);
+                running = (next - ctrl).normalize_or(Vec3::Y);
+                (on, at, r, left) = (last, next, above, left - sector.len());
             }
             self.parts[first].leaves = body;
         }
@@ -731,7 +747,7 @@ impl Growing {
     /// It leaves the way the wood it grows from was running (`heading`)
     /// and bends into its own.
     #[allow(clippy::too_many_arguments)]
-    fn oak_limb(&mut self, parent: u32, from: Vec3, r: f32, ends: &mut [Vec3], height: f32, heading: Vec3, order: u8) {
+    fn oak_limb(&mut self, parent: u32, from: Vec3, r: f32, ends: &mut [Vec3], height: f32, heading: Vec3, order: u8, along: f32) {
         let n = ends.len();
         let centre = ends.iter().copied().sum::<Vec3>() / n as f32;
         // Wood other than the trunk gives off one branch at a time: the
@@ -759,7 +775,7 @@ impl Growing {
         // Crooked: its middle is pushed aside and a little upward, so that limbs arch.
         let aside = run.cross(self.rng.any_way()).normalize_or_zero();
         let bend = from.lerp(to, self.rng.between((0.4, 0.6))) + aside * run.length() * 0.2 + Vec3::Y * run.length() * 0.09;
-        let ctrl = bend.lerp(from + heading * run.length() * 0.5, 0.5);
+        let ctrl = bend.lerp(from + heading * run.length() * 0.5, along);
         let r_end = r * 0.94;
         // (Even the thinnest is bent, in two parts: a straight stick set at an angle is what an aerial is made of.)
         let pieces = if r > 10.0 { 5 } else if r > 4.0 { 3 } else { 2 };
@@ -808,8 +824,8 @@ impl Growing {
         // The side branch, then the limb going on: of the same order, since it is the same limb.
         let thick = |share: usize| (r_end * (share as f32 / n as f32).powf(SHARE)).max(3.0).min(r_end);
         let (r_side, r_on) = (thick(side.len()), thick(on.len()));
-        self.oak_limb(last, to, r_side, side, height, heading, (order + 1).min(3));
-        self.oak_limb(last, to, r_on, on, height, heading, order);
+        self.oak_limb(last, to, r_side, side, height, heading, (order + 1).min(3), ALONG);
+        self.oak_limb(last, to, r_on, on, height, heading, order, ALONG);
     }
 }
 
