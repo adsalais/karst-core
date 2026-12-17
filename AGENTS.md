@@ -29,6 +29,17 @@ Nothing is drawn thinner than a pixel and a half.
   pixel: the needles of a frond widen into a strip, a leaf card
   dissolves into the mass behind it (`LEAVES_GO`). Not cut off, and
   not left to go under a pixel.
+- It holds a step away as much as far off: the player walks up to
+  things. A row of fine parts, the needles along a frond, is drawn
+  part by part only where each part, and each gap between two, is two
+  pixels wide and more: a fir's needles within a metre of the eye, and
+  closed into the frond's strip by 2 m. Closed from 2.3 m to 7 m the
+  fronds of a fir a few metres off still flickered.
+- A row of thin parts is the worst there is: all of it is edge. What
+  flickers goes by how much edge there is and by how far the two sides
+  of it are apart in colour. Fewer and wider parts do not help while
+  they are still a pixel or two wide (needles 1.3 cm apart for 0.8:
+  the same); what helps is to have no such parts.
 - When it cannot be both as thin as it is and steady, it is thicker.
 
 What changes with the distance changes by the distance, a little at a
@@ -61,9 +72,15 @@ It is what is drawn that is made steady, not the picture afterwards.
 
 How it is measured. Looking at one picture shows neither.
 
-- Standing: the same view after N frames and after N + 1, N + 2
-  (`--frames`), and the pixels that change by more than 8 and by more
-  than 24 levels.
+- Standing: the last frames of one run (`--frames N --kept 4`), and
+  the pixels that change from each to the next by more than 4 and by
+  more than 8 levels. Of one run: a frame counts for 0.03 of a standing
+  picture, and nothing changes by 24 levels in a frame. Several pairs:
+  they differ, by where each frame fell.
+- Not two runs a frame apart. Two runs of one build differ by
+  themselves, by thousands of pixels, and that was read as flicker: a
+  standing fir was said to change in 16 000 to 32 000 pixels by more
+  than 8 levels, and in one run it is 400 to 1 400.
 - Moving: two pictures a few millimetres apart, each one frame
   (`--no-taa`), counted the same way. Not a step that moves the
   picture by pixels: that counts the picture, not the flicker.
@@ -71,8 +88,11 @@ How it is measured. Looking at one picture shows neither.
   hand-over (5.14, 10.3, 20.6 and 41 m at 1280 x 720), brought to one
   size, side by side.
 - Where it shows most: under snow, against the sky, under a low sun.
-- Against the build before, the same view and the same frames. Two
-  runs of one build differ too: count that first.
+- Against the build before, the same view and the same frames. Where
+  two runs are compared (moving, clipping), two runs of one build
+  differ too: count that first.
+- From where the player stands: at eye height, a step from the thing
+  and then further off, not only from where it was first seen wrong.
 - What is done against a flicker or a step says so in a comment where
   it is done, with what was measured.
 
@@ -226,6 +246,10 @@ attempt is measured and dropped. (Karst's own list is in its `AGENTS.md`.)
 
 Measurements that misled:
 
+- Flicker under a standing camera counted between two runs of the
+  program, one a frame longer than the other: see "Flickering and
+  clipping are the worst enemies". Between frames of one run
+  (`--kept`).
 - Leaf cards added with draws from the generator's own sequence: every
   card after them changed as well, gaps closed here and opened there,
   and one place before and after said nothing. Cards added to a tree
