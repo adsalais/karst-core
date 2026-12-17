@@ -407,13 +407,36 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     if (u32(surface.w) != 6u) {
         let local = globals.eye_in_window[ring].xyz * at.w + at.xyz;
         let above = cam_alt() + at.y;
+        // What is over it (cover.wgsl): asked only where snow lies or
+        // the ground is wet. Foliage is its own cover.
+        var over = vec2<f32>(0.0);
+        let fallen = snow_depth(above);   // cm at this height, in the open
+        if ((fallen > 0.0 || globals.wx[1].y > 0.0) && !is_foliage(u32(surface.w))) {
+            let whole = vec3<i32>(floor(local));
+            over = sheltered(at.xyz, base.xz + whole.xz, local.xz - vec2<f32>(whole.xz), above, n);
+        }
+        var snowy = 0.0;
+        // Under foliage as little as a fifth of it.
+        let depth = fallen * (1.0 - 0.8 * over.y);
+        if (depth > 0.0) {
+            // Snow settles on what faces up. How much has to fall before
+            // a spot is white differs from spot to spot: first a dusting
+            // in patches, then all of it; last on steep faces. The edge
+            // of a patch is crisp.
+            let need = 0.4 + 2.6 * vnoise(base, local, 43) + 1.4 * vnoise(base, local, 9) + (1.0 - n.y) * 14.0;
+            // None under a roof: thinning out over the width the map
+            // tells its edge by. (As less depth, the edge was as crisp as
+            // a patch's, and followed the map's columns.)
+            snowy = smoothstep(need, need + 0.8, depth) * smoothstep(0.30, 0.75, n.y) * (1.0 - over.x);
+        }
         // Autumn: the fallen leaves. From Karst, whole (it has more to say
         // of each choice here). Thick under the broadleaf crowns, a
         // scattering in the open; on the grass, the rock and the sand,
         // where they are not too steep.
         let fall = leaf_fall(globals.clock.y);
         let material = u32(surface.w);
-        if (fall > 0.0 && n.y > 0.45 && (material == 1u || material == 3u || material == 5u)) {
+        // (Not where the snow hides them all: on snow they were 1.1 ms of the light pass for nothing.)
+        if (fall > 0.0 && snowy < 1.0 && n.y > 0.45 && (material == 1u || material == 3u || material == 5u)) {
             // They do not lie evenly: the wind heaps them in drifts and
             // clumps, they slide off what slopes, and blow off stone.
             // (Evenly, a boulder under a crown was dotted all over with
@@ -452,28 +475,6 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
                 relief = normalize(mix(relief, n, 0.9 * on_leaf));
                 relief = normalize(relief + vec3<f32>(leaf_tilt.x, 0.0, leaf_tilt.y) * on_leaf);
             }
-        }
-        // What is over it (cover.wgsl): asked only where snow lies or
-        // the ground is wet. Foliage is its own cover.
-        var over = vec2<f32>(0.0);
-        let fallen = snow_depth(above);   // cm at this height, in the open
-        if ((fallen > 0.0 || globals.wx[1].y > 0.0) && !is_foliage(u32(surface.w))) {
-            let whole = vec3<i32>(floor(local));
-            over = sheltered(at.xyz, base.xz + whole.xz, local.xz - vec2<f32>(whole.xz), above, n);
-        }
-        var snowy = 0.0;
-        // Under foliage as little as a fifth of it.
-        let depth = fallen * (1.0 - 0.8 * over.y);
-        if (depth > 0.0) {
-            // Snow settles on what faces up. How much has to fall before
-            // a spot is white differs from spot to spot: first a dusting
-            // in patches, then all of it; last on steep faces. The edge
-            // of a patch is crisp.
-            let need = 0.4 + 2.6 * vnoise(base, local, 43) + 1.4 * vnoise(base, local, 9) + (1.0 - n.y) * 14.0;
-            // None under a roof: thinning out over the width the map
-            // tells its edge by. (As less depth, the edge was as crisp as
-            // a patch's, and followed the map's columns.)
-            snowy = smoothstep(need, need + 0.8, depth) * smoothstep(0.30, 0.75, n.y) * (1.0 - over.x);
         }
         let cold = globals.wx[1].x - LAPSE * above;
         // Hoar frost in the cold, where no snow lies: a pale bloom on what faces up.
