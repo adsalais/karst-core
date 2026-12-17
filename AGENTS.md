@@ -419,7 +419,8 @@ Tried and dropped:
   16 % clearing memory). It is not faster by the chunk: it has fewer
   of them, three rings a tree (1, 4 and 16 cm), and it asks for
   distances only at the points of the surface, its trees being shapes
-  and not voxels.
+  and not voxels. Nor has it fewer leaf cards: 50 626 on its oak in
+  the 4 cm ring, for 47 173 on the oak here (88 949 on the fir).
 
 - Build settings, inline hints and wider instructions, the parts timed
   on one thread (the land's heights of a column, a chunk's octree, a
