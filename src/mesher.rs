@@ -79,7 +79,7 @@ pub struct Mesher {
 
 impl Mesher {
     pub fn new(device: &wgpu::Device) -> Mesher {
-        let source = format!("const WIDE: u32 = {WIDE}u;\nconst SLOTS: u32 = {SLOTS}u;\nconst MOST: u32 = {MOST}u;\nconst BLOCKS: u32 = {BLOCKS}u;\nconst ROW: u32 = {ROW}u;\nconst LEVELS: u32 = {LEVELS}u;\nconst SAME: f32 = {SAME:?};\nconst FLAT: f32 = {FLAT:?};\nconst FLAT_WIDER: f32 = {FLAT_WIDER:?};\n{}", include_str!("shaders/mesher.wgsl"));
+        let source = format!("const WIDE: u32 = {WIDE}u;\nconst SLOTS: u32 = {SLOTS}u;\nconst MOST: u32 = {MOST}u;\nconst BLOCKS: u32 = {BLOCKS}u;\nconst ROW: u32 = {ROW}u;\nconst LEVELS: u32 = {LEVELS}u;\nconst SAME: f32 = {SAME:?};\nconst FLAT: f32 = {FLAT:?};\nconst FLAT_WIDER: f32 = {FLAT_WIDER:?};\nconst TOLERANCE_FAR: f32 = {:?};\n{}", crate::mesh::TOLERANCE_FAR, include_str!("shaders/mesher.wgsl"));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("mesher"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let storage = |binding, read_only| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None }, count: None };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("mesher"), entries: &[storage(0, true), storage(1, true), storage(2, false), storage(3, false), storage(4, false), storage(5, false), storage(6, false), storage(7, false), storage(8, false), storage(9, false), storage(10, false)] });

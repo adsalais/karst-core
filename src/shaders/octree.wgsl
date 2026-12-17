@@ -715,7 +715,8 @@ fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32) -> vec4
 // are not quite where the octree's surface is. The program writes it,
 // from how far the simplified mesh may be off: mesh.rs. BIAS_COARSER
 // is the same for every ring but the finest, whose meshes may be
-// further off.)
+// further off, and BIAS_FAR for the rings whose cells are FAR_CELL
+// wide or wider, further still.)
 // A ray toward the sun stays in a ring for this many of the ring's cells,
 // so that the steps a ray along a slope can take have an end. (With 160
 // steps and no such rule, a slope in the shade of a low sun was lit in
@@ -731,7 +732,7 @@ const SUN: f32 = 0.004625;
 // `material`: what is there (a leaf's ray starts inside its foliage).
 fn sun_ray(at: vec4<f32>, n: vec3<f32>, material: u32) -> Hit {
     // (In the ring whose cells are that wide.)
-    let start = at.xyz + n * at.w * select(BIAS, BIAS_COARSER, at.w > 1.5);
+    let start = at.xyz + n * at.w * select(select(BIAS, BIAS_COARSER, at.w > 1.5), BIAS_FAR, at.w >= FAR_CELL - 0.5);
     let ring = u32(log2(at.w) + 0.5);
     let inside = select(0u, material, material == 14u || material == 15u);
     if (at.w >= FOLIAGE_CELL) {

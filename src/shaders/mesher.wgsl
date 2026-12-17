@@ -247,12 +247,14 @@ fn cluster(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     middle /= f32(count);
     way = normalize(way);
-    let most_off = select(slots[slot].tolerance * FLAT_WIDER, FLAT, l <= 3u);
+    // (A far chunk: its vertices become one as far as its tolerance goes, whichever way they face.)
+    let far = slots[slot].tolerance >= TOLERANCE_FAR;
+    let most_off = select(slots[slot].tolerance * FLAT_WIDER, FLAT, l <= 3u && !far);
     var nearest = 0u;
     var least = 1.0e9;
     for (var i = 0u; i < count; i++) {
         let off = point(parts[i]) - middle;
-        if (kind(parts[i]) != kind(parts[0]) || dot(normalize(facing(parts[i])), way) < SAME || abs(dot(off, way)) > most_off) {
+        if (kind(parts[i]) != kind(parts[0]) || (!far && dot(normalize(facing(parts[i])), way) < SAME) || abs(dot(off, way)) > most_off) {
             blocks[to] = MIXED;
             return;
         }

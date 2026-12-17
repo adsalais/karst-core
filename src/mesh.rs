@@ -67,6 +67,17 @@ pub const TOLERANCE: f32 = 0.1;
 /// start further off these meshes (`BIAS_COARSER` in octree.wgsl). At
 /// 0.4 it is 7.7 M triangles and 1130 pixels.
 pub const TOLERANCE_COARSER: f32 = 0.25;
+/// From this ring out, the graphics card's meshes (mesher.rs) may be
+/// `TOLERANCE_FAR` of a cell from the whole surface, and their
+/// vertices become one whichever way they face: a cell there is seen
+/// from more than 20 m. The start view has 11.6 M triangles for 17.0 M
+/// (395 MB for 514, a mesh pass of 1.00 ms for 1.40) and a wood of 100
+/// trees 54.7 M for 66.6 M; 1519 pixels of the start view are more
+/// than 24 levels off, none that could be told looking at the two side
+/// by side. From ring 1 it is 11.5 M triangles: no fewer. The rays
+/// start further off these meshes (`BIAS_FAR` in octree.wgsl).
+pub const FAR_FROM: usize = 3;
+pub const TOLERANCE_FAR: f32 = 1.0;
 /// How much the way the surface faces counts against joining two
 /// vertices, beside how far it moves: without it (0) half as many
 /// triangles are left, and the light on gentle ground changes in 8 times
@@ -190,10 +201,11 @@ pub fn cells(near: [Option<&Tree>; 8], leaves: bool) -> (Vec<u32>, bool) {
 
 /// The surface in a chunk, made simpler. See `net` for `near`, and for
 /// `leaves`; `finest`: whether it is a chunk of the finest ring.
-pub fn mesh(near: [Option<&Tree>; 8], leaves: bool, finest: bool) -> Mesh {
+pub fn mesh(near: [Option<&Tree>; 8], leaves: bool, l: usize) -> Mesh {
+    let finest = l == 0;
     if ON_THE_CARD.load(std::sync::atomic::Ordering::Relaxed) {
         let (cells, leaves) = cells(near, leaves);
-        return Mesh { cells, leaves, tolerance: if finest { TOLERANCE } else { TOLERANCE_COARSER }, ..Default::default() };
+        return Mesh { cells, leaves, tolerance: if finest { TOLERANCE } else if l >= FAR_FROM { TOLERANCE_FAR } else { TOLERANCE_COARSER }, ..Default::default() };
     }
     let (mut mesh, open) = net(near, leaves);
     let tolerance = if finest { TOLERANCE } else { TOLERANCE_COARSER };
