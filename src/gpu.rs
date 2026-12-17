@@ -32,12 +32,15 @@ const KEPT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The sun's light for one pixel in four (first.wgsl).
 const FIRST: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// How much of the sky's light gets to those pixels, under the foliage there is: first.wgsl.
-const OPEN: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
-/// What is overhead, for the falling rain and snow (cover.wgsl): how high the cover stands, and how much foliage is over it.
+const OPEN: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+/// What is overhead, seen from above (cover.wgsl): how high the cover stands, and how much foliage is over it.
 const COVER: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
-/// Its columns each way, and how wide one is (cm).
-const COVER_N: u32 = 64;
-const COVER_COL: u32 = 32;
+/// The columns each way of each of its two maps, how wide one of the
+/// near map's is (cm, 2 to the `COVER_SHIFT`th), and how many rows of
+/// both are made again each frame.
+const COVER_N: u32 = 256;
+const COVER_SHIFT: u32 = 5;
+const COVER_ROWS: u32 = 8;
 /// The squares fall.wgsl draws: 2 kinds (rain, snow) x 3 grids x 16 x 16 x 16 cells x 2 to a cell.
 const FALL_INSTANCES: u32 = 2 * 3 * 16 * 16 * 16 * 2;
 
@@ -260,9 +263,9 @@ pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
     first_rays: wgpu::RenderPipeline,
     meter: wgpu::RenderPipeline,
-    /// The falling rain and snow: what is overhead (cover.wgsl, and the
-    /// picture it is kept in), the finished picture again, and the drops
-    /// and flakes over it (fall.wgsl).
+    /// What is overhead (cover.wgsl, and the picture its two maps are
+    /// kept in); and the falling rain and snow: the finished picture
+    /// again, and the drops and flakes over it (fall.wgsl).
     cover_pipeline: wgpu::RenderPipeline,
     cover: wgpu::TextureView,
     fall_picture: wgpu::RenderPipeline,
@@ -402,6 +405,7 @@ impl Targets {
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&open) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&meter[k]) },
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(crowns) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(cover) },
             ],
         }));
         let kept = [target("kept", KEPT, drawn_and_read), target("kept", KEPT, drawn_and_read)];
@@ -573,7 +577,8 @@ impl Renderer {
             ("CROWNS_SHIFT: u32", format!("{CROWNS_SHIFT}u")),
             ("CROWNS_COL: i32", format!("{}", 1 << CROWNS_SHIFT)),
             ("COVER_N: i32", format!("{COVER_N}")),
-            ("COVER_COL: i32", format!("{COVER_COL}")),
+            ("COVER_SHIFT: u32", format!("{COVER_SHIFT}u")),
+            ("COVER_COL: i32", format!("{}", 1 << COVER_SHIFT)),
             ("CLOUD_LARGE: f32", format!("{:?}", crate::weather::CLOUD_LARGE)),
             ("CLOUD_SMALL: f32", format!("{:?}", crate::weather::CLOUD_SMALL)),
             ("CLOUD_TILE: f32", format!("{:?}", crate::weather::CLOUD_TILE)),
@@ -609,7 +614,7 @@ impl Renderer {
         let voxels_module = shader("voxels", include_str!("shaders/voxels.wgsl"));
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("world"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         // The two that draw the picture, a ray a pixel: the same but for their shader and what they read.
-        let drawn = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("drawn"), entries: &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None }, read_texture(5), detail_texture(6), detail_texture(7), read_texture(8), read_texture(9), wgpu::BindGroupLayoutEntry { binding: 10, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None }] });
+        let drawn = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("drawn"), entries: &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None }, read_texture(5), detail_texture(6), detail_texture(7), read_texture(8), read_texture(9), wgpu::BindGroupLayoutEntry { binding: 10, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None }, read_texture(11)] });
         let seen = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("seen"), entries: &[read_texture(0), read_texture(1)] });
         let first_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("first"), bind_group_layouts: &[Some(&layout), Some(&seen)], immediate_size: 0 });
         let light_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("light"), bind_group_layouts: &[Some(&layout), Some(&drawn)], immediate_size: 0 });
@@ -636,7 +641,7 @@ impl Renderer {
         let crowns = texture(&device, "crowns", CROWNS, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, CROWNS_N, CROWNS_N).create_view(&Default::default());
         // The falling rain and snow: what is overhead, then the picture again with the drops and flakes over it.
         let cover_pipeline = over_the_screen("cover", &shader("cover", include_str!("shaders/cover.wgsl")), &pipeline_layout, &[COVER]);
-        let cover = texture(&device, "cover", COVER, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, COVER_N, COVER_N).create_view(&Default::default());
+        let cover = texture(&device, "cover", COVER, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, 2 * COVER_N, COVER_N).create_view(&Default::default());
         let in_both = |binding| wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT, ..read_texture(binding) };
         let falling = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("fall"), entries: &[in_both(0), read_texture(1), read_texture(2)] });
         let fall_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("fall"), bind_group_layouts: &[Some(&layout), Some(&falling)], immediate_size: 0 });
@@ -1043,13 +1048,15 @@ impl Renderer {
             self.reduce.encode(&mut encoder, &self.queue, crate::occlusion::Seen { pos: view.eye, fwd: view.forward, right, up: right.cross(view.forward), tan_x: half * aspect, tan_y: half });
         }
         if !view.voxels {
-            // A band of the map of the crowns is made again; the rest is kept. (crowns.wgsl.)
-            let kept = wgpu::RenderPassColorAttachment { view: &self.crowns, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } };
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("crowns"), color_attachments: &[Some(kept)], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None });
-            pass.set_scissor_rect(0, self.frame * CROWNS_ROWS % CROWNS_N, CROWNS_N, CROWNS_ROWS);
-            pass.set_pipeline(&self.crowns_pipeline);
-            pass.set_bind_group(0, &self.bind, &[]);
-            pass.draw(0..3, 0..1);
+            // A band of each map of the ground is made again; the rest is kept. (crowns.wgsl, cover.wgsl.)
+            for (label, map, pipeline, wide, high, rows) in [("crowns", &self.crowns, &self.crowns_pipeline, CROWNS_N, CROWNS_N, CROWNS_ROWS), ("cover", &self.cover, &self.cover_pipeline, 2 * COVER_N, COVER_N, COVER_ROWS)] {
+                let kept = wgpu::RenderPassColorAttachment { view: map, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } };
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some(label), color_attachments: &[Some(kept)], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None });
+                pass.set_scissor_rect(0, self.frame * rows % high, wide, rows);
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &self.bind, &[]);
+                pass.draw(0..3, 0..1);
+            }
         }
         let first_rays = !view.voxels && !view.every_pixel;
         if first_rays {
@@ -1095,11 +1102,6 @@ impl Renderer {
         // loads, nor in the views that show how the picture is made.)
         let mut showing = if blended { 1 + self.kept } else { 0 };
         if view.wx[0][1] > 0.0 && screen.loading.is_none() && !view.voxels && !view.steps {
-            let mut pass = over(&mut encoder, "cover", &[&self.cover], &self.timer, None, None);
-            pass.set_pipeline(&self.cover_pipeline);
-            pass.set_bind_group(0, &self.bind, &[]);
-            pass.draw(0..3, 0..1);
-            drop(pass);
             let mut pass = over(&mut encoder, "fall", &[&self.targets.wet], &self.timer, None, None);
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_bind_group(1, &self.targets.fall_bind[showing], &[]);

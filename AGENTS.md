@@ -761,19 +761,24 @@ Update this list with each piece.
   whether a fault of the shadows comes from this.
 - The falling rain and snow, from Karst (`shaders/fall.wgsl`): squares
   turned to the camera, drawn over a copy of the finished picture after
-  the frames are blended, and only while any falls. What is overhead is
-  a map of 64 x 64 columns of 32 cm, a ray straight down through the
-  octrees for each, every frame (`shaders/cover.wgsl`): none under a
-  roof or a bough, fewer under foliage. With the display pass, which
-  they are timed with: 0.30 ms in a shower for 0.09 ms without, one run
-  each.
+  the frames are blended, and only while any falls: none under a roof,
+  fewer under foliage, by the map of what is overhead (below).
 - Wet ground is darker and shines (the sky at a low angle, the sun's
-  glint: the end of `shaders/light.wgsl`), where the rain gets to: the
-  first rays' pass sends a ray straight up for solid cover while it
-  rains or the ground is wet (`rain_reaches` in `shaders/rays.wgsl`),
-  and under foliage it is by how much of the sky the foliage leaves.
-  Light pass 6.72 to 6.91 ms against 5.53 to 5.74 in rain, nine trees
-  in view, and the same as before in fair weather.
+  glint: the end of `shaders/light.wgsl`), where the rain gets to; and
+  the snow that lies does not lie under a roof, and under foliage as
+  little as a fifth of it. Both by the map of what is overhead.
+- What is overhead is a map of the ground (`shaders/cover.wgsl`, read by
+  `sheltered` in `shaders/light.wgsl`): for each column, how high the
+  topmost solid thing stands and how much foliage is over it, a ray
+  straight down for each. Two maps of 256 x 256 columns, of 32 cm out to
+  41 m and of 1.28 m out to 164 m, of which 8 rows are made again each
+  frame. A tree's wood is not cover, but for a trunk. (First the drops
+  had a map of 64 x 64 columns made whole every frame it rained, the
+  wetness a ray straight up for one pixel in four, and the snow lay under
+  anything. In rain, nine trees in view: light pass 5.86 to 6.12 ms with
+  the maps, 5.98 to 6.45 counting the passes that make them and the
+  crowns', for 6.91 to 7.36 with the ray; display pass 0.15 ms for
+  0.33 to 0.35.) Not seen under a roof: there is no house yet.
 - The fallen leaves of autumn, from Karst (`leaf_carpet` in
   `shaders/materials.wgsl`, laid in `shaders/light.wgsl`; a leaf's
   outline and relief are the trees' own, `shaders/leaves.wgsl`): single
