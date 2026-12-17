@@ -239,6 +239,25 @@ Measurements that misled:
 
 Tried and dropped:
 
+- Under bare trees and a low sun (a wood of 100 at the end of December,
+  ten in the morning), where the light pass is 16.4 to 17.0 ms for 8.4
+  in summer. A ray for every pixel is 18.4 ms there: the picture is all
+  outlines and thin shadows, and one ray in four saves next to nothing.
+  5.4 ms of it is the bare broadleaves' masses, which are still in the
+  octrees and count for nothing (measured with oaks grown without
+  them: 13.7 ms to 8.3, and the mesh pass 6.4 to 4.1), 4.2 ms of that
+  in `leaves_near` alone.
+  - a second bit in a chunk's first number, "needles in it", for
+    `leaves_near` to go by a chunk without any when the broadleaves are
+    bare: 13.8 to 13.9 ms either way. A chunk of the foliage's ring is
+    10 m wide, as far as `leaves_near` goes, and with firs among the
+    oaks nearly every chunk at the height of the crowns has needles.
+    What it wants is the same thing told of a part of a chunk, and a
+    node has no bit left for it.
+  - the masses that have gone left out in the vertex stage, as the
+    fallen sprays are: a mass's corners are also those of the
+    triangles of wood and needles beside it, which were drawn out
+    across the picture.
 - Made (the difference was judged invisible; it is no dropped
   attempt, and stays here for its numbers): bark
   made simpler without the way it faces counting (`FACING`, the
