@@ -98,6 +98,8 @@ fn fs(v: VOut) -> Drawn {
     // (No hand-over between levels here: of a cube and the eight it is
     // cut into, the streamer draws the one or the others, never both.)
     let far = length(v.rel);
+    // (How much of a card a pixel is across, for a fir's needles below: asked here, before anything is left out.)
+    let pixel = length(fwidth(v.uv)) * 0.7;
     let pattern = fract(52.9829189 * fract(dot(v.clip.xy, vec2<f32>(0.06711056, 0.00583715))));
     let foliage = v.material == 14u || v.material == 15u;
     // A broadleaf's leaves through the year: its sprays fall one at a
@@ -129,7 +131,7 @@ fn fs(v: VOut) -> Drawn {
         }
         var drawn = false;
         if (v.material == 15u) {
-            drawn = fir_spray(v.uv);
+            drawn = fir_spray_seen(v.uv, pixel);
         } else {
             drawn = shoot(v.uv);
         }
