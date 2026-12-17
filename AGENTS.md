@@ -444,6 +444,17 @@ Tried and dropped:
     7.8 s instead of 2.6 s. Not in the everyday build: it is the
     `perf` profile (see Testing).
 
+Weighed and not made:
+
+- The rays finding a cube by going down one tree of pointers, in
+  place of a table for each level. A ray goes on to a coarser level
+  the further it has gone, wherever it is, so it asks for a cube of a
+  given level at a place: the table answers in one read, a tree from
+  the top in up to eleven. The tables are that tree's index, kept in
+  step with what is loaded (`Streamer::grid`).
+- Cubes drawn a cube or its eight with nothing behind: bright threads
+  where two levels meet (see "What has been migrated").
+
 # What has been migrated
 
 Update this list with each piece.
@@ -655,6 +666,31 @@ Update this list with each piece.
   alternated). The oak's pictures are the same to the pixel without
   the blending of frames; the fir's differ by as much as two runs of
   one build do (some 70 pixels).
+- The levels are one tree: a cube of a level is cut into the eight
+  of the level before, and a cube is drawn whole or as all its eight,
+  once all eight are there (`Streamer::mark`). A level loads all eight
+  of each cube of the next that it reaches into (`rings::cube_off`).
+  No place is drawn twice: the pixel-by-pixel hand-over between two
+  levels is gone from mesh.wgsl, and so is the rule for a coarser
+  chunk standing in for finer ones. Where the eight of a cut cube lie
+  beside a coarser cube the two meshes do not end on the same points,
+  and the sky showed through as bright threads across the ground and
+  the trunks: there the cut cube itself is drawn behind its eight,
+  two of its cells further along the line of sight. With that, among
+  25 trees 6.42 M triangles are drawn from the start for 7.30 M
+  (5.20 M without what is drawn behind), and on bare land 2.76 M for
+  2.82 M. More is loaded: 9 549 chunks for 8 149 among the trees, in
+  7.4 to 7.6 s for 6.7, 882 MB on the card for 816; on bare land
+  4 987 for 4 367, 3.94 s for 3.45, 369 MB for 330. Walking 40 m out
+  and back: on bare land 714 and 824 frames for 621 and 699; among
+  25 trees 362 and 568 for 365 and 528, but a cube is drawn where
+  finer ones should be in 64 frames of the way out for 11 (all eight
+  must have come, where each column was shown as it came). What a
+  level changes into is no longer mixed in over a distance: it
+  changes a cube at a time, where its cells are two pixels wide. Not
+  looked at in motion. The rays are as they were: they find a cube
+  through a table for each level, which is the tree's index (see
+  "Tried and dropped").
 - The streamer works from a cache of cubes (`Cache` in stream.rs): a
   cube is a chunk of one level, and all that is worked out of it is
   kept there, its octree, its mesh and its octree as the rays have

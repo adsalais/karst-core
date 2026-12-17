@@ -37,6 +37,8 @@ struct VOut {
 fn vs(v: VIn) -> VOut {
     var o: VOut;
     o.rel = v.chunk.xyz + v.pos * v.chunk.w;
+    // (A cube drawn behind the eight in its place, `Streamer::mark`: two of its cells further along the line of sight, so that it shows only where they leave a gap.)
+    o.rel += normalize(o.rel) * v.chunk.w * 2.0 * v.ring.y;
     o.clip = globals.view_proj * vec4<f32>(o.rel, 1.0);
     o.normal = v.normal.xyz;
     o.material = select(u32(round(v.normal.w * 127.0)), u32(globals.clock.w), globals.clock.w > 0.0);
@@ -53,28 +55,11 @@ fn vs(v: VIn) -> VOut {
 
 @fragment
 fn fs(v: VOut) -> Drawn {
-    // The hand-over between rings: round the distance both are drawn, and
-    // each pixel takes one of them by a fixed fine pattern whose mix shifts
-    // with distance.
+    // (No hand-over between levels here: of a cube and the eight it is
+    // cut into, the streamer draws the one or the others, never both.)
     let far = length(v.rel);
     let pattern = fract(52.9829189 * fract(dot(v.clip.xy, vec2<f32>(0.06711056, 0.00583715))));
-    let out_at = globals.rings.x * v.ring.y;
-    if (v.ring.x < globals.rings.z && pattern < smoothstep(out_at * globals.rings.y, out_at, far)) {
-        discard;   // this far out, the next ring is drawn
-    }
-    // (Not where the ring before has not all arrived yet: there this one is drawn in its place.)
     let foliage = v.material == 14u || v.material == 15u;
-    if (v.ring.x > 0.0 && v.ring.z == 0.0) {
-        // (The ring before this one: cells half as wide.)
-        let in_at = out_at * 0.5;
-        // The two rings' surfaces are not at exactly the same distance, so
-        // their tests can disagree by a hair: the small margin makes both
-        // draw such a pixel rather than neither.
-        let share = smoothstep(in_at * globals.rings.y, in_at, far);
-        if (pattern >= share + select(0.0, 0.04, share > 0.0)) {
-            discard;   // this close in, the ring before is drawn
-        }
-    }
     // A broadleaf's leaves through the year: its sprays fall one at a
     // time (each at its own share of the leaves left: not by the number
     // that says which rings draw it, or a far crown would keep its leaves
