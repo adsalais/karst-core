@@ -470,6 +470,17 @@ Tried and dropped:
   trees (A B B A, twice). Keeping the way costs the shader more than
   the few reads from the top it saves.
 
+- Against the stutter of a run (6 m/s through a wood of 25 trees,
+  where 547 to 605 frames were drawn in 10 s and 767 to 818 now),
+  tried on top of what was kept (the meshes in slabs, the sends
+  gathered, `mark` on bytes) and without a gain that showed over the
+  difference between two runs: the threads that make the land at the
+  lowest priority; 13 or 12 of them for 15; no more than 1, 2 or 4 MB
+  of meshes sent a frame. The frames of 25 to 50 ms that are left
+  have no one part that is long: sending, encoding and submitting
+  each take 4 to 8 ms in one frame and 0.5 in the next for the same
+  work, with all the processors busy.
+
 Weighed and not made:
 
 - The rays finding a cube by going down one tree of pointers, in
