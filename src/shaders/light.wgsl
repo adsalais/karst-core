@@ -74,6 +74,7 @@ const LEAF_LAYERS: i32 = 10;    // the layers whose leaves are drawn; deeper one
 // let 0.95 through a layer where the even one lets 0.87, and where a
 // fir's shade met an oak's there was an edge.)
 const NEEDLE_COVER: f32 = 0.076;
+const SHADE_GRID: i32 = 1048576;   // 2 to the 20th: see `leaf_shade`
 fn leaf_shade(cm: f32, begins: f32, needles: bool, at: vec3<f32>) -> f32 {
     if (cm <= 0.0) {
         return 1.0;
@@ -81,7 +82,16 @@ fn leaf_shade(cm: f32, begins: f32, needles: bool, at: vec3<f32>) -> f32 {
     // Where the point is on the plane that faces the sun (cm).
     let sun = globals.sun.xyz;
     let level = normalize(cross(sun, select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(sun.y) > 0.99)));
-    let world = vec3<f32>(cam_xz().x + at.x, cam_alt() + at.y, cam_xz().y + at.z);
+    // (Not from the world's origin, where a point 1000 km out is known
+    // to 8 cm only and the leaves' shadows would swim as the camera
+    // moves: from the nearest corner of a grid of `SHADE_GRID` cm, worked
+    // out in whole numbers, so that the place is exact to 0.03 cm
+    // anywhere. The pattern is another on each square of that grid: it
+    // changes all at once when the camera's window goes from one to
+    // the next, every 10 km. Within 5 km of the origin it is what it
+    // was.)
+    let anchor = ((globals.window[0].xz * i32(CHUNK) + SHADE_GRID / 2) & vec2<i32>(SHADE_GRID - 1)) - SHADE_GRID / 2;
+    let world = vec3<f32>(f32(anchor.x) + globals.eye_in_window[0].x + at.x, cam_alt() + at.y, f32(anchor.y) + globals.eye_in_window[0].z + at.z);
     let uv = vec2<f32>(dot(world, level), dot(world, cross(sun, level)));
     // The clumps: smooth noise, 55 cm across.
     let c = uv / 55.0;
