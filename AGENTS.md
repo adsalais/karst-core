@@ -655,6 +655,16 @@ Update this list with each piece.
   alternated). The oak's pictures are the same to the pixel without
   the blending of frames; the fir's differ by as much as two runs of
   one build do (some 70 pixels).
+- Occlusion culling, Karst's as it was (occlusion.rs): a chunk whose
+  box is wholly behind what an earlier frame saw is not drawn.
+  `--no-occlusion` leaves it out. It hides little: with 100 trees
+  round the start 260 to 280 chunks of 3810 and 1.0 M triangles of
+  14.9 M, a crown being full of holes that show what is far; on the
+  start view 10 to 19 chunks of 1389. With frames not blended the
+  pictures are the same but for 7 pixels of the wood and 1 of the
+  start view, none by more than 8 levels. Not looked at in motion: a
+  chunk that comes out from behind something is drawn a frame or two
+  late.
 - Which pixels send their own ray toward the sun (light.wgsl): a
   pixel takes the light of those of the nine rays round it that are
   of its own surface, if three at least are and they agree; a leaf
