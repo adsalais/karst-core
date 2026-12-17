@@ -125,8 +125,7 @@ fn form(species: Species) -> Form {
 /// A straight part of the skeleton.
 #[derive(Clone, Copy)]
 pub struct Part {
-    /// The part it starts on: none for the trunk's first. (Not read yet but by the tests: for the cut.)
-    #[allow(dead_code)]
+    /// The part it starts on: none for the trunk's first.
     pub parent: Option<u32>,
     /// From where to where, and how thick the wood is round each end.
     pub a: Vec3,
@@ -134,7 +133,6 @@ pub struct Part {
     pub ra: f32,
     pub rb: f32,
     /// 0 the trunk, 1 a bough, 2 a branch, 3 a twig, `ROOT` a root.
-    #[allow(dead_code)]
     pub order: u8,
     /// The mass of foliage it carries, if any: its middle and how far it reaches each way.
     pub leaves: Option<(Vec3, Vec3)>,

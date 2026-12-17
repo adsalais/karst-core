@@ -48,8 +48,7 @@ pub struct Cell {
     /// How far each corner is from the surface, in cells: negative inside.
     pub corners: [f32; 8],
     pub material: u8,
-    /// The direction of the wood it is of (`trees::axis_code`), or 0. (Not read yet: for the bark.)
-    #[allow(dead_code)]
+    /// The direction of the wood it is of (`trees::axis_code`), or 0: the bark runs along it.
     pub axis: u8,
 }
 

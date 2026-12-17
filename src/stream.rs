@@ -149,7 +149,7 @@ impl Cache {
         let cube = self.cube((l, cx, cy, cz));
         cube.made.get_or_init(|| {
             let land = self.land(column, (l, cx, cz));
-            let made = Made { voxels: land.voxels(cy), leaves: land.draws_foliage(cy), cards: land.cards(cy) };
+            let made = Made { voxels: land.voxels(cy), leaves: land.draws_foliage(), cards: land.cards(cy) };
             self.bytes.fetch_add(made.bytes(), std::sync::atomic::Ordering::Relaxed);
             made
         });

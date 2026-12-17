@@ -132,10 +132,6 @@ pub struct Weather {
     mist: f32,
     fog: f32,
     rays: f32,
-    /// The share of sunlight the clouds let through on average, last frame: to tell when the light is changing.
-    sun_mean_prev: f32,
-    /// The light changed noticeably this frame (the lighting's memory should be kept short).
-    pub light_moving: bool,
     /// Mist, fog and sun rays held at given strengths (for pictures: `--mist`, `--fog`, `--rays`).
     pub held: [Option<f32>; 3],
     /// (The viewer) the snow kept at this depth (cm) at every height.
@@ -164,8 +160,6 @@ impl Weather {
             mist: 0.0,
             fog: 0.0,
             rays: 0.0,
-            sun_mean_prev: 1.0,
-            light_moving: false,
             held: [None; 3],
             snow_held: None,
         };
@@ -185,7 +179,6 @@ impl Weather {
         w.wet = if w.precip() > 0.0 { 1.0 } else { 0.0 };
         let (m, f) = w.haze_wanted(hour);
         (w.mist, w.fog) = (m, f);
-        w.sun_mean_prev = w.sun_mean();
         w
     }
 
@@ -315,15 +308,6 @@ impl Weather {
         ((-cold - 0.5) * 0.25).clamp(0.0, 1.0)
     }
 
-    /// Strike now (for pictures of lightning).
-    #[allow(dead_code)]
-    pub fn strike(&mut self, cam: DVec3, yaw: f32) {
-        let seed = (self.rand() * 65535.0) as u32;
-        let dist = 60000.0 + 90000.0 * self.rand() as f64;
-        let az = yaw as f64 + (self.rand() as f64 - 0.5) * 0.7;
-        self.bolt = Some(Bolt { pos: cam + DVec3::new(az.sin() * dist, 0.0, az.cos() * dist), age: 0.02, seed, strokes: [(0.0, 1.0), (9.0, 0.0), (9.0, 0.0)] });
-    }
-
     /// Move the weather on by `dt` seconds. `hour`: of the day, if the sun
     /// follows the clock; `sun_h`: the sine of the sun's height.
     pub fn update(&mut self, dt: f32, month: f32, hour: Option<f32>, sun_h: f32, cam: DVec3, yaw: f32) {
@@ -416,9 +400,6 @@ impl Weather {
         self.flash_tail = (self.flash_tail - dt * 4.0).max(self.flash());
 
         self.hold();
-        let sun_mean = self.sun_mean();
-        self.light_moving = (sun_mean - self.sun_mean_prev).abs() > 0.0004 || self.flash_tail > 0.0;
-        self.sun_mean_prev = sun_mean;
     }
 
     /// Mist, fog and sun rays are kept where they are held, if they are.

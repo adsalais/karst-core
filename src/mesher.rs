@@ -189,9 +189,4 @@ impl Mesher {
         let state = self.state.clone();
         self.read.slice(..).map_async(wgpu::MapMode::Read, move |r| state.store(if r.is_ok() { 2 } else { 0 }, Ordering::Release));
     }
-
-    /// How many chunks wait for their mesh.
-    pub fn waiting(&self) -> usize {
-        self.waiting.len() + self.flying.len()
-    }
 }

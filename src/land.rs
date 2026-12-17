@@ -265,7 +265,7 @@ impl Column {
     /// and that ring begins at 41 m). So the finer rings make no triangles
     /// of it (`mesh::cells`). (In a picture under some 400 pixels high the
     /// cards would dissolve nearer than that ring, with nothing behind.)
-    pub fn draws_foliage(&self, _cy: i32) -> bool {
+    pub fn draws_foliage(&self) -> bool {
         rings::cell(self.l) as f32 >= trees::FOLIAGE_CELL
     }
 
