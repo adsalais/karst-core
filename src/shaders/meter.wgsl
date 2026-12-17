@@ -4,11 +4,13 @@
 // It is one number, kept in a picture of one pixel from frame to frame;
 // light.wgsl multiplies the light by it before it is shown. From Karst.
 //
-// Views at midday with it, against the same at an exposure of 1 (the
-// picture's mean, of 255): a meadow under the sun 87 for 87, in a wood
-// under the sun 47 for 31, in the wood under rain cloud 33 for 17, snow
-// under cloud 73 for 59. Through dusk the picture darkens at every step
-// (ten pictures from 15 h to 18.3 h).
+// Views with it (the picture's mean, of 255), in July: a meadow under
+// the sun 86, a wood under the sun 35, the meadow under rain cloud 59,
+// the wood under rain cloud 24; at 1 h with no moon, the meadow 10 and
+// the wood 8 (2 at an exposure of 1: black). Through dusk the wood
+// darkens at every step (ten pictures from 16 h to 20 h).
+// (These with a strength of 0.4 by day, since made 0.25: the wood under
+// the sun was 47, hardly darker than before the sky was shaded there.)
 // Standing, the picture's mean moves by 0.02 to 0.06 of a level over 25
 // frames of one run: it does not pump. A brighter picture shows more of
 // the flicker there is: pixels changing by more than 4 levels from a
@@ -20,12 +22,17 @@
 @group(1) @binding(1) var before: texture_2d<f32>;   // x: the exposure it was drawn with, y: the seconds then
 
 // The light, on average, at which the exposure is 1: a meadow under the
-// sun. (The average of the logarithm, as measured below, of such a view
-// at an exposure of 1: 0.24.) By night the exposure stays 1: a night is
-// as dark as it was.
+// sun by day; by night more than an open night under stars alone gives
+// (0.0037), so that a night with no moon, and a wood by night, are not
+// black. (The average of the logarithm, as measured below, at an
+// exposure of 1.) By night it goes nearly all the way, never under 1,
+// and further up: under trees at night a tenth of the light is left.
 const KEY: f32 = 0.24;
+const KEY_NIGHT: f32 = 0.006;
+const STRENGTH_NIGHT: f32 = 0.9;
+const MOST_NIGHT: f32 = 8.0;
 // How far it goes toward making every view as bright (0: not at all, 1: all the way).
-const STRENGTH: f32 = 0.4;
+const STRENGTH: f32 = 0.25;
 const LEAST: f32 = 0.6;
 const MOST: f32 = 3.0;
 // How many seconds it takes (to go 0.63 of the way): for a small change,
@@ -63,7 +70,8 @@ fn fs() -> @location(0) vec4<f32> {
             sum += log(max(dot(2.0 * d / (1.0 - d), vec3<f32>(0.2126, 0.7152, 0.0722)) / was, 1e-4));
         }
     }
-    let goal = mix(1.0, clamp(pow(KEY / exp(sum / f32(ACROSS * DOWN)), STRENGTH), LEAST, MOST), daylight());
+    let day = daylight();
+    let goal = clamp(pow(mix(KEY_NIGHT, KEY, day) / exp(sum / f32(ACROSS * DOWN)), mix(STRENGTH_NIGHT, STRENGTH, day)), mix(1.0, LEAST, day), mix(MOST_NIGHT, MOST, day));
     var e = goal;
     if (old.x > 0.0 && globals.meter.y == 0.0) {
         let slow = select(TO_DARK, TO_LIGHT, goal < old.x);
