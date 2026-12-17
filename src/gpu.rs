@@ -486,7 +486,7 @@ impl Renderer {
         });
         // (The numbers the shaders share with the program are written into them from here.)
         let shared = format!(
-            "const RINGS: u32 = {RINGS}u;\nconst CHUNK: f32 = {}.0;\nconst CHUNK_BITS: u32 = {}u;\nconst WIDTH: u32 = {ring_width}u;\nconst EMPTY: u32 = {}u;\nconst SOLID: u32 = {}u;\nconst MISSING: u32 = {}u;\nconst BIAS: f32 = {};\nconst BIAS_COARSER: f32 = {:?};\nconst FAR_CELL: f32 = {:?};\nconst BIAS_FAR: f32 = {:?};\nconst UNIT: f32 = {}.0;\nconst PLANE_REACH: f32 = {:?};\nconst LAPSE: f32 = {:?};\nconst BAND_CM: f32 = {:?};\nconst AXIS_STEPS: vec2<f32> = vec2<f32>({:?}, {:?});\nconst AXIS_IN_PLACE: f32 = 512.0;\nconst FOLIAGE_CELL: f32 = {:?};\nconst LEAF_CARD: f32 = {:?};\nconst CARD_OUT: f32 = {:?};\nconst RING_OUT: f32 = {:?};\n{}",
+            "const RINGS: u32 = {RINGS}u;\nconst CHUNK: f32 = {}.0;\nconst CHUNK_BITS: u32 = {}u;\nconst WIDTH: u32 = {ring_width}u;\nconst EMPTY: u32 = {}u;\nconst SOLID: u32 = {}u;\nconst MISSING: u32 = {}u;\nconst BIAS: f32 = {};\nconst BIAS_COARSER: f32 = {:?};\nconst FAR_CELL: f32 = {:?};\nconst BIAS_FAR: f32 = {:?};\nconst UNIT: f32 = {}.0;\nconst PLANE_REACH: f32 = {:?};\nconst LAPSE: f32 = {:?};\nconst BAND_CM: f32 = {:?};\nconst AXIS_STEPS: vec2<f32> = vec2<f32>({:?}, {:?});\nconst AXIS_IN_PLACE: f32 = 512.0;\nconst FOLIAGE_CELL: f32 = {:?};\nconst LEAF_CARD: f32 = {:?};\nconst CARD_OUT: f32 = {:?};\nconst RING_OUT: f32 = {:?};\nconst RING_IN: f32 = {:?};\n{}",
             rings::CHUNK,
             rings::CHUNK_BITS,
             stream::EMPTY,
@@ -507,6 +507,7 @@ impl Renderer {
             crate::trees::CARD,
             crate::trees::CARD_OUT,
             crate::trees::RING_OUT,
+            crate::trees::RING_IN,
             include_str!("shaders/octree.wgsl")
         );
         let shader = |label, source: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl((shared.clone() + source).into()) });

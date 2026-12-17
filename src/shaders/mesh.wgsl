@@ -35,6 +35,12 @@ struct VOut {
     @location(6) uv: vec2<f32>,                      // across a leaf card: (0.5, 0) is the foot of its twig
 };
 
+// One leaf card in how many is drawn at a distance, told in units of
+// where the ring of 4 cm hands over (`Card::fewer` in trees.rs, the same).
+fn fewer_at(far: f32) -> f32 {
+    return clamp(far * far, 1.0, 4.0);
+}
+
 @vertex
 fn vs(v: VIn) -> VOut {
     var o: VOut;
@@ -42,14 +48,12 @@ fn vs(v: VIn) -> VOut {
     let corner = v.extra.y & 7u;
     if (corner > 0u) {
         // A leaf card. With distance fewer are drawn, each larger
-        // (`Card::in_ring` in trees.rs): one in `fewer`, which goes from
-        // 1 where the ring of 4 cm begins to 2 where it ends and 4
-        // where that of 8 cm ends, and no further than what the card's
-        // own ring holds. The card is made as large as its ring ever
-        // draws it, `most` (a ring is drawn RING_OUT times as far as
-        // where it hands over: trees.rs), and its corners are brought in toward its
-        // middle here; one that is to be left out a little further off
-        // is drawn smaller still, to nothing where it is left out.
+        // (`Card::in_ring` and `Card::fewer` in trees.rs): one in
+        // `fewer`, no further either way than what the card's own ring
+        // holds. The card is made as large as its ring ever draws it,
+        // and its corners are brought in toward its middle here; one
+        // that is to be left out a little further off is drawn smaller
+        // still, to nothing where it is left out.
         // (The corners, and not the pixels of the card at its largest:
         // that was 2.64 ms of mesh pass for 2.00, a tree 20 m off.)
         let told = vec2<f32>(f32(v.extra.x), f32(v.extra.w)) / 255.0 * 2.0 - 1.0;
@@ -60,8 +64,8 @@ fn vs(v: VIn) -> VOut {
         way = normalize(way);
         let reach = (f32(v.extra.y >> 3u) + 0.5) / 32.0 * CARD_OUT;
         let middle = o.rel + way * reach;
-        let most = clamp(v.chunk.w / 2.0 * RING_OUT, 1.0, 4.0);
-        let fewer = clamp(length(middle) / (globals.rings.x * 2.0), clamp(v.chunk.w / 4.0, 1.0, 4.0), most);
+        let most = fewer_at(RING_OUT * v.chunk.w / 4.0);
+        let fewer = clamp(fewer_at(length(middle) / (globals.rings.x * 4.0)), fewer_at(RING_IN * v.chunk.w / 8.0), most);
         let left = 1.0 - smoothstep(0.93, 1.0, f32(v.extra.z) * fewer / 255.0);
         o.rel = middle - way * reach * sqrt(fewer / most) * left;
     }
@@ -111,7 +115,7 @@ fn fs(v: VOut) -> Drawn {
         // then only the leaves drawn on it are kept. (The card's number
         // goes where wood has its way: light.wgsl tints it by it.)
         // (As many times later as it is larger: see `vs`.)
-        let fewer = clamp(far / (globals.rings.x * 2.0), clamp(v.ring.y / 4.0, 1.0, 4.0), clamp(v.ring.y / 2.0 * RING_OUT, 1.0, 4.0));
+        let fewer = clamp(fewer_at(far / (globals.rings.x * 4.0)), fewer_at(RING_IN * v.ring.y / 8.0), fewer_at(RING_OUT * v.ring.y / 4.0));
         if (pattern < smoothstep(LEAVES_GO.x, LEAVES_GO.y, px_cm / sqrt(fewer))) {
             discard;
         }
