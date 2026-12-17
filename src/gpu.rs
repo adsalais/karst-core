@@ -448,8 +448,15 @@ impl Detail {
     }
 }
 
-fn timestamps<'a>(timer: &'a Option<Timer>, first: u32) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
-    timer.as_ref().map(|t| wgpu::RenderPassTimestampWrites { query_set: &t.set, beginning_of_pass_write_index: Some(first), end_of_pass_write_index: Some(first + 1) })
+/// Where a pass writes the time it begins and the time it ends, among the timer's six (two a measure: the mesh pass, the light, the display).
+fn timestamps<'a>(timer: &'a Option<Timer>, begins: Option<u32>, ends: Option<u32>) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
+    timer.as_ref().filter(|_| begins.is_some() || ends.is_some()).map(|t| wgpu::RenderPassTimestampWrites { query_set: &t.set, beginning_of_pass_write_index: begins, end_of_pass_write_index: ends })
+}
+
+/// A pass that draws over the whole of `views` (one triangle: the caller sets what it reads and draws it).
+fn over<'a>(encoder: &'a mut wgpu::CommandEncoder, label: &str, views: &[&wgpu::TextureView], timer: &Option<Timer>, begins: Option<u32>, ends: Option<u32>) -> wgpu::RenderPass<'a> {
+    let attachments: Vec<_> = views.iter().map(|&view| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })).collect();
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some(label), color_attachments: &attachments, depth_stencil_attachment: None, timestamp_writes: timestamps(timer, begins, ends), occlusion_query_set: None, multiview_mask: None })
 }
 
 impl Renderer {
@@ -926,7 +933,7 @@ impl Renderer {
                 label: Some("mesh"),
                 color_attachments: &[cleared(&self.targets.place), cleared(&self.targets.facing)],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &self.targets.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
-                timestamp_writes: timestamps(&self.timer, 0),
+                timestamp_writes: timestamps(&self.timer, Some(0), Some(1)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -949,28 +956,14 @@ impl Renderer {
         let first_rays = !view.voxels && !view.every_pixel;
         if first_rays {
             // (Timed with the light pass: it begins the measure, the light pass ends it.)
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("first"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.targets.first, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } }), Some(wgpu::RenderPassColorAttachment { view: &self.targets.open, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
-                depth_stencil_attachment: None,
-                timestamp_writes: self.timer.as_ref().map(|t| wgpu::RenderPassTimestampWrites { query_set: &t.set, beginning_of_pass_write_index: Some(2), end_of_pass_write_index: None }),
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let mut pass = over(&mut encoder, "first", &[&self.targets.first, &self.targets.open], &self.timer, Some(2), None);
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_bind_group(1, &self.targets.first_bind, &[]);
             pass.set_pipeline(&self.first_rays);
             pass.draw(0..3, 0..1);
         }
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("light"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.targets.scene, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
-                depth_stencil_attachment: None,
-                timestamp_writes: self.timer.as_ref().map(|t| wgpu::RenderPassTimestampWrites { query_set: &t.set, beginning_of_pass_write_index: (!first_rays).then_some(2), end_of_pass_write_index: Some(3) }),
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let mut pass = over(&mut encoder, "light", &[&self.targets.scene], &self.timer, (!first_rays).then_some(2), Some(3));
             pass.set_bind_group(0, &self.bind, &[]);
             if view.voxels {
                 pass.set_pipeline(&self.voxels);
@@ -982,14 +975,7 @@ impl Renderer {
         }
         if !view.voxels && !view.steps {
             // The exposure for the next frame, from this one's picture.
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("meter"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.targets.meter[1 - self.metered], depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let mut pass = over(&mut encoder, "meter", &[&self.targets.meter[1 - self.metered]], &self.timer, None, None);
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_bind_group(1, &self.targets.meter_bind[self.metered], &[]);
             pass.set_pipeline(&self.meter);
@@ -999,14 +985,7 @@ impl Renderer {
         }
         if blended {
             // (Timed with the display pass: it begins the measure, the display pass ends it.)
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("taa"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.targets.kept[1 - self.kept], depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
-                depth_stencil_attachment: None,
-                timestamp_writes: self.timer.as_ref().map(|t| wgpu::RenderPassTimestampWrites { query_set: &t.set, beginning_of_pass_write_index: Some(4), end_of_pass_write_index: None }),
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let mut pass = over(&mut encoder, "taa", &[&self.targets.kept[1 - self.kept]], &self.timer, Some(4), None);
             pass.set_pipeline(&self.taa);
             pass.set_bind_group(0, &self.targets.taa_bind[self.kept], &[]);
             pass.draw(0..3, 0..1);
@@ -1014,14 +993,7 @@ impl Renderer {
             self.kept = 1 - self.kept;
         }
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("blit"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &shown, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
-                depth_stencil_attachment: None,
-                timestamp_writes: self.timer.as_ref().map(|t| wgpu::RenderPassTimestampWrites { query_set: &t.set, beginning_of_pass_write_index: (!blended).then_some(4), end_of_pass_write_index: Some(5) }),
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let mut pass = over(&mut encoder, "blit", &[&shown], &self.timer, (!blended).then_some(4), Some(5));
             pass.set_pipeline(&self.blit);
             pass.set_bind_group(0, &self.targets.blit_bind[if blended { 1 + self.kept } else { 0 }], &[]);
             pass.draw(0..3, 0..1);
