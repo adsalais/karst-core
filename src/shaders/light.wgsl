@@ -5,6 +5,7 @@
 @group(1) @binding(0) var place: texture_2d<f32>;    // what mesh.wgsl drew: see `Drawn` there
 @group(1) @binding(1) var facing: texture_2d<f32>;
 
+@group(1) @binding(8) var sky_opens: texture_2d<f32>;   // and the sky's, for the same pixels
 @group(1) @binding(5) var first: texture_2d<f32>;    // the sun's light for one pixel in four: first.wgsl
 
 // How far apart (of the sun's whole light) the pixels around may be for
@@ -15,6 +16,8 @@ const AGREE: f32 = 0.02;
 const SMOOTH: f32 = 0.25;
 // How many of the nine must be of a pixel's surface for it to take their light.
 const MOST_OF_NINE: f32 = 3.0;
+// How far apart in the world (cm, and a hundredth of how far off they are) two pixels share the sky's light by half.
+const OPEN_NEAR: f32 = 30.0;
 
 // `c`, which is `seen_to` cm away toward `rd` (the sky: a large number),
 // with the clouds over it, as far as it: a peak in the cloud fades into
@@ -279,5 +282,27 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let rd = at.xyz / far;
     // (And the sky lights a leaf card from either side as well: the side that faces up.)
     let turned = select(1.0, sign(n.y), axis != 0u && (surface.w == 14.0 || surface.w == 15.0));
-    return vec4<f32>(shown(under_clouds(fogged(lit(colour, n * turned, relief * turned, sunlight), rd, far), rd, far, fc.xy)), 1.0);
+    // The sky's light is known for one pixel in four too: from the ones
+    // this pixel lies between, each by how near it is on the screen and
+    // in the world (a leaf in front of far ground takes nothing from it).
+    var open = 0.0;
+    if (globals.sun.w != 0.0) {
+        // (A ray for every pixel: the first pass was not run.)
+        open = sky_open(at, n, u32(surface.w));
+    } else {
+        let px = vec2<i32>(fc.xy);
+        let last = vec2<i32>(textureDimensions(sky_opens)) - 1;
+        var weight = 0.0;
+        for (var k = 0; k < 4; k++) {
+            let other = clamp(px / 2 + vec2<i32>(k % 2, k / 2), vec2<i32>(0), last);
+            let apart = max(vec2<f32>(0.0), 1.0 - abs(vec2<f32>(other * 2 - px)) * 0.5);
+            let there = textureLoad(place, other * 2, 0);
+            let off = length(there.xyz - at.xyz) / (OPEN_NEAR + far * 0.01);
+            let w = (apart.x * apart.y + 1e-4) * f32(there.w >= 1.0) / (1.0 + off * off);
+            open += textureLoad(sky_opens, other, 0).x * w;
+            weight += w;
+        }
+        open = select(1.0, open / weight, weight > 0.0);
+    }
+    return vec4<f32>(shown(under_clouds(fogged(lit(colour, n * turned, relief * turned, sunlight, open), rd, far), rd, far, fc.xy)), 1.0);
 }

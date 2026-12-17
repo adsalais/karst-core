@@ -31,6 +31,8 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const KEPT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The sun's light for one pixel in four (first.wgsl).
 const FIRST: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// How much of the sky's light gets to those pixels, under the foliage there is: first.wgsl.
+const OPEN: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -302,6 +304,7 @@ struct Targets {
     depth: wgpu::TextureView,
     scene: wgpu::TextureView,
     first: wgpu::TextureView,
+    open: wgpu::TextureView,
     /// The first rays', to what the mesh pass drew.
     first_bind: wgpu::BindGroup,
     /// The light pass's, to what the mesh pass drew and the first rays found.
@@ -323,6 +326,7 @@ impl Targets {
         let (place, facing, scene) = (target("place", PLACE, drawn_and_read), target("facing", FACING, drawn_and_read), target("scene", SCENE, drawn_and_read));
         // (Half as wide and half as high, rounded up.)
         let first = texture(device, "first", FIRST, drawn_and_read, width.div_ceil(2), height.div_ceil(2)).create_view(&Default::default());
+        let open = texture(device, "open", OPEN, drawn_and_read, width.div_ceil(2), height.div_ceil(2)).create_view(&Default::default());
         let first_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("first"),
             layout: &first_rays.get_bind_group_layout(1),
@@ -340,6 +344,7 @@ impl Targets {
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&first) },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&detail.clouds) },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&detail.fibre) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&open) },
             ],
         });
         let kept = [target("kept", KEPT, drawn_and_read), target("kept", KEPT, drawn_and_read)];
@@ -362,7 +367,7 @@ impl Targets {
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: hud.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(shown) }],
             })
         });
-        Targets { place, facing, depth: target("depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), scene, first, first_bind, light_bind, kept, taa_bind, blit_bind }
+        Targets { place, facing, depth: target("depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), scene, first, open, first_bind, light_bind, kept, taa_bind, blit_bind }
     }
 }
 
@@ -515,16 +520,17 @@ impl Renderer {
         let voxels_module = shader("voxels", include_str!("shaders/voxels.wgsl"));
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("world"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         // The two that draw the picture, a ray a pixel: the same but for their shader and what they read.
-        let drawn = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("drawn"), entries: &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None }, read_texture(5), detail_texture(6), detail_texture(7)] });
+        let drawn = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("drawn"), entries: &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None }, read_texture(5), detail_texture(6), detail_texture(7), read_texture(8)] });
         let seen = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("seen"), entries: &[read_texture(0), read_texture(1)] });
         let first_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("first"), bind_group_layouts: &[Some(&layout), Some(&seen)], immediate_size: 0 });
         let light_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("light"), bind_group_layouts: &[Some(&layout), Some(&drawn)], immediate_size: 0 });
-        let over_the_screen = |label, module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, format: wgpu::TextureFormat| {
+        let over_the_screen = |label, module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, formats: &[wgpu::TextureFormat]| {
+            let targets: Vec<Option<wgpu::ColorTargetState>> = formats.iter().map(|&f| Some(f.into())).collect();
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(layout),
                 vertex: wgpu::VertexState { module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
-                fragment: Some(wgpu::FragmentState { module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(format.into())] }),
+                fragment: Some(wgpu::FragmentState { module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &targets }),
                 primitive: Default::default(),
                 depth_stencil: None,
                 multisample: Default::default(),
@@ -532,9 +538,9 @@ impl Renderer {
                 cache: None,
             })
         };
-        let light = over_the_screen("light", &shader("light", concat!(include_str!("shaders/materials.wgsl"), include_str!("shaders/sky.wgsl"), include_str!("shaders/light.wgsl"))), &light_layout, SCENE);
-        let first_rays = over_the_screen("first", &shader("first", include_str!("shaders/first.wgsl")), &first_layout, FIRST);
-        let voxels = over_the_screen("voxels", &voxels_module, &pipeline_layout, SCENE);
+        let light = over_the_screen("light", &shader("light", concat!(include_str!("shaders/materials.wgsl"), include_str!("shaders/sky.wgsl"), include_str!("shaders/light.wgsl"))), &light_layout, &[SCENE]);
+        let first_rays = over_the_screen("first", &shader("first", include_str!("shaders/first.wgsl")), &first_layout, &[FIRST, OPEN]);
+        let voxels = over_the_screen("voxels", &voxels_module, &pipeline_layout, &[SCENE]);
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("mesh"),
             layout: Some(&pipeline_layout),
@@ -926,7 +932,7 @@ impl Renderer {
             // (Timed with the light pass: it begins the measure, the light pass ends it.)
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("first"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.targets.first, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.targets.first, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } }), Some(wgpu::RenderPassColorAttachment { view: &self.targets.open, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
                 depth_stencil_attachment: None,
                 timestamp_writes: self.timer.as_ref().map(|t| wgpu::RenderPassTimestampWrites { query_set: &t.set, beginning_of_pass_write_index: Some(2), end_of_pass_write_index: None }),
                 occlusion_query_set: None,

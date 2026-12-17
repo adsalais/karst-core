@@ -271,7 +271,7 @@ const SENT_BACK: f32 = 0.2;
 // The light off a surface of colour `colour` facing `n` that gets
 // `sunlight` of the main light (0 to 1). `relief`: the way its finer
 // relief faces there (`n` where there is none).
-fn lit(colour: vec3<f32>, n: vec3<f32>, relief: vec3<f32>, sunlight: f32) -> vec3<f32> {
+fn lit(colour: vec3<f32>, n: vec3<f32>, relief: vec3<f32>, sunlight: f32, open: f32) -> vec3<f32> {
     // The sky's light is a plain tint: the sky overhead and the sky low
     // down away from the sun, half and half, more of it on what faces up.
     let low = normalize(vec3<f32>(-globals.sun.x, 0.3, -globals.sun.z));
@@ -295,12 +295,12 @@ fn lit(colour: vec3<f32>, n: vec3<f32>, relief: vec3<f32>, sunlight: f32) -> vec
     let grain = clamp(1.0 + dot(relief - n, lighter), 0.4, 1.6);
     // (And what faces away from there gets less of it: a trunk's far side is darker.)
     let side = mix(0.7, 1.0, smoothstep(-0.3, 0.7, dot(n, lighter)));
-    return colour * (sun_color() * sunlight + (sky_light + sent_back) * (0.5 + 0.5 * n.y) * grain * side);
+    return colour * (sun_color() * sunlight + (sky_light + sent_back) * open * (0.5 + 0.5 * n.y) * grain * side);
 }
 
 // The colour shown of that surface, `far` cm away toward `toward`.
 fn shade(colour: vec3<f32>, n: vec3<f32>, sunlight: f32, far: f32, toward: vec3<f32>) -> vec3<f32> {
-    return shown(fogged(lit(colour, n, n, sunlight), toward, far));
+    return shown(fogged(lit(colour, n, n, sunlight, 1.0), toward, far));
 }
 
 // The size of a pixel (cm) between which leaf cards dissolve into the
@@ -726,14 +726,16 @@ const NEAR_COARSER: u32 = 1u;
 // finer rings it was most of what a tree's octrees held (49.4 M numbers
 // for 14.5 M, the oak from 7 m) and of what loading it took.
 //
+// `coarser`: by how many rings coarser than that it is read.
+//
 // x: how much foliage (cm); y: how far along it began; z: 1 if needles;
 // w: the foliage the ray is in at `upto` (14, 15 or 0).
 // In a cell its surface passes through, the share of the way that is
 // under the surface counts, from the cell's corners: they are the
 // foliage's own grid, the one the finer rings read it from.
-fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32) -> vec4<f32> {
-    let ring = u32(log2(FOLIAGE_CELL) + 0.5) + NEAR_COARSER;
-    let cell = FOLIAGE_CELL * f32(1u << NEAR_COARSER);
+fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32, coarser: u32) -> vec4<f32> {
+    let ring = u32(log2(FOLIAGE_CELL) + 0.5) + coarser;
+    let cell = FOLIAGE_CELL * f32(1u << coarser);
     let span = CHUNK * f32(WIDTH);
     let step_dir = dir + select(vec3<f32>(0.0), vec3<f32>(1e-6), abs(dir) < vec3<f32>(1e-6));
     let cover = leaf_cover(globals.clock.y);
@@ -844,7 +846,7 @@ fn sun_ray(at: vec4<f32>, n: vec3<f32>, material: u32) -> Hit {
     if (ray.t >= 0.0) {
         return ray;
     }
-    let near = leaves_near(start, globals.sun.xyz, coarse_from, inside);
+    let near = leaves_near(start, globals.sun.xyz, coarse_from, inside, NEAR_COARSER);
     if (ray.unknown > 0.0) {
         if (near.w == 0.0) {
             // (It was not foliage the ray came into the ring in: it is stopped there.)
@@ -863,6 +865,47 @@ fn sun_ray(at: vec4<f32>, n: vec3<f32>, material: u32) -> Hit {
         ray.needles = near.z;
     }
     return ray;
+}
+
+// How much of the sky's light gets to a surface the mesh pass drew (see
+// `sun_ray`), under the foliage there is above it: the sky's light, and
+// what the land sends back, were the same in a wood and in the open,
+// and on a grey day, when there is no other light, nothing told one
+// from the other.
+//
+// Three rays, straight up and leaning 45 degrees to two opposite sides,
+// each for `SKY_UP` cm through the foliage of the ring whose cells are
+// 1.28 m wide; each lets through what that depth of leaves does
+// (`through_leaves`), and never less than `SKY_LEAST` gets there. Only
+// foliage counts: not wood, nor the land. It is worked out for one
+// pixel in four (first.wgsl) and changes slowly from place to place: a
+// shade with no edge.
+//
+// What it costs, light pass, a wood of 100 from its edge in July: 5.00
+// to 5.05 ms for 4.30 to 4.35 (A B B A). Five rays through cells of
+// 64 cm: 6.36 to 6.46 ms, and 100 pixels more than 8 levels off this;
+// worked out for every pixel: 12.1 ms.
+// Standing, pixels that change by more than 4 levels from a frame to
+// the next of one run (24 pairs, the middle one), in the wood in July
+// and by a snowy fir: 162 and 1 510, for 142 and 1 183 without it
+// (from 69 to 289 and from 454 to 4 698 among the pairs without it).
+const SKY_COARSER: u32 = 3u;   // rings coarser than the foliage's own
+const SKY_UP: f32 = 3000.0;
+const SKY_LEAST: f32 = 0.3;
+const SKY_RAYS: i32 = 3;
+fn sky_open(at: vec4<f32>, n: vec3<f32>, material: u32) -> f32 {
+    let start = at.xyz + n * at.w * select(select(BIAS, BIAS_COARSER, at.w > 1.5), BIAS_FAR, at.w >= FAR_CELL - 0.5);
+    let inside = select(0u, material, material == 14u || material == 15u);
+    var open = 0.0;
+    for (var k = 0; k < SKY_RAYS; k++) {
+        var dir = vec3<f32>(0.0, 1.0, 0.0);
+        if (k > 0) {
+            let a = f32(k) * 3.1415927 + 0.6;
+            dir = normalize(vec3<f32>(cos(a), 1.0, sin(a)));
+        }
+        open += through_leaves(leaves_near(start, dir, SKY_UP, inside, SKY_COARSER).x);
+    }
+    return mix(SKY_LEAST, 1.0, open / f32(SKY_RAYS));
 }
 
 // How much of the sun that ray says gets there (0 to 1), but for the
