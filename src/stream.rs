@@ -74,6 +74,8 @@ struct Loaded {
     key: Key,
     column: Arc<OnceLock<Column>>,
     meshes: Vec<Mesh>,
+    /// Its octrees as the rays have them (`Tree::for_rays`).
+    rays: Vec<Option<Vec<u32>>>,
 }
 
 fn load(land: &Land, (l, cx, cz): Key) -> Loaded {
@@ -81,7 +83,8 @@ fn load(land: &Land, (l, cx, cz): Key) -> Loaded {
     let slots: [_; 4] = std::array::from_fn(|n| column(land, (l, cx - (n & 1) as i32, cz - (n >> 1) as i32)));
     let near = slots.each_ref().map(|slot| slot.get().unwrap());
     let meshes = (0..near[0].chunks.len() as i32).map(|up| mesh::with_cards(&near[0].cards[up as usize], mesh::mesh(std::array::from_fn(|n| near[(n & 1) | (n >> 2) << 1].tree(near[0].first + up - (n >> 1 & 1) as i32)), near[0].leaves[up as usize], l == 0))).collect();
-    Loaded { key: (l, cx, cz), column: slots[0].clone(), meshes }
+    let rays = near[0].chunks.iter().map(|voxels| voxels.tree().map(Tree::for_rays)).collect();
+    Loaded { key: (l, cx, cz), column: slots[0].clone(), meshes, rays }
 }
 
 /// A loaded chunk: its mesh if it has one, and its voxels as the grid has
@@ -257,7 +260,7 @@ impl Streamer {
     pub fn pump(&mut self, r: &Renderer, budget: Duration) {
         let until = Instant::now() + budget;
         while Instant::now() < until
-            && let Ok(Loaded { key, column, meshes }) = self.done.try_recv()
+            && let Ok(Loaded { key, column, meshes, rays }) = self.done.try_recv()
         {
             self.asked.remove(&key);
             // (The camera may have gone on since it was asked for.)
@@ -269,16 +272,17 @@ impl Streamer {
                 .chunks
                 .iter()
                 .zip(&meshes)
-                .map(|(voxels, mesh)| {
+                .zip(&rays)
+                .map(|((voxels, mesh), rays)| {
                     let (voxels, nodes) = match voxels {
                         Voxels::Empty => (EMPTY, 0),
                         Voxels::Solid => (SOLID, 0),
-                        Voxels::Tree(Tree(tree)) => match self.space.take(tree.len() as u32) {
-                            Some(at) => {
+                        Voxels::Tree(_) => match (rays.as_ref().unwrap(), self.space.take(rays.as_ref().unwrap().len() as u32)) {
+                            (tree, Some(at)) => {
                                 r.write_nodes(at, tree);
                                 (at, tree.len() as u32)
                             }
-                            None => {
+                            (_, None) => {
                                 self.left_out += 1;
                                 (EMPTY, 0)
                             }

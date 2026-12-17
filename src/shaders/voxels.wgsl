@@ -34,7 +34,7 @@ fn fs(v: VOut) -> @location(0) vec4<f32> {
     }
     var colour = albedo(3u);
     if (hit.cell != NO_CELL) {
-        colour = albedo(nodes[hit.cell + 2u] >> 24u);
+        colour = albedo(cell_material(hit.cell));
     }
     let chunk = vec3<i32>(hit.at / CHUNK);
     colour = mix(colour, chunk_colour(chunk + globals.window[hit.ring].xyz, hit.ring), 0.4);

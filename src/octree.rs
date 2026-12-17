@@ -26,6 +26,9 @@
 //! of the third number. In the eight bits left over (the top two of the
 //! first number, of the second, and four of the third) is the direction
 //! of the wood, for a cell of a tree (`trees::axis_code`; 0: none).
+//!
+//! The graphics card has the same tree with one number a cell, for the
+//! rays: the plane nearest to the cell's corners (`Tree::for_rays`).
 
 use crate::rings::{CHUNK, CHUNK_BITS};
 use glam::Vec3;
@@ -291,7 +294,44 @@ fn unpack(words: &[u32]) -> Cell {
     Cell { corners: std::array::from_fn(|c| ((words[c / 3] >> (10 * (c % 3)) & 1023) as f32 - 512.0) / UNIT), material: (words[2] >> 24) as u8, axis: (words[0] >> 30 | (words[1] >> 30) << 2 | (words[2] >> 20 & 15) << 4) as u8 }
 }
 
+/// How far from the middle of a cell its plane can be told to be, in cells (sent to the shaders).
+pub const PLANE_REACH: f32 = 0.9;
+
 impl Tree {
+    /// The tree as the rays have it: the same first number and nodes,
+    /// and one number a cell in place of three. A cell is the plane
+    /// nearest to its corners: in the low byte how far the middle of
+    /// the cell is from it (from -`PLANE_REACH` to `PLANE_REACH` of a
+    /// cell, negative inside); in the next two the way it faces, as a
+    /// point of an octahedron folded flat; in the top one the material.
+    /// (Not the direction of the wood: that is for the mesh.)
+    ///
+    /// A ray is tested against the surface in a cell, not against the
+    /// cell's eight corners: with planes, 0 to 30 pixels of six views
+    /// were more than 24 levels off, bare twigs among them. The mesh is
+    /// made from the corners, which is why the program keeps them.
+    pub fn for_rays(&self) -> Vec<u32> {
+        let first = 1 + (self.0[0] & !FOLIAGE) as usize;
+        let mut out = self.0[..first].to_vec();
+        out.extend(self.0[first..].chunks_exact(3).map(|words| {
+            let cell = unpack(words);
+            let (mut slope, mut middle) = (Vec3::ZERO, 0.0);
+            for (c, d) in cell.corners.into_iter().enumerate() {
+                middle += d / 8.0;
+                slope += d * Vec3::new((c & 1) as f32 - 0.5, (c >> 1 & 1) as f32 - 0.5, (c >> 2) as f32 - 0.5) * 0.5;
+            }
+            // (A cell with no slope: a sheet thinner than itself. Level, where its corners are on average.)
+            let (n, middle) = if slope.length() < 1e-3 { (Vec3::Y, middle) } else { (slope.normalize(), middle / slope.length()) };
+            let mut o = n.truncate() / (n.x.abs() + n.y.abs() + n.z.abs());
+            if n.z < 0.0 {
+                o = (1.0 - glam::Vec2::new(o.y.abs(), o.x.abs())) * glam::Vec2::new(if o.x < 0.0 { -1.0 } else { 1.0 }, if o.y < 0.0 { -1.0 } else { 1.0 });
+            }
+            let byte = |v: f32| ((v * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u32;
+            byte(middle / PLANE_REACH) | byte(o.x) << 8 | byte(o.y) << 16 | (cell.material as u32) << 24
+        }));
+        out
+    }
+
     /// See `Voxels::distance`.
     fn distance(&self, p: Vec3) -> f32 {
         let last = Vec3::splat(CHUNK as f32 - 1.0);
