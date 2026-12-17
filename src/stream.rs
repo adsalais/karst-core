@@ -685,9 +685,17 @@ impl Streamer {
         (self.shared.cache.bytes.load(Relaxed), self.shared.cache.asked.load(Relaxed), self.shared.cache.made.load(Relaxed))
     }
 
-    /// The columns asked for and not yet there.
+    /// The columns asked for and not yet there: not made yet, or with a
+    /// chunk whose mesh the graphics card has not made yet. (It was the
+    /// columns not made and the chunks not meshed, added: a column that
+    /// came in went out of the one count and its chunks into the other,
+    /// more of them, and the loading screen's bar, which goes by this,
+    /// went back each time: 97 times in one load of a wood of 100, from
+    /// as far as 0.29 of its length. Now never, in a load of a wood of 25
+    /// where it had gone back 109 times.)
     pub fn outstanding(&self) -> usize {
-        self.asked.len() + self.meshing.len()
+        let meshing: HashSet<Key> = self.meshing.iter().map(|&(l, cx, _, cz)| (l, cx, cz)).collect();
+        self.asked.len() + meshing.iter().filter(|key| !self.asked.contains(key)).count()
     }
 
     /// Makes again the grids of the rings that have changed, and sends
