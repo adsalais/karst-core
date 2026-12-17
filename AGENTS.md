@@ -444,6 +444,22 @@ Tried and dropped:
     7.8 s instead of 2.6 s. Not in the everyday build: it is the
     `perf` profile (see Testing).
 
+- The land's heights worked out on the graphics card (branch
+  `perf/heights-from-the-graphics-card`, not merged): a compute
+  shader for whole columns, 64 at a time, the sums of
+  `terrain::height` written a second time. With each thread asking
+  for its column and waiting, nothing: 3.94 s to load the start view
+  either way, the wait in place of the work. Asked for ahead, when a
+  column is queued: 3.86 to 3.89 s for 4.01 to 4.08 (alternating,
+  three runs each), 59 s of the processors' time for 63. The threads
+  are busy all through a load either way; the heights are not a large
+  enough part of it, and 216 pixels of the picture came out more than
+  8 levels off (the card does not round as the processor does). What
+  a load is made of, by the profiler, with the heights gone: making
+  the meshes simpler (meshopt) 38 %, the rest of the mesher 12 %,
+  building the octrees 7 %. None of that is the graphics card's kind
+  of work as it is written.
+
 Weighed and not made:
 
 - The rays finding a cube by going down one tree of pointers, in
