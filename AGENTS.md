@@ -546,9 +546,12 @@ Tried and dropped:
     the tolerance from a corner it had: 11.8 M and 31.3 M triangles
     for 10.7 M and 26.5 M, the pictures no nearer the processor's;
   - with no joining undone at all the oak's ring of 2 cm cells has
-    0.65 M triangles for 1.37 M: the triangles turned over are what
-    is left to gain near a tree, and were not left in, for the dark
-    specks they could make;
+    0.65 M triangles for 1.37 M: the triangles turned over were what
+    was left to gain near a tree. They are not left in, for the dark
+    specks they could make: a joining that would turn a triangle is
+    refused before it is made (`refuse`), and the oak has 2.20 M
+    triangles for 2.99 M, the start view 9.5 M for 10.2 M, the wood
+    25.5 M for 26.7 M, the loads and the run the same;
   - the neighbour chosen by the cells' own numbers when two cost the
     same: each vertex chose the one before it and few chose each
     other (the oak's ring of 2 cm cells 2.5 M triangles for 1.6 M).
