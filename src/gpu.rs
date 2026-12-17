@@ -507,31 +507,35 @@ impl Renderer {
             ],
         });
         // (The numbers the shaders share with the program are written into them from here.)
-        let shared = format!(
-            "const RINGS: u32 = {RINGS}u;\nconst CHUNK: f32 = {}.0;\nconst CHUNK_BITS: u32 = {}u;\nconst WIDTH: u32 = {ring_width}u;\nconst EMPTY: u32 = {}u;\nconst SOLID: u32 = {}u;\nconst MISSING: u32 = {}u;\nconst BIAS: f32 = {};\nconst BIAS_COARSER: f32 = {:?};\nconst FAR_CELL: f32 = {:?};\nconst BIAS_FAR: f32 = {:?};\nconst UNIT: f32 = {}.0;\nconst PLANE_REACH: f32 = {:?};\nconst LAPSE: f32 = {:?};\nconst BAND_CM: f32 = {:?};\nconst AXIS_STEPS: vec2<f32> = vec2<f32>({:?}, {:?});\nconst AXIS_IN_PLACE: f32 = 512.0;\nconst FOLIAGE_CELL: f32 = {:?};\nconst LEAF_CARD: f32 = {:?};\nconst CARD_OUT: f32 = {:?};\nconst RING_OUT: f32 = {:?};\nconst RING_IN: f32 = {:?};\n{}",
-            rings::CHUNK,
-            rings::CHUNK_BITS,
-            stream::EMPTY,
-            stream::SOLID,
-            stream::MISSING,
+        // The numbers the shaders share with the program, written before every shader: each is in one place.
+        let numbers = [
+            ("RINGS: u32", format!("{RINGS}u")),
+            ("CHUNK: f32", format!("{}.0", rings::CHUNK)),
+            ("CHUNK_BITS: u32", format!("{}u", rings::CHUNK_BITS)),
+            ("WIDTH: u32", format!("{ring_width}u")),
+            ("EMPTY: u32", format!("{}u", stream::EMPTY)),
+            ("SOLID: u32", format!("{}u", stream::SOLID)),
+            ("MISSING: u32", format!("{}u", stream::MISSING)),
             // (How far off the mesh a ray starts, in cells: further than the mesh may be from the octrees' surface.)
-            crate::mesh::TOLERANCE + 0.15,
-            2.0 * crate::mesh::TOLERANCE_COARSER + 0.05,
-            (1u64 << crate::mesh::FAR_FROM) as f32,
-            2.0 * crate::mesh::TOLERANCE_FAR + 0.05,
-            crate::octree::UNIT,
-            crate::octree::PLANE_REACH,
-            crate::weather::LAPSE,
-            crate::weather::BAND_CM,
-            crate::trees::AXIS_STEPS.0,
-            crate::trees::AXIS_STEPS.1,
-            crate::trees::FOLIAGE_CELL,
-            crate::trees::CARD,
-            crate::trees::CARD_OUT,
-            crate::trees::RING_OUT,
-            crate::trees::RING_IN,
-            include_str!("shaders/octree.wgsl")
-        );
+            ("BIAS: f32", format!("{:?}", crate::mesh::TOLERANCE + 0.15)),
+            ("BIAS_COARSER: f32", format!("{:?}", 2.0 * crate::mesh::TOLERANCE_COARSER + 0.05)),
+            ("FAR_CELL: f32", format!("{:?}", (1u64 << crate::mesh::FAR_FROM) as f32)),
+            ("BIAS_FAR: f32", format!("{:?}", 2.0 * crate::mesh::TOLERANCE_FAR + 0.05)),
+            ("UNIT: f32", format!("{}.0", crate::octree::UNIT)),
+            ("PLANE_REACH: f32", format!("{:?}", crate::octree::PLANE_REACH)),
+            ("LAPSE: f32", format!("{:?}", crate::weather::LAPSE)),
+            ("BAND_CM: f32", format!("{:?}", crate::weather::BAND_CM)),
+            ("AXIS_STEPS: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::AXIS_STEPS.0, crate::trees::AXIS_STEPS.1)),
+            ("AXIS_IN_PLACE: f32", "512.0".to_string()),
+            ("FOLIAGE_CELL: f32", format!("{:?}", crate::trees::FOLIAGE_CELL)),
+            ("LEAF_CARD: f32", format!("{:?}", crate::trees::CARD)),
+            ("CARD_OUT: f32", format!("{:?}", crate::trees::CARD_OUT)),
+            ("RING_OUT: f32", format!("{:?}", crate::trees::RING_OUT)),
+            ("RING_IN: f32", format!("{:?}", crate::trees::RING_IN)),
+            ("LEAVES: u32", format!("{}u", crate::terrain::LEAVES)),
+            ("NEEDLES: u32", format!("{}u", crate::terrain::NEEDLES)),
+        ];
+        let shared = numbers.iter().map(|(name, value)| format!("const {name} = {value};\n")).collect::<String>() + include_str!("shaders/octree.wgsl");
         let shader = |label, source: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl((shared.clone() + source).into()) });
         let module = shader("mesh", include_str!("shaders/mesh.wgsl"));
         let voxels_module = shader("voxels", include_str!("shaders/voxels.wgsl"));

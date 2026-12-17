@@ -172,7 +172,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // (All nine had to count: in a wood, where every other pixel is
         // an outline or a leaf, nearly every pixel sent its own ray, and
         // the pass was 17.8 ms for 2.9 without trees.)
-        let leaf = surface.w == 14.0 || surface.w == 15.0;
+        let leaf = is_foliage(u32(surface.w));
         var theirs = vec4<f32>(0.0);
         var count = 0.0;
         // Those right beside it (itself, or the two or four it lies
@@ -186,7 +186,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             let sent = textureLoad(first, other, 0);
             let there = textureLoad(place, other * 2, 0);
             let faces = textureLoad(facing, other * 2, 0);
-            let leaf_too = faces.w == 14.0 || faces.w == 15.0;
+            let leaf_too = is_foliage(u32(faces.w));
             let alike = dot(faces.xyz, n) > 0.95 && abs(dot(there.xyz - at.xyz, n)) < at.w;
             if (sent.x >= 0.0 && ((leaf && leaf_too) || (!leaf && alike))) {
                 // (They agree if the light they get does, the foliage's share taken evenly.)
@@ -288,7 +288,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     sunlight *= cloud_shadow(cam_xz() + at.xz, cam_alt() + at.y);
     let rd = at.xyz / far;
     // (And the sky lights a leaf card from either side as well: the side that faces up.)
-    let turned = select(1.0, sign(n.y), axis != 0u && (surface.w == 14.0 || surface.w == 15.0));
+    let turned = select(1.0, sign(n.y), axis != 0u && is_foliage(u32(surface.w)));
     // The sky's light is known for one pixel in four too: from the ones
     // this pixel lies between, each by how near it is on the screen and
     // in the world (a leaf in front of far ground takes nothing from it).

@@ -66,8 +66,8 @@ fn fs() -> @location(0) vec4<f32> {
     var sum = 0.0;
     for (var j = 0; j < DOWN; j++) {
         for (var k = 0; k < ACROSS; k++) {
-            let d = min(textureLoad(scene, vec2<i32>((2 * k + 1) * size.x / (2 * ACROSS), (2 * j + 1) * size.y / (2 * DOWN)), 0).rgb, vec3<f32>(0.98));
-            sum += log(max(dot(2.0 * d / (1.0 - d), vec3<f32>(0.2126, 0.7152, 0.0722)) / was, 1e-4));
+            let d = textureLoad(scene, vec2<i32>((2 * k + 1) * size.x / (2 * ACROSS), (2 * j + 1) * size.y / (2 * DOWN)), 0).rgb;
+            sum += log(max(dot(unshown(d), vec3<f32>(0.2126, 0.7152, 0.0722)) / was, 1e-4));
         }
     }
     let day = daylight();

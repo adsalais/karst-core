@@ -257,6 +257,12 @@ fn shown(c: vec3<f32>) -> vec3<f32> {
     return c * 0.5 / (1.0 + c * 0.5);
 }
 
+// The light that is shown as `d` (not quite to white, where it has no end).
+fn unshown(d: vec3<f32>) -> vec3<f32> {
+    let c = min(d, vec3<f32>(0.98));
+    return 2.0 * c / (1.0 - c);
+}
+
 // How much of the main light the land around sends back onto the ground
 // (see `lit`). The sky's own light is less than half the plain tint the
 // ground had before there was a sky (0.11, 0.23, 0.66 against 0.30, 0.50,
@@ -515,6 +521,11 @@ fn plane(cell: u32) -> vec4<f32> {
     return vec4<f32>(n, middle - 0.5 * (n.x + n.y + n.z)) * UNIT;
 }
 
+// Whether a material is a tree's foliage.
+fn is_foliage(material: u32) -> bool {
+    return material == LEAVES || material == NEEDLES;
+}
+
 // What surface cell `cell` is made of.
 fn cell_material(cell: u32) -> u32 {
     return nodes[cell] >> 24u;
@@ -631,7 +642,7 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
         } else {
             if (surface != NO_CELL) {
                 let material = cell_material(surface);
-                leafy = select(0u, material, material == 14u || material == 15u);
+                leafy = select(0u, material, is_foliage(material));
             }
             if (!near_to_read && unsure && leafy == 0u && surface == NO_CELL) {
                 // Just come to where the rings hold foliage, and in solid:
@@ -644,10 +655,10 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
             } else if (leafy != 0u) {
                 // Foliage lets the ray by, and counts for nothing where it has lost its leaves.
                 // (Nor before `leaves_from`, in a ring that holds some because the finer ones are not loaded: `leaves_near` counts that.)
-                if (!near_to_read && !(leafy == 14u && cover < 1.0 && leaf_gone(hit.ring, p, cover))) {
+                if (!near_to_read && !(leafy == LEAVES && cover < 1.0 && leaf_gone(hit.ring, p, cover))) {
                     if (hit.leaves == 0.0) {
                         hit.leaf_from = t;
-                        hit.needles = f32(leafy == 15u);
+                        hit.needles = f32(leafy == NEEDLES);
                     }
                     hit.leaves += across * cell * select(1.0, 0.5, surface != NO_CELL);
                     if (hit.leaves > LEAVES_DEEP) {
@@ -792,7 +803,7 @@ fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32, coarser
             var share = 1.0;
             if (surface != NO_CELL) {
                 let material = cell_material(surface);
-                leafy = select(0u, material, material == 14u || material == 15u);
+                leafy = select(0u, material, is_foliage(material));
                 if (leafy != 0u) {
                     // (The share of the way across it that is under its plane.)
                     let d = plane(surface);
@@ -801,9 +812,9 @@ fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32, coarser
                     share = clamp(max(-coming, 0.0) + max(-going, 0.0), 0.0, 1e9) / max(abs(coming) + abs(going), 1e-6);
                 }
             }
-            if (leafy != 0u && share > 0.0 && !(leafy == 14u && cover < 1.0 && leaf_gone(ring, p, cover))) {
+            if (leafy != 0u && share > 0.0 && !(leafy == LEAVES && cover < 1.0 && leaf_gone(ring, p, cover))) {
                 if (found.x == 0.0) {
-                    found = vec3<f32>(0.0, t, f32(leafy == 15u));
+                    found = vec3<f32>(0.0, t, f32(leafy == NEEDLES));
                 }
                 found.x += way * share;
             }
@@ -813,12 +824,18 @@ fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32, coarser
     return vec4<f32>(found, f32(leafy));
 }
 
-// (A ray toward the sun starts BIAS cells off the surface: the triangles
-// are not quite where the octree's surface is. The program writes it,
-// from how far the simplified mesh may be off: mesh.rs. BIAS_COARSER
-// is the same for every ring but the finest, whose meshes may be
-// further off, and BIAS_FAR for the rings whose cells are FAR_CELL
-// wide or wider, further still.)
+// Where a ray from a surface the mesh pass drew starts: `at` is where
+// the surface is (cm from the camera) with a cell's width there, `n`
+// the way it faces. BIAS cells off it: the triangles are not quite
+// where the octree's surface is. The program writes it, from how far
+// the simplified mesh may be off: mesh.rs. BIAS_COARSER is the same
+// for every ring but the finest, whose meshes may be further off, and
+// BIAS_FAR for the rings whose cells are FAR_CELL wide or wider,
+// further still.
+fn ray_start(at: vec4<f32>, n: vec3<f32>) -> vec3<f32> {
+    return at.xyz + n * at.w * select(select(BIAS, BIAS_COARSER, at.w > 1.5), BIAS_FAR, at.w >= FAR_CELL - 0.5);
+}
+
 // A ray toward the sun stays in a ring for this many of the ring's cells,
 // so that the steps a ray along a slope can take have an end. (With 160
 // steps and no such rule, a slope in the shade of a low sun was lit in
@@ -834,9 +851,9 @@ const SUN: f32 = 0.004625;
 // `material`: what is there (a leaf's ray starts inside its foliage).
 fn sun_ray(at: vec4<f32>, n: vec3<f32>, material: u32) -> Hit {
     // (In the ring whose cells are that wide.)
-    let start = at.xyz + n * at.w * select(select(BIAS, BIAS_COARSER, at.w > 1.5), BIAS_FAR, at.w >= FAR_CELL - 0.5);
+    let start = ray_start(at, n);
     let ring = u32(log2(at.w) + 0.5);
-    let inside = select(0u, material, material == 14u || material == 15u);
+    let inside = select(0u, material, is_foliage(material));
     if (at.w >= FOLIAGE_CELL) {
         return trace(start, globals.sun.xyz, ring, REACH, SUN, false, inside, 0.0);
     }
@@ -858,7 +875,7 @@ fn sun_ray(at: vec4<f32>, n: vec3<f32>, material: u32) -> Hit {
         ray.leaves += ray.unknown;
         if (near.x == 0.0) {
             ray.leaf_from = coarse_from;
-            ray.needles = f32(near.w == 15.0);
+            ray.needles = f32(near.w == f32(NEEDLES));
         }
     }
     if (near.x > 0.0) {
@@ -897,8 +914,8 @@ const SKY_UP: f32 = 3000.0;
 const SKY_LEAST: f32 = 0.15;
 const SKY_RAYS: i32 = 3;
 fn sky_open(at: vec4<f32>, n: vec3<f32>, material: u32) -> f32 {
-    let start = at.xyz + n * at.w * select(select(BIAS, BIAS_COARSER, at.w > 1.5), BIAS_FAR, at.w >= FAR_CELL - 0.5);
-    let inside = select(0u, material, material == 14u || material == 15u);
+    let start = ray_start(at, n);
+    let inside = select(0u, material, is_foliage(material));
     var open = 0.0;
     for (var k = 0; k < SKY_RAYS; k++) {
         var dir = vec3<f32>(0.0, 1.0, 0.0);

@@ -318,12 +318,12 @@ fn look_of(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, ey
     if (m == 13u && far < 6000.0) {
         return bark(axis, base, local, n, wide, look);
     }
-    if (m == 14u || m == 15u) {
+    if (is_foliage(m)) {
         if (axis != 0u) {
             // A leaf card (mesh.wgsl: its own number is where wood has its way): no two sprays the same green, and in autumn each turns in its own time.
             let own = f32(axis) / 255.0;
             look.colour *= 0.85 + 0.45 * own;
-            if (m == 14u) {
+            if (m == LEAVES) {
                 look.colour *= season_leaf(LEAF, own) / max(season_leaf(LEAF, 0.5), vec3<f32>(1e-4));
             }
             look.normal = n;
