@@ -1,0 +1,47 @@
+// What every pass that draws the world is told, and the octrees. (The
+// numbers shared with the program are put before this file by gpu.rs,
+// and after it seasons.wgsl, air.wgsl, leaves.wgsl and rays.wgsl: every
+// such pass has them all.)
+
+struct Globals {
+    view_proj: mat4x4<f32>,
+    sun: vec4<f32>,          // xyz: toward the sun, w: not 0 for a ray toward it for every pixel
+    // x: how far (in its cells) a ring hands over to the next, w: not 0 for the steps view.
+    rings: vec4<f32>,
+    // Where the eye is in each ring's window, in the ring's cells.
+    eye_in_window: array<vec4<f32>, RINGS>,
+    // Each ring's window: its first chunk.
+    window: array<vec4<i32>, RINGS>,
+    // The way the camera looks, and how far the picture reaches to its right and up at one unit ahead.
+    forward: vec4<f32>,      // (w, and right's: how far aside this frame is drawn, in the picture's -1 to 1)
+    right: vec4<f32>,
+    up: vec4<f32>,           // w: how wide a pixel is there
+    // The main light, `sun` above: x: not 0 if it is the moon, y: the sine
+    // of the sun's own height, z: the sun's strength at this time of year,
+    // w: how far into winter (0 to 1).
+    light: vec4<f32>,
+    clock: vec4<f32>,        // x: seconds since the start, y: the month (0 to 12), z: how high the eye is above the lake (cm), w: not 0 (the viewer): every ground is shown as this one
+    // The night sky (sky.rs): the sky's own axes as directions in the world
+    // (xyz of 0, 1, 2), toward the moon (3) and toward the sun as the sky
+    // has it (4). w of 0: how much of the moon's face is lit, of 1 and 2: how
+    // strong tonight's meteor shower is and which, of 3: the moon's size.
+    sky: array<vec4<f32>, 5>,
+    // The weather (weather.rs), seven rows:
+    // 0: share of the sky under low cloud, rain or snow (0 to 1), fog, mist over low ground;
+    // 1: temperature at the lake (C), how wet the ground is, how far the lake is frozen, lightning's brightness now;
+    // 2: how far the clouds have drifted (x, z, cm), their base above the lake and the layer's depth (cm);
+    // 3: their kind (0 layer, 0.5 heaps, 1 storm towers), their density, the high cirrus, the mean share of sunlight they let through;
+    // 4: the lightning's foot from the camera (x, -, z; cm) with storminess in y, and its seed (-1: none) in w;
+    // 5: how far rain is blown sideways per cm of fall (x, z), strength of sun rays in the haze, lightning held a few frames;
+    // 6: the weather's number (0 clear to 1 storm), its word, how much of a blizzard it is here.
+    wx: array<vec4<f32>, 7>,
+    // The snow lying (cm) at sixteen heights above the lake, BAND_CM apart.
+    snow: array<vec4<f32>, 4>,
+    // The exposure (meter.wgsl): x: not 0 if it follows the picture, y: not 0 if it does so at once.
+    meter: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> globals: Globals;
+// The chunks' octrees (octree.rs), and for every chunk of every ring's
+// window where its octree is (`Streamer::grid`).
+@group(0) @binding(1) var<storage, read> nodes: array<u32>;
+@group(0) @binding(2) var<storage, read> grid: array<u32>;

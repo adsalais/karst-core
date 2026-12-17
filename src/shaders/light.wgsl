@@ -1,6 +1,6 @@
 // Gives each pixel its colour: the surface the mesh pass drew there, lit
 // by the sun, whose ray is traced through the octrees, and by the sky.
-// (octree.wgsl comes before this file.)
+// (rays.wgsl comes before this file.)
 
 @group(1) @binding(0) var place: texture_2d<f32>;    // what mesh.wgsl drew: see `Drawn` there
 @group(1) @binding(1) var facing: texture_2d<f32>;
@@ -63,7 +63,7 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 // Far off, where a leaf is under a pixel, the leaves go and the even
 // share is left. And the sun is 0.53 degrees wide: a leaf's shadow is
 // blurred over a hundredth of how far the leaf is, each side (`strip`
-// in octree.wgsl). (The leaves were drawn sharp from any distance, only
+// in leaves.wgsl). (The leaves were drawn sharp from any distance, only
 // paler from 2 m to 10 m: under a bough 4 m up the ground had every
 // leaf's outline, as if cut out.)
 const LEAF_LAYERS: i32 = 10;    // the layers whose leaves are drawn; deeper ones are taken evenly

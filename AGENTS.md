@@ -23,7 +23,7 @@ Nothing is drawn thinner than a pixel and a half.
 - So a thing is made as thick as it is seen, where it is seen. A
   ring's wood is never thinner than three quarters of its cells
   (`Skeleton::wood`). Nothing of a fir's spray is thinner than a pixel
-  and a half (`frond_seen` in octree.wgsl).
+  and a half (`frond_seen` in leaves.wgsl).
 - A pattern of fine parts, needles, leaflets, the grain of a texture,
   is closed into the shape its parts fill before they come down to a
   pixel: the needles of a frond widen into a strip, a leaf card
@@ -120,7 +120,7 @@ reflections, what is under the crosshair, what the walker stands on, and
 anything of the kind that comes later. A ray is never tested against the
 meshes, and the pass that draws the meshes traces nothing: it only says
 what is seen in each pixel, and the passes after it send their rays
-through the octrees (`trace` in `shaders/octree.wgsl`; on the program's
+through the octrees (`trace` in `shaders/rays.wgsl`; on the program's
 side, the octrees kept in `stream.rs`). The meshes are for the eye only.
 
 Collision uses the octree, whenever it can: what the walker stands on,
@@ -743,8 +743,10 @@ Update this list with each piece.
   the rings' octrees; the sky's light is a plain tint, of the sky's colours.
 - The voxel view (V, `--voxels`): the octrees themselves, a ray a pixel,
   each chunk in its colour: `shaders/voxels.wgsl`. What the passes share
-  (the octrees, the ray through them, the light) is in
-  `shaders/octree.wgsl`.
+  is in five files, each put before every such pass: what they are
+  told and the octrees (`shaders/globals.wgsl`), the seasons
+  (`seasons.wgsl`), the light and the air (`air.wgsl`), foliage and
+  the leaves on a card (`leaves.wgsl`), the rays (`rays.wgsl`).
 - A ray toward the sun for one pixel in four (`shaders/first.wgsl`, a
   pass half as wide and half as high, timed with the light pass); the
   light pass sends a ray for another pixel only where the nine traced
@@ -761,7 +763,7 @@ Update this list with each piece.
   moon as the light once the sun has set, its phases, the stars, the
   Milky Way and the shooting stars (`sky.rs`, tested there;
   `shaders/sky.wgsl`, with the noise of `clouds.rs`); the plain sky and
-  the main light's colour are in `shaders/octree.wgsl`, and light the
+  the main light's colour are in `shaders/air.wgsl`, and light the
   ground. The clock in the top right corner, and while the mouse is free
   two sliders at the bottom, the time of day and the date (`hud.rs`
   says where they are, `shaders/blit.wgsl` draws them); `--hour`,
@@ -781,7 +783,7 @@ Update this list with each piece.
   steps through their layer, `clouds` in `shaders/sky.wgsl`), cirrus,
   the grey sky under a closed deck, the clouds' shadows on the ground
   (from their outlines seen from above: no ray), fog, mist and the
-  blue of distance (`fogged`, `hazed` in `shaders/octree.wgsl`), the
+  blue of distance (`fogged`, `hazed` in `shaders/air.wgsl`), the
   sun's rays in the haze; on the ground the snow that lies, as a look
   (patches first, then all white; no depth), hoar frost and wet
   (`shaders/light.wgsl`). The clock says the temperature and the
@@ -865,7 +867,7 @@ Update this list with each piece.
   up, with their mean tint, and the rings finer than 16 cm make no
   triangles of it (`land::Column::draws_foliage`). To a ray toward the
   sun foliage is not a wall: the light gets through, less with depth
-  (`through_leaves` in octree.wgsl), so the leaves inside a mass are lit
+  (`through_leaves` in leaves.wgsl), so the leaves inside a mass are lit
   and the shade under a tree is soft. The seasons are Karst's: new
   leaves pale, each spray turning in its own time, sprays falling one by
   one and the mass a cube of 32 cm at a time, the same cubes for the
@@ -900,7 +902,7 @@ Update this list with each piece.
   from how far, and whether it was needles (first.wgsl keeps the three
   beside the light); the light pass takes the foliage as layers, one
   every 30 cm, and draws each layer's sprays with the leaf cards' own
-  functions (`shoot`, `fir_spray`, now in octree.wgsl) over the plane
+  functions (`shoot`, `fir_spray`, now in leaves.wgsl) over the plane
   that faces the sun, with clumps half a metre wide. Under thin foliage
   single sprays show, under a deep crown a mottled shade with the
   boughs' shadows in it, as dark as 0.04 of the sun. (It was one grey,
@@ -1086,7 +1088,7 @@ Update this list with each piece.
 - The graphics card has an octree's cells as one number each, not
   three: the plane nearest to the cell's eight corners, with its
   material (`Tree::for_rays` in octree.rs, made by the threads that
-  make the meshes; `plane` in octree.wgsl). The program keeps the
+  make the meshes; `plane` in rays.wgsl). The program keeps the
   corners: the mesh is made from them. The idea is hy3d's, a surface
   kept as where it is and how it faces. The start view's octrees are
   27.1 M numbers on the card for 67.9 M, and it takes 334 MB for 505;
@@ -1107,7 +1109,7 @@ Update this list with each piece.
   was most of what a tree's octrees held: 49.4 M numbers for 14.5 M,
   the oak from 7 m. A ray toward the sun from a finer ring reads the
   foliage of its first 10 m from the 16 cm ring (`leaves_near` in
-  octree.wgsl, called by `sun_ray` for the rays nothing stopped), and
+  rays.wgsl, called by `sun_ray` for the rays nothing stopped), and
   counts it itself from where it has gone on to that ring. The oak
   loads in 1.60 s for 2.64 from 1.6 m (149 MB on the card for 325),
   0.94 for 1.80 from 7 m (99 MB for 245), 0.27 for 0.47 from 16 m
@@ -1240,7 +1242,7 @@ Update this list with each piece.
   picture (clouds, later a falling tree) and is held by the range alone.
 - The seasons, from Karst, as far as there is anything for them to
   change: the grass's colour (straw from autumn, fresh green in spring:
-  `season_grass` in `shaders/octree.wgsl`), with the sun's course and
+  `season_grass` in `shaders/seasons.wgsl`), with the sun's course and
   strength above. The snow is the land's own, high up, all year. Not
   yet: what belongs to the blades of grass, the flowers, the trees and
   their fallen leaves.
@@ -1255,7 +1257,7 @@ Update this list with each piece.
   `--loading F` put them in a picture.
 - The camera, walking and flying: `game.rs`. The window, the keys and the
   mouse: `window.rs`.
-- The sun's shadow, soft: `light.wgsl`, `trace` in `octree.wgsl`. One
+- The sun's shadow, soft: `light.wgsl`, `trace` in `rays.wgsl`. One
   ray toward the sun's middle; in each cell it crosses that the surface
   passes through, how far it is from the surface as a share of the way
   gone, which is how wide a cone about it stays clear. The sun is 0.53

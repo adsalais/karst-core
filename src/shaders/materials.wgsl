@@ -3,7 +3,7 @@
 // detail read from three small textures (detail.rs). From Karst's
 // materials.wgsl and composite.wgsl. Nothing here is traced or stored: it
 // is worked out for the pixel from the place the mesh pass drew.
-// (octree.wgsl comes before this file, light.wgsl after.)
+// (rays.wgsl comes before this file, light.wgsl after.)
 //
 // A place is given as `base`, whole cm in the world, and `local`, cm from
 // there: the two together are exact however far from the world's origin.

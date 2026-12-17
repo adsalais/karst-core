@@ -175,14 +175,14 @@ pub struct View {
     pub sun: Vec3,
     /// Of it: 1 if it is the moon, the sine of the sun's own height, the sun's strength at this time of year, how far into winter (0 to 1).
     pub light: [f32; 4],
-    /// The night sky, as octree.wgsl's `Globals` says.
+    /// The night sky, as globals.wgsl's `Globals` says.
     pub sky: [[f32; 4]; 5],
     /// Seconds since the start, and the month (0 to 12).
     pub seconds: f32,
     pub month: f32,
     /// How high the eye is above the lake (cm).
     pub above_lake: f32,
-    /// The weather, as octree.wgsl's `Globals` says (`Weather::uniforms`).
+    /// The weather, as globals.wgsl's `Globals` says (`Weather::uniforms`).
     pub wx: [[f32; 4]; 7],
     /// The snow lying (cm) at `weather::BANDS` heights above the lake.
     pub snow: [[f32; 4]; 4],
@@ -535,7 +535,7 @@ impl Renderer {
             ("LEAVES: u32", format!("{}u", crate::terrain::LEAVES)),
             ("NEEDLES: u32", format!("{}u", crate::terrain::NEEDLES)),
         ];
-        let shared = numbers.iter().map(|(name, value)| format!("const {name} = {value};\n")).collect::<String>() + include_str!("shaders/octree.wgsl");
+        let shared = numbers.iter().map(|(name, value)| format!("const {name} = {value};\n")).collect::<String>() + concat!(include_str!("shaders/globals.wgsl"), include_str!("shaders/seasons.wgsl"), include_str!("shaders/air.wgsl"), include_str!("shaders/leaves.wgsl"), include_str!("shaders/rays.wgsl"));
         let shader = |label, source: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl((shared.clone() + source).into()) });
         let module = shader("mesh", include_str!("shaders/mesh.wgsl"));
         let voxels_module = shader("voxels", include_str!("shaders/voxels.wgsl"));

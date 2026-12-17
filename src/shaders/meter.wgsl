@@ -16,7 +16,7 @@
 // the flicker there is: pixels changing by more than 4 levels from a
 // frame to the next (the middle of 24 pairs), three views: 251, 242 and
 // 1 539, for 196, 112 and 1 427 at an exposure of 1.
-// (octree.wgsl comes before this file.)
+// (rays.wgsl comes before this file.)
 
 @group(1) @binding(0) var scene: texture_2d<f32>;    // the picture the light pass has just drawn
 @group(1) @binding(1) var before: texture_2d<f32>;   // x: the exposure it was drawn with, y: the seconds then

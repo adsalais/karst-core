@@ -1,6 +1,6 @@
 // Draws the chunks' meshes: for each pixel, where the surface seen in it
 // is, which way it faces and what it is made of. Nothing is traced here:
-// light.wgsl gives the pixel its light. (octree.wgsl comes before this
+// light.wgsl gives the pixel its light. (rays.wgsl comes before this
 // file, for what the passes are told.)
 
 struct Drawn {
@@ -90,7 +90,7 @@ fn vs(v: VIn) -> VOut {
 }
 
 // (The leaves and their sprays, `shoot` and `fir_spray_seen`, are in
-// octree.wgsl: the light pass draws their shadows with them.)
+// leaves.wgsl: the light pass draws their shadows with them.)
 
 @fragment
 fn fs(v: VOut) -> Drawn {

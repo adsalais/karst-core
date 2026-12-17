@@ -1,0 +1,89 @@
+// What the month does to colours, and the grounds' plain colours.
+// (globals.wgsl comes before this file.)
+
+// The seasons, from Karst: what the month does to the grass's colour and
+// to the leaves, which turn and fall. (Not here yet: the blades, the
+// flowers, the leaves on the ground.)
+
+// How dry the grass is: green in summer, straw by November, and green again
+// from March to mid-May.
+fn grass_dry(m: f32) -> f32 {
+    return select(1.0 - smoothstep(2.0, 4.3, m), smoothstep(8.0, 11.5, m), m > 6.0);
+}
+
+// How new the leaves are: small, pale and yellow-green in April.
+fn leaf_fresh(m: f32) -> f32 {
+    return 1.0 - smoothstep(3.2, 4.8, m);
+}
+
+// How much of its foliage a broadleaf tree carries (pines and firs keep
+// theirs): leaves fall from October to mid-December and grow back from
+// mid-March to mid-May. (Karst's, as the two that follow.)
+fn leaf_cover(m: f32) -> f32 {
+    return select(smoothstep(2.4, 4.3, m), 1.0 - smoothstep(9.9, 11.4, m), m > 7.0);
+}
+
+// How far the leaves have turned to their autumn colour (September to mid-October).
+fn leaf_turn(m: f32) -> f32 {
+    return smoothstep(8.5, 10.3, m);
+}
+
+// A broadleaf's leaves through the year. `c`: their summer colour; `v`:
+// a number (0 to 1) that differs from spray to spray, so that a tree
+// turns spray by spray and not all in one tone. (An oak's: orange-brown
+// to rust.)
+fn season_leaf(c: vec3<f32>, v: f32) -> vec3<f32> {
+    let m = globals.clock.y;
+    // New leaves are pale and yellow-green.
+    let o = c * mix(vec3<f32>(1.0), vec3<f32>(1.32, 1.28, 0.72), leaf_fresh(m));
+    let turn = leaf_turn(m + (v - 0.5) * 0.9);
+    if (turn <= 0.0) {
+        return o;
+    }
+    var a = mix(vec3<f32>(0.50, 0.25, 0.045), vec3<f32>(0.34, 0.15, 0.045), v);
+    // The last leaves to hang on are brown.
+    a = mix(a, vec3<f32>(0.27, 0.15, 0.07), smoothstep(10.4, 11.4, m) * 0.7);
+    return mix(o, a * clamp(dot(c, vec3<f32>(0.3, 0.6, 0.1)) / 0.14, 0.35, 2.2), turn);
+}
+
+// The summer colour of leaves.
+const LEAF: vec3<f32> = vec3<f32>(0.075, 0.19, 0.045);
+
+// Have the leaves gone from where `p` is (in ring `ring`'s window, in its
+// cells)? In autumn a crown thins out a cube of 32 cm at a time, the
+// same cubes for the mass that is drawn (mesh.wgsl) and for the rays
+// (`trace`): fixed in the world, so that nothing of it changes from one
+// frame to the next. `cover`: `leaf_cover` now.
+fn leaf_gone(ring: u32, p: vec3<f32>, cover: f32) -> bool {
+    let cell = i32(1u << ring);
+    let cube = globals.window[ring].xyz * (2 * cell) + vec3<i32>(floor(p * f32(cell) / 32.0));
+    var h = bitcast<u32>(cube.x) * 0x9E3779B1u ^ bitcast<u32>(cube.y) * 0x85EBCA77u ^ bitcast<u32>(cube.z) * 0xC2B2AE3Du;
+    h = (h ^ (h >> 15u)) * 0x2C1B3C6Du;
+    h = (h ^ (h >> 12u)) * 0x297A2D39u;
+    // (The mass is gone when three leaves in ten are left: the last are
+    // single sprays. Its last cubes hung in a bare crown as dark flat
+    // scraps, each a piece of its surface.)
+    return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0 >= (cover - 0.3) / 0.7;
+}
+
+// Grass through the year: straw-coloured from autumn, fresh green in spring.
+fn season_grass(c: vec3<f32>) -> vec3<f32> {
+    let m = globals.clock.y;
+    let dry = grass_dry(m);
+    let lum = dot(c, vec3<f32>(0.3, 0.6, 0.1));
+    let o = mix(c, vec3<f32>(0.37, 0.30, 0.13) * (lum / 0.17), dry * 0.9);
+    return o * mix(vec3<f32>(1.0), vec3<f32>(1.10, 1.18, 0.80), leaf_fresh(m) * (1.0 - dry));
+}
+
+fn albedo(material: u32) -> vec3<f32> {
+    switch material {
+        case 1u: { return season_grass(vec3<f32>(0.095, 0.235, 0.05)); }   // grass
+        case 3u: { return vec3<f32>(0.42, 0.40, 0.37); }     // rock
+        case 5u: { return vec3<f32>(0.62, 0.55, 0.40); }     // sand
+        case 6u: { return vec3<f32>(0.90, 0.93, 0.98); }     // snow
+        case 13u: { return vec3<f32>(0.285, 0.245, 0.20); }  // bark (Karst's)
+        case 14u: { return season_leaf(LEAF, 0.5); }         // leaves
+        case 15u: { return vec3<f32>(0.035, 0.10, 0.045); }  // needles (Karst's)
+        default: { return vec3<f32>(1.0, 0.0, 1.0); }
+    }
+}

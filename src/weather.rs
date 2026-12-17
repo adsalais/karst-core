@@ -418,7 +418,7 @@ impl Weather {
     }
 
     /// For the shaders: seven rows of numbers (see `Globals::wx` in
-    /// octree.wgsl for what each is), and the snow depth by height.
+    /// globals.wgsl for what each is), and the snow depth by height.
     pub fn uniforms(&self, cam: DVec3, water: f64) -> ([[f32; 4]; 7], [[f32; 4]; 4]) {
         let (base, depth) = self.base_and_depth();
         let precip = self.precip();

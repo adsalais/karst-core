@@ -55,7 +55,7 @@ fn vertex(cell: &Cell) -> (Vec3, Vec3) {
 }
 
 /// How far (in cells) the simplified surface may be from the whole one.
-/// The rays start further than this off the mesh (`BIAS` in octree.wgsl,
+/// The rays start further than this off the mesh (`BIAS` in rays.wgsl,
 /// written from here): a mesh that dips under the octrees' surface would
 /// be in its own shadow. Measured on Karst's start view, 1280 x 720, with
 /// the rays starting 0.25 of a cell off: no speck at 0.1, dark specks on
@@ -69,7 +69,7 @@ pub const TOLERANCE: f32 = 0.1;
 /// card for 638, a mesh pass of 0.48 ms for 0.75, and loads in 3.45 s
 /// for 3.75. Against the whole mesh, 592 pixels are more than 24 levels
 /// off for 62, none of them a dark speck that could be found: the rays
-/// start further off these meshes (`BIAS_COARSER` in octree.wgsl). At
+/// start further off these meshes (`BIAS_COARSER` in rays.wgsl). At
 /// 0.4 it is 7.7 M triangles and 1130 pixels.
 pub const TOLERANCE_COARSER: f32 = 0.25;
 /// From this ring out, the graphics card's meshes (mesher.rs) may be
@@ -79,7 +79,7 @@ pub const TOLERANCE_COARSER: f32 = 0.25;
 /// trees 54.7 M for 66.6 M; 1519 pixels of the start view are more
 /// than 24 levels off, none that could be told looking at the two side
 /// by side. From ring 1 it is 11.5 M triangles: no fewer. The rays
-/// start further off these meshes (`BIAS_FAR` in octree.wgsl).
+/// start further off these meshes (`BIAS_FAR` in rays.wgsl).
 pub const FAR_FROM: usize = 3;
 pub const TOLERANCE_FAR: f32 = 1.0;
 /// A direction in two bytes (the octahedron's eight faces laid flat), as mesh.wgsl reads it back.

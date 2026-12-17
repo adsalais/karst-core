@@ -1,6 +1,6 @@
 // The voxel view: the octrees themselves, a ray a pixel, every cell a cube
 // and every chunk in a colour of its own, with a line round it.
-// (octree.wgsl comes before this file.)
+// (rays.wgsl comes before this file.)
 
 struct VOut {
     @builtin(position) clip: vec4<f32>,
