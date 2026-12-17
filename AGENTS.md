@@ -460,6 +460,16 @@ Tried and dropped:
   building the octrees 7 %. None of that is the graphics card's kind
   of work as it is written.
 
+- A ray going on from the cube it was in at its last step, in place
+  of going down the chunk's octree from the top at every step (branch
+  `perf/rays-go-on-from-where-they-were`, not merged): the node come
+  to at each level kept in a small array, and the next step begun at
+  the smallest cube the two points share. The pictures the same to
+  the pixel; the light pass 2.37 to 2.45 ms for 2.01 to 2.09 on the
+  start view, and 9.92 to 10.46 ms for 8.31 to 8.74 in a wood of 100
+  trees (A B B A, twice). Keeping the way costs the shader more than
+  the few reads from the top it saves.
+
 Weighed and not made:
 
 - The rays finding a cube by going down one tree of pointers, in
