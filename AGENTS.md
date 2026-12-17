@@ -655,6 +655,18 @@ Update this list with each piece.
   alternated). The oak's pictures are the same to the pixel without
   the blending of frames; the fir's differ by as much as two runs of
   one build do (some 70 pixels).
+- The chunks are drawn the nearest first (`Renderer::render`): what
+  is behind something already drawn is thrown out by its depth before
+  its pixels are worked out. They were drawn in no order. The mesh
+  pass with 100 trees round the start is 3.85 ms for 6.8 (eight runs,
+  A B B A), with 25 trees 2.77 for 4.2, a crown seen from under it
+  0.67 for 0.98, the fir 0.57 for 0.62, the oak from 7 m 0.23 for
+  0.27, the start view the same (0.51 and 0.50). With frames not
+  blended, 5 pixels of the wood of 25 differ, none by more than 8
+  levels: two surfaces at one depth, and which is drawn first.
+  (With frames blended two runs of one build differ by more: some
+  2400 pixels by more than 8 levels and none by more than 24, with
+  the order the chunks arrived in while loading.)
 - Occlusion culling, Karst's as it was (occlusion.rs): a chunk whose
   box is wholly behind what an earlier frame saw is not drawn.
   `--no-occlusion` leaves it out. It hides little: with 100 trees
