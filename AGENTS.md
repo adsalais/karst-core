@@ -142,6 +142,36 @@ comparing the thing's own size with the cell's ("a shape thinner than a
 cell is left out"), so that it holds for every ring, and for rings that do
 not exist yet.
 
+## A map of the ground, where a ray would be sent every frame
+
+Before sending rays every frame for something that does not change
+from one frame to the next (what stands over the ground: crowns, a
+roof, foliage), consider a map: a picture of the ground round the
+camera, one column of the world a pixel, filled by rays through the
+octrees, and read by the passes with a lookup. It is still the octree
+that answers; the answer is kept.
+
+- A column keeps its place as the camera moves: the picture comes
+  round, and a column is found in it by its number in the world. So
+  nothing in it changes when the camera does, which a ray from each
+  pixel cannot promise.
+- A band of rows is made again each frame, the whole map in half a
+  second to a second: trees load, things are built and cut. What is
+  made again must not depend on where the camera is, or it comes and
+  goes (the streaks under the oak's limbs did).
+- Read between the columns, never the nearest one, and let it count
+  for less and less toward its edge: no squares, no line where it ends.
+- Where the height matters, keep heights in it (a top, a bottom) and
+  let the reader compare its own.
+- A fine map near and a coarse one beyond, when an edge must be true
+  near the camera.
+
+The three there are: `shaders/crowns.wgsl` (where the leaves fall, and
+the foliage over the ground for the sky's light) and
+`shaders/cover.wgsl` (what rain and snow do not fall through). What
+they gave is told with each under "What has been migrated". Not for
+what moves with the sun or the camera: the sun's shadows stay rays.
+
 ## Keep it simple
 
 - The simplest thing that does the job, first. No option, layer, cache or
@@ -791,6 +821,14 @@ Update this list with each piece.
   in four, every frame: light pass 6.99 to 7.15 ms in November, nine
   trees in view, for 6.46 to 6.56 with the map and 5.43 to 5.56 without
   the leaves. The map's own pass is outside that measure.)
+- The sky's light under foliage is read from a map (`sky_light` in
+  `shaders/light.wgsl`, filled by `shaders/crowns.wgsl` with the
+  crowns'): how much foliage each column of 1.28 m holds, and how high
+  it begins and ends, so that a place knows how much is over it at its
+  own height. (It was three rays upward for one pixel in four, through
+  cells of 1.28 m, which drew the cells on the ground as squares.
+  Light pass, the wood of 100: 5.19 to 5.27 ms for 6.73 to 6.81 in
+  July, 7.85 to 7.94 for 9.28 to 9.41 on December snow.)
 - The sky, from Karst: the sun's course by the hour and the date, the
   moon as the light once the sun has set, its phases, the stars, the
   Milky Way and the shooting stars (`sky.rs`, tested there;
