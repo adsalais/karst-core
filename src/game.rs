@@ -165,12 +165,23 @@ impl Game {
         }
     }
 
+    /// The mouse at `cursor` in a window of `size`, on a slider or dragging
+    /// `drag`: sets what the slider stands for. `press`: the button has
+    /// just gone down. Whether it was on one.
+    pub fn slide_at(&mut self, size: (u32, u32), cursor: Option<(f64, f64)>, drag: &mut Option<usize>, press: bool) -> bool {
+        let Some((x, y)) = cursor else { return false };
+        let Some((slider, along)) = crate::hud::slider_at(size.0, size.1, x, y, if press { None } else { *drag }, self.sliders().len()) else { return false };
+        self.slide(slider, along);
+        *drag = Some(slider);
+        true
+    }
+
     /// Slider `slider` of `sliders` has been put at `along` (0 to 1): the
     /// time of day, by minutes, the date, by days, the weather, which is
     /// then held there, the temperature at the lake, by degrees, how much
     /// snow lies, by half centimetres, the tree's seed, or its age, by
     /// twentieths.
-    pub fn slide(&mut self, slider: usize, along: f32) {
+    fn slide(&mut self, slider: usize, along: f32) {
         let before = self.tree;
         match self.sliders()[slider] {
             Slider::Time => self.hour = Some((along * 1440.0).round().min(1439.0) / 60.0),

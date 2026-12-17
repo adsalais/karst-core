@@ -245,11 +245,8 @@ impl Show {
 
     /// The left button on a slider, or dragging one. `press`: it has just gone down.
     fn slide(&mut self, press: bool) -> bool {
-        let (Some((x, y)), size) = (self.cursor, self.window.inner_size()) else { return false };
-        let Some((slider, along)) = hud::slider_at(size.width, size.height, x, y, if press { None } else { self.drag }, self.game.sliders().len()) else { return false };
-        self.game.slide(slider, along);
-        self.drag = Some(slider);
-        true
+        let size = self.window.inner_size();
+        self.game.slide_at((size.width, size.height), self.cursor, &mut self.drag, press)
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, event: WindowEvent) {
