@@ -258,6 +258,16 @@ fn surface_detail(r: Recipe, base: vec3<i32>, local: vec3<f32>, pixel: f32) -> v
 const BARK_WRAP: i32 = 4096;
 const BARK_TILES: vec3<f32> = vec3<f32>(34.0, 272.0, 34.0);
 const BARK_FINE: vec3<f32> = vec3<f32>(9.0, 54.0, 9.0);
+// The finer reading is there only from close: whole where a pixel is
+// CRACKS_FROM cm wide on the bark, gone where it is CRACKS_GONE (at
+// 1280 x 720, some 1.5 m and 3 m off). Its ridges are half a centimetre
+// across: left to the texture's coarser levels they went out between
+// 3 m and 5 m, where a pixel comes to cover one, and took the bark's
+// dark dashes with them. A trunk walked up to changed its bark on the
+// way. It now keeps the coarse reading's furrows alone from far to 3 m,
+// and the cracks come in over them from there.
+const CRACKS_FROM: f32 = 0.15;
+const CRACKS_GONE: f32 = 0.3;
 
 fn bark(axis: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, wide: f32, look: Look) -> Look {
     // The way the part runs (the byte back to a direction), and two ways across it.
@@ -277,9 +287,10 @@ fn bark(axis: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, wide: f32, l
     // Ridges and furrows, and the finer cracks.
     let coarse = textureSampleLevel(fibre_detail, detail_sampler, at / BARK_TILES, max(log2(max(wide * 128.0 / BARK_TILES.x, 1e-3)), 0.0));
     let fine = textureSampleLevel(fibre_detail, detail_sampler, at.zyx / BARK_FINE + vec3<f32>(0.37, 0.11, 0.73), max(log2(max(wide * 128.0 / BARK_FINE.x, 1e-3)), 0.0));
-    let slope = turned * ((coarse.rgb - 0.5) * (BARK_TILES.x / BARK_TILES) + (fine.rgb - 0.5).zyx * (BARK_FINE.x / BARK_FINE) * 0.6);
+    let cracks = 1.0 - smoothstep(CRACKS_FROM, CRACKS_GONE, wide);
+    let slope = turned * ((coarse.rgb - 0.5) * (BARK_TILES.x / BARK_TILES) + (fine.rgb - 0.5).zyx * (BARK_FINE.x / BARK_FINE) * 0.6 * cracks);
     // (The furrows of the coarse reading go as low as Karst's did, and dark: the fine one only roughens them.)
-    let height = 0.5 + (coarse.a - 0.47) + (fine.a - 0.47) * 0.35;
+    let height = 0.5 + (coarse.a - 0.47) + (fine.a - 0.47) * 0.35 * cracks;
     out.normal = normalize(out.normal - (slope - n * dot(slope, n)) * 3.6);
     out.colour *= (0.6 + 0.8 * height) * mix(0.4, 1.0, smoothstep(0.12, 0.38, height));
     return out;
