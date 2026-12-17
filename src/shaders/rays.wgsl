@@ -439,7 +439,7 @@ const SKY_COARSER: u32 = 3u;   // rings coarser than the foliage's own
 const SKY_UP: f32 = 3000.0;
 const SKY_LEAST: f32 = 0.15;
 const SKY_RAYS: i32 = 3;
-fn sky_open(at: vec4<f32>, n: vec3<f32>, material: u32) -> vec2<f32> {
+fn sky_open(at: vec4<f32>, n: vec3<f32>, material: u32) -> f32 {
     let start = ray_start(at, n);
     let inside = select(0u, material, is_foliage(material));
     var open = 0.0;
@@ -451,36 +451,9 @@ fn sky_open(at: vec4<f32>, n: vec3<f32>, material: u32) -> vec2<f32> {
         }
         open += through_leaves(leaves_near(start, dir, SKY_UP, inside, SKY_COARSER).x);
     }
-    return vec2<f32>(mix(SKY_LEAST, 1.0, open / f32(SKY_RAYS)), rain_reaches(at, start, inside));
+    return mix(SKY_LEAST, 1.0, open / f32(SKY_RAYS));
 }
 
-// Whether rain gets to a surface (1) or something solid is over it (0):
-// a roof, an overhang, a bough. A ray straight up, as far as `SKY_UP`,
-// and only while it rains or the ground is wet. Foliage is not solid:
-// how much rain it keeps off is told by how much of the sky it hides.
-fn rain_reaches(at: vec4<f32>, start: vec3<f32>, inside: u32) -> f32 {
-    if (globals.wx[0].y <= 0.0 && globals.wx[1].y <= 0.0) {
-        return 1.0;
-    }
-    // (Not quite straight up: a ray along an axis divides by nothing.)
-    let up = normalize(vec3<f32>(0.002, 1.0, 0.003));
-    let ring = u32(log2(at.w) + 0.5);
-    if (at.w >= FOLIAGE_CELL) {
-        return f32(trace(start, up, ring, REACH, 0.001, false, inside, 0.0).t < 0.0);
-    }
-    // (From a ring finer than the foliage's, as `sun_ray` does: what the
-    // ray comes into the foliage's ring inside of is a mass of leaves or
-    // is solid, and the foliage's own ring says which.)
-    let coarse_from = REACH * FOLIAGE_CELL * 0.5;
-    let ray = trace(start, up, ring, REACH, 0.001, false, 0u, coarse_from);
-    if (ray.t >= 0.0) {
-        return 0.0;
-    }
-    if (ray.unknown > 0.0) {
-        return f32(leaves_near(start, up, coarse_from, inside, NEAR_COARSER).w != 0.0);
-    }
-    return 1.0;
-}
 
 // How much of the sun that ray says gets there (0 to 1), but for the
 // foliage it came through: that is `ray.leaves`, for `leaf_shade`.

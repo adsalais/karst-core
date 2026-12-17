@@ -8,6 +8,7 @@
 @group(1) @binding(5) var first: texture_2d<f32>;       // the sun's light for one pixel in four: first.wgsl
 @group(1) @binding(8) var sky_opens: texture_2d<f32>;   // and the sky's, for the same pixels
 @group(1) @binding(9) var metered: texture_2d<f32>;     // the exposure: meter.wgsl
+@group(1) @binding(11) var cover: texture_2d<f32>;      // what is overhead, from above: cover.wgsl
 @group(1) @binding(10) var crowns: texture_2d<f32>;     // how far under broadleaf crowns the ground is: crowns.wgsl
 
 // How far apart (of the sun's whole light) the pixels around may be for
@@ -39,6 +40,64 @@ fn under_clouds(c_in: vec3<f32>, rd: vec3<f32>, seen_to: f32, px: vec2<f32>) -> 
 }
 
 // Snow lying at a height above the lake, cm.
+// What is over a place, from one of the two maps of cover.wgsl (`level`
+// 0: the near one): x, how far it is under something rain and snow do not
+// fall through (0 to 1); y, how much foliage is over it (0 to 1).
+// `where_cm` + `part`: the place in the world, on the ground plane;
+// `h`: its height above the lake; `n`: which way it faces.
+//
+// Each of the four columns round the place says whether its top is over
+// the place, and they are weighed by how near they are: the edge of a
+// roof's dry ground is true to half a column and round at its corners.
+// (The heights weighed first, a trunk's column made a dry square two
+// columns wide.) A column's top is compared with where the ground would
+// be at that column if it went on as it faces here: on a slope the
+// ground of the next column uphill is not a roof. And what stands
+// upright asks the columns in front of it, not its own: a wall is under
+// the roof of the room it faces, and a cliff is not under itself. A
+// steep face is not taken to go on down as it faces, though: a ledge of
+// rock on a hillside has the hill at its foot, not a drop. (Taken to go
+// on, the ledges 100 m off read as under the ground before them: less
+// wet and less snowed on than the grass between.)
+fn cover_from(level: i32, where_cm: vec2<i32>, part: vec2<f32>, h: f32, n: vec3<f32>) -> vec2<f32> {
+    let shift = COVER_SHIFT + 2u * u32(level);
+    let col = f32(1u << shift);
+    let ahead = n.xz * col;
+    let asked = part + ahead;
+    let whole = where_cm + vec2<i32>(floor(asked));
+    let pos = (vec2<f32>(whole & vec2<i32>((COVER_N << shift) - 1)) + fract(asked)) / col - 0.5;
+    let first = vec2<i32>(floor(pos));
+    let f = pos - floor(pos);
+    var found = vec2<f32>(0.0);
+    for (var k = 0; k < 4; k++) {
+        let d = vec2<i32>(k % 2, k / 2);
+        let over = textureLoad(cover, ((first + d) & vec2<i32>(COVER_N - 1)) + vec2<i32>(level * COVER_N, 0), 0).xy;
+        // Where the ground would be at that column's middle.
+        let off = (vec2<f32>(d) - f) * col + ahead;
+        let ground = h - dot(n.xz, off) * min(1.0 / max(n.y, 0.7), 1.0 / max(length(n.xz), 1e-3)) * smoothstep(0.3, 0.7, n.y);
+        let w = mix(1.0 - f.x, f.x, f32(d.x)) * mix(1.0 - f.y, f.y, f32(d.y));
+        found += vec2<f32>(smoothstep(0.3 * col, 0.6 * col, over.x - ground), over.y) * w;
+    }
+    return vec2<f32>(smoothstep(0.3, 0.7, found.x), found.y);
+}
+
+// The same from both maps: the near one as far as it goes, then the far
+// one, then nothing; each less and less toward its edge, so that none
+// ends on a line. `at`: the place from the camera.
+fn sheltered(at: vec3<f32>, where_cm: vec2<i32>, part: vec2<f32>, h: f32, n: vec3<f32>) -> vec2<f32> {
+    let out = max(abs(at.x), abs(at.z)) / f32((COVER_N / 2) << COVER_SHIFT);
+    let near = 1.0 - smoothstep(0.7, 0.9, out);
+    let further = 1.0 - smoothstep(0.7, 0.9, out * 0.25);
+    var found = vec2<f32>(0.0);
+    if (near < 1.0 && further > 0.0) {
+        found = cover_from(1, where_cm, part, h, n) * further;
+    }
+    if (near > 0.0) {
+        found = mix(found, cover_from(0, where_cm, part, h, n), near);
+    }
+    return found;
+}
+
 fn snow_depth(alt: f32) -> f32 {
     let f = clamp(alt / BAND_CM, 0.0, 14.999);
     let i = u32(f);
@@ -296,11 +355,10 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let far = length(at.xyz);
     let base = globals.window[ring].xyz * i32(CHUNK * at.w);
     let look = look_of(u32(surface.w), base, globals.eye_in_window[ring].xyz * at.w + at.xyz, n, far, -at.xyz / far, far * globals.up.w, axis);
-    // The sky's light, and whether rain gets there (`sky_open`), are known
-    // for one pixel in four too: from the ones
+    // The sky's light (`sky_open`) is known for one pixel in four too: from the ones
     // this pixel lies between, each by how near it is on the screen and
     // in the world (a leaf in front of far ground takes nothing from it).
-    var open = vec2<f32>(0.0);
+    var open = 0.0;
     if (globals.sun.w != 0.0) {
         // (A ray for every pixel: the first pass was not run.)
         open = sky_open(at, n, u32(surface.w));
@@ -314,10 +372,10 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             let there = textureLoad(place, other * 2, 0);
             let off = length(there.xyz - at.xyz) / (OPEN_NEAR + far * 0.01);
             let w = (apart.x * apart.y + 1e-4) * f32(there.w >= 1.0) / (1.0 + off * off);
-            open += textureLoad(sky_opens, other, 0).xy * w;
+            open += textureLoad(sky_opens, other, 0).x * w;
             weight += w;
         }
-        open = select(vec2<f32>(1.0), open / weight, weight > 0.0);
+        open = select(1.0, open / weight, weight > 0.0);
     }
     // What the weather has left on it (not on the land's own snow): the
     // snow that lies, hoar frost, rain. From Karst. The snow is a look
@@ -374,8 +432,17 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
                 relief = normalize(relief + vec3<f32>(leaf_tilt.x, 0.0, leaf_tilt.y) * on_leaf);
             }
         }
+        // What is over it (cover.wgsl): asked only where snow lies or
+        // the ground is wet. Foliage is its own cover.
+        var over = vec2<f32>(0.0);
+        let fallen = snow_depth(above);   // cm at this height, in the open
+        if ((fallen > 0.0 || globals.wx[1].y > 0.0) && !is_foliage(u32(surface.w))) {
+            let whole = vec3<i32>(floor(local));
+            over = sheltered(at.xyz, base.xz + whole.xz, local.xz - vec2<f32>(whole.xz), above, n);
+        }
         var snowy = 0.0;
-        let depth = snow_depth(above);   // cm at this height
+        // None under a roof; under foliage as little as a fifth of it.
+        let depth = fallen * (1.0 - over.x) * (1.0 - 0.8 * over.y);
         if (depth > 0.0) {
             // Snow settles on what faces up. How much has to fall before
             // a spot is white differs from spot to spot: first a dusting
@@ -392,9 +459,9 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         colour = mix(colour, vec3<f32>(0.90, 0.93, 0.98) * (0.93 + 0.07 * vnoise(base, local, 60)), snowy);
         relief = normalize(mix(relief, n, snowy * 0.8));
         // Rain: wet things are darker, and shine (below). Where the rain
-        // gets to: not under a roof or a bough, and under foliage by how
-        // much of the sky it leaves. (Foliage itself is wet all through.)
-        let rained = select(open.y * clamp((open.x - SKY_LEAST) / (1.0 - SKY_LEAST), 0.0, 1.0), 1.0, is_foliage(u32(surface.w)));
+        // gets to: not under a roof, and under foliage by how much of it
+        // is overhead. (Foliage itself is wet all through.)
+        let rained = (1.0 - over.x) * (1.0 - over.y);
         wet = globals.wx[1].y * smoothstep(-1.0, 1.0, cold) * (1.0 - snowy) * rained;
         colour *= 1.0 - 0.38 * wet;
     }
@@ -421,10 +488,10 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         let low = pow(1.0 - max(dot(level, -rd), 0.0), 5.0);
         var mirrored = reflect(rd, level);
         mirrored = normalize(vec3<f32>(mirrored.x, max(mirrored.y, 0.02), mirrored.z));
-        shine = plain_sky(mirrored, false) * (0.04 + 0.96 * low) * ((1.0 - rough) * (1.0 - rough) - (1.0 - DRY_ROUGH) * (1.0 - DRY_ROUGH)) * open.x;
+        shine = plain_sky(mirrored, false) * (0.04 + 0.96 * low) * ((1.0 - rough) * (1.0 - rough) - (1.0 - DRY_ROUGH) * (1.0 - DRY_ROUGH)) * open;
         let facing = normalize(n + relief);
         let reaching = sunlight / max(dot(relief, globals.sun.xyz), 1e-3);
         shine += sun_color() * reaching * max(sun_glint(facing, -rd, globals.sun.xyz, rough) - sun_glint(facing, -rd, globals.sun.xyz, DRY_ROUGH), 0.0);
     }
-    return vec4<f32>(struck(shown(exposure() * under_clouds(fogged(lit(colour, n * turned, relief * turned, sunlight, open.x) + shine, rd, far), rd, far, fc.xy)), rd, far), 1.0);
+    return vec4<f32>(struck(shown(exposure() * under_clouds(fogged(lit(colour, n * turned, relief * turned, sunlight, open) + shine, rd, far), rd, far, fc.xy)), rd, far), 1.0);
 }

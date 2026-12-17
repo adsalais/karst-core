@@ -23,7 +23,7 @@
 // itself with nine ghosts behind it, and left in the kept picture it
 // would be blended into the next.
 
-@group(1) @binding(0) var cover: texture_2d<f32>;     // cover.wgsl
+@group(1) @binding(0) var cover: texture_2d<f32>;     // cover.wgsl (its near map is read)
 @group(1) @binding(1) var place: texture_2d<f32>;     // what mesh.wgsl drew
 @group(1) @binding(2) var picture: texture_2d<f32>;   // the finished picture
 
@@ -63,7 +63,7 @@ fn unsheltered(rel: vec3<f32>, own: f32) -> f32 {
     if (max(abs(rel.x), abs(rel.z)) > (f32(COVER_N / 2) - 1.5) * f32(COVER_COL)) {
         return 1.0;
     }
-    let column = globals.window[0].xz * i32(CHUNK) / COVER_COL + vec2<i32>(floor((globals.eye_in_window[0].xz + rel.xz) / f32(COVER_COL)));
+    let column = (globals.window[0].xz * i32(CHUNK) + vec2<i32>(floor(globals.eye_in_window[0].xz + rel.xz))) >> vec2<u32>(COVER_SHIFT);
     let over = textureLoad(cover, column & vec2<i32>(COVER_N - 1), 0);
     if (cam_alt() + rel.y < over.x) {
         return 0.0;
