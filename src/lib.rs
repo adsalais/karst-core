@@ -28,8 +28,9 @@
 //!   --temp T                   the temperature at the lake (C)
 //!   --mist M --fog F --rays R  mist over the low ground, fog, the sun's rays in the haze, held at that strength (0 to 1)
 //!   --scene clutter            a scene to test on: the land with pillars, lumps in the air and slabs all over it
-//!   --pixels N                 a ring hands over to the next where the next one's cells are N
-//!                              pixels wide on the screen (2 if not said): smaller is finer and costs more
+//!   --pixels-per-cell N        how fine the picture is: a cell of the land is never seen wider than
+//!                              N pixels (2 if not said), for nearer than that a ring of finer cells
+//!                              takes over. Smaller is finer and costs more; 4 is coarse and cheap
 //!   --forest N --spacing M     a wood to try things on: N trees round the start, one to a square
 //!                              of M metres (8 if not said)
 //!   --cache MB --parked MB     how much the streamer's cache may hold (3000), and the chunks kept on
@@ -82,7 +83,7 @@ use std::time::{Duration, Instant};
 /// The value after `name` among the arguments.
 /// The options there are: those that are followed by a value, and those that are not.
 const VALUED: [&str; 32] = [
-    "--cam", "--sun", "--hour", "--month", "--weather", "--temp", "--mist", "--fog", "--rays", "--scene", "--pixels", "--forest", "--spacing", "--cache", "--parked",
+    "--cam", "--sun", "--hour", "--month", "--weather", "--temp", "--mist", "--fog", "--rays", "--scene", "--pixels-per-cell", "--forest", "--spacing", "--cache", "--parked",
     "--screenshot", "--width", "--height", "--frames", "--kept", "--loading", "--run", "--metres",
     "--texture", "--tree", "--orbit", "--look", "--moved", "--age", "--seed", "--snow", "--scroll",
 ];
@@ -94,7 +95,7 @@ fn refuse(what: String) -> ! {
     std::process::exit(2)
 }
 
-/// An option that is not one is said, not passed over: `--pixel 4` for `--pixels 4` did nothing, and nothing said so.
+/// An option that is not one is said, not passed over: `--pixel 4`, for what was then `--pixels 4`, did nothing, and nothing said so.
 fn known(args: &[String]) {
         let mut k = 1;
     while k < args.len() {
@@ -279,7 +280,7 @@ pub fn run(viewer: bool) {
     if let Some(count) = arg::<usize>(&args, "--forest") {
         trees::plant(count, cam[0] as f32 * 100.0, cam[2] as f32 * 100.0, arg::<f32>(&args, "--spacing").unwrap_or(8.0) * 100.0);
     }
-    let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], pixels: arg(&args, "--pixels").unwrap_or(rings::PIXELS), cache: (arg::<usize>(&args, "--cache").unwrap_or(CACHE_MB) << 20, arg::<u64>(&args, "--parked").unwrap_or(PARKED_MB) << 20), viewer: None };
+    let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], pixels: arg(&args, "--pixels-per-cell").unwrap_or(rings::PIXELS), cache: (arg::<usize>(&args, "--cache").unwrap_or(CACHE_MB) << 20, arg::<u64>(&args, "--parked").unwrap_or(PARKED_MB) << 20), viewer: None };
     if viewer {
         // (Its scene in place of the land; a clock that runs, at ten in
         // the morning, and a clear sky, if nothing else is asked.)

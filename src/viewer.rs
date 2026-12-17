@@ -29,7 +29,7 @@
 //!   F1             readout
 //!   Esc            leave
 //!
-//! Options (and --hour, --month, --weather, --temp, --pixels, --screenshot,
+//! Options (and --hour, --month, --weather, --temp, --pixels-per-cell, --screenshot,
 //! --width, --height, --frames, --no-taa, --ui, --overlay as in the game)
 //!   --texture NAME             grass, rock, sand, snow, bark or leaves
 //!   --tree NAME                oak, fir or "tall oak"
