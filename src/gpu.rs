@@ -796,6 +796,20 @@ impl Renderer {
         self.collect_times();
         self.mesh_step();
         self.frame += 1;
+        // (Before anything is said of this frame: where the window gives
+        // no picture to draw in, nothing is drawn, and the next frame
+        // must not be blended from a view that never was.)
+        let frame = match &self.target {
+            Target::Picture(_) => None,
+            Target::Window { surface, config } => match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Some(frame),
+                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                    surface.configure(&self.device, config);
+                    return Drawn::default();
+                }
+                _ => return Drawn::default(),
+            },
+        };
         let aspect = self.width as f32 / self.height as f32;
         let proj = Mat4::perspective_infinite_reverse_rh(view.fov_y, aspect, 5.0);
         // (From the camera: positions are sent as distances from it, so that they stay exact far from the world's origin.)
@@ -904,17 +918,6 @@ impl Renderer {
         }
         self.queue.write_buffer(&self.instances, 0, bytes);
 
-        let frame = match &self.target {
-            Target::Picture(_) => None,
-            Target::Window { surface, config } => match surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Some(frame),
-                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                    surface.configure(&self.device, config);
-                    return drawn;
-                }
-                _ => return drawn,
-            },
-        };
         let encode = match &self.target {
             Target::Window { config, .. } => config.format.remove_srgb_suffix() == config.format,
             Target::Picture(_) => false,
