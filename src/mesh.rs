@@ -27,6 +27,8 @@ pub struct Mesh {
     pub leaves: bool,
     /// The cells its surface is to be made from on the graphics card (`cells`), if it is not in `verts` and `idx`.
     pub cells: Vec<u32>,
+    /// How far the surface made from `cells` may be from the whole one (`TOLERANCE`).
+    pub tolerance: f32,
 }
 
 /// Where the surface passes in a cell, from the corner of the cell (the
@@ -150,8 +152,8 @@ pub fn with_cards(cards: &[crate::trees::Card], mut mesh: Mesh) -> Mesh {
     mesh
 }
 
-/// Whether the surfaces are made into triangles by the graphics card (mesher.rs) and not here.
-pub static ON_THE_CARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Whether the surfaces are made into triangles by the graphics card (mesher.rs) and not here (`--cpu-mesh`: here).
+pub static ON_THE_CARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(!cfg!(test));
 
 /// The cells a chunk's surface is made from, for the graphics card to
 /// make its triangles (mesher.rs): what `net` goes through, and for
@@ -191,7 +193,7 @@ pub fn cells(near: [Option<&Tree>; 8], leaves: bool) -> (Vec<u32>, bool) {
 pub fn mesh(near: [Option<&Tree>; 8], leaves: bool, finest: bool) -> Mesh {
     if ON_THE_CARD.load(std::sync::atomic::Ordering::Relaxed) {
         let (cells, leaves) = cells(near, leaves);
-        return Mesh { cells, leaves, ..Default::default() };
+        return Mesh { cells, leaves, tolerance: if finest { TOLERANCE } else { TOLERANCE_COARSER }, ..Default::default() };
     }
     let (mut mesh, open) = net(near, leaves);
     let tolerance = if finest { TOLERANCE } else { TOLERANCE_COARSER };
@@ -428,7 +430,7 @@ mod tests {
         for (name, shape) in [("waves", tree(waves)), ("ball", tree(ball)), ("twigs", tree(twigs)), ("slope", tree(slope))] {
             for near in [[Some(&shape), None, None, None, None, None, None, None], [Some(&shape); 8]] {
                 let (whole, open) = net(near, true);
-                let mut fewer = Mesh { verts: whole.verts.clone(), idx: whole.idx.clone(), leaves: false };
+                let mut fewer = Mesh { verts: whole.verts.clone(), idx: whole.idx.clone(), ..Default::default() };
                 joined(&mut fewer, &open, 2, TOLERANCE);
                 assert!(edge_and_seams(&whole).0 == edge_and_seams(&fewer).0, "{name}: the mesh's edge has changed");
                 let mut turned = 0;
@@ -482,7 +484,7 @@ mod tests {
             .collect();
         let Voxels::Tree(tree) = octree::build(&lattice, |x, y, z| if (x as f32 - 30.0).abs() < 11.0 && (z as f32 - 30.0).abs() < 11.0 && y > 27 { 3 } else { 1 }) else { panic!("neither empty nor solid") };
         let whole = net([Some(&tree), None, None, None, None, None, None, None], true).0;
-        let mut simpler = Mesh { verts: whole.verts.clone(), idx: whole.idx.clone(), leaves: false };
+        let mut simpler = Mesh { verts: whole.verts.clone(), idx: whole.idx.clone(), ..Default::default() };
         simplify(&mut simpler, TOLERANCE);
         assert!(simpler.idx.len() * 2 < whole.idx.len(), "{} triangles of {} are left", simpler.idx.len() / 3, whole.idx.len() / 3);
         let ((edge, seams), (edge_after, seams_after)) = (edge_and_seams(&whole), edge_and_seams(&simpler));

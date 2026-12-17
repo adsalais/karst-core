@@ -646,7 +646,7 @@ impl Renderer {
         }
         // (Its surface is the graphics card's to make.)
         if !mesh.cells.is_empty() {
-            made.waiting = Some(self.mesher.ask(std::mem::take(&mut mesh.cells)));
+            made.waiting = Some(self.mesher.ask(std::mem::take(&mut mesh.cells), mesh.tolerance));
         }
         Some(made)
     }
