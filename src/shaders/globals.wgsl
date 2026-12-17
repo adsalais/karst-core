@@ -20,7 +20,7 @@ struct Globals {
     // of the sun's own height, z: the sun's strength at this time of year,
     // w: how far into winter (0 to 1).
     light: vec4<f32>,
-    clock: vec4<f32>,        // x: seconds since the start, y: the month (0 to 12), z: how high the eye is above the lake (cm), w: not 0 (the viewer): every ground is shown as this one
+    clock: vec4<f32>,        // x: seconds (starting again from 0 every `CLOCK_TURN`), y: the month (0 to 12), z: how high the eye is above the lake (cm), w: not 0 (the viewer): every ground is shown as this one
     // The night sky (sky.rs): the sky's own axes as directions in the world
     // (xyz of 0, 1, 2), toward the moon (3) and toward the sun as the sky
     // has it (4). w of 0: how much of the moon's face is lit, of 1 and 2: how

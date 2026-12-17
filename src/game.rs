@@ -35,7 +35,7 @@ pub struct Game {
     /// The date: months since the new year (0 to 12, 30 days to a month).
     pub month: f32,
     /// Seconds since the start.
-    seconds: f32,
+    seconds: f64,
     /// What the sky is doing and how warm it is.
     pub weather: Weather,
     /// On foot, or flying.
@@ -285,7 +285,7 @@ impl Game {
             self.write_readout(r);
         }
         let (forward, _, up) = self.basis();
-        self.seconds += dt;
+        self.seconds += dt as f64;
         let (azimuth, elevation) = self.sun;
         let by_hand = (Vec3::new(elevation.cos() * azimuth.sin(), elevation.sin(), elevation.cos() * azimuth.cos()), false, elevation.sin());
         let (sun, moon, sun_height) = self.hour.map_or(by_hand, |hour| sky::light(self.month, hour));
