@@ -184,6 +184,18 @@ pub const CARD: f32 = 46.0;
 /// How far a card may reach from its foot (cm): the largest, in the ring that draws them twice the size.
 pub const CARD_OUT: f32 = CARD * 1.25 * 1.2 * 2.0 * 1.2;
 
+/// How much further than where it hands over a ring's chunks are still
+/// drawn: a chunk is kept two chunks past the hand-over, by the nearest
+/// point of the cube of the next ring it is in, and that cube is two
+/// chunks across (514 cells to the hand-over, 128 more, and 222 from a
+/// cube's corner to the one opposite: 1.68 times). A ring's cards are
+/// made as large as they are drawn there, not at the hand-over: made
+/// for the hand-over, a crown 25 m off was still drawn by the ring of
+/// 4 cm with half its sprays left out, and by the ring of 8 cm, as it
+/// took over, with three in five left out and the rest larger: a
+/// smaller step than there was, and still seen.
+pub const RING_OUT: f32 = 1.7;
+
 impl Card {
     /// The card as a ring with cells `cell` cm wide holds it, if it does.
     /// The rings to 4 cm hold them all; that of 8 cm half of them, and
@@ -204,7 +216,7 @@ impl Card {
         if cell > FOLIAGE_CELL || self.hash as f32 > 255.0 / fewer {
             return None;
         }
-        let larger = (cell / 2.0).clamp(1.0, 4.0).sqrt();
+        let larger = (cell / 2.0 * RING_OUT).clamp(1.0, 4.0).sqrt();
         Some(Card { foot: self.foot - self.along * (larger - 1.0) * 0.5, along: self.along * larger, across: self.across * larger, ..*self })
     }
 }
