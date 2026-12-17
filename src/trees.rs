@@ -179,6 +179,8 @@ pub struct Card {
 
 /// How long and wide a leaf card is (cm), as Karst's.
 pub const CARD: f32 = 46.0;
+/// The thickest wood a row of leaf cards is laid along (cm): a twig.
+const TWIG: f32 = 6.0;
 /// How far a card may reach from its foot (cm): the largest, in the ring that draws them twice the size.
 pub const CARD_OUT: f32 = CARD * 1.25 * 1.2 * 2.0 * 1.2;
 
@@ -872,11 +874,20 @@ impl Skeleton {
             let mut cards = Vec::new();
             let mut rng = Rng(self.foliage.seed.wrapping_mul(0x85EB_CA77) | 1);
             let material = self.leaf;
-            let mut card = |part: u32, rng: &mut Rng, from: Vec3, axis: Vec3, across: Vec3, len: f32, normal: Vec3| {
-                cards.push(Card { foot: from, along: axis * len, across: across * len, normal, hash: 1 + (rng.next() * 254.9) as u8, material, part });
+            // (`kept`: not a card that is left out, whose number is drawn all the same: the cards after it are the ones they were.)
+            let mut card = |part: u32, rng: &mut Rng, from: Vec3, axis: Vec3, across: Vec3, len: f32, normal: Vec3, kept: bool| {
+                let hash = 1 + (rng.next() * 254.9) as u8;
+                if kept {
+                    cards.push(Card { foot: from, along: axis * len, across: across * len, normal, hash, material, part });
+                }
             };
             for (id, part) in self.parts.iter().enumerate().filter(|(_, p)| p.leaves.is_some()) {
                 let id = id as u32;
+                // A row of leaves grows along a twig, not along a limb. An
+                // oak's great limbs each carry a mass too, the body of the
+                // crown, on their first part, 20 to 33 cm thick: they had
+                // a row of sprays along it, by the trunk.
+                let twig = part.ra <= TWIG;
                 let len = (part.b - part.a).length();
                 let axis = (part.b - part.a) / len.max(1.0);
                 let level = axis.cross(Vec3::Y).normalize_or(Vec3::X);
@@ -893,12 +904,12 @@ impl Skeleton {
                     }
                     let normal = (up + Vec3::Y * 0.6).normalize_or(Vec3::Y);
                     let scale = rng.between((0.8, 1.2));
-                    card(id, &mut rng, foot, axis, across, CARD * scale, normal);
+                    card(id, &mut rng, foot, axis, across, CARD * scale, normal, twig);
                     // A side shoot leaves the twig here, to one side and then the other, forward and a little up or down.
                     let to_side = if k % 2 == 0 { 1.0 } else { -1.0 };
                     let shoot = (axis * 0.55 + level * to_side * rng.between((0.7, 1.0)) + Vec3::Y * rng.between((-0.25, 0.45))).normalize_or(axis);
                     let flat = shoot.cross(Vec3::Y + axis * rng.between((-0.4, 0.4))).normalize_or(axis);
-                    card(id, &mut rng, foot, shoot, flat, CARD * 1.25 * scale, normal);
+                    card(id, &mut rng, foot, shoot, flat, CARD * 1.25 * scale, normal, twig);
                 }
             }
             for (id, c, r) in self.parts.iter().enumerate().filter_map(|(id, p)| p.leaves.map(|(c, r)| (id as u32, c, r))) {
@@ -925,7 +936,7 @@ impl Skeleton {
                     let aside = Vec3::new(roll.cos(), 0.0, roll.sin());
                     let len = CARD * card_scale * own.between((0.8, 1.0));
                     let foot = hub - (Vec3::Y * 0.1 + aside * 0.3) * len + Vec3::Y.cross(aside) * len * if third == 1 { -0.1 } else { 0.1 };
-                    card(id, &mut own, foot, (Vec3::Y * 0.3 + aside).normalize(), Vec3::Y.cross(aside), len, Vec3::Y);
+                    card(id, &mut own, foot, (Vec3::Y * 0.3 + aside).normalize(), Vec3::Y.cross(aside), len, Vec3::Y, true);
                 }
                 // (About 23 for a mass 3 m across.)
                 let twigs = ((r.x + r.z) / 13.0) as u32;
@@ -946,12 +957,12 @@ impl Skeleton {
                         let roll = rng.between((-0.9, 0.9));
                         let across = (level * roll.cos() + dir.cross(level) * roll.sin()).normalize_or(level);
                         let scale = rng.between((0.8, 1.2)) * card_scale;
-                        card(part, &mut rng, foot, dir, across, CARD * scale, normal);
+                        card(part, &mut rng, foot, dir, across, CARD * scale, normal, true);
                         // And a side shoot, left then right, tilted up or down.
                         let to_side = if k % 2 == 0 { 1.0 } else { -1.0 };
                         let shoot = (dir * 0.5 + level * to_side * rng.between((0.6, 1.0)) + Vec3::Y * rng.between((-0.4, 0.7))).normalize_or(dir);
                         let flat = shoot.cross(Vec3::Y + dir * rng.between((-0.5, 0.5)) + level * rng.between((-0.7, 0.7))).normalize_or(dir);
-                        card(part, &mut rng, foot, shoot, flat, CARD * 1.15 * scale, normal);
+                        card(part, &mut rng, foot, shoot, flat, CARD * 1.15 * scale, normal, true);
                         // Every third step the side shoot is a longer twig of its own, with two more sets of leaves
                         // further along it: in a big mass the foliage branches, it does not just radiate.
                         if k % 3 == 1 {
@@ -963,7 +974,7 @@ impl Skeleton {
                                 }
                                 let twist = turn + step as f32;
                                 let across2 = (flat * twist.cos() + shoot.cross(flat) * twist.sin()).normalize_or(flat);
-                                card(part, &mut rng, at, shoot, across2, CARD * scale, normal);
+                                card(part, &mut rng, at, shoot, across2, CARD * scale, normal, true);
                             }
                         }
                     }
