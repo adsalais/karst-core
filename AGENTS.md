@@ -655,6 +655,30 @@ Update this list with each piece.
   alternated). The oak's pictures are the same to the pixel without
   the blending of frames; the fir's differ by as much as two runs of
   one build do (some 70 pixels).
+- Of a column, a ring loads only the chunks it can show: those within
+  its reach of the camera over and under as well as across, a ball
+  of chunks and not a column to the top of what stands in it
+  (`rings::band`, stream.rs). A column's chunks are written when
+  first wanted, and as the camera moves a column is given those that
+  have come within reach and loses those that have left. Where a ring
+  has no chunk the rays go on in the next, as where it is not loaded.
+  The pictures are the same to the pixel (the start view, 25 and 100
+  trees round it, five views of one tree, frames not blended).
+  Walking 40 m at 6 m/s among 25 trees, a coarser chunk was seen in
+  place of finer ones in 11 frames for 91, the longest frame 42 ms
+  for 80, 150 columns waiting at most for 445; the finest ring had
+  made 25 675 chunks, 4 708 with anything in them, in 63 s of the
+  threads' time. Loads: 25 trees 7.03 s for 7.89 (817 MB on the card
+  for 925), 100 trees 9.56 for 10.14 (1420 MB for 1554), the oak from
+  7 m 0.69 for 1.01 (42 MB for 63), from 1.6 m 1.26 for 1.70 (58 for
+  90), a crown from under it 0.87 for 1.45, the start view the same.
+  Tried first: the same heights for every column of a ring, as far
+  over and under the camera as the ring reaches (a drum, not a ball):
+  51 frames for 91, 10 412 chunks loaded for 13 063, where the ball
+  has 8 298. The program's own memory is 1.39 GB at most on that walk
+  for 1.19: a column more than three chunks high keeps its land, to
+  write its other chunks later. Not tried: flying up and down, which
+  no test does.
 - The chunks are drawn the nearest first (`Renderer::render`): what
   is behind something already drawn is thrown out by its depth before
   its pixels are worked out. They were drawn in no order. The mesh
