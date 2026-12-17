@@ -41,10 +41,12 @@ struct Slot {
 @group(0) @binding(8) var<storage, read_write> number: array<u32>;
 // For each cell that vertices have become, the best neighbour to become one with this round: how good (the low numbers are best) above the cell's 20 bits. NONE: none.
 @group(0) @binding(9) var<storage, read_write> best: array<atomic<u32>>;
+// For each run of RUN cells, how many indices and how many vertices the cells before it write (`count_runs`, `add_runs`).
+@group(0) @binding(10) var<storage, read_write> sums: array<u32>;
 // For each cell that vertices have become, what they were: the planes
 // they lay in, summed (twelve numbers: see `Planes`).
 @group(0) @binding(11) var<storage, read_write> planes: array<f32>;
-// Which round of joining this is, from 1; and how many slots are in use.
+// Which round of joining this is, from 1; how many slots are in use; and how many cells there are.
 @group(1) @binding(0) var<uniform> level: vec4<u32>;
 
 const PLACES: u32 = WIDE * WIDE * WIDE;
@@ -442,12 +444,13 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 }
 
-// The vertices the triangles that are left use.
+// The vertices the triangles that are left use, and how many indices each cell writes.
 @compute @workgroup_size(64)
 fn used(@builtin(global_invocation_id) id: vec3<u32>) {
     if (!own(nth(id))) {
         return;
     }
+    var writes = 0u;
     for (var axis = 0u; axis < 3u; axis++) {
         let q = quad_of(nth(id), axis);
         if (!whole(q)) {
@@ -460,12 +463,62 @@ fn used(@builtin(global_invocation_id) id: vec3<u32>) {
                 atomicOr(&flags[to.x], USED);
                 atomicOr(&flags[to.y], USED);
                 atomicOr(&flags[to.z], USED);
+                writes += 3u;
             }
         }
     }
+    atomicStore(&best[nth(id)], writes);
 }
 
-// Each of them is given its number in its slot's mesh, and written there.
+// The meshes are written in the order of the cells, which is the
+// order of their places: each cell must know how many indices and
+// vertices the cells before it write. In three passes. First each run
+// of RUN cells is gone through by one thread: each cell is told how
+// many those before it in the run write, and the run's sums are kept.
+// (The triangles and vertices were written in the order the threads
+// came to them, and drawn slower for it: see AGENTS.md.)
+const RUN: u32 = 1024u;
+
+@compute @workgroup_size(64)
+fn count_runs(@builtin(global_invocation_id) id: vec3<u32>) {
+    let run = nth(id);
+    if (run * RUN >= level.z) {
+        return;
+    }
+    var written = vec2<u32>(0u);
+    for (var cell = run * RUN; cell < min((run + 1u) * RUN, level.z); cell++) {
+        let mine = vec2<u32>(select(0u, atomicLoad(&best[cell]), own(cell)), select(0u, 1u, (atomicLoad(&flags[cell]) & USED) != 0u));
+        atomicStore(&best[cell], written.x);
+        number[cell] = written.y;
+        written += mine;
+    }
+    sums[run * 2u] = written.x;
+    sums[run * 2u + 1u] = written.y;
+}
+
+// Then one thread tells each run how many the runs before it write.
+@compute @workgroup_size(64)
+fn add_runs(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (nth(id) != 0u) {
+        return;
+    }
+    var written = vec2<u32>(0u);
+    for (var run = 0u; run * RUN < level.z; run++) {
+        let mine = vec2<u32>(sums[run * 2u], sums[run * 2u + 1u]);
+        sums[run * 2u] = written.x;
+        sums[run * 2u + 1u] = written.y;
+        written += mine;
+    }
+}
+
+// How many indices and vertices the cells before this one write, in its slot's mesh.
+fn before(cell: u32) -> vec2<u32> {
+    let first = slots[slot_of(cells[cell * 3u])].first;
+    return vec2<u32>(atomicLoad(&best[cell]) + sums[cell / RUN * 2u], number[cell] + sums[cell / RUN * 2u + 1u])
+        - vec2<u32>(atomicLoad(&best[first]) + sums[first / RUN * 2u], number[first] + sums[first / RUN * 2u + 1u]);
+}
+
+// Last, each vertex is written at its number in its slot's mesh.
 @compute @workgroup_size(64)
 fn number_them(@builtin(global_invocation_id) id: vec3<u32>) {
     let cell = nth(id);
@@ -473,9 +526,8 @@ fn number_them(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let slot = slot_of(cells[cell * 3u]);
-    let n = atomicAdd(&counts[SLOTS + slot], 1u);
-    number[cell] = n;
-    let to = (slots[slot].first + n) * 5u;
+    atomicAdd(&counts[SLOTS + slot], 1u);
+    let to = (slots[slot].first + before(cell).y) * 5u;
     let p = point(cell);
     vertices[to] = bitcast<u32>(p.x);
     vertices[to + 1u] = bitcast<u32>(p.y);
@@ -484,13 +536,14 @@ fn number_them(@builtin(global_invocation_id) id: vec3<u32>) {
     vertices[to + 4u] = cells[cell * 3u + 1u] >> 24u;
 }
 
-// The triangles that are left, written.
+// And the triangles that are left.
 @compute @workgroup_size(64)
 fn join(@builtin(global_invocation_id) id: vec3<u32>) {
     if (!own(nth(id))) {
         return;
     }
     let slot = slot_of(cells[nth(id) * 3u]);
+    var at = before(nth(id)).x;
     for (var axis = 0u; axis < 3u; axis++) {
         let q = quad_of(nth(id), axis);
         if (!whole(q)) {
@@ -502,13 +555,13 @@ fn join(@builtin(global_invocation_id) id: vec3<u32>) {
             if (to.x == to.y || to.y == to.z || to.x == to.z) {
                 continue;
             }
-            let at = atomicAdd(&counts[slot], 3u);
-            if (at + 3u > MOST) {
-                continue;
+            atomicAdd(&counts[slot], 3u);
+            if (at + 3u <= MOST) {
+                indices[slot * MOST + at] = before(to.x).y;
+                indices[slot * MOST + at + 1u] = before(to.y).y;
+                indices[slot * MOST + at + 2u] = before(to.z).y;
             }
-            indices[slot * MOST + at] = number[to.x];
-            indices[slot * MOST + at + 1u] = number[to.y];
-            indices[slot * MOST + at + 2u] = number[to.z];
+            at += 3u;
         }
     }
 }
