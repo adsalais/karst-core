@@ -19,8 +19,8 @@
 //!
 //! Nothing here jumps: every quantity eases toward where it is going, so
 //! the picture never changes from one frame to the next except in a flash
-//! of lightning. From Karst, whole; of what it works out, the falling rain
-//! and snow and the lake's ice are not drawn here yet.
+//! of lightning. From Karst, whole; of what it works out, the lake's ice
+//! is not drawn here yet (there is no water in the lakes yet).
 
 use glam::{DVec2, DVec3, Vec3};
 
