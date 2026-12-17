@@ -128,7 +128,14 @@ fn fs(v: VOut) -> Drawn {
         if (!drawn) {
             discard;
         }
-        return Drawn(vec4<f32>(v.rel, v.ring.y + f32(v.card) / AXIS_IN_PLACE), vec4<f32>(normalize(v.normal), f32(v.material)));
+        // A leaf is thin, and the sun lights it from either side: the
+        // card is given as facing the sun, whichever of its sides does.
+        // (As it was made, a spray with its back to the sun had none of
+        // its light, and facing down next to none of the sky's: at the
+        // end of a twig, where sprays lie every way, some were black
+        // among the lit ones.)
+        let facing = normalize(v.normal);
+        return Drawn(vec4<f32>(v.rel, v.ring.y + f32(v.card) / AXIS_IN_PLACE), vec4<f32>(facing * select(-1.0, 1.0, dot(facing, globals.sun.xyz) >= 0.0), f32(v.material)));
     }
     if (foliage) {
         // The mass of foliage is not drawn up close, where its leaves are
