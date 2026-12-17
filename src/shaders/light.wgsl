@@ -315,6 +315,9 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         let leaf = is_foliage(u32(surface.w));
         var theirs = vec4<f32>(0.0);
         var count = 0.0;
+        // All that sent a ray, of its surface or not, each by how near it is.
+        var any = vec4<f32>(0.0);
+        var any_count = 0.0;
         // Those right beside it (itself, or the two or four it lies
         // between), each by how near it is.
         var beside = vec4<f32>(0.0);
@@ -328,6 +331,11 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             let faces = textureLoad(facing, other * 2, 0);
             let leaf_too = is_foliage(u32(faces.w));
             let alike = dot(faces.xyz, n) > 0.95 && abs(dot(there.xyz - at.xyz, n)) < at.w;
+            if (sent.x >= 0.0) {
+                let w = 1.0 / (1.0 + dot(there.xyz - at.xyz, there.xyz - at.xyz) / (at.w * at.w * 64.0));
+                any += sent * w;
+                any_count += w;
+            }
             if (sent.x >= 0.0 && ((leaf && leaf_too) || (!leaf && alike))) {
                 // (They agree if the light they get does, the foliage's share taken evenly.)
                 let light = sent.x * through_leaves(sent.y);
@@ -365,6 +373,25 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             sunlight *= beside.x * leaf_shade(beside.y, beside.z, beside.w > 0.5, at.xyz);
             if (globals.rings.w > 0.0) {
                 return vec4<f32>(0.0, 0.25, 0.25 + 0.25 * least, 1.0);
+            }
+        } else if (globals.sun.w == 0.0 && (near > 0.0 || count > 0.0 || any_count > 0.0)) {
+            // They do not agree: a shadow's edge, an outline, a twig.
+            // It takes the light of those beside it that are of its
+            // surface; with none, of any of the nine that are; with
+            // none, of whatever is nearest in the world. (It sent its
+            // own ray: 0.9 % of the pixels of a wood in July, 5.6 % in
+            // December, 1.8 and 3.3 ms of the light pass. A group of
+            // pixels waits for the one of them that has a ray to send,
+            // and these lie along lines, one in most groups.)
+            var from_them = any / max(any_count, 1e-6);
+            if (near > 0.0) {
+                from_them = beside / near;
+            } else if (count > 0.0) {
+                from_them = theirs;
+            }
+            sunlight *= from_them.x * leaf_shade(from_them.y, from_them.z, from_them.w > 0.5, at.xyz);
+            if (globals.rings.w > 0.0) {
+                return vec4<f32>(0.25, 0.0, 0.25, 1.0);
             }
         } else {
         let ray = sun_ray(at, n, u32(surface.w));
