@@ -250,5 +250,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // (The clouds' shadows move over the ground.)
     sunlight *= cloud_shadow(cam_xz() + at.xz, cam_alt() + at.y);
     let rd = at.xyz / far;
-    return vec4<f32>(shown(under_clouds(fogged(lit(colour, n, relief, sunlight), rd, far), rd, far, fc.xy)), 1.0);
+    // (And the sky lights a leaf card from either side as well: the side that faces up.)
+    let turned = select(1.0, sign(n.y), axis != 0u && (surface.w == 14.0 || surface.w == 15.0));
+    return vec4<f32>(shown(under_clouds(fogged(lit(colour, n * turned, relief * turned, sunlight), rd, far), rd, far, fc.xy)), 1.0);
 }
