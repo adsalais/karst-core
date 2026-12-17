@@ -502,10 +502,9 @@ Tried and dropped:
     and 191 more than 24. So 1.6 times the triangles of the edge
     collapse.
 
-- The meshes made on the graphics card (branch
-  `perf/meshes-from-the-graphics-card`, mesher.rs, not merged; on
-  that branch it is how meshes are made, and `--cpu-mesh` gives the
-  processor's). Kept on the branch:
+- The meshes made on the graphics card (mesher.rs, merged: it is how
+  meshes are made, and `--cpu-mesh` gives the processor's). What it
+  is and what it costs:
   - the threads send a chunk's cells, three numbers each; a compute
     shader makes the surface nets, makes them simpler by blocks of
     the octree and writes the mesh, 64 chunks at a time; only how
