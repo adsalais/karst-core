@@ -50,7 +50,7 @@ struct Globals {
     light: [f32; 4],
     clock: [f32; 4],
     sky: [[f32; 4]; 5],
-    wx: [[f32; 4]; 7],
+    wx: [[f32; 4]; 8],
     snow: [[f32; 4]; 4],
     meter: [f32; 4],
 }
@@ -183,7 +183,7 @@ pub struct View {
     /// How high the eye is above the lake (cm).
     pub above_lake: f32,
     /// The weather, as globals.wgsl's `Globals` says (`Weather::uniforms`).
-    pub wx: [[f32; 4]; 7],
+    pub wx: [[f32; 4]; 8],
     /// The snow lying (cm) at `weather::BANDS` heights above the lake.
     pub snow: [[f32; 4]; 4],
     /// The exposure follows how bright the picture is (meter.wgsl).
@@ -517,6 +517,9 @@ impl Renderer {
         // The numbers the shaders share with the program, written before every shader: each is in one place.
         let numbers = [
             ("RINGS: u32", format!("{RINGS}u")),
+            ("CLOUD_LARGE: f32", format!("{:?}", crate::weather::CLOUD_LARGE)),
+            ("CLOUD_SMALL: f32", format!("{:?}", crate::weather::CLOUD_SMALL)),
+            ("CLOUD_TILE: f32", format!("{:?}", crate::weather::CLOUD_TILE)),
             ("CHUNK: f32", format!("{}.0", rings::CHUNK)),
             ("CHUNK_BITS: u32", format!("{}u", rings::CHUNK_BITS)),
             ("WIDTH: u32", format!("{ring_width}u")),

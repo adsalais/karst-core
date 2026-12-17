@@ -35,6 +35,23 @@ const MAX_SNOW_CM: f32 = 100.0;
 const DAY_S: f64 = 480.0;
 
 /// The words `name` can give, in the order the display shader has them (hud.rs writes them for it).
+/// The sizes the clouds' patterns repeat at (cm): their outlines, large
+/// and small, and their billows. Shared with sky.wgsl.
+///
+/// The shader is not sent how far the clouds have drifted, to add to a
+/// place in the world: a place 1000 km out is known to 8 cm, and a drift
+/// can only be sent as far as some turn, where every cloud jumped (it
+/// was 100 km, after 2 hours of a storm's wind or 12 of fair weather's,
+/// and no pattern repeats at that). It is sent where the camera is in
+/// each pattern, drift and all, worked out here in 64 bits and taken in
+/// a length the pattern comes round at exactly: 71 large outlines, which
+/// are 260 small ones; 10 billows, for the smaller billows 3.1 to one;
+/// 100 large outlines for the cirrus, whose streaks lie 0.35, 0.1 and
+/// 0.21 to one.
+pub const CLOUD_LARGE: f64 = 2.6e6;
+pub const CLOUD_SMALL: f64 = 0.71e6;
+pub const CLOUD_TILE: f64 = 3.2e5;
+
 pub const NAMES: [&str; 11] = ["CLEAR", "FAIR", "CLOUDY", "GREY", "SHOWER", "RAIN", "STORM", "SNOW", "FLURRY", "FOG", "BLIZZARD"];
 
 /// What a value of the weather number means, as the readout and the clock show it.
@@ -419,7 +436,13 @@ impl Weather {
 
     /// For the shaders: seven rows of numbers (see `Globals::wx` in
     /// globals.wgsl for what each is), and the snow depth by height.
-    pub fn uniforms(&self, cam: DVec3, water: f64) -> ([[f32; 4]; 7], [[f32; 4]; 4]) {
+    pub fn uniforms(&self, cam: DVec3, water: f64) -> ([[f32; 4]; 8], [[f32; 4]; 4]) {
+        // Where the camera is in the clouds' patterns: its place and their
+        // drift, in each pattern's own turn (see `CLOUD_LARGE`).
+        let over = DVec2::new(cam.x, cam.z) + self.drift;
+        let outlines = over.rem_euclid(DVec2::splat(CLOUD_LARGE * 71.0));
+        let billows = over.rem_euclid(DVec2::splat(CLOUD_TILE * 10.0));
+        let cirrus = (DVec2::new(cam.x, cam.z) + self.drift * 1.7).rem_euclid(DVec2::splat(CLOUD_LARGE * 100.0));
         let (base, depth) = self.base_and_depth();
         let precip = self.precip();
         let bolt = self.bolt.map_or(Vec3::ZERO, |b| (b.pos - cam).as_vec3());
@@ -436,12 +459,13 @@ impl Weather {
             [
                 [self.cover(), precip, (self.fog + 0.2 * precip + 0.8 * blizzard).min(1.0), self.mist],
                 [self.temp, self.wet, self.ice, self.flash()],
-                [(self.drift.x % 1.0e7) as f32, (self.drift.y % 1.0e7) as f32, base, depth],
+                [outlines.x as f32, outlines.y as f32, base, depth],
                 [self.kind(), table(self.now, &[(0.0, 0.8), (0.65, 1.0), (0.8, 1.4), (1.0, 1.9)]), smoothstep(0.04, 0.3, self.now) * (1.0 - smoothstep(0.5, 0.7, self.now)), self.sun_mean()],
                 // (A blizzard is white, not dark: the sky's storm gloom is taken off.)
                 [bolt.x, storm * (1.0 - blizzard), bolt.z, self.bolt.map_or(-1.0, |b| b.seed as f32)],
                 [0.94 * wind, 0.34 * wind, self.rays, self.flash_tail],
                 [self.now, word, blizzard, 0.0],
+                [billows.x as f32, billows.y as f32, cirrus.x as f32, cirrus.y as f32],
             ],
             snow,
         )
