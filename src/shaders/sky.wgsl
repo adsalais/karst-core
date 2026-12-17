@@ -289,18 +289,19 @@ fn cam_xz() -> vec2<f32> {
 // drawn: clouds with depth to them, their shadows, haze, and the plain sky
 // behind. Heights are in cm above the lake.
 
-const CLOUD_TILE: f32 = 320000.0;     // the billows repeat every 3.2 km (never seen: what lies where is set by `cloud_where`)
+// (`CLOUD_TILE`: the billows repeat every 3.2 km: never seen, what lies where is set by `cloud_where`.)
 const CLOUD_FAR: f32 = 4.0e6;         // no cloud is drawn beyond 40 km
 const CLOUD_THICK: f32 = 1.0 / 8000.0;   // how fast full cloud dims what is behind it, per cm
 
 // Where the clouds are, seen from above: a number that is high in their
 // middles. Smooth and large (shapes of 1 to 12 km), drifting with the wind.
+// `xz`: from the camera, as every place is in what follows.
 fn cloud_where(xz: vec2<f32>) -> f32 {
     let q = xz + globals.wx[2].xy;
     // (Heaps are a field of separate clouds: more of the small shapes. A layer is one sheet: more of the large.)
     let small = mix(0.34, 0.56, smoothstep(0.2, 0.5, globals.wx[3].x));
-    return (1.0 - small) * textureSampleLevel(cloud_tex, detail_sampler, vec3<f32>(q.x / 2.6e6, 0.37, q.y / 2.6e6), 0.0).a
-        + small * textureSampleLevel(cloud_tex, detail_sampler, vec3<f32>(q.y / 0.71e6, 0.81, q.x / 0.71e6), 0.0).a;
+    return (1.0 - small) * textureSampleLevel(cloud_tex, detail_sampler, vec3<f32>(q.x / CLOUD_LARGE, 0.37, q.y / CLOUD_LARGE), 0.0).a
+        + small * textureSampleLevel(cloud_tex, detail_sampler, vec3<f32>(q.y / CLOUD_SMALL, 0.81, q.x / CLOUD_SMALL), 0.0).a;
 }
 
 // The level `cloud_where` must pass for there to be cloud: lower the more of the sky is covered.
@@ -342,7 +343,7 @@ fn cloud_density(p: vec3<f32>, fine: bool, coarse: f32) -> f32 {
     if (room <= 0.0) {
         return 0.0;
     }
-    let q = vec3<f32>(p.x + globals.wx[2].x, p.y, p.z + globals.wx[2].y) / CLOUD_TILE;
+    let q = vec3<f32>(p.x + globals.wx[7].x, p.y, p.z + globals.wx[7].y) / CLOUD_TILE;
     // (Two sizes of billow. The texture has 64 cells to its 3.2 km, 50 m
     // each: with the large size alone a small fair-weather cloud was four
     // or five cells across and showed them, as a smooth lump with corners.)
@@ -516,7 +517,7 @@ fn pixel_jitter(px: vec2<f32>) -> f32 {
 // cloud, damp air: `globals.wx[5].z`), and no further than 2.5 km or the ground.
 fn sun_rays(rd: vec3<f32>, dist: f32, jitter: f32) -> vec3<f32> {
     let reach = min(dist, 250000.0);
-    let at = cam_xz();
+    let at = vec2<f32>(0.0);
     let alt = cam_alt();
     var sum = 0.0;
     var norm = 0.0;
@@ -544,7 +545,7 @@ fn sky_seen(d: vec3<f32>) -> vec3<f32> {
         // Cirrus: ice cloud far above everything else, in long combed
         // streaks. Flat (at 6 km nothing passes in front of or through
         // it), thin, and the first sign of a change in the weather.
-        let q = (cam_xz() + d.xz / (d.y + 0.06) * 600000.0 + globals.wx[2].xy * 1.7) / 2.6e6;
+        let q = (d.xz / (d.y + 0.06) * 600000.0 + globals.wx[7].zw) / CLOUD_LARGE;
         let streak = textureSampleLevel(cloud_tex, detail_sampler, vec3<f32>(q.x * 0.35 + q.y * 0.1, 0.13, q.y), 0.0);
         let spot = textureSampleLevel(cloud_tex, detail_sampler, vec3<f32>(q.y * 0.21, 0.61, q.x * 0.21), 0.0).a;
         let a = smoothstep(0.50, 0.85, 0.55 * streak.a + 0.45 * streak.g + (spot - 0.5) * 0.9 + (globals.wx[3].z - 1.0) * 0.35) * smoothstep(0.02, 0.2, d.y);

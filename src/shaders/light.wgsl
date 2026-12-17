@@ -27,7 +27,7 @@ const OPEN_NEAR: f32 = 30.0;
 fn under_clouds(c_in: vec3<f32>, rd: vec3<f32>, seen_to: f32, px: vec2<f32>) -> vec3<f32> {
     var c = c_in;
     let jitter = pixel_jitter(px);
-    let cl = clouds(cam_xz(), cam_alt(), rd, seen_to, 40, jitter);
+    let cl = clouds(vec2<f32>(0.0), cam_alt(), rd, seen_to, 40, jitter);
     if (cl.a < 1.0) {
         c = c * cl.a + fogged(cl.rgb / (1.0 - cl.a), rd, cloud_dist) * (1.0 - cl.a);
     }
@@ -285,7 +285,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // (The ray was sent, or not, by the way the mesh faces; the light it brings falls on the finer relief.)
     sunlight *= max(dot(relief, globals.sun.xyz), 0.0) / max(dot(n, globals.sun.xyz), 1e-3);
     // (The clouds' shadows move over the ground.)
-    sunlight *= cloud_shadow(cam_xz() + at.xz, cam_alt() + at.y);
+    sunlight *= cloud_shadow(at.xz, cam_alt() + at.y);
     let rd = at.xyz / far;
     // (And the sky lights a leaf card from either side as well: the side that faces up.)
     let turned = select(1.0, sign(n.y), axis != 0u && is_foliage(u32(surface.w)));

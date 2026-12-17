@@ -26,15 +26,16 @@ struct Globals {
     // has it (4). w of 0: how much of the moon's face is lit, of 1 and 2: how
     // strong tonight's meteor shower is and which, of 3: the moon's size.
     sky: array<vec4<f32>, 5>,
-    // The weather (weather.rs), seven rows:
+    // The weather (weather.rs), eight rows:
     // 0: share of the sky under low cloud, rain or snow (0 to 1), fog, mist over low ground;
     // 1: temperature at the lake (C), how wet the ground is, how far the lake is frozen, lightning's brightness now;
-    // 2: how far the clouds have drifted (x, z, cm), their base above the lake and the layer's depth (cm);
+    // 2: where the camera is in the pattern of the clouds' outlines (x, z, cm: see `CLOUD_LARGE` in weather.rs), their base above the lake and the layer's depth (cm);
     // 3: their kind (0 layer, 0.5 heaps, 1 storm towers), their density, the high cirrus, the mean share of sunlight they let through;
     // 4: the lightning's foot from the camera (x, -, z; cm) with storminess in y, and its seed (-1: none) in w;
     // 5: how far rain is blown sideways per cm of fall (x, z), strength of sun rays in the haze, lightning held a few frames;
-    // 6: the weather's number (0 clear to 1 storm), its word, how much of a blizzard it is here.
-    wx: array<vec4<f32>, 7>,
+    // 6: the weather's number (0 clear to 1 storm), its word, how much of a blizzard it is here;
+    // 7: where the camera is in the pattern of the clouds' billows (x, z) and of the cirrus (x, z).
+    wx: array<vec4<f32>, 8>,
     // The snow lying (cm) at sixteen heights above the lake, BAND_CM apart.
     snow: array<vec4<f32>, 4>,
     // The exposure (meter.wgsl): x: not 0 if it follows the picture, y: not 0 if it does so at once.
