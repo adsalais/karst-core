@@ -33,6 +33,14 @@ const KEPT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const FIRST: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// How much of the sky's light gets to those pixels, under the foliage there is: first.wgsl.
 const OPEN: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+/// What is overhead, for the falling rain and snow (cover.wgsl): how high the cover stands, and how much foliage is over it.
+const COVER: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
+/// Its columns each way, and how wide one is (cm).
+const COVER_N: u32 = 64;
+const COVER_COL: u32 = 32;
+/// The squares fall.wgsl draws: 2 kinds (rain, snow) x 3 grids x 16 x 16 x 16 cells x 2 to a cell.
+const FALL_INSTANCES: u32 = 2 * 3 * 16 * 16 * 16 * 2;
+
 /// The exposure and when it was set: one pixel (meter.wgsl).
 const METER: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 
@@ -244,6 +252,13 @@ pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
     first_rays: wgpu::RenderPipeline,
     meter: wgpu::RenderPipeline,
+    /// The falling rain and snow: what is overhead (cover.wgsl, and the
+    /// picture it is kept in), the finished picture again, and the drops
+    /// and flakes over it (fall.wgsl).
+    cover_pipeline: wgpu::RenderPipeline,
+    cover: wgpu::TextureView,
+    fall_picture: wgpu::RenderPipeline,
+    fall: wgpu::RenderPipeline,
     /// Which of the two pictures of the exposure the last frame wrote.
     metered: usize,
     light: wgpu::RenderPipeline,
@@ -333,12 +348,17 @@ struct Targets {
     taa_bind: [wgpu::BindGroup; 2],
     /// The display pass's, to the finished picture: the frame as it was
     /// drawn, or either of the kept pictures.
-    blit_bind: [wgpu::BindGroup; 3],
+    blit_bind: [wgpu::BindGroup; 4],
+    /// The finished picture with the rain or the snow falling in it, and
+    /// the bindings of the pass that draws it (fall.wgsl): [k] reads the
+    /// picture blit_bind[k] shows.
+    wet: wgpu::TextureView,
+    fall_bind: [wgpu::BindGroup; 3],
 }
 
 impl Targets {
     #[allow(clippy::too_many_arguments)]
-    fn new(device: &wgpu::Device, first_rays: &wgpu::RenderPipeline, light: &wgpu::RenderPipeline, blit: &wgpu::RenderPipeline, hud: &wgpu::Buffer, taa: &wgpu::RenderPipeline, taa_told: &wgpu::Buffer, meter_pipeline: &wgpu::RenderPipeline, detail: &Detail, width: u32, height: u32) -> Targets {
+    fn new(device: &wgpu::Device, first_rays: &wgpu::RenderPipeline, light: &wgpu::RenderPipeline, blit: &wgpu::RenderPipeline, hud: &wgpu::Buffer, taa: &wgpu::RenderPipeline, taa_told: &wgpu::Buffer, meter_pipeline: &wgpu::RenderPipeline, fall: &wgpu::RenderPipeline, cover: &wgpu::TextureView, detail: &Detail, width: u32, height: u32) -> Targets {
         let drawn_and_read = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let target = |label, format, usage| texture(device, label, format, usage, width, height).create_view(&Default::default());
         let (place, facing, scene) = (target("place", PLACE, drawn_and_read), target("facing", FACING, drawn_and_read), target("scene", SCENE, drawn_and_read));
@@ -385,14 +405,26 @@ impl Targets {
                 ],
             })
         });
-        let blit_bind = [&scene, &kept[0], &kept[1]].map(|shown| {
+        let wet = target("wet", KEPT, drawn_and_read);
+        let fall_bind = [&scene, &kept[0], &kept[1]].map(|picture| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("fall"),
+                layout: &fall.get_bind_group_layout(1),
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(cover) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&place) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(picture) },
+                ],
+            })
+        });
+        let blit_bind = [&scene, &kept[0], &kept[1], &wet].map(|shown| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("blit"),
                 layout: &blit.get_bind_group_layout(0),
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: hud.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(shown) }],
             })
         });
-        Targets { place, facing, depth: target("depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), scene, first, open, first_bind, meter, meter_bind, light_bind, kept, taa_bind, blit_bind }
+        Targets { place, facing, depth: target("depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), scene, first, open, first_bind, meter, meter_bind, light_bind, kept, taa_bind, blit_bind, wet, fall_bind }
     }
 }
 
@@ -525,6 +557,8 @@ impl Renderer {
         // The numbers the shaders share with the program, written before every shader: each is in one place.
         let numbers = [
             ("RINGS: u32", format!("{RINGS}u")),
+            ("COVER_N: i32", format!("{COVER_N}")),
+            ("COVER_COL: i32", format!("{COVER_COL}")),
             ("CLOUD_LARGE: f32", format!("{:?}", crate::weather::CLOUD_LARGE)),
             ("CLOUD_SMALL: f32", format!("{:?}", crate::weather::CLOUD_SMALL)),
             ("CLOUD_TILE: f32", format!("{:?}", crate::weather::CLOUD_TILE)),
@@ -582,6 +616,28 @@ impl Renderer {
         let first_rays = over_the_screen("first", &shader("first", include_str!("shaders/first.wgsl")), &first_layout, &[FIRST, OPEN]);
         let meter = over_the_screen("meter", &shader("meter", include_str!("shaders/meter.wgsl")), &first_layout, &[METER]);
         let voxels = over_the_screen("voxels", &voxels_module, &pipeline_layout, &[SCENE]);
+        // The falling rain and snow: what is overhead, then the picture again with the drops and flakes over it.
+        let cover_pipeline = over_the_screen("cover", &shader("cover", include_str!("shaders/cover.wgsl")), &pipeline_layout, &[COVER]);
+        let cover = texture(&device, "cover", COVER, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, COVER_N, COVER_N).create_view(&Default::default());
+        let in_both = |binding| wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT, ..read_texture(binding) };
+        let falling = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("fall"), entries: &[in_both(0), read_texture(1), read_texture(2)] });
+        let fall_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("fall"), bind_group_layouts: &[Some(&layout), Some(&falling)], immediate_size: 0 });
+        let fall_module = shader("fall", include_str!("shaders/fall.wgsl"));
+        let fall_pipeline = |label, vs, fs, blend| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&fall_layout),
+                vertex: wgpu::VertexState { module: &fall_module, entry_point: Some(vs), compilation_options: Default::default(), buffers: &[] },
+                fragment: Some(wgpu::FragmentState { module: &fall_module, entry_point: Some(fs), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: KEPT, blend, write_mask: wgpu::ColorWrites::ALL })] }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let fall_picture = fall_pipeline("fall: the picture", "vs_picture", "fs_picture", None);
+        let fall = fall_pipeline("fall", "vs", "fs", Some(wgpu::BlendState::ALPHA_BLENDING));
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("mesh"),
             layout: Some(&pipeline_layout),
@@ -644,7 +700,7 @@ impl Renderer {
         });
         let taa_told = buffer(&device, "taa", size_of::<Taa>() as u64, wgpu::BufferUsages::UNIFORM);
         let detail = Detail::new(&device, &queue);
-        let targets = Targets::new(&device, &first_rays, &light, &blit, &hud, &taa, &taa_told, &meter, &detail, width, height);
+        let targets = Targets::new(&device, &first_rays, &light, &blit, &hud, &taa, &taa_told, &meter, &fall, &cover, &detail, width, height);
         let timer = device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| Timer {
             set: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("pass timers"), ty: wgpu::QueryType::Timestamp, count: 6 }),
             resolve: buffer(&device, "timer resolve", 48, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
@@ -654,7 +710,7 @@ impl Renderer {
             ms: [0.0; 3],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, meter, metered: 0, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, metered: 0, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), width, height }
     }
 
     /// The window has changed size.
@@ -666,7 +722,7 @@ impl Renderer {
         (config.width, config.height) = (width, height);
         surface.configure(&self.device, config);
         (self.width, self.height) = (width, height);
-        self.targets = Targets::new(&self.device, &self.first_rays, &self.light, &self.blit, &self.hud, &self.taa, &self.taa_told, &self.meter, &self.detail, width, height);
+        self.targets = Targets::new(&self.device, &self.first_rays, &self.light, &self.blit, &self.hud, &self.taa, &self.taa_told, &self.meter, &self.fall, &self.cover, &self.detail, width, height);
         (self.reduce, self.occluders) = (crate::occlusion::DepthReduce::new(&self.device, &self.targets.place, width, height), None);
         self.before = None;
     }
@@ -1007,10 +1063,30 @@ impl Renderer {
             drop(pass);
             self.kept = 1 - self.kept;
         }
+        // The rain or the snow, if any falls: over a copy of the finished
+        // picture, which is then the one shown. (Not while the world
+        // loads, nor in the views that show how the picture is made.)
+        let mut showing = if blended { 1 + self.kept } else { 0 };
+        if view.wx[0][1] > 0.0 && screen.loading.is_none() && !view.voxels && !view.steps {
+            let mut pass = over(&mut encoder, "cover", &[&self.cover], &self.timer, None, None);
+            pass.set_pipeline(&self.cover_pipeline);
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.draw(0..3, 0..1);
+            drop(pass);
+            let mut pass = over(&mut encoder, "fall", &[&self.targets.wet], &self.timer, None, None);
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_bind_group(1, &self.targets.fall_bind[showing], &[]);
+            pass.set_pipeline(&self.fall_picture);
+            pass.draw(0..3, 0..1);
+            pass.set_pipeline(&self.fall);
+            pass.draw(0..6, 0..FALL_INSTANCES);
+            drop(pass);
+            showing = 3;
+        }
         {
             let mut pass = over(&mut encoder, "blit", &[&shown], &self.timer, (!blended).then_some(4), Some(5));
             pass.set_pipeline(&self.blit);
-            pass.set_bind_group(0, &self.targets.blit_bind[if blended { 1 + self.kept } else { 0 }], &[]);
+            pass.set_bind_group(0, &self.targets.blit_bind[showing], &[]);
             pass.draw(0..3, 0..1);
         }
         // Ask for this frame's pass times, unless an earlier request is still on its way back.

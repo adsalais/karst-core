@@ -759,6 +759,14 @@ Update this list with each piece.
   and 1. In the steps view such pixels are dark blue. P, or
   `--every-pixel`, sends a ray for every pixel as before: to tell
   whether a fault of the shadows comes from this.
+- The falling rain and snow, from Karst (`shaders/fall.wgsl`): squares
+  turned to the camera, drawn over a copy of the finished picture after
+  the frames are blended, and only while any falls. What is overhead is
+  a map of 64 x 64 columns of 32 cm, a ray straight down through the
+  octrees for each, every frame (`shaders/cover.wgsl`): none under a
+  roof or a bough, fewer under foliage. With the display pass, which
+  they are timed with: 0.30 ms in a shower for 0.09 ms without, one run
+  each.
 - The sky, from Karst: the sun's course by the hour and the date, the
   moon as the light once the sun has set, its phases, the stars, the
   Milky Way and the shooting stars (`sky.rs`, tested there;
