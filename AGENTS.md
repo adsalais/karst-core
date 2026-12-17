@@ -481,6 +481,27 @@ Tried and dropped:
   each take 4 to 8 ms in one frame and 0.5 in the next for the same
   work, with all the processors busy.
 
+- Towards meshes made on the graphics card, measured on the
+  processor first (nothing of it kept in the code):
+  - what there is to gain: with no mesh made at all the start view
+    loads in 2.12 to 2.19 s for 4.52 to 4.63, and a wood of 25 trees
+    in 5.2 to 5.8 s for 13.2 to 13.7 (alternating, the machine busy
+    with something else that day), 32 s of the processors' time for
+    68 and 71 for 129. The mesher is over half of a load;
+  - the whole surface with only `joined` and no edge collapse: 24.5 M
+    triangles for 10.4 M on the start view, 680 MB for 369, loaded in
+    2.30 s for 4.00; in the wood 50.0 M for 25.9 M and loaded in
+    12.0 s for 8.3, slower;
+  - `joined` again with blocks of 4, 8, 16 and 32 cells in place of
+    the edge collapse (vertices made one by blocks of the octree, the
+    kind of simplifying a graphics card can do, each block by
+    itself): 20.8 M triangles with its rule as it is, 16.7 M with the
+    larger blocks allowed to be as far off a plane as the tolerance
+    (and no fewer with the facing looser), loaded in 3.35 s; the
+    picture 3165 pixels more than 8 levels off the edge collapse's
+    and 191 more than 24. So 1.6 times the triangles of the edge
+    collapse.
+
 Weighed and not made:
 
 - The rays finding a cube by going down one tree of pointers, in
