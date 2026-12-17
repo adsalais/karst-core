@@ -104,21 +104,47 @@ impl ToSend {
 /// How many bytes a slab of meshes holds (`Renderer::upload`).
 const SLAB: u32 = 64 << 20;
 
-/// A chunk's mesh on the graphics card: its vertices, then its indices,
-/// from byte `at` of one of the slabs (`Renderer::upload`). It is given
-/// back with `Renderer::free`.
-pub struct ChunkMesh {
+/// Vertices, then their indices, from byte `at` of one of the slabs (`Renderer::upload`).
+#[derive(Clone, Copy)]
+struct Part {
     slab: usize,
     at: u32,
     vertex_bytes: u32,
-    pub indices: u32,
+    indices: u32,
+}
+
+impl Part {
+    fn bytes(&self) -> u64 {
+        self.vertex_bytes as u64 + self.indices as u64 * 4
+    }
+}
+
+/// A chunk's mesh on the graphics card: its surface, and its leaf
+/// cards if it has any. It is given back with `Renderer::free`.
+///
+/// The surface made by the graphics card (mesher.rs) comes a frame or
+/// two after it is asked for: `waiting` until then
+/// (`Renderer::surface`).
+pub struct ChunkMesh {
+    parts: [Option<Part>; 2],
+    /// The mesher's ticket for its surface, while it has not come.
+    waiting: Option<u32>,
     /// Whether any of it is a tree's foliage.
     leaves: bool,
 }
 
 impl ChunkMesh {
     pub fn bytes(&self) -> u64 {
-        self.vertex_bytes as u64 + self.indices as u64 * 4
+        self.parts.iter().flatten().map(Part::bytes).sum()
+    }
+
+    pub fn indices(&self) -> u32 {
+        self.parts.iter().flatten().map(|part| part.indices).sum()
+    }
+
+    /// Whether its surface is still to come from the graphics card.
+    pub fn waiting(&self) -> bool {
+        self.waiting.is_some()
     }
 }
 
@@ -235,6 +261,10 @@ pub struct Renderer {
     /// The buffers the chunks' meshes are in, and the room left in each (`upload`).
     slabs: Vec<(wgpu::Buffer, stream::Space)>,
     meshes_to_send: ToSend,
+    mesher: crate::mesher::Mesher,
+    /// The surfaces the graphics card has made, by the mesher's ticket (none: it has no triangle), until `surface` takes them; and the tickets of those no longer wanted.
+    meshed: std::collections::HashMap<u32, Option<Part>>,
+    unwanted: std::collections::HashSet<u32>,
     /// The slab what `meshes_to_send` holds is for.
     slab_to_send: usize,
     nodes_to_send: ToSend,
@@ -572,7 +602,7 @@ impl Renderer {
             ms: [0.0; 3],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { device, queue, target, pipeline, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), width, height }
     }
 
     /// The window has changed size.
@@ -598,30 +628,85 @@ impl Renderer {
     /// parked chunks were over their room let go of a tenth of them at
     /// once and took 19 to 39 ms for it with 200 MB of room, a stutter
     /// every few seconds of a run.
-    pub fn upload(&mut self, mesh: &Mesh) -> Option<ChunkMesh> {
-        if mesh.idx.is_empty() {
+    pub fn upload(&mut self, mesh: &mut Mesh) -> Option<ChunkMesh> {
+        if mesh.idx.is_empty() && mesh.cells.is_empty() {
             return None;
         }
-        let (verts, idx): (&[u8], &[u8]) = (bytemuck::cast_slice(&mesh.verts), bytemuck::cast_slice(&mesh.idx));
-        let bytes = (verts.len() + idx.len()) as u32;
+        let mut made = ChunkMesh { parts: [None; 2], waiting: None, leaves: mesh.leaves };
+        if !mesh.idx.is_empty() {
+            let (verts, idx): (&[u8], &[u8]) = (bytemuck::cast_slice(&mesh.verts), bytemuck::cast_slice(&mesh.idx));
+            let (slab, at) = self.room((verts.len() + idx.len()) as u32);
+            // (What is gathered is for one slab at a time.)
+            if slab != self.slab_to_send {
+                self.meshes_to_send.send(&self.queue, &self.slabs[self.slab_to_send].0);
+                self.slab_to_send = slab;
+            }
+            self.meshes_to_send.add(&self.queue, &self.slabs[slab].0, at as u64, &[verts, idx]);
+            made.parts[0] = Some(Part { slab, at, vertex_bytes: verts.len() as u32, indices: mesh.idx.len() as u32 });
+        }
+        // (Its surface is the graphics card's to make.)
+        if !mesh.cells.is_empty() {
+            made.waiting = Some(self.mesher.ask(std::mem::take(&mut mesh.cells)));
+        }
+        Some(made)
+    }
+
+    /// Room for `bytes` in a slab: which, and from which byte.
+    fn room(&mut self, bytes: u32) -> (usize, u32) {
         let found = self.slabs.iter_mut().enumerate().find_map(|(i, (_, space))| space.take(bytes).map(|at| (i, at)));
-        let (slab, at) = found.unwrap_or_else(|| {
+        found.unwrap_or_else(|| {
             let size = SLAB.max(bytes);
             self.slabs.push((buffer(&self.device, "meshes", size as u64, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::INDEX), stream::Space { free: vec![(bytes, size - bytes)] }));
             (self.slabs.len() - 1, 0)
-        });
-        // (What is gathered is for one slab at a time.)
-        if slab != self.slab_to_send {
-            self.meshes_to_send.send(&self.queue, &self.slabs[self.slab_to_send].0);
-            self.slab_to_send = slab;
-        }
-        self.meshes_to_send.add(&self.queue, &self.slabs[slab].0, at as u64, &[verts, idx]);
-        Some(ChunkMesh { slab, at, vertex_bytes: verts.len() as u32, indices: mesh.idx.len() as u32, leaves: mesh.leaves })
+        })
     }
 
     /// Gives back the room a mesh took.
     pub fn free(&mut self, mesh: ChunkMesh) {
-        self.slabs[mesh.slab].1.give(mesh.at, mesh.bytes() as u32);
+        for part in mesh.parts.iter().flatten() {
+            self.slabs[part.slab].1.give(part.at, part.bytes() as u32);
+        }
+        // (Its surface, when it comes, is given back too.)
+        if let Some(ticket) = mesh.waiting {
+            self.unwanted.insert(ticket);
+        }
+    }
+
+    /// Gives `mesh` its surface if the graphics card has made it. Whether it has.
+    pub fn surface(&mut self, mesh: &mut ChunkMesh) -> bool {
+        let Some(part) = mesh.waiting.and_then(|ticket| self.meshed.remove(&ticket)) else { return false };
+        (mesh.parts[1], mesh.waiting) = (part, None);
+        true
+    }
+
+    /// How many chunks wait for the graphics card to make their surface.
+    pub fn meshing(&self) -> usize {
+        self.mesher.waiting()
+    }
+
+    /// Takes the meshes the graphics card has made into the slabs, and sends it more chunks to make (mesher.rs).
+    fn mesh_step(&mut self) {
+        let made = self.mesher.made();
+        if !made.is_empty() {
+            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("meshes made") });
+            for made in made {
+                let part = (made.indices.1 > 0).then(|| {
+                    let (slab, at) = self.room((made.vertices.1 + made.indices.1) as u32);
+                    encoder.copy_buffer_to_buffer(&self.mesher.vertices, made.vertices.0, &self.slabs[slab].0, at as u64, made.vertices.1);
+                    encoder.copy_buffer_to_buffer(&self.mesher.indices, made.indices.0, &self.slabs[slab].0, at as u64 + made.vertices.1, made.indices.1);
+                    Part { slab, at, vertex_bytes: made.vertices.1 as u32, indices: (made.indices.1 / 4) as u32 }
+                });
+                if self.unwanted.remove(&made.ticket) {
+                    if let Some(part) = part {
+                        self.slabs[part.slab].1.give(part.at, part.bytes() as u32);
+                    }
+                } else {
+                    self.meshed.insert(made.ticket, part);
+                }
+            }
+            self.queue.submit([encoder.finish()]);
+        }
+        self.mesher.send(&self.device, &self.queue);
     }
 
     /// Writes a chunk's octree among the nodes, from node `at`.
@@ -669,6 +754,7 @@ impl Renderer {
     pub fn render(&mut self, view: &View, windows: &[IVec3; RINGS], draws: &[Draw], screen: &Screen) -> Drawn {
         self.send();
         self.collect_times();
+        self.mesh_step();
         self.frame += 1;
         let aspect = self.width as f32 / self.height as f32;
         let proj = Mat4::perspective_infinite_reverse_rh(view.fov_y, aspect, 5.0);
@@ -761,7 +847,7 @@ impl Renderer {
             }
             seen.push((far, Instance { chunk: corner.extend(rings::cell(d.ring) as f32).to_array(), ring: [d.ring as f32, d.under as u8 as f32, 0.0, 0.0] }, d.mesh));
             drawn.chunks += 1;
-            drawn.triangles += d.mesh.indices as usize / 3;
+            drawn.triangles += d.mesh.indices() as usize / 3;
         }
         // The nearest first: what is drawn behind something already drawn
         // is thrown out by its depth before its pixels are worked out,
@@ -813,10 +899,12 @@ impl Renderer {
             pass.set_pipeline(&self.pipeline);
             pass.set_vertex_buffer(1, self.instances.slice(..));
             for (i, mesh) in seen.iter().enumerate() {
-                let (slab, from, indices) = (&self.slabs[mesh.slab].0, mesh.at as u64, (mesh.at + mesh.vertex_bytes) as u64);
-                pass.set_vertex_buffer(0, slab.slice(from..indices));
-                pass.set_index_buffer(slab.slice(indices..indices + mesh.indices as u64 * 4), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.indices, 0, i as u32..i as u32 + 1);
+                for part in mesh.parts.iter().flatten() {
+                    let (slab, from, indices) = (&self.slabs[part.slab].0, part.at as u64, (part.at + part.vertex_bytes) as u64);
+                    pass.set_vertex_buffer(0, slab.slice(from..indices));
+                    pass.set_index_buffer(slab.slice(indices..indices + part.indices as u64 * 4), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..part.indices, 0, i as u32..i as u32 + 1);
+                }
             }
         }
         if view.occlusion && !view.voxels {

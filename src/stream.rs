@@ -197,7 +197,7 @@ impl Made {
 
 impl Finished {
     fn bytes(&self) -> usize {
-        std::mem::size_of_val(&self.mesh.verts[..]) + self.mesh.idx.len() * 4 + self.rays.as_ref().map_or(0, |rays| rays.len() * 4)
+        std::mem::size_of_val(&self.mesh.verts[..]) + (self.mesh.idx.len() + self.mesh.cells.len()) * 4 + self.rays.as_ref().map_or(0, |rays| rays.len() * 4)
     }
 }
 
@@ -377,6 +377,8 @@ pub struct Streamer {
     space: Space,
     /// The rings whose grid no longer says what is loaded, and the grids as they were last made.
     stale: [bool; RINGS],
+    /// The chunks whose surface the graphics card has still to make (mesher.rs).
+    meshing: Vec<Place>,
     grids: [Vec<u32>; RINGS],
     /// What is at each place of each ring's window (`NOTHING`, `NO_CHUNK`, `CHUNK`, `MESH`), from `grids`.
     there: [Vec<u8>; RINGS],
@@ -440,7 +442,7 @@ impl Streamer {
             std::thread::Builder::new().name("land".into()).spawn(move || work(shared, send)).expect("a thread to make the land");
         }
         // (No window yet: the first `set_camera` asks for everything.)
-        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [(DVec3::INFINITY, 0.0); RINGS], eye: DVec3::ZERO, hand_over: 0.0, columns: HashMap::new(), asked: HashSet::new(), space: Space { free: vec![(0, NODES)] }, stale: [true; RINGS], grids: Default::default(), there: Default::default(), marks: Default::default(), left_out: 0, parked: HashMap::new(), parked_bytes: 0, parked_room, sent: 0, found: 0 }
+        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [(DVec3::INFINITY, 0.0); RINGS], eye: DVec3::ZERO, hand_over: 0.0, columns: HashMap::new(), asked: HashSet::new(), space: Space { free: vec![(0, NODES)] }, stale: [true; RINGS], meshing: Vec::new(), grids: Default::default(), there: Default::default(), marks: Default::default(), left_out: 0, parked: HashMap::new(), parked_bytes: 0, parked_room, sent: 0, found: 0 }
     }
 
     /// Brings what is loaded to where the camera is, for rings that hand
@@ -564,7 +566,7 @@ impl Streamer {
             }
             let kept = rings::band(key.0, key.1, key.2, self.eye, self.hand_over, 2.0);
             let stored = self.columns.entry(key).or_insert(Stored { first, count, chunks: HashMap::new() });
-            for (cy, cube, finished) in chunks {
+            for (cy, cube, mut finished) in chunks {
                 let made = cube.made.get().unwrap();
                 // (One that came twice.)
                 if stored.chunks.contains_key(&cy) {
@@ -602,7 +604,11 @@ impl Streamer {
                         }
                     },
                 };
-                stored.chunks.insert(cy, Chunk { mesh: r.upload(&finished.mesh), voxels, nodes });
+                let mesh = r.upload(&mut finished.mesh);
+                if mesh.as_ref().is_some_and(ChunkMesh::waiting) {
+                    self.meshing.push((key.0, key.1, cy, key.2));
+                }
+                stored.chunks.insert(cy, Chunk { mesh, voxels, nodes });
             }
             // (The camera moved while it was being made: the rest is asked for.)
             let lacks = stored.lacks(rings::band(key.0, key.1, key.2, self.eye, self.hand_over, 1.0));
@@ -612,6 +618,26 @@ impl Streamer {
             }
             self.stale[key.0] = true;
         }
+        // The chunks whose surface the graphics card has made since: they are there now.
+        let Streamer { meshing, columns, parked, parked_bytes, stale, .. } = self;
+        meshing.retain(|&(l, cx, cy, cz)| {
+            if let Some(chunk) = columns.get_mut(&(l, cx, cz)).and_then(|column| column.chunks.get_mut(&cy)) {
+                let Some(mesh) = chunk.mesh.as_mut().filter(|mesh| mesh.waiting()) else { return false };
+                if r.surface(mesh) {
+                    stale[l] = true;
+                }
+                mesh.waiting()
+            } else if let Some(chunk) = parked.get_mut(&(l, cx, cy, cz)) {
+                let before = chunk.bytes();
+                let Some(mesh) = chunk.mesh.as_mut().filter(|mesh| mesh.waiting()) else { return false };
+                r.surface(mesh);
+                let waiting = mesh.waiting();
+                *parked_bytes += chunk.bytes() - before;
+                waiting
+            } else {
+                false
+            }
+        });
         if self.parked_bytes > self.parked_room {
             release(&mut self.parked, &mut self.parked_bytes, &mut self.space, r, self.eye, self.parked_room / 10 * 9);
         }
@@ -661,7 +687,7 @@ impl Streamer {
 
     /// The columns asked for and not yet there.
     pub fn outstanding(&self) -> usize {
-        self.asked.len()
+        self.asked.len() + self.meshing.len()
     }
 
     /// Makes again the grids of the rings that have changed, and sends
@@ -700,6 +726,10 @@ impl Streamer {
             }
             for (&cy, chunk) in &column.chunks {
                 if (0..width).contains(&(cy - window.y)) {
+                    // (One whose surface the graphics card has still to make is not there yet.)
+                    if chunk.mesh.as_ref().is_some_and(ChunkMesh::waiting) {
+                        continue;
+                    }
                     (grids[l][at(cy - window.y)], there[l][at(cy - window.y)]) = (chunk.voxels, if chunk.mesh.is_some() { MESH } else { CHUNK });
                 }
             }
@@ -806,7 +836,7 @@ impl Streamer {
     pub fn loaded(&self) -> (usize, usize, usize, u64) {
         let meshes = || self.columns.values().flat_map(|s| s.chunks.values()).filter_map(|c| c.mesh.as_ref());
         let nodes: u64 = self.columns.values().flat_map(|s| s.chunks.values()).map(|c| c.nodes as u64).sum();
-        (self.columns.len(), meshes().count(), meshes().map(|m| m.indices as usize / 3).sum(), meshes().map(|m| m.bytes()).sum::<u64>() + nodes * 4)
+        (self.columns.len(), meshes().count(), meshes().map(|m| m.indices() as usize / 3).sum(), meshes().map(|m| m.bytes()).sum::<u64>() + nodes * 4)
     }
 }
 

@@ -52,6 +52,7 @@ mod gpu;
 mod hud;
 mod land;
 mod mesh;
+mod mesher;
 mod occlusion;
 mod octree;
 mod rings;
