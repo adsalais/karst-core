@@ -655,6 +655,49 @@ Update this list with each piece.
   alternated). The oak's pictures are the same to the pixel without
   the blending of frames; the fir's differ by as much as two runs of
   one build do (some 70 pixels).
+- The streamer works from a cache of cubes (`Cache` in stream.rs): a
+  cube is a chunk of one level, and all that is worked out of it is
+  kept there, its octree, its mesh and its octree as the rays have
+  it. What the streamer wants it takes from the cache, which makes
+  what it has not. Leaving a cube behind only takes it off the
+  graphics card: walking back, it is sent again and nothing is made.
+  When the cache holds more than its room (`--cache`, MB; 3000) the
+  cubes furthest from the camera are forgotten, never those a level
+  may be showing. The pictures are the same to the pixel (the start
+  view, 25 trees, frames not blended). Walking 40 m at 6 m/s and back
+  the same way (`--run 6 --metres 40 --back`): on bare land 12 chunks
+  made of 5 464 asked for on the way back, for 5 577 of 5 577 on the
+  way out; among 25 trees 116 of 20 833, 470 frames on the way back
+  for 350 on the way out, the longest 26 ms for 40, a coarser chunk
+  seen in place of finer ones in no frame for 9. It costs memory: the
+  program took 2.93 GB at most on that walk among trees, for 1.39 GB
+  on the way out alone without the cache, and 1.58 GB on bare land;
+  the cache held 1 794 MB and 896 MB. Every mesh on the graphics
+  card is also in the cache. This is the first step toward one world
+  octree in place of the rings: selecting cubes through one tree, the
+  rays on it, a compact form for what is kept and edits are still to
+  do.
+- A chunk no ring shows any more stays on the graphics card, mesh and
+  octree (`parked` in stream.rs), and is taken back from there when it
+  is wanted again: nothing is sent. Parked chunks may take 1000 MB
+  (`--parked`); over that, or when the octrees' room runs out, the
+  furthest from the camera are let go. On the way back of the 40 m
+  walk among 25 trees, 124 chunks were sent to the graphics card and
+  20 767 found still on it (bare land: 26 and 5 454), in 526 frames
+  for 470 without, 13 columns waiting at most for 123; 454 MB were
+  parked at the far end. Sending had taken 0.23 s of that way back.
+- What is on the graphics card is not in main memory too: a chunk's
+  mesh and its octree for the rays are handed to the card and let go
+  (`Streamer::pump`); the cache keeps the chunk's octree, from which
+  they can be made again. (One that comes too late to be wanted goes
+  back to its cube until it is.) On the 40 m walk out and back the
+  program takes 1.48 GB at most among 25 trees for 2.95 GB, and
+  0.84 GB on bare land for 1.57; the cache holds 821 MB and 474 MB
+  for 1 795 and 897. A chunk the card has let go is meshed again
+  when it is wanted: with 100 MB of parked chunks in place of 1000,
+  18 707 chunks were meshed again on the way back among the trees,
+  in 397 frames for 528, and a coarser chunk was seen in no frame.
+  Not made: reading a mesh back from the card when it lets it go.
 - Of a column, a ring loads only the chunks it can show: those within
   its reach of the camera over and under as well as across, a ball
   of chunks and not a column to the top of what stands in it

@@ -3,9 +3,12 @@
 //! meshes to draw and as octrees for the rays.
 //!
 //! A chunk is its octree (octree.rs): the land is written into it, and its
-//! mesh is made from it and from the octrees beside it. The octrees are
-//! kept here, shared between the threads, and a copy is sent to the
-//! graphics card for the rays.
+//! mesh is made from it and from the octrees beside it. A copy of the
+//! octree is sent to the graphics card for the rays.
+//!
+//! All that is worked out of a chunk is kept in a cache (`Cache`), and
+//! taken from there when it is wanted again: leaving a chunk behind only
+//! takes it off the graphics card.
 //!
 //! The work is done a column of chunks at a time, on threads of its own,
 //! nearest the camera first. As the camera moves, the columns a ring no
@@ -52,96 +55,192 @@ struct Made {
     cards: Vec<crate::trees::Card>,
 }
 
-/// A column's chunks, from chunk `first` up: those the surface may pass
-/// through. Under them all is solid, over them empty. Each is written
-/// when it is first wanted, by the land kept here for that; a column of
-/// a few chunks is written at once and its land not kept (it is 68 KB
-/// a column, and most columns are land two chunks high: kept for all,
-/// walking among 25 trees took 1.65 GB of memory at most for 1.19).
+/// What is made of a chunk for the graphics card: its mesh, and its
+/// octree as the rays have it (`Tree::for_rays`), if it has one.
+struct Finished {
+    mesh: Mesh,
+    rays: Option<Vec<u32>>,
+}
+
+/// A cube of the world at one level, a chunk: all that has been worked
+/// out of it, each part made once by the first thread to want it. The
+/// octree comes first: a neighbour's mesh joins it.
+#[derive(Default)]
+struct Cube {
+    made: OnceLock<Made>,
+    /// Its mesh and its octree for the rays, while they are not on the
+    /// graphics card: made and not yet sent, or come too late to be
+    /// wanted. What is sent is not kept here too (`Streamer::pump`).
+    finished: Mutex<Option<Finished>>,
+}
+
+/// A column of chunks: its first chunk and how many it has, those the
+/// surface may pass through. Under them all is solid, over them empty.
+/// And the land its chunks are written from, while it is kept: it is
+/// 68 KB a column, and can be made again.
 struct Column {
     first: i32,
-    chunks: Vec<OnceLock<Made>>,
-    written: Option<land::Column>,
+    count: i32,
+    land: Mutex<Option<Arc<land::Column>>>,
 }
 
-/// How many chunks a column may have and be written at once.
-const AT_ONCE: usize = 3;
+/// How many chunks a column may have and be written at once, its land not kept.
+const AT_ONCE: i32 = 3;
 
-impl Column {
-    /// Chunk `cy`, written now if it was not: none if the column has no such chunk.
-    fn made(&self, cy: i32) -> Option<&Made> {
-        let chunk = self.chunks.get(usize::try_from(cy - self.first).ok()?)?;
-        Some(chunk.get_or_init(|| written(self.written.as_ref().expect("a column whose land is not kept is written whole"), cy)))
+/// A cube: its level, and which it is along x, y and z.
+type Place = (usize, i32, i32, i32);
+
+/// Every cube worked out and still kept, wherever the camera has been:
+/// what the streamer asks for is taken from here if it is here, and made
+/// and put here if not. Walking back the way one came, nothing is made
+/// again. When it holds more than `room` bytes, the cubes furthest from
+/// the camera, counted in cubes of their own level, are forgotten
+/// (`Cache::trim`); they are made again if they are wanted again.
+struct Cache {
+    cubes: Mutex<HashMap<Place, Arc<Cube>>>,
+    columns: Mutex<HashMap<Key, Arc<Column>>>,
+    /// The bytes its cubes take, and how many it may hold.
+    bytes: std::sync::atomic::AtomicUsize,
+    room: usize,
+    /// The bytes it held when it was last trimmed.
+    settled: std::sync::atomic::AtomicUsize,
+    /// How many cubes were asked for, and how many of them had to be made.
+    asked: std::sync::atomic::AtomicUsize,
+    made: std::sync::atomic::AtomicUsize,
+}
+
+impl Cache {
+    fn new(room: usize) -> Cache {
+        Cache { cubes: Mutex::default(), columns: Mutex::default(), bytes: 0.into(), room, settled: 0.into(), asked: 0.into(), made: 0.into() }
     }
 
-    fn tree(&self, cy: i32) -> Option<&Tree> {
-        self.made(cy)?.voxels.tree()
-    }
-
-    /// See `Voxels::distance`, in chunk `cy`. None if that chunk has not been written.
-    fn distance(&self, cy: i32, p: glam::Vec3) -> Option<f32> {
-        if cy < self.first {
-            return Some(-1.0);
+    /// The column, its chunks counted the first time it is asked for.
+    fn column(&self, (l, cx, cz): Key) -> Arc<Column> {
+        if let Some(column) = self.columns.lock().unwrap().get(&(l, cx, cz)) {
+            return column.clone();
         }
-        match self.chunks.get((cy - self.first) as usize) {
-            None => Some(1.0),
-            Some(chunk) => Some(chunk.get()?.voxels.distance(p)),
-        }
-    }
-}
-
-/// Chunk `cy` of a column, as the land writes it.
-fn written(land: &land::Column, cy: i32) -> Made {
-    Made { voxels: land.voxels(cy), leaves: land.draws_foliage(cy), cards: land.cards(cy) }
-}
-
-/// The columns, each begun once by the first thread to want it.
-type Land = Mutex<HashMap<Key, Arc<OnceLock<Column>>>>;
-
-fn column(land: &Land, (l, cx, cz): Key) -> Arc<OnceLock<Column>> {
-    let slot = land.lock().unwrap().entry((l, cx, cz)).or_default().clone();
-    slot.get_or_init(|| {
-        let land = land::Column::new(l, cx, cz);
+        let land = Arc::new(land::Column::new(l, cx, cz));
         let range = land.chunks();
-        if range.clone().count() <= AT_ONCE {
-            return Column { first: *range.start(), chunks: range.map(|cy| OnceLock::from(written(&land, cy))).collect(), written: None };
+        let (first, count) = (*range.start(), range.clone().count() as i32);
+        // (Two threads may have made it: the first one's is kept.)
+        let column = self.columns.lock().unwrap().entry((l, cx, cz)).or_insert_with(|| Arc::new(Column { first, count, land: Mutex::new(Some(land.clone())) })).clone();
+        if count <= AT_ONCE {
+            // (Most columns are land two chunks high: written at once, and the land let go.)
+            range.for_each(|cy| drop(self.made(&column, (l, cx, cy, cz))));
+            *column.land.lock().unwrap() = None;
         }
-        Column { first: *range.start(), chunks: range.map(|_| OnceLock::new()).collect(), written: Some(land) }
-    });
-    slot
+        column
+    }
+
+    /// The land of a column, made again if it was let go.
+    fn land(&self, column: &Column, (l, cx, cz): Key) -> Arc<land::Column> {
+        column.land.lock().unwrap().get_or_insert_with(|| Arc::new(land::Column::new(l, cx, cz))).clone()
+    }
+
+    fn cube(&self, place: Place) -> Arc<Cube> {
+        self.cubes.lock().unwrap().entry(place).or_default().clone()
+    }
+
+    /// A chunk of `column`, written now if it was not: none if the column has no such chunk.
+    fn made(&self, column: &Column, (l, cx, cy, cz): Place) -> Option<Arc<Cube>> {
+        if !(column.first..column.first + column.count).contains(&cy) {
+            return None;
+        }
+        let cube = self.cube((l, cx, cy, cz));
+        cube.made.get_or_init(|| {
+            let land = self.land(column, (l, cx, cz));
+            let made = Made { voxels: land.voxels(cy), leaves: land.draws_foliage(cy), cards: land.cards(cy) };
+            self.bytes.fetch_add(made.bytes(), std::sync::atomic::Ordering::Relaxed);
+            made
+        });
+        Some(cube)
+    }
+
+    /// Forgets the cubes furthest from `eye`, if there are more than
+    /// there is room for, down to nine tenths of the room. But none
+    /// that its level may be showing or meshing from (rings that hand
+    /// over at `hand_over` cells): with room for less than the view
+    /// takes, what was in view was forgotten and made again, over and
+    /// over (among 25 trees with room for 1200 MB, a coarser chunk was
+    /// seen in 40 frames of a 40 m walk for 9). The cache then holds
+    /// more than its room.
+    fn trim(&self, eye: DVec3, hand_over: f32) {
+        use std::sync::atomic::Ordering::Relaxed;
+        // (Not gone through again until it has grown by a twentieth of its room since it last was.)
+        if self.bytes.load(Relaxed) <= self.room.max(self.settled.load(Relaxed) + self.room / 20) {
+            return;
+        }
+        let near = (hand_over / rings::CHUNK as f32 + 3.0) as f64;
+        let mut cubes = self.cubes.lock().unwrap();
+        let far = |&(l, cx, cy, cz): &Place| {
+            let size = rings::chunk_size(l) as f64;
+            ((glam::DVec3::new(cx as f64, cy as f64, cz as f64) + 0.5) * size - eye).length() / size
+        };
+        let mut all: Vec<(f64, Place)> = cubes.keys().map(|place| (far(place), *place)).collect();
+        all.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        for (far, place) in all {
+            if self.bytes.load(Relaxed) <= self.room / 10 * 9 || far < near {
+                break;
+            }
+            let cube = cubes.remove(&place).unwrap();
+            self.bytes.fetch_sub(cube.made.get().map_or(0, Made::bytes) + cube.finished.lock().unwrap().as_ref().map_or(0, Finished::bytes), Relaxed);
+        }
+        self.settled.store(self.bytes.load(Relaxed), Relaxed);
+    }
 }
 
-/// What a thread makes of a column: of each chunk it was asked for, which
-/// it is, its mesh, what the grid has for it if it has no octree (`EMPTY`
-/// or `SOLID`), and its octree as the rays have it (`Tree::for_rays`).
+impl Made {
+    fn bytes(&self) -> usize {
+        self.voxels.tree().map_or(0, |tree| tree.0.len() * 4) + std::mem::size_of_val(&self.cards[..])
+    }
+}
+
+impl Finished {
+    fn bytes(&self) -> usize {
+        std::mem::size_of_val(&self.mesh.verts[..]) + self.mesh.idx.len() * 4 + self.rays.as_ref().map_or(0, |rays| rays.len() * 4)
+    }
+}
+
+/// What a thread hands back of a column: its first chunk and how many
+/// it has, and each chunk it was asked for, with its mesh and its octree
+/// for the rays: made now, or taken from the cube if they were there.
 struct Loaded {
     key: Key,
-    /// The column's first chunk and how many it has.
     first: i32,
     count: i32,
-    chunks: Vec<(i32, Mesh, u32, Option<Vec<u32>>)>,
+    chunks: Vec<(i32, Arc<Cube>, Finished)>,
 }
 
-/// The chunks of the column from `band.0` to `band.1` (`rings::band`), but for those from `have.0` to `have.1`, which are there already.
-fn load(land: &Land, (l, cx, cz): Key, band: (i32, i32), have: (i32, i32)) -> Loaded {
-    // The column, and those before it along x, along z and along both: a chunk's mesh joins theirs.
-    let slots: [_; 4] = std::array::from_fn(|n| column(land, (l, cx - (n & 1) as i32, cz - (n >> 1) as i32)));
-    let near = slots.each_ref().map(|slot| slot.get().unwrap());
-    let (first, count) = (near[0].first, near[0].chunks.len() as i32);
-    let chunks = (band.0.max(first)..=band.1.min(first + count - 1))
-        .filter(|cy| !(have.0..=have.1).contains(cy))
-        .map(|cy| {
-            let made = near[0].made(cy).unwrap();
-            let mesh = mesh::with_cards(&made.cards, mesh::mesh(std::array::from_fn(|n| near[(n & 1) | (n >> 2) << 1].tree(cy - (n >> 1 & 1) as i32)), made.leaves, l == 0));
-            let (voxels, rays) = match &made.voxels {
-                Voxels::Empty => (EMPTY, None),
-                Voxels::Solid => (SOLID, None),
-                Voxels::Tree(tree) => (0, Some(tree.for_rays())),
-            };
-            (cy, mesh, voxels, rays)
+/// The chunks `wanted` of the column, those of them that it has.
+fn load(cache: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Loaded {
+    use std::sync::atomic::Ordering::Relaxed;
+    let column = cache.column((l, cx, cz));
+    // (The columns before it along x, along z and along both: a chunk's mesh joins theirs. Not asked for unless a mesh is to be made.)
+    let before: [OnceLock<Arc<Column>>; 3] = Default::default();
+    let chunks = wanted
+        .iter()
+        .filter(|cy| (column.first..column.first + column.count).contains(cy))
+        .map(|&cy| {
+            let cube = cache.made(&column, (l, cx, cy, cz)).unwrap();
+            cache.asked.fetch_add(1, Relaxed);
+            let kept = cube.finished.lock().unwrap().take();
+            let finished = kept.inspect(|finished| { cache.bytes.fetch_sub(finished.bytes(), Relaxed); }).unwrap_or_else(|| {
+                cache.made.fetch_add(1, Relaxed);
+                let made = cube.made.get().unwrap();
+                // (The eight chunks a mesh is made from: this one and those before it along x, y and z.)
+                let near: [Option<Arc<Cube>>; 8] = std::array::from_fn(|n| {
+                    let (dx, dy, dz) = ((n & 1) as i32, (n >> 1 & 1) as i32, (n >> 2) as i32);
+                    let beside = (l, cx - dx, cz - dz);
+                    let other = if dx + dz == 0 { &column } else { before[(dx + 2 * dz - 1) as usize].get_or_init(|| cache.column(beside)) };
+                    cache.made(other, (l, cx - dx, cy - dy, cz - dz))
+                });
+                let mesh = mesh::with_cards(&made.cards, mesh::mesh(std::array::from_fn(|n| near[n].as_ref().and_then(|cube| cube.made.get().unwrap().voxels.tree())), made.leaves, l == 0));
+                Finished { mesh, rays: made.voxels.tree().map(Tree::for_rays) }
+            });
+            (cy, cube, finished)
         })
         .collect();
-    Loaded { key: (l, cx, cz), first, count, chunks }
+    Loaded { key: (l, cx, cz), first: column.first, count: column.count, chunks }
 }
 
 /// A loaded chunk: its mesh if it has one, and its voxels as the grid has
@@ -160,21 +259,16 @@ struct Stored {
 }
 
 impl Stored {
-    /// The chunks it has, from the lowest to the highest (they are next to one another): none, (1, 0).
-    fn have(&self) -> (i32, i32) {
-        (self.chunks.keys().copied().min().unwrap_or(1), self.chunks.keys().copied().max().unwrap_or(0))
-    }
-
-    /// Has it every chunk of the column from `band.0` to `band.1`?
-    fn whole(&self, band: (i32, i32)) -> bool {
-        (band.0.max(self.first)..=band.1.min(self.first + self.count - 1)).all(|cy| self.chunks.contains_key(&cy))
+    /// The chunks of the column from `band.0` to `band.1` that it has not.
+    fn lacks(&self, band: (i32, i32)) -> Vec<i32> {
+        (band.0.max(self.first)..=band.1.min(self.first + self.count - 1)).filter(|cy| !self.chunks.contains_key(cy)).collect()
     }
 }
 
 /// The columns waiting to be made, and where the camera is.
 struct Queue {
-    /// Each with the chunks wanted of it (`rings::band`), and those that are there already (`Stored::have`).
-    jobs: Vec<(Key, (i32, i32), (i32, i32))>,
+    /// Each with the chunks wanted of it.
+    jobs: Vec<(Key, Vec<i32>)>,
     eye: DVec3,
     quit: bool,
 }
@@ -182,13 +276,13 @@ struct Queue {
 struct Shared {
     queue: Mutex<Queue>,
     wake: Condvar,
-    land: Land,
+    cache: Cache,
 }
 
 /// A thread's work: the waiting column nearest the camera, again and again.
 fn work(shared: Arc<Shared>, done: Sender<Loaded>) {
     loop {
-        let (key, band, have) = {
+        let (key, wanted) = {
             let mut queue = shared.queue.lock().unwrap();
             while queue.jobs.is_empty() && !queue.quit {
                 queue = shared.wake.wait(queue).unwrap();
@@ -196,14 +290,14 @@ fn work(shared: Arc<Shared>, done: Sender<Loaded>) {
             if queue.quit {
                 return;
             }
-            let far = |&((l, cx, cz), _, _): &(Key, (i32, i32), (i32, i32))| {
+            let far = |&((l, cx, cz), _): &(Key, Vec<i32>)| {
                 let size = rings::chunk_size(l) as f64;
                 ((cx as f64 + 0.5) * size - queue.eye.x).abs().max(((cz as f64 + 0.5) * size - queue.eye.z).abs())
             };
             let nearest = (0..queue.jobs.len()).min_by(|&a, &b| far(&queue.jobs[a]).total_cmp(&far(&queue.jobs[b]))).unwrap();
             queue.jobs.swap_remove(nearest)
         };
-        if done.send(load(&shared.land, key, band, have)).is_err() {
+        if done.send(load(&shared.cache, key, &wanted)).is_err() {
             return;
         }
     }
@@ -240,6 +334,26 @@ impl Space {
     }
 }
 
+/// Lets go of the parked chunks furthest from `eye`, counted in chunks of their own level, until they take no more than `room` bytes.
+fn release(parked: &mut HashMap<Place, Chunk>, bytes: &mut u64, space: &mut Space, eye: DVec3, room: u64) {
+    let far = |&(l, cx, cy, cz): &Place| {
+        let size = rings::chunk_size(l) as f64;
+        ((DVec3::new(cx as f64, cy as f64, cz as f64) + 0.5) * size - eye).length() / size
+    };
+    let mut all: Vec<(f64, Place)> = parked.keys().map(|place| (far(place), *place)).collect();
+    all.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+    for (_, place) in all {
+        if *bytes <= room {
+            break;
+        }
+        let chunk = parked.remove(&place).unwrap();
+        *bytes -= chunk.bytes();
+        if chunk.nodes > 0 {
+            space.give(chunk.voxels, chunk.nodes);
+        }
+    }
+}
+
 pub struct Streamer {
     shared: Arc<Shared>,
     done: Receiver<Loaded>,
@@ -261,6 +375,25 @@ pub struct Streamer {
     stale: [bool; RINGS],
     /// Octrees that found no room on the graphics card: their chunks cast no shadow.
     pub left_out: usize,
+    /// The chunks no ring shows any more that are still on the graphics
+    /// card, mesh and octree: one that is wanted again is taken from
+    /// here, and nothing is sent. They may take `parked_room` bytes; over
+    /// that, and when the octrees' room runs out, the furthest from the
+    /// camera are let go. (What is in the cache in main memory can be
+    /// sent again; this saves the sending.)
+    parked: HashMap<Place, Chunk>,
+    parked_bytes: u64,
+    parked_room: u64,
+    /// How many chunks were sent to the graphics card, and how many were found still on it.
+    pub sent: usize,
+    pub found: usize,
+}
+
+impl Chunk {
+    /// The bytes it takes on the graphics card.
+    fn bytes(&self) -> u64 {
+        self.mesh.as_ref().map_or(0, |m| m.bytes()) + self.nodes as u64 * 4
+    }
 }
 
 impl Streamer {
@@ -271,8 +404,9 @@ impl Streamer {
 
     /// With windows `width` chunks wide (`rings::width_for`), and only
     /// the first `rings` rings loaded.
-    pub fn new(width: i32, rings: usize) -> Streamer {
-        let shared = Arc::new(Shared { queue: Mutex::new(Queue { jobs: Vec::new(), eye: DVec3::ZERO, quit: false }), wake: Condvar::new(), land: Mutex::new(HashMap::new()) });
+    /// The cache may hold `room` bytes, and the chunks kept on the graphics card when no ring shows them `parked_room`.
+    pub fn new(width: i32, rings: usize, room: usize, parked_room: u64) -> Streamer {
+        let shared = Arc::new(Shared { queue: Mutex::new(Queue { jobs: Vec::new(), eye: DVec3::ZERO, quit: false }), wake: Condvar::new(), cache: Cache::new(room) });
         let (send, done) = channel();
         // (One thread is left for drawing.)
         for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get() - 1).max(1) {
@@ -280,14 +414,14 @@ impl Streamer {
             std::thread::spawn(move || work(shared, send));
         }
         // (No window yet: the first `set_camera` asks for everything.)
-        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [(DVec3::INFINITY, 0.0); RINGS], eye: DVec3::ZERO, hand_over: 0.0, columns: HashMap::new(), asked: HashSet::new(), space: Space { free: vec![(0, NODES)] }, stale: [true; RINGS], left_out: 0 }
+        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [(DVec3::INFINITY, 0.0); RINGS], eye: DVec3::ZERO, hand_over: 0.0, columns: HashMap::new(), asked: HashSet::new(), space: Space { free: vec![(0, NODES)] }, stale: [true; RINGS], left_out: 0, parked: HashMap::new(), parked_bytes: 0, parked_room, sent: 0, found: 0 }
     }
 
     /// Brings what is loaded to where the camera is, for rings that hand
     /// over at `hand_over` of their cells: drops the columns no longer
     /// kept and asks for those now wanted.
     pub fn set_camera(&mut self, eye: DVec3, hand_over: f32) {
-        let Streamer { shared, width, windows, last, columns, asked, space, stale, rings: loaded, .. } = self;
+        let Streamer { shared, width, windows, last, columns, asked, stale, rings: loaded, parked, parked_bytes, found, .. } = self;
         let hand_over = hand_over.min(rings::most_in(*width));
         (self.eye, self.hand_over) = (eye, hand_over);
         let mut queue = shared.queue.lock().unwrap();
@@ -305,46 +439,82 @@ impl Streamer {
             }
             last[l] = (eye, hand_over);
             let stays = |&(ring, cx, cz): &Key| ring != l || rings::kept(l, cx, cz, eye, hand_over);
+            // (What a ring no longer shows stays on the graphics card: `parked`.)
             columns.retain(|key, stored| {
                 if !stays(key) {
-                    stored.chunks.values().filter(|c| c.nodes > 0).for_each(|c| space.give(c.voxels, c.nodes));
+                    for (cy, chunk) in stored.chunks.drain() {
+                        *parked_bytes += chunk.bytes();
+                        parked.insert((l, key.1, cy, key.2), chunk);
+                    }
                     stale[l] = true;
                 }
                 stays(key)
             });
-            queue.jobs.retain(|(key, _, _)| stays(key) || !asked.remove(key));
+            queue.jobs.retain(|(key, _)| stays(key) || !asked.remove(key));
             // Of each column, the chunks the ring can show from here: it
             // loses those that are no longer kept and is asked for those
             // now wanted that it has not.
             for (key, stored) in columns.iter_mut().filter(|(key, _)| key.0 == l) {
                 let kept = rings::band(l, key.1, key.2, eye, hand_over, 2.0);
-                stored.chunks.retain(|cy, chunk| {
-                    let stays = (kept.0..=kept.1).contains(cy);
-                    if !stays {
-                        if chunk.nodes > 0 {
-                            space.give(chunk.voxels, chunk.nodes);
-                        }
-                        stale[l] = true;
-                    }
-                    stays
-                });
+                for cy in stored.chunks.keys().copied().filter(|cy| !(kept.0..=kept.1).contains(cy)).collect::<Vec<_>>() {
+                    let chunk = stored.chunks.remove(&cy).unwrap();
+                    *parked_bytes += chunk.bytes();
+                    parked.insert((l, key.1, cy, key.2), chunk);
+                    stale[l] = true;
+                }
                 let wanted = rings::band(l, key.1, key.2, eye, hand_over, 1.0);
-                if !stored.whole(wanted) && asked.insert(*key) {
-                    queue.jobs.push((*key, wanted, stored.have()));
+                for cy in stored.lacks(wanted) {
+                    if let Some(chunk) = parked.remove(&(l, key.1, cy, key.2)) {
+                        *parked_bytes -= chunk.bytes();
+                        stored.chunks.insert(cy, chunk);
+                        (*found, stale[l]) = (*found + 1, true);
+                    }
+                }
+                let lacks = stored.lacks(wanted);
+                if !lacks.is_empty() && asked.insert(*key) {
+                    queue.jobs.push((*key, lacks));
                 }
             }
-            // (The octrees of the columns just before those kept stay too: their meshes join them.)
-            shared.land.lock().unwrap().retain(|&(ring, cx, cz), _| ring != l || (0..4).any(|n| rings::kept(l, cx + (n & 1), cz + (n >> 1), eye, hand_over)));
+            // (The land of a column no longer kept is let go. That of the columns just before those kept stays: their meshes join them.)
+            for (&(_, cx, cz), column) in shared.cache.columns.lock().unwrap().iter().filter(|(key, _)| key.0 == l) {
+                if !(0..4).any(|n| rings::kept(l, cx + (n & 1), cz + (n >> 1), eye, hand_over)) {
+                    *column.land.lock().unwrap() = None;
+                }
+            }
             for z in window.z..window.z + *width {
                 for x in window.x..window.x + *width {
-                    if l < *loaded && rings::wanted(l, x, z, eye, hand_over) && !columns.contains_key(&(l, x, z)) && asked.insert((l, x, z)) {
-                        queue.jobs.push(((l, x, z), rings::band(l, x, z, eye, hand_over, 1.0), (1, 0)));
+                    if l < *loaded && rings::wanted(l, x, z, eye, hand_over) && !columns.contains_key(&(l, x, z)) && !asked.contains(&(l, x, z)) {
+                        let wanted = rings::band(l, x, z, eye, hand_over, 1.0);
+                        // (A column that was here before: what is still on the graphics card of it is taken back, and it is asked for only if that is not all.)
+                        if let Some((first, count)) = shared.cache.columns.lock().unwrap().get(&(l, x, z)).map(|c| (c.first, c.count)) {
+                            let mut stored = Stored { first, count, chunks: HashMap::new() };
+                            for cy in stored.lacks(wanted) {
+                                if let Some(chunk) = parked.remove(&(l, x, cy, z)) {
+                                    *parked_bytes -= chunk.bytes();
+                                    stored.chunks.insert(cy, chunk);
+                                    *found += 1;
+                                }
+                            }
+                            // (Only what is not there is asked for: what is on the graphics card is nowhere else.)
+                            let lacks = stored.lacks(wanted);
+                            if !stored.chunks.is_empty() || lacks.is_empty() {
+                                columns.insert((l, x, z), stored);
+                                stale[l] = true;
+                                if !lacks.is_empty() && asked.insert((l, x, z)) {
+                                    queue.jobs.push(((l, x, z), lacks));
+                                }
+                                continue;
+                            }
+                        }
+                        asked.insert((l, x, z));
+                        queue.jobs.push(((l, x, z), (wanted.0..=wanted.1).collect()));
                     }
                 }
             }
         }
         drop(queue);
         shared.wake.notify_all();
+        shared.cache.trim(eye, hand_over);
     }
 
     /// Takes in the columns the threads have made, for at most `budget`,
@@ -355,22 +525,49 @@ impl Streamer {
             && let Ok(Loaded { key, first, count, chunks }) = self.done.try_recv()
         {
             self.asked.remove(&key);
+            // (What is not sent after all goes back to its cube, for when it is wanted.)
+            let cache = &self.shared.cache;
+            let back = |cube: &Cube, finished: Finished| {
+                cache.bytes.fetch_add(finished.bytes(), std::sync::atomic::Ordering::Relaxed);
+                *cube.finished.lock().unwrap() = Some(finished);
+            };
             // (The camera may have gone on since it was asked for.)
             if !rings::kept(key.0, key.1, key.2, self.eye, self.hand_over) {
+                chunks.into_iter().for_each(|(_, cube, finished)| back(&cube, finished));
                 continue;
             }
             let kept = rings::band(key.0, key.1, key.2, self.eye, self.hand_over, 2.0);
             let stored = self.columns.entry(key).or_insert(Stored { first, count, chunks: HashMap::new() });
-            for (cy, mesh, voxels, rays) in chunks {
-                // (A chunk the camera has left behind since, or one that came twice.)
-                if !(kept.0..=kept.1).contains(&cy) || stored.chunks.contains_key(&cy) {
+            for (cy, cube, finished) in chunks {
+                let made = cube.made.get().unwrap();
+                // (One that came twice.)
+                if stored.chunks.contains_key(&cy) {
                     continue;
                 }
-                let (voxels, nodes) = match rays {
-                    None => (voxels, 0),
-                    Some(tree) => match self.space.take(tree.len() as u32) {
+                // (A chunk the camera has left behind since.)
+                if !(kept.0..=kept.1).contains(&cy) {
+                    back(&cube, finished);
+                    continue;
+                }
+                // (Still on the graphics card from before.)
+                if let Some(chunk) = self.parked.remove(&(key.0, key.1, cy, key.2)) {
+                    self.parked_bytes -= chunk.bytes();
+                    stored.chunks.insert(cy, chunk);
+                    self.found += 1;
+                    continue;
+                }
+                self.sent += 1;
+                // (Room for its octree, made if need be by letting go of the parked chunks furthest away.)
+                let mut room = finished.rays.as_ref().map(|tree| self.space.take(tree.len() as u32));
+                if room == Some(None) {
+                    release(&mut self.parked, &mut self.parked_bytes, &mut self.space, self.eye, 0);
+                    room = finished.rays.as_ref().map(|tree| self.space.take(tree.len() as u32));
+                }
+                let (voxels, nodes) = match &finished.rays {
+                    None => (if matches!(made.voxels, Voxels::Solid) { SOLID } else { EMPTY }, 0),
+                    Some(tree) => match room.flatten() {
                         Some(at) => {
-                            r.write_nodes(at, &tree);
+                            r.write_nodes(at, tree);
                             (at, tree.len() as u32)
                         }
                         None => {
@@ -379,15 +576,18 @@ impl Streamer {
                         }
                     },
                 };
-                stored.chunks.insert(cy, Chunk { mesh: r.upload(&mesh), voxels, nodes });
+                stored.chunks.insert(cy, Chunk { mesh: r.upload(&finished.mesh), voxels, nodes });
             }
             // (The camera moved while it was being made: the rest is asked for.)
-            let wanted = rings::band(key.0, key.1, key.2, self.eye, self.hand_over, 1.0);
-            if !stored.whole(wanted) && self.asked.insert(key) {
-                self.shared.queue.lock().unwrap().jobs.push((key, wanted, stored.have()));
+            let lacks = stored.lacks(rings::band(key.0, key.1, key.2, self.eye, self.hand_over, 1.0));
+            if !lacks.is_empty() && self.asked.insert(key) {
+                self.shared.queue.lock().unwrap().jobs.push((key, lacks));
                 self.shared.wake.notify_one();
             }
             self.stale[key.0] = true;
+        }
+        if self.parked_bytes > self.parked_room {
+            release(&mut self.parked, &mut self.parked_bytes, &mut self.space, self.eye, self.parked_room / 10 * 9);
         }
         for l in 0..RINGS {
             if std::mem::take(&mut self.stale[l]) {
@@ -404,10 +604,33 @@ impl Streamer {
         (0..RINGS).find_map(|l| {
             let size = rings::chunk_size(l) as f64;
             let chunk = (p / size).floor().as_ivec3();
-            let slot = self.shared.land.lock().unwrap().get(&(l, chunk.x, chunk.z)).cloned()?;
+            let column = self.shared.cache.columns.lock().unwrap().get(&(l, chunk.x, chunk.z)).cloned()?;
+            if chunk.y < column.first {
+                return Some(-(rings::cell(l) as f32));
+            }
+            if chunk.y >= column.first + column.count {
+                return Some(rings::cell(l) as f32);
+            }
+            let cube = self.shared.cache.cubes.lock().unwrap().get(&(l, chunk.x, chunk.y, chunk.z)).cloned()?;
             let in_chunk = ((p - chunk.as_dvec3() * size) / rings::cell(l) as f64).as_vec3();
-            Some(slot.get()?.distance(chunk.y, in_chunk)? * rings::cell(l) as f32)
+            Some(cube.made.get()?.voxels.distance(in_chunk) * rings::cell(l) as f32)
         })
+    }
+
+    /// How many bytes the cache may hold, and the chunks parked on the graphics card.
+    pub fn room(&self) -> (usize, u64) {
+        (self.shared.cache.room, self.parked_room)
+    }
+
+    /// The bytes the parked chunks take on the graphics card.
+    pub fn parked(&self) -> u64 {
+        self.parked_bytes
+    }
+
+    /// The cache: the bytes it holds, how many chunks were asked of it, and how many of those it had to make.
+    pub fn cache(&self) -> (usize, usize, usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (self.shared.cache.bytes.load(Relaxed), self.shared.cache.asked.load(Relaxed), self.shared.cache.made.load(Relaxed))
     }
 
     /// The columns asked for and not yet there.
