@@ -53,10 +53,20 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 // its depth what is left is flecks of sun. And the foliage is thicker and
 // thinner in clumps half a metre wide. (It was one grey, the same under
 // the whole crown, beside the black of a bough's shadow.)
-// Far off, where a leaf is under a pixel, and far under the foliage,
-// where the sun's width blurs them, the leaves go and the even share
-// is left.
+// Far off, where a leaf is under a pixel, the leaves go and the even
+// share is left. And the sun is 0.53 degrees wide: a leaf's shadow is
+// blurred over a hundredth of how far the leaf is, each side (`strip`
+// in octree.wgsl). (The leaves were drawn sharp from any distance, only
+// paler from 2 m to 10 m: under a bough 4 m up the ground had every
+// leaf's outline, as if cut out.)
 const LEAF_LAYERS: i32 = 10;    // the layers whose leaves are drawn; deeper ones are taken evenly
+// The share of its square that a fir spray covers (measured: 0.076; an
+// oak's 0.20, which is `LEAF_COVER`). A layer of needles is that many
+// thinner layers, so that the sprays drawn leave the light the even
+// share says. (It was one spray a layer: under a fir the drawn shade
+// let 0.95 through a layer where the even one lets 0.87, and where a
+// fir's shade met an oak's there was an edge.)
+const NEEDLE_COVER: f32 = 0.076;
 fn leaf_shade(cm: f32, begins: f32, needles: bool, at: vec3<f32>) -> f32 {
     if (cm <= 0.0) {
         return 1.0;
@@ -74,12 +84,15 @@ fn leaf_shade(cm: f32, begins: f32, needles: bool, at: vec3<f32>) -> f32 {
     let clump = mix(mix(corner.x, corner.y, cf.x), mix(corner.z, corner.w, cf.x), cf.y);
     let layers = cm / LEAF_LAYER * (0.4 + 1.2 * clump);
     let even = max(pow(1.0 - LEAF_COVER * (1.0 - LEAF_LETS), layers), LEAF_LEAST);
-    let sharp = (1.0 - smoothstep(1.5, 4.0, length(at) * globals.up.w)) * (1.0 - 0.8 * smoothstep(1.0, 5.0, SUN * begins));
+    let sharp = 1.0 - smoothstep(1.5, 4.0, length(at) * globals.up.w);
     if (sharp <= 0.0) {
         return even;
     }
-    var light = pow(1.0 - LEAF_COVER * (1.0 - LEAF_LETS), max(layers - f32(LEAF_LAYERS), 0.0));
-    for (var k = 0; k < LEAF_LAYERS && f32(k) < layers; k++) {
+    let cover = select(LEAF_COVER, NEEDLE_COVER, needles);
+    let thin = LEAF_COVER / cover;       // drawn layers in a layer
+    let drawn = layers * thin;
+    var light = pow(1.0 - LEAF_COVER * (1.0 - LEAF_LETS), max(layers - f32(LEAF_LAYERS) / thin, 0.0));
+    for (var k = 0; k < LEAF_LAYERS && f32(k) < drawn; k++) {
         // A layer: its sprays in squares a card wide, the squares of each layer lying another way.
         let turn = vec2<f32>(cos(f32(k) * 2.4), sin(f32(k) * 2.4));
         let q = vec2<f32>(uv.x * turn.x - uv.y * turn.y, uv.x * turn.y + uv.y * turn.x) / LEAF_CARD + f32(k) * vec2<f32>(0.37, 0.71);
@@ -87,15 +100,20 @@ fn leaf_shade(cm: f32, begins: f32, needles: bool, at: vec3<f32>) -> f32 {
         let way = spot(square, k + 1) * 6.2832;
         let p = (q - floor(q) - 0.5) * 1.05;
         let on = vec2<f32>(p.x * cos(way) - p.y * sin(way), p.x * sin(way) + p.y * cos(way)) + 0.5;
-        var covered = false;
+        // (As blurred as the sun's width makes it from that far: a
+        // layer is `LEAF_LAYER` further than the one before it.)
+        let blur = SUN * (begins + f32(k) * LEAF_LAYER / thin) / LEAF_CARD * 1.05;
+        var covered = 0.0;
         if (needles) {
-            covered = fir_spray(on);
+            covered = fir_spray_soft(on, blur);
         } else {
-            covered = shoot(on);
+            covered = shoot_soft(on, blur);
         }
-        if (covered) {
-            light *= 1.0 - (1.0 - LEAF_LETS) * min(layers - f32(k), 1.0);
-        }
+        // (Blurred wider than a leaf, a spray is its square's even
+        // share: the blurred forms lose some, an oak's 0.173 of 0.20
+        // at a blur of 0.12, and know nothing of the square beside.)
+        covered = mix(covered, cover, smoothstep(0.06, 0.3, blur));
+        light *= 1.0 - (1.0 - LEAF_LETS) * min(drawn - f32(k), 1.0) * covered;
     }
     return mix(even, max(light, LEAF_LEAST), sharp);
 }

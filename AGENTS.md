@@ -154,6 +154,9 @@ attempt is measured and dropped. (Karst's own list is in its `AGENTS.md`.)
 
 Measurements that misled:
 
+- A headless picture with `--hour` and no `--weather`: the weather goes
+  its own way and was overcast, the whole view dark with no shadow in
+  it. Hold it (`--weather 0.2` is fair) to look at the sun's shadows.
 - A headless load that sent its frames without waiting for the card
   to draw them: once a frame took the card longer than the loop took
   to send one, the frames queued and each batch of meshes waited
