@@ -394,6 +394,32 @@ Tried and dropped:
   - a plain half for a cell the mass's surface passes through, in
     place of the share of the way that is under it: 4.22 to 4.36 ms
     for the same, nothing.
+- A chunk's lattice kept by blocks of 8 points, only where the surface
+  is near, and the octree built from the blocks (branch
+  `perf/lattice-by-blocks`, not merged): the pictures the same to the
+  pixel, the oak from 16 m 0.49 s for 0.52 and the fir 0.90 for 0.96,
+  but the oak from 7 m 2.14 s for 2.03 and from 1.6 m 3.28 for 2.99.
+  Where most blocks have surface in them, near a crown, it is more to
+  go through, not less.
+- The land's noise (`terrain::noise`, 16.7 % of the start view's load
+  by the profiler): the remainder taken from the division already
+  made, nothing; the hashes of a cell's corners kept from one point
+  to the next along a row, 3.27 s for 3.31, and more to read. Neither
+  kept.
+- Looked at and not made, the octree's cells in two numbers in place
+  of three. The cells are nine tenths of the octrees' numbers (start
+  view: 8.0 M numbers of nodes, 72.7 M of cells; the oak from 7 m:
+  5.2 M and 48.0 M, before its foliage left the fine rings). Two
+  numbers leave 7 bits a corner in place of 10, or a plane in place
+  of eight corners; the rays' soft shadows read the corners, and what
+  that does to them has not been measured.
+- What the old Karst's loading was compared on (its viewer, the oak,
+  profiled): a chunk costs it much the same as here (33 s of the
+  threads' time for some 1500 chunks, a third of it in its mesher,
+  16 % clearing memory). It is not faster by the chunk: it has fewer
+  of them, three rings a tree (1, 4 and 16 cm), and it asks for
+  distances only at the points of the surface, its trees being shapes
+  and not voxels.
 
 - Build settings, inline hints and wider instructions, the parts timed
   on one thread (the land's heights of a column, a chunk's octree, a
