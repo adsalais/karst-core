@@ -16,22 +16,8 @@ const SLOTS: usize = 64;
 const CELLS: usize = 1 << 20;
 /// How many indices a chunk's mesh may have.
 const MOST: usize = 3 << 18;
-/// The blocks of a slot, all levels together: 32 each way of 2 cells, 16 of 4, down to 2 of 32.
-const BLOCKS: usize = { let (mut sum, mut l) = (0, 1); while l <= LEVELS { let w = blocks_of(l as usize); sum += w[0] * w[1] * w[2]; l += 1; } sum };
-/// How many levels of blocks there are: each twice as long as the one before along one axis, to blocks of 32 cells each way.
-const LEVELS: u32 = 15;
-
-/// How many blocks a level has each way (`blocks_of` in the shader).
-const fn blocks_of(l: usize) -> [usize; 3] {
-    [(WIDE - 1) >> ((l + 2) / 3), (WIDE - 1) >> ((l + 1) / 3), (WIDE - 1) >> (l / 3)]
-}
-/// The vertices of a block become one if they face within this of one
-/// another (the cosine), and are no further than `FLAT` of a cell from
-/// one plane: for blocks of 2 cells. For the wider ones, no further
-/// than this much of the tolerance.
-const SAME: f32 = 0.97;
-const FLAT: f32 = 0.05;
-const FLAT_WIDER: f32 = 1.0;
+/// How many rounds of joining there are (`pair` in the shader).
+const ROUNDS: u32 = 16;
 /// How many times the triangles are gone through for those that joining turned over (`check`).
 const CHECKS: usize = 8;
 /// The places of a slot's table: a chunk's cells and one more before them, each way.
@@ -57,7 +43,8 @@ fn dispatch(pass: &mut wgpu::ComputePass, threads: usize) {
 pub struct Mesher {
     /// The passes, in the order they are run, and whether each goes by the cells (or by the blocks of a level).
     passes: Vec<wgpu::ComputePipeline>,
-    cluster: wgpu::ComputePipeline,
+    /// A round of joining: its three passes.
+    round: [wgpu::ComputePipeline; 3],
     bind: wgpu::BindGroup,
     /// For each level of blocks, what tells `cluster` which it is at.
     levels: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
@@ -79,10 +66,10 @@ pub struct Mesher {
 
 impl Mesher {
     pub fn new(device: &wgpu::Device) -> Mesher {
-        let source = format!("const WIDE: u32 = {WIDE}u;\nconst SLOTS: u32 = {SLOTS}u;\nconst MOST: u32 = {MOST}u;\nconst BLOCKS: u32 = {BLOCKS}u;\nconst ROW: u32 = {ROW}u;\nconst LEVELS: u32 = {LEVELS}u;\nconst SAME: f32 = {SAME:?};\nconst FLAT: f32 = {FLAT:?};\nconst FLAT_WIDER: f32 = {FLAT_WIDER:?};\nconst TOLERANCE_FAR: f32 = {:?};\n{}", crate::mesh::TOLERANCE_FAR, include_str!("shaders/mesher.wgsl"));
+        let source = format!("const WIDE: u32 = {WIDE}u;\nconst SLOTS: u32 = {SLOTS}u;\nconst MOST: u32 = {MOST}u;\nconst ROW: u32 = {ROW}u;\nconst ROUNDS: u32 = {ROUNDS}u;\n{}", include_str!("shaders/mesher.wgsl"));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("mesher"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let storage = |binding, read_only| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None }, count: None };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("mesher"), entries: &[storage(0, true), storage(1, true), storage(2, false), storage(3, false), storage(4, false), storage(5, false), storage(6, false), storage(7, false), storage(8, false), storage(9, false), storage(10, false)] });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("mesher"), entries: &[storage(0, true), storage(1, true), storage(2, false), storage(3, false), storage(4, false), storage(5, false), storage(6, false), storage(7, false), storage(8, false), storage(9, false), storage(11, false)] });
         let level_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("mesher level"), entries: &[wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None }] });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("mesher"), bind_group_layouts: &[Some(&layout), Some(&level_layout)], immediate_size: 0 });
         let pipeline = |entry| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(entry), layout: Some(&pipeline_layout), module: &module, entry_point: Some(entry), compilation_options: Default::default(), cache: None });
@@ -93,8 +80,8 @@ impl Mesher {
         let flags = buffer("mesher flags", CELLS * 4, U::STORAGE);
         let becomes = buffer("mesher becomes", CELLS * 4, U::STORAGE);
         let number = buffer("mesher number", CELLS * 4, U::STORAGE);
-        let blocks = buffer("mesher blocks", SLOTS * BLOCKS * 4, U::STORAGE);
-        let undone = buffer("mesher undone", CELLS * 4, U::STORAGE);
+        let blocks = buffer("mesher best", CELLS * 4, U::STORAGE);
+        let planes = buffer("mesher planes", CELLS * 48, U::STORAGE);
         let table = buffer("mesher table", SLOTS * WIDE * WIDE * WIDE * 4, U::STORAGE | U::COPY_DST);
         let counts = buffer("mesher counts", SLOTS * 8, U::STORAGE | U::COPY_SRC | U::COPY_DST);
         let indices = buffer("mesher indices", SLOTS * MOST * 4, U::STORAGE | U::COPY_SRC);
@@ -103,9 +90,9 @@ impl Mesher {
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("mesher"),
             layout: &layout,
-            entries: &[&cells, &slots, &table, &counts, &indices, &vertices, &flags, &becomes, &number, &blocks, &undone].iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect::<Vec<_>>(),
+            entries: &[&cells, &slots, &table, &counts, &indices, &vertices, &flags, &becomes, &number, &blocks, &planes].iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: if i == 10 { 11 } else { i as u32 }, resource: b.as_entire_binding() }).collect::<Vec<_>>(),
         });
-        let levels = (1..=LEVELS)
+        let levels = (1..=ROUNDS)
             .map(|_| {
                 let told = buffer("mesher level", 16, U::UNIFORM | U::COPY_DST);
                 let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("mesher level"), layout: &level_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: told.as_entire_binding() }] });
@@ -115,7 +102,7 @@ impl Mesher {
         let mut passes = vec![pipeline("scatter"), pipeline("mark")];
         passes.extend((0..CHECKS).map(|_| pipeline("check")));
         passes.extend(["used", "number_them", "join"].map(pipeline));
-        Mesher { passes, cluster: pipeline("cluster"), levels, bind, cells, slots, table, counts, indices, vertices, read, waiting: VecDeque::new(), flying: Vec::new(), state: Arc::new(AtomicU8::new(0)), next: 0 }
+        Mesher { passes, round: ["forget", "propose", "pair"].map(pipeline), levels, bind, cells, slots, table, counts, indices, vertices, read, waiting: VecDeque::new(), flying: Vec::new(), state: Arc::new(AtomicU8::new(0)), next: 0 }
     }
 
     /// Asks for the mesh of the chunk that has these cells. The ticket is what `made` will call it.
@@ -182,13 +169,14 @@ impl Mesher {
             for (n, pipeline) in self.passes.iter().enumerate() {
                 pass.set_pipeline(pipeline);
                 dispatch(&mut pass, count);
-                // (The blocks, level by level, once the vertices that stay are known.)
+                // (The rounds of joining, once the vertices that stay are known.)
                 if n == 1 {
-                    pass.set_pipeline(&self.cluster);
-                    for (l, (_, bind)) in self.levels.iter().enumerate() {
-                        let wide = blocks_of(l + 1);
+                    for (_, bind) in &self.levels {
                         pass.set_bind_group(1, bind, &[]);
-                        dispatch(&mut pass, self.flying.len() * wide[0] * wide[1] * wide[2]);
+                        for pipeline in &self.round {
+                            pass.set_pipeline(pipeline);
+                            dispatch(&mut pass, count);
+                        }
                     }
                 }
             }

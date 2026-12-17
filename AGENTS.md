@@ -506,8 +506,10 @@ Tried and dropped:
   meshes are made, and `--cpu-mesh` gives the processor's). What it
   is and what it costs:
   - the threads send a chunk's cells, three numbers each; a compute
-    shader makes the surface nets, makes them simpler by blocks of
-    the octree and writes the mesh, 64 chunks at a time; only how
+    shader makes the surface nets, makes them simpler (in rounds:
+    two neighbouring vertices that choose each other become one, if
+    the one kept is near enough to the planes of both) and writes
+    the mesh, 64 chunks at a time; only how
     many vertices and indices each has comes back;
   - the start view loads in 1.99 to 2.03 s for 4.0 to 4.1, a wood of
     25 trees in 4.8 to 4.9 s for 7.8 to 8.2; on a 60 m run through
@@ -529,11 +531,32 @@ Tried and dropped:
   how far nor which way is what holds the triangles; 32 chunks a
   batch for 64, as many columns waiting as with the processor's
   meshes.
+  The numbers above are of its first form, which joined by blocks of
+  the octree. With the far rings let a cell off and the joining in
+  rounds: 10.2 M triangles on the start view (366 MB, mesh pass 0.90
+  ms), 26.7 M in the wood of 25 (899 MB, 2.8 ms), the loads as
+  before (2.1 and 5.2 s), an oak from 3 m 2.99 M for 3.52 M.
+  Tried with the rounds and dropped:
+  - the cost of a joining as the mean of the squares and not their
+    sum, or its limit twice as far: 8 % fewer triangles on the oak
+    and 4 % more on the start view;
+  - 24 and 32 rounds for 16: the same triangles within 0.2 %, the
+    wood's load 5.1 and 5.6 s for 4.9;
+  - a bad triangle still undoing joinings when it is further than
+    the tolerance from a corner it had: 11.8 M and 31.3 M triangles
+    for 10.7 M and 26.5 M, the pictures no nearer the processor's;
+  - with no joining undone at all the oak's ring of 2 cm cells has
+    0.65 M triangles for 1.37 M: the triangles turned over are what
+    is left to gain near a tree, and were not left in, for the dark
+    specks they could make;
+  - the neighbour chosen by the cells' own numbers when two cost the
+    same: each vertex chose the one before it and few chose each
+    other (the oak's ring of 2 cm cells 2.5 M triangles for 1.6 M).
 
 - On the card's mesher, for trees seen from near: bark vertices
   made one whichever way they face. The oak from 3 m has 3.53 M
   triangles for 3.52 M: nothing. (It has 1.29 M with the processor's
-  meshes; what holds the others has not been found.)
+  meshes. What held them was the blocks: see the rounds above.)
 
 Weighed and not made:
 
