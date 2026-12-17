@@ -80,14 +80,51 @@ use glam::Vec3;
 use std::time::{Duration, Instant};
 
 /// The value after `name` among the arguments.
+/// The options there are: those that are followed by a value, and those that are not.
+const VALUED: [&str; 32] = [
+    "--cam", "--sun", "--hour", "--month", "--weather", "--temp", "--mist", "--fog", "--rays", "--scene", "--pixels", "--forest", "--spacing", "--cache", "--parked",
+    "--screenshot", "--width", "--height", "--frames", "--kept", "--loading", "--run", "--metres",
+    "--texture", "--tree", "--orbit", "--look", "--moved", "--age", "--seed", "--snow", "--scroll",
+];
+const PLAIN: [&str; 9] = ["--voxels", "--steps", "--every-pixel", "--no-taa", "--fixed-exposure", "--no-occlusion", "--overlay", "--ui", "--back"];
+
+/// Says what is wrong with the command line and leaves.
+fn refuse(what: String) -> ! {
+    eprintln!("{what}");
+    std::process::exit(2)
+}
+
+/// An option that is not one is said, not passed over: `--pixel 4` for `--pixels 4` did nothing, and nothing said so.
+fn known(args: &[String]) {
+        let mut k = 1;
+    while k < args.len() {
+        let a = &args[k];
+        if VALUED.contains(&a.as_str()) {
+            k += 1;
+        } else if !PLAIN.contains(&a.as_str()) {
+            let near: Vec<&str> = VALUED.iter().chain(&PLAIN).copied().filter(|o| o.starts_with(a.as_str()) || a.starts_with(o)).collect();
+            refuse(format!("{a}: no such option{}", if near.is_empty() { String::new() } else { format!(" (there is {})", near.join(", ")) }));
+        }
+        k += 1;
+    }
+}
+
+/// Whether the option is there.
+fn flag(args: &[String], name: &str) -> bool {
+    args.iter().any(|a| a == name)
+}
+
+/// The value given for an option, if the option is there.
 fn arg<T: std::str::FromStr>(args: &[String], name: &str) -> Option<T> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).and_then(|v| v.trim().parse().ok())
+    let value = args.get(args.iter().position(|a| a == name)? + 1).unwrap_or_else(|| refuse(format!("{name}: its value is missing")));
+    Some(value.trim().parse().unwrap_or_else(|_| refuse(format!("{name} {value}: not a value it can have"))))
 }
 
 /// The `count` numbers after `name`, separated by commas.
 fn numbers(args: &[String], name: &str, count: usize) -> Option<Vec<f64>> {
     let text: String = arg(args, name)?;
-    text.split(',').map(|v| v.trim().parse().ok()).collect::<Option<Vec<f64>>>().filter(|v| v.len() == count)
+    let values = text.split(',').map(|v| v.trim().parse().ok()).collect::<Option<Vec<f64>>>().filter(|v| v.len() == count);
+    Some(values.unwrap_or_else(|| refuse(format!("{name} {text}: it takes {count} numbers with commas between"))))
 }
 
 /// How much the streamer's cache may hold if nothing else is asked, MB.
@@ -147,14 +184,14 @@ fn picture(start: Start, args: &[String], file: &str) {
     // (Read here: the frames drawn after it for the picture are no part of the load.)
     let loading = started.elapsed().as_secs_f64();
     game.entered = true;
-    game.readout = args.iter().any(|a| a == "--overlay");
-    game.voxels = args.iter().any(|a| a == "--voxels");
-    (game.clock, game.sliders) = (args.iter().any(|a| a == "--ui"), true);
-    game.steps = args.iter().any(|a| a == "--steps");
-    game.every_pixel = args.iter().any(|a| a == "--every-pixel");
-    game.occlusion = !args.iter().any(|a| a == "--no-occlusion");
-    game.taa = !args.iter().any(|a| a == "--no-taa");
-    game.exposure = !args.iter().any(|a| a == "--fixed-exposure");
+    game.readout = flag(args, "--overlay");
+    game.voxels = flag(args, "--voxels");
+    (game.clock, game.sliders) = (flag(args, "--ui"), true);
+    game.steps = flag(args, "--steps");
+    game.every_pixel = flag(args, "--every-pixel");
+    game.occlusion = !flag(args, "--no-occlusion");
+    game.taa = !flag(args, "--no-taa");
+    game.exposure = !flag(args, "--fixed-exposure");
     // (A second and more of frames: the loading screen fades, and the pass times come back for the readout.)
     let mut drawn = Default::default();
     // (The last of them are kept, if asked for: what changes from one
@@ -178,7 +215,7 @@ fn picture(start: Start, args: &[String], file: &str) {
         let (forward, _, _) = game.basis();
         let flat = Vec3::new(forward.x, 0.0, forward.z).normalize();
         // (There, and with `--back` back again the same way: what was left behind is asked for once more.)
-        for (way, name) in [(flat, "went"), (-flat, "came back")].into_iter().take(if args.iter().any(|a| a == "--back") { 2 } else { 1 }) {
+        for (way, name) in [(flat, "went"), (-flat, "came back")].into_iter().take(if flag(args, "--back") { 2 } else { 1 }) {
             let (mut gone, mut frames, mut most_waiting, mut lagging, mut worst) = (0.0, 0, 0, 0, 0f32);
             let (start, mut last) = (Instant::now(), Instant::now());
             let (_, asked, made) = game.streamer.cache();
@@ -229,6 +266,7 @@ fn write_png(file: &str, width: u32, height: u32, image: &[u8]) {
 /// The game, or the viewer (viewer.rs), as the command line says.
 pub fn run(viewer: bool) {
     let args: Vec<String> = std::env::args().collect();
+    known(&args);
     // (Karst's start: on the slope above the lake.)
     let cam = numbers(&args, "--cam", 5).unwrap_or(vec![-92.0, 1.8, 461.0, -0.62, 0.03]);
     let sun = numbers(&args, "--sun", 2).unwrap_or(vec![-2.2, 0.45]);
