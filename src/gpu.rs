@@ -31,8 +31,6 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const KEPT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The sun's light for one pixel in four (first.wgsl).
 const FIRST: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-/// How much of the sky's light gets to those pixels, under the foliage there is: first.wgsl.
-const OPEN: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 /// What is overhead, seen from above (cover.wgsl): how high the cover stands, and how much foliage is over it.
 const COVER: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 /// The columns each way of each of its two maps, how wide one of the
@@ -46,6 +44,9 @@ const FALL_INSTANCES: u32 = 2 * 3 * 16 * 16 * 16 * 2;
 
 /// Where the broadleaf crowns stand, seen from above (crowns.wgsl): how far under them the ground is.
 const CROWNS: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+/// The foliage over the ground, for the sky's light, column for column with it (crowns.wgsl):
+/// how much there is (cm), and how high it begins and ends (cm above the lake).
+const SKY: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// Its columns each way, how wide one is (cm, 2 to the `CROWNS_SHIFT`th),
 /// and how many of its rows are made again each frame.
 const CROWNS_N: u32 = 1024;
@@ -273,6 +274,7 @@ pub struct Renderer {
     /// Where the broadleaf crowns stand (crowns.wgsl), and the map it is kept in.
     crowns_pipeline: wgpu::RenderPipeline,
     crowns: wgpu::TextureView,
+    sky: wgpu::TextureView,
     /// Which of the two pictures of the exposure the last frame wrote.
     metered: usize,
     light: wgpu::RenderPipeline,
@@ -347,7 +349,6 @@ struct Targets {
     depth: wgpu::TextureView,
     scene: wgpu::TextureView,
     first: wgpu::TextureView,
-    open: wgpu::TextureView,
     /// The first rays', to what the mesh pass drew.
     first_bind: wgpu::BindGroup,
     /// The exposure, in two pictures of one pixel: each frame reads one and writes the other.
@@ -372,13 +373,12 @@ struct Targets {
 
 impl Targets {
     #[allow(clippy::too_many_arguments)]
-    fn new(device: &wgpu::Device, first_rays: &wgpu::RenderPipeline, light: &wgpu::RenderPipeline, blit: &wgpu::RenderPipeline, hud: &wgpu::Buffer, taa: &wgpu::RenderPipeline, taa_told: &wgpu::Buffer, meter_pipeline: &wgpu::RenderPipeline, fall: &wgpu::RenderPipeline, cover: &wgpu::TextureView, crowns: &wgpu::TextureView, detail: &Detail, width: u32, height: u32) -> Targets {
+    fn new(device: &wgpu::Device, first_rays: &wgpu::RenderPipeline, light: &wgpu::RenderPipeline, blit: &wgpu::RenderPipeline, hud: &wgpu::Buffer, taa: &wgpu::RenderPipeline, taa_told: &wgpu::Buffer, meter_pipeline: &wgpu::RenderPipeline, fall: &wgpu::RenderPipeline, cover: &wgpu::TextureView, crowns: &wgpu::TextureView, sky: &wgpu::TextureView, detail: &Detail, width: u32, height: u32) -> Targets {
         let drawn_and_read = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let target = |label, format, usage| texture(device, label, format, usage, width, height).create_view(&Default::default());
         let (place, facing, scene) = (target("place", PLACE, drawn_and_read), target("facing", FACING, drawn_and_read), target("scene", SCENE, drawn_and_read));
         // (Half as wide and half as high, rounded up.)
         let first = texture(device, "first", FIRST, drawn_and_read, width.div_ceil(2), height.div_ceil(2)).create_view(&Default::default());
-        let open = texture(device, "open", OPEN, drawn_and_read, width.div_ceil(2), height.div_ceil(2)).create_view(&Default::default());
         let first_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("first"),
             layout: &first_rays.get_bind_group_layout(1),
@@ -402,7 +402,7 @@ impl Targets {
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&first) },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&detail.clouds) },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&detail.fibre) },
-                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&open) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(sky) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&meter[k]) },
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(crowns) },
                 wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(cover) },
@@ -440,7 +440,7 @@ impl Targets {
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: hud.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(shown) }],
             })
         });
-        Targets { place, facing, depth: target("depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), scene, first, open, first_bind, meter, meter_bind, light_bind, kept, taa_bind, blit_bind, wet, fall_bind }
+        Targets { place, facing, depth: target("depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), scene, first, first_bind, meter, meter_bind, light_bind, kept, taa_bind, blit_bind, wet, fall_bind }
     }
 }
 
@@ -633,12 +633,13 @@ impl Renderer {
             })
         };
         let light = over_the_screen("light", &shader("light", concat!(include_str!("shaders/materials.wgsl"), include_str!("shaders/sky.wgsl"), include_str!("shaders/light.wgsl"))), &light_layout, &[SCENE]);
-        let first_rays = over_the_screen("first", &shader("first", include_str!("shaders/first.wgsl")), &first_layout, &[FIRST, OPEN]);
+        let first_rays = over_the_screen("first", &shader("first", include_str!("shaders/first.wgsl")), &first_layout, &[FIRST]);
         let meter = over_the_screen("meter", &shader("meter", include_str!("shaders/meter.wgsl")), &first_layout, &[METER]);
         let voxels = over_the_screen("voxels", &voxels_module, &pipeline_layout, &[SCENE]);
         // Where the broadleaf crowns stand, for the fallen leaves.
-        let crowns_pipeline = over_the_screen("crowns", &shader("crowns", include_str!("shaders/crowns.wgsl")), &pipeline_layout, &[CROWNS]);
+        let crowns_pipeline = over_the_screen("crowns", &shader("crowns", include_str!("shaders/crowns.wgsl")), &pipeline_layout, &[CROWNS, SKY]);
         let crowns = texture(&device, "crowns", CROWNS, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, CROWNS_N, CROWNS_N).create_view(&Default::default());
+        let sky = texture(&device, "sky", SKY, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, CROWNS_N, CROWNS_N).create_view(&Default::default());
         // The falling rain and snow: what is overhead, then the picture again with the drops and flakes over it.
         let cover_pipeline = over_the_screen("cover", &shader("cover", include_str!("shaders/cover.wgsl")), &pipeline_layout, &[COVER]);
         let cover = texture(&device, "cover", COVER, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, 2 * COVER_N, COVER_N).create_view(&Default::default());
@@ -723,7 +724,7 @@ impl Renderer {
         });
         let taa_told = buffer(&device, "taa", size_of::<Taa>() as u64, wgpu::BufferUsages::UNIFORM);
         let detail = Detail::new(&device, &queue);
-        let targets = Targets::new(&device, &first_rays, &light, &blit, &hud, &taa, &taa_told, &meter, &fall, &cover, &crowns, &detail, width, height);
+        let targets = Targets::new(&device, &first_rays, &light, &blit, &hud, &taa, &taa_told, &meter, &fall, &cover, &crowns, &sky, &detail, width, height);
         let timer = device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| Timer {
             set: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("pass timers"), ty: wgpu::QueryType::Timestamp, count: 6 }),
             resolve: buffer(&device, "timer resolve", 48, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
@@ -733,7 +734,7 @@ impl Renderer {
             ms: [0.0; 3],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, metered: 0, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, metered: 0, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), width, height }
     }
 
     /// The window has changed size.
@@ -745,7 +746,7 @@ impl Renderer {
         (config.width, config.height) = (width, height);
         surface.configure(&self.device, config);
         (self.width, self.height) = (width, height);
-        self.targets = Targets::new(&self.device, &self.first_rays, &self.light, &self.blit, &self.hud, &self.taa, &self.taa_told, &self.meter, &self.fall, &self.cover, &self.crowns, &self.detail, width, height);
+        self.targets = Targets::new(&self.device, &self.first_rays, &self.light, &self.blit, &self.hud, &self.taa, &self.taa_told, &self.meter, &self.fall, &self.cover, &self.crowns, &self.sky, &self.detail, width, height);
         (self.reduce, self.occluders) = (crate::occlusion::DepthReduce::new(&self.device, &self.targets.place, width, height), None);
         self.before = None;
     }
@@ -1049,9 +1050,9 @@ impl Renderer {
         }
         if !view.voxels {
             // A band of each map of the ground is made again; the rest is kept. (crowns.wgsl, cover.wgsl.)
-            for (label, map, pipeline, wide, high, rows) in [("crowns", &self.crowns, &self.crowns_pipeline, CROWNS_N, CROWNS_N, CROWNS_ROWS), ("cover", &self.cover, &self.cover_pipeline, 2 * COVER_N, COVER_N, COVER_ROWS)] {
-                let kept = wgpu::RenderPassColorAttachment { view: map, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } };
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some(label), color_attachments: &[Some(kept)], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None });
+            for (label, maps, pipeline, wide, high, rows) in [("crowns", &[&self.crowns, &self.sky][..], &self.crowns_pipeline, CROWNS_N, CROWNS_N, CROWNS_ROWS), ("cover", &[&self.cover][..], &self.cover_pipeline, 2 * COVER_N, COVER_N, COVER_ROWS)] {
+                let kept: Vec<_> = maps.iter().map(|&view| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })).collect();
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some(label), color_attachments: &kept, depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None });
                 pass.set_scissor_rect(0, self.frame * rows % high, wide, rows);
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &self.bind, &[]);
@@ -1061,7 +1062,7 @@ impl Renderer {
         let first_rays = !view.voxels && !view.every_pixel;
         if first_rays {
             // (Timed with the light pass: it begins the measure, the light pass ends it.)
-            let mut pass = over(&mut encoder, "first", &[&self.targets.first, &self.targets.open], &self.timer, Some(2), None);
+            let mut pass = over(&mut encoder, "first", &[&self.targets.first], &self.timer, Some(2), None);
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_bind_group(1, &self.targets.first_bind, &[]);
             pass.set_pipeline(&self.first_rays);

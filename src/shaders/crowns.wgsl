@@ -17,6 +17,13 @@
 // edge too, and four more rays go down a little way off, a quarter turn
 // apart. (Karst marked its meshes with it, from the crowns' shapes:
 // `mark_canopy` there, out to 1.6 times a crown's width.)
+//
+// The column's middle ray fills a second map as it goes, for the sky's
+// light (`sky_light` in light.wgsl): how much foliage the column holds
+// now (cm, the leaves the season has left), and how high it begins and
+// ends (cm above the lake). From those a place knows how much foliage is
+// over it at its own height: all of it on the ground, none on top of
+// the crown, and in between as far up as it is.
 
 const CROWN_FULL: f32 = 150.0;   // this much crown overhead (cm), and the ground is well under
 const CROWN_DRIFT: f32 = 300.0;  // how far off the four other rays are (cm)
@@ -27,17 +34,27 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 }
 
 // How much crown a ray straight down at `xz` from the camera comes through, as a share of `CROWN_FULL`.
-fn crown_over(xz: vec2<f32>) -> f32 {
+// (`crown_found`: what `leaves_near` said of that ray. `crown_top`: where the rays start, cm above the camera.)
+var<private> crown_found: vec4<f32>;
+
+fn crown_top() -> f32 {
     let ring = u32(log2(FOLIAGE_CELL) + 0.5) + SKY_COARSER;
-    let cell = FOLIAGE_CELL * f32(1u << SKY_COARSER);
-    let span = CHUNK * f32(WIDTH);
-    let top = (span - 1.0 - globals.eye_in_window[ring].y) * cell;
-    leaves_near(vec3<f32>(xz.x, top, xz.y), vec3<f32>(0.0, -1.0, 0.0), span * cell, 0u, SKY_COARSER);
+    return (CHUNK * f32(WIDTH) - 1.0 - globals.eye_in_window[ring].y) * FOLIAGE_CELL * f32(1u << SKY_COARSER);
+}
+
+fn crown_over(xz: vec2<f32>) -> f32 {
+    let reach = CHUNK * f32(WIDTH) * FOLIAGE_CELL * f32(1u << SKY_COARSER);
+    crown_found = leaves_near(vec3<f32>(xz.x, crown_top(), xz.y), vec3<f32>(0.0, -1.0, 0.0), reach, 0u, SKY_COARSER);
     return min(leaves_crown / CROWN_FULL, 1.0);
 }
 
+struct Maps {
+    @location(0) crowns: vec4<f32>,
+    @location(1) sky: vec4<f32>,
+}
+
 @fragment
-fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
+fn fs(@builtin(position) fc: vec4<f32>) -> Maps {
     // The column of the world that is kept at this place: the one within half the map of the camera's.
     let whole = globals.window[0].xz * i32(CHUNK);
     let part = globals.eye_in_window[0].xz;
@@ -50,5 +67,8 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         let a = f32(k) * 1.5707963 + 0.3;
         beside += crown_over(middle + vec2<f32>(cos(a), sin(a)) * CROWN_DRIFT);
     }
-    return vec4<f32>(max(crown_over(middle), 0.9 * beside / 4.0), 0.0, 0.0, 1.0);
+    // (The middle ray last: what it leaves behind it is read here.)
+    let own = crown_over(middle);
+    let top = cam_alt() + crown_top();
+    return Maps(vec4<f32>(max(own, 0.9 * beside / 4.0), 0.0, 0.0, 1.0), vec4<f32>(crown_found.x, top - crown_found.y, top - leaves_end, 0.0));
 }

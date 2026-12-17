@@ -6,7 +6,7 @@
 @group(1) @binding(1) var facing: texture_2d<f32>;
 
 @group(1) @binding(5) var first: texture_2d<f32>;       // the sun's light for one pixel in four: first.wgsl
-@group(1) @binding(8) var sky_opens: texture_2d<f32>;   // and the sky's, for the same pixels
+@group(1) @binding(8) var sky_map: texture_2d<f32>;     // the foliage over the ground, for the sky's light: crowns.wgsl
 @group(1) @binding(9) var metered: texture_2d<f32>;     // the exposure: meter.wgsl
 @group(1) @binding(11) var cover: texture_2d<f32>;      // what is overhead, from above: cover.wgsl
 @group(1) @binding(10) var crowns: texture_2d<f32>;     // how far under broadleaf crowns the ground is: crowns.wgsl
@@ -20,7 +20,6 @@ const SMOOTH: f32 = 0.25;
 // How many of the nine must be of a pixel's surface for it to take their light.
 const MOST_OF_NINE: f32 = 3.0;
 // How far apart in the world (cm, and a hundredth of how far off they are) two pixels share the sky's light by half.
-const OPEN_NEAR: f32 = 30.0;
 
 // `c`, which is `seen_to` cm away toward `rd` (the sky: a large number),
 // with the clouds over it, as far as it: a peak in the cloud fades into
@@ -96,6 +95,46 @@ fn sheltered(at: vec3<f32>, where_cm: vec2<i32>, part: vec2<f32>, h: f32, n: vec
         found = mix(found, cover_from(0, where_cm, part, h, n), near);
     }
     return found;
+}
+
+// How much of the sky's light gets to a place, under the foliage there
+// is over it: the sky's light, and what the land sends back, were the
+// same in a wood and in the open, and on a grey day, when there is no
+// other light, nothing told one from the other. Only foliage counts:
+// not wood, nor the land. Never less than `SKY_LEAST` gets there (0.3 at
+// first: a wood by day was not dark enough).
+//
+// From the map of the foliage over the ground (crowns.wgsl): each of
+// the four columns round the place says how much of its foliage is
+// above the place's height, each lets through what that depth of leaves
+// does (`through_leaves`), and they are weighed by how near they are.
+// Toward the map's edge it counts for less and less. `where_cm` +
+// `part`: the place in the world, on the ground plane; `h`: its height
+// above the lake; `at`: the place from the camera.
+//
+// (It was three rays upward through the foliage's ring at cells of
+// 1.28 m, for one pixel in four. What a ray finds jumps from one cell to
+// the next, and that drew the cells on the ground: squares a little
+// darker or lighter, plain on smooth snow and under a crown losing its
+// leaves.)
+const SKY_LEAST: f32 = 0.15;
+fn sky_light(at: vec3<f32>, where_cm: vec2<i32>, part: vec2<f32>, h: f32) -> f32 {
+    let out = max(abs(at.x), abs(at.z)) / (0.5 * f32(CROWNS_N * CROWNS_COL));
+    let counts = 1.0 - smoothstep(0.7, 0.92, out);
+    if (counts <= 0.0) {
+        return 1.0;
+    }
+    let pos = (vec2<f32>(where_cm & vec2<i32>(CROWNS_N * CROWNS_COL - 1)) + part) / f32(CROWNS_COL) - 0.5;
+    let first = vec2<i32>(floor(pos));
+    let f = pos - floor(pos);
+    var through = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let d = vec2<i32>(k % 2, k / 2);
+        let column = textureLoad(sky_map, (first + d) & vec2<i32>(CROWNS_N - 1), 0).xyz;
+        let above = column.x * clamp((column.y - h) / max(column.y - column.z, 1.0), 0.0, 1.0);
+        through += through_leaves(above) * mix(1.0 - f.x, f.x, f32(d.x)) * mix(1.0 - f.y, f.y, f32(d.y));
+    }
+    return mix(SKY_LEAST, 1.0, mix(1.0, through, counts));
 }
 
 fn snow_depth(alt: f32) -> f32 {
@@ -355,28 +394,10 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let far = length(at.xyz);
     let base = globals.window[ring].xyz * i32(CHUNK * at.w);
     let look = look_of(u32(surface.w), base, globals.eye_in_window[ring].xyz * at.w + at.xyz, n, far, -at.xyz / far, far * globals.up.w, axis);
-    // The sky's light (`sky_open`) is known for one pixel in four too: from the ones
-    // this pixel lies between, each by how near it is on the screen and
-    // in the world (a leaf in front of far ground takes nothing from it).
-    var open = 0.0;
-    if (globals.sun.w != 0.0) {
-        // (A ray for every pixel: the first pass was not run.)
-        open = sky_open(at, n, u32(surface.w));
-    } else {
-        let px = vec2<i32>(fc.xy);
-        let last = vec2<i32>(textureDimensions(sky_opens)) - 1;
-        var weight = 0.0;
-        for (var k = 0; k < 4; k++) {
-            let other = clamp(px / 2 + vec2<i32>(k % 2, k / 2), vec2<i32>(0), last);
-            let apart = max(vec2<f32>(0.0), 1.0 - abs(vec2<f32>(other * 2 - px)) * 0.5);
-            let there = textureLoad(place, other * 2, 0);
-            let off = length(there.xyz - at.xyz) / (OPEN_NEAR + far * 0.01);
-            let w = (apart.x * apart.y + 1e-4) * f32(there.w >= 1.0) / (1.0 + off * off);
-            open += textureLoad(sky_opens, other, 0).x * w;
-            weight += w;
-        }
-        open = select(1.0, open / weight, weight > 0.0);
-    }
+    // The sky's light: by the foliage over it.
+    let here = globals.eye_in_window[ring].xyz * at.w + at.xyz;
+    let here_whole = vec3<i32>(floor(here));
+    let open = sky_light(at.xyz, base.xz + here_whole.xz, here.xz - vec2<f32>(here_whole.xz), cam_alt() + at.y);
     // What the weather has left on it (not on the land's own snow): the
     // snow that lies, hoar frost, rain. From Karst. The snow is a look
     // only: it whitens the ground and has no depth of its own.
