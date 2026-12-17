@@ -58,26 +58,65 @@ struct CarpetLeaf {
     lot: f32,
 }
 
-fn carpet_leaf(cell: vec2<i32>, k: i32) -> CarpetLeaf {
+// What is asked of every leaf of the squares round a place before any
+// is looked at closely: whether it lies there at all, which is on top,
+// and whether it could reach the place.
+struct CarpetSpot {
+    centre: vec2<f32>,
+    lot: f32,
+    len: f32,
+    rank: f32,
+    h: u32,
+    h2: u32,
+}
+
+// (The part of a leaf's hash that is the same for the nine squares: which of a square's three leaves it is.)
+fn carpet_layer(k: i32) -> u32 {
+    return pcg(u32(k / 9) + 0x1eafu);
+}
+
+fn carpet_spot(cell: vec2<i32>, k: i32, layer: u32) -> CarpetSpot {
     let d = vec2<i32>(k % 3, (k / 3) % 3) - 1;
     let c = cell + d;
-    let h = pcg(bitcast<u32>(c.x) ^ pcg(bitcast<u32>(c.y) ^ pcg(u32(k / 9) + 0x1eafu)));
+    let h = pcg(bitcast<u32>(c.x) ^ pcg(bitcast<u32>(c.y) ^ layer));
+    // (The second hash only for a leaf that lies there.)
     let h2 = pcg(h);
-    let h3 = pcg(h2);
-    var l: CarpetLeaf;
-    l.h = h;
-    l.h2 = h2;
-    l.lot = f32(h & 1023u) / 1023.0;
-    l.centre = vec2<f32>(d) + vec2<f32>(f32((h >> 10u) & 255u), f32((h >> 18u) & 255u)) / 255.0;
-    l.a = f32(h2 & 255u) / 255.0 * 6.2832;
+    var s: CarpetSpot;
+    s.h = h;
+    s.h2 = h2;
+    s.lot = f32(h & 1023u) / 1023.0;
+    s.centre = vec2<f32>(d) + vec2<f32>(f32((h >> 10u) & 255u), f32((h >> 18u) & 255u)) / 255.0;
     // The size the trees draw them (`shoot` in leaves.wgsl, on cards of
     // 46 cm): 15 to 23 cm long. In 16 cm squares, halved.
     let size = 0.8 + 0.4 * f32((h2 >> 8u) & 255u) / 255.0;
-    l.len = 19.3 * size / 32.0;
-    l.wid = l.len * (0.85 + 0.30 * f32((h2 >> 16u) & 15u) / 15.0);
-    l.rank = f32(h2 >> 20u);
+    s.len = 19.3 * size / 32.0;
+    s.rank = f32(h2 >> 20u);
+    return s;
+}
+
+fn carpet_leaf(s: CarpetSpot) -> CarpetLeaf {
+    let h3 = pcg(s.h2);
+    var l: CarpetLeaf;
+    l.h = s.h;
+    l.h2 = s.h2;
+    l.lot = s.lot;
+    l.centre = s.centre;
+    l.a = f32(s.h2 & 255u) / 255.0 * 6.2832;
+    l.len = s.len;
+    l.wid = l.len * (0.85 + 0.30 * f32((s.h2 >> 16u) & 15u) / 15.0);
+    l.rank = s.rank;
     l.lift = (1.0 + 4.0 * f32(h3 & 255u) / 255.0) / 16.0;         // in 16 cm squares
     return l;
+}
+
+// Can a leaf's outline (`leaf_rim`) be under `rim` at `r` from its
+// middle? Not further than this: along it the outline is the square of
+// the way, and across it never more than 0.354 of a half-length a side
+// (`leaf_half` at its widest, twice), the widest leaf 1.15 times that.
+// Most of the 27 leaves asked are further, and their outline, a power,
+// a root and a cosine each, was worked out to find them outside it.
+fn leaf_reaches(s: CarpetSpot, r: vec2<f32>, rim: f32) -> bool {
+    return dot(r, r) < s.len * s.len * (rim + 0.166 * rim * rim);
 }
 
 // Where `p` lies in the leaf: its own frame, scaled to the leaf's size.
@@ -116,11 +155,16 @@ fn leaf_carpet(w: vec2<i32>, fr: vec2<f32>, density_in: f32, pixel: f32) -> vec4
     var top: CarpetLeaf;
     var top_q = vec2<f32>(0.0);
     var top_rim = 0.0;
+    var layer = 0u;
     for (var k = 0; k < 27; k++) {
-        let l = carpet_leaf(cell, k);
-        if (l.lot >= density) {
+        if (k % 9 == 0) {
+            layer = carpet_layer(k);
+        }
+        let spot = carpet_spot(cell, k, layer);
+        if (spot.lot >= density || spot.rank <= best || !leaf_reaches(spot, p - spot.centre, 1.0 + soft)) {
             continue;
         }
+        let l = carpet_leaf(spot);
         let q = in_leaf(l, p);
         let rim = leaf_rim(q);
         if (rim < 1.0 + soft && l.rank > best) {
@@ -143,11 +187,20 @@ fn leaf_carpet(w: vec2<i32>, fr: vec2<f32>, density_in: f32, pixel: f32) -> vec4
     let base_lift = top.lift;
     var shade = 1.0;
     for (var k = 0; k < 27; k++) {
-        let l = carpet_leaf(cell, k);
-        if (l.lot >= density || l.rank <= best) {
+        if (k % 9 == 0) {
+            layer = carpet_layer(k);
+        }
+        let spot = carpet_spot(cell, k, layer);
+        if (spot.lot >= density || spot.rank <= best) {
             continue;
         }
-        let q = in_leaf(l, p + toward * (l.lift - base_lift + 0.01));
+        let l = carpet_leaf(spot);
+        let from_it = p + toward * (l.lift - base_lift + 0.01);
+        // (Its shade ends where its outline is at 1.15.)
+        if (!leaf_reaches(spot, from_it - l.centre, 1.15)) {
+            continue;
+        }
+        let q = in_leaf(l, from_it);
         shade = min(shade, mix(0.48, 1.0, smoothstep(0.8, 1.15, leaf_rim(q))));
     }
     let l = top;
