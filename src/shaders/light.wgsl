@@ -250,5 +250,5 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // (The clouds' shadows move over the ground.)
     sunlight *= cloud_shadow(cam_xz() + at.xz, cam_alt() + at.y);
     let rd = at.xyz / far;
-    return vec4<f32>(shown(under_clouds(fogged(lit(colour, n, sunlight), rd, far), rd, far, fc.xy)), 1.0);
+    return vec4<f32>(shown(under_clouds(fogged(lit(colour, n, relief, sunlight), rd, far), rd, far, fc.xy)), 1.0);
 }

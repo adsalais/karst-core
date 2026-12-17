@@ -269,8 +269,9 @@ fn shown(c: vec3<f32>) -> vec3<f32> {
 const SENT_BACK: f32 = 0.2;
 
 // The light off a surface of colour `colour` facing `n` that gets
-// `sunlight` of the main light (0 to 1).
-fn lit(colour: vec3<f32>, n: vec3<f32>, sunlight: f32) -> vec3<f32> {
+// `sunlight` of the main light (0 to 1). `relief`: the way its finer
+// relief faces there (`n` where there is none).
+fn lit(colour: vec3<f32>, n: vec3<f32>, relief: vec3<f32>, sunlight: f32) -> vec3<f32> {
     // The sky's light is a plain tint: the sky overhead and the sky low
     // down away from the sun, half and half, more of it on what faces up.
     let low = normalize(vec3<f32>(-globals.sun.x, 0.3, -globals.sun.z));
@@ -279,12 +280,27 @@ fn lit(colour: vec3<f32>, n: vec3<f32>, sunlight: f32) -> vec3<f32> {
     // traces: a share of the main light, by how high it stands and how
     // much of it the clouds let through.
     let sent_back = sun_color() * max(globals.sun.y, 0.0) * globals.wx[3].w * SENT_BACK;
-    return colour * (sun_color() * sunlight + (sky_light + sent_back) * (0.5 + 0.5 * n.y));
+    // The relief shows in the shade too: the sky is brighter on the
+    // sun's side, and so is the land that sends light back, so that
+    // light comes more from half way between the zenith and the sun,
+    // and falls on the relief by how it faces that way. (It fell on
+    // the surface alone:
+    // in a shadow every grain of the ground, every ridge of a bark, had
+    // the same light, and the texture went flat.)
+    let lighter = normalize(globals.sun.xyz * sign(globals.sun.y) + vec3<f32>(0.0, 1.0, 0.0));
+    // (More or less by how much more the relief faces that way than
+    // the surface, which leaves a surface's light what it was whichever
+    // way it faces. As a share, as for the sun, a trunk's far side was
+    // darker all over.)
+    let grain = clamp(1.0 + dot(relief - n, lighter), 0.4, 1.6);
+    // (And what faces away from there gets less of it: a trunk's far side is darker.)
+    let side = mix(0.7, 1.0, smoothstep(-0.3, 0.7, dot(n, lighter)));
+    return colour * (sun_color() * sunlight + (sky_light + sent_back) * (0.5 + 0.5 * n.y) * grain * side);
 }
 
 // The colour shown of that surface, `far` cm away toward `toward`.
 fn shade(colour: vec3<f32>, n: vec3<f32>, sunlight: f32, far: f32, toward: vec3<f32>) -> vec3<f32> {
-    return shown(fogged(lit(colour, n, sunlight), toward, far));
+    return shown(fogged(lit(colour, n, n, sunlight), toward, far));
 }
 
 // The size of a pixel (cm) between which leaf cards dissolve into the
