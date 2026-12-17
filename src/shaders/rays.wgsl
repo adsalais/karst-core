@@ -67,6 +67,16 @@ fn cell_material(cell: u32) -> u32 {
 // the trunk and the ground. It is gone through as `unknown`. (`leaves_near` called from in
 // here, only for the rays that get that far, made the light pass 11 ms
 // for 3.7: the whole of it in every pixel's loop.)
+//
+// `FAR_SOFT`: past where a ray leaves the ring it began in, its cone
+// widens to so many times more than was asked, over as far again. A ray
+// to the sun goes on into rings with coarser and coarser cells, and a
+// bough 10 to 40 m along it is a few of those cells: with the sun's own
+// narrow cone it cast its cells on the ground, dark rhombuses with crisp
+// edges, plain on snow under a low sun. With a cone about as wide as
+// those cells it casts a pale shade with a soft edge, wider than the
+// sun would make it.
+const FAR_SOFT: f32 = 2.0;
 fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cubes: bool, inside: u32, leaves_from: f32) -> Hit {
     let span = CHUNK * f32(WIDTH);   // a window's width in cells
     // (Never quite along an axis: no division by nothing.)
@@ -77,6 +87,7 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
     hit.cell = NO_CELL;
     hit.clear = 1.0;
     var t = 0.0;
+    let soft_from = reach * f32(1u << first);
     // Where the ray left the last cell the surface passes through: how far it was from the surface there (in `UNIT`s), how fast that was changing (a cell of the way), and how far along.
     var left = vec3<f32>(0.0, 0.0, -1e9);
     // How many cells of solid it has come through since.
@@ -98,6 +109,8 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
             hit.ring += 1u;
         }
         let cell = f32(1u << hit.ring);
+        // The cone about the ray, wider far off than the sun is: see `FAR_SOFT`.
+        let wide = cone * (1.0 + FAR_SOFT * smoothstep(soft_from, 2.0 * soft_from, t));
         let p = (start + dir * t) / cell + globals.eye_in_window[hit.ring].xyz;
         hit.t = t;
         hit.at = p;
@@ -199,10 +212,10 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
             // surface, in teeth as large as the cells.
             let sunk = left.x + min(left.y, 0.0) * across;
             through += across;
-            if (cone == 0.0 || through > 3.0 || abs(t - left.z) > 0.5 * cell || sunk * cell < -cone * UNIT * (t + across * cell)) {
+            if (cone == 0.0 || through > 3.0 || abs(t - left.z) > 0.5 * cell || sunk * cell < -wide * UNIT * (t + across * cell)) {
                 return hit;
             }
-            hit.clear = min(hit.clear, sunk * cell / (UNIT * (t + across * cell)));
+            hit.clear = min(hit.clear, sunk * cell / (UNIT * (t + across * cell)) * cone / wide);
             left = vec3<f32>(sunk, left.y, t + (across + 0.01) * cell);
         }
         if (surface != NO_CELL) {
@@ -219,10 +232,10 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
                     let f = clamp(p + step_dir * (across * f32(k)) - corner, vec3<f32>(0.0), vec3<f32>(1.0));
                     let above = dot(d.xyz, f) + d.w;
                     let clear = above * cell / (UNIT * max(t + across * cell * f32(k), 1e-3));
-                    if (clear < -cone) {
+                    if (clear < -wide) {
                         return hit;
                     }
-                    hit.clear = min(hit.clear, clear);
+                    hit.clear = min(hit.clear, clear * cone / max(wide, 1e-9));
                     left = vec3<f32>(select(left.x, above, k == 0), above, 0.0);
                 }
             }
