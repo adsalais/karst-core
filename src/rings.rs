@@ -74,6 +74,20 @@ fn column_off(l: usize, cx: i32, cz: i32, cam: DVec3) -> f32 {
     (off(cx, cam.x).hypot(off(cz, cam.z)) / cell(l) as f64) as f32
 }
 
+/// The chunks of column (cx, cz) that ring `l` shows from `cam`: from
+/// which to which, both counted in (none: the first after the second).
+/// Those no further from the camera than the ring reaches and `margin`
+/// chunks more: one for what is loaded before it is wanted, two for what
+/// is kept a while after (as `wanted` and `kept`).
+pub fn band(l: usize, cx: i32, cz: i32, cam: DVec3, hand_over: f32, margin: f32) -> (i32, i32) {
+    let (reach, off) = (hand_over + margin * CHUNK as f32, column_off(l, cx, cz, cam));
+    if off >= reach {
+        return (1, 0);
+    }
+    let (at, up) = (cam.y / cell(l) as f64, (reach * reach - off * off).sqrt() as f64);
+    (((at - up) / CHUNK as f64).floor() as i32, ((at + up) / CHUNK as f64).floor() as i32)
+}
+
 /// Does ring `l` reach into the column? Then it is drawn there, if it is loaded.
 pub fn reached(l: usize, cx: i32, cz: i32, cam: DVec3, hand_over: f32) -> bool {
     column_off(l, cx, cz, cam) < hand_over

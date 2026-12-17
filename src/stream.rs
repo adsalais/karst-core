@@ -10,6 +10,15 @@
 //! The work is done a column of chunks at a time, on threads of its own,
 //! nearest the camera first. As the camera moves, the columns a ring no
 //! longer keeps are dropped and those it has come to want are asked for.
+//!
+//! Of a column, a ring loads the chunks it can show: those no further
+//! from the camera than it reaches, over and under as well as across
+//! (`rings::band`). As the camera moves, each column is given the chunks
+//! that have come within reach and loses those that have left it. (A column was
+//! loaded whole. Beside a tree it is as high as the tree, at every
+//! ring: walking 40 m among 25 trees, the finest ring made 25 675
+//! chunks, 4 708 of them with anything in them, in 63 s of the
+//! threads' time, for 3 601 chunks and 10 s on bare land.)
 
 use crate::gpu::{ChunkMesh, Draw, Renderer};
 use crate::land;
@@ -34,57 +43,105 @@ pub const NODES: u32 = 96 << 20;
 /// A column of chunks: its ring, and which it is along x and z.
 type Key = (usize, i32, i32);
 
+/// A chunk as the land wrote it: its octree, whether it draws the
+/// foliage in it (`land::Column::draws_foliage`), and its leaf cards
+/// (`land::Column::cards`).
+struct Made {
+    voxels: Voxels,
+    leaves: bool,
+    cards: Vec<crate::trees::Card>,
+}
+
 /// A column's chunks, from chunk `first` up: those the surface may pass
-/// through. Under them all is solid, over them empty.
+/// through. Under them all is solid, over them empty. Each is written
+/// when it is first wanted, by the land kept here for that; a column of
+/// a few chunks is written at once and its land not kept (it is 68 KB
+/// a column, and most columns are land two chunks high: kept for all,
+/// walking among 25 trees took 1.65 GB of memory at most for 1.19).
 struct Column {
     first: i32,
-    chunks: Vec<Voxels>,
-    /// Which of its chunks draw the foliage in them (`land::Column::draws_foliage`).
-    leaves: Vec<bool>,
-    /// The leaf cards of each (`land::Column::cards`).
-    cards: Vec<Vec<crate::trees::Card>>,
+    chunks: Vec<OnceLock<Made>>,
+    written: Option<land::Column>,
 }
+
+/// How many chunks a column may have and be written at once.
+const AT_ONCE: usize = 3;
 
 impl Column {
-    fn tree(&self, cy: i32) -> Option<&Tree> {
-        self.chunks.get(usize::try_from(cy - self.first).ok()?)?.tree()
+    /// Chunk `cy`, written now if it was not: none if the column has no such chunk.
+    fn made(&self, cy: i32) -> Option<&Made> {
+        let chunk = self.chunks.get(usize::try_from(cy - self.first).ok()?)?;
+        Some(chunk.get_or_init(|| written(self.written.as_ref().expect("a column whose land is not kept is written whole"), cy)))
     }
 
-    /// See `Voxels::distance`, in chunk `cy`.
-    fn distance(&self, cy: i32, p: glam::Vec3) -> f32 {
-        if cy < self.first { -1.0 } else { self.chunks.get((cy - self.first) as usize).map_or(1.0, |voxels| voxels.distance(p)) }
+    fn tree(&self, cy: i32) -> Option<&Tree> {
+        self.made(cy)?.voxels.tree()
+    }
+
+    /// See `Voxels::distance`, in chunk `cy`. None if that chunk has not been written.
+    fn distance(&self, cy: i32, p: glam::Vec3) -> Option<f32> {
+        if cy < self.first {
+            return Some(-1.0);
+        }
+        match self.chunks.get((cy - self.first) as usize) {
+            None => Some(1.0),
+            Some(chunk) => Some(chunk.get()?.voxels.distance(p)),
+        }
     }
 }
 
-/// The columns' octrees, each made once by the first thread to want it.
+/// Chunk `cy` of a column, as the land writes it.
+fn written(land: &land::Column, cy: i32) -> Made {
+    Made { voxels: land.voxels(cy), leaves: land.draws_foliage(cy), cards: land.cards(cy) }
+}
+
+/// The columns, each begun once by the first thread to want it.
 type Land = Mutex<HashMap<Key, Arc<OnceLock<Column>>>>;
 
 fn column(land: &Land, (l, cx, cz): Key) -> Arc<OnceLock<Column>> {
     let slot = land.lock().unwrap().entry((l, cx, cz)).or_default().clone();
     slot.get_or_init(|| {
-        let written = land::Column::new(l, cx, cz);
-        let range = written.chunks();
-        Column { first: *range.start(), cards: range.clone().map(|cy| written.cards(cy)).collect(), leaves: range.clone().map(|cy| written.draws_foliage(cy)).collect(), chunks: range.map(|cy| written.voxels(cy)).collect() }
+        let land = land::Column::new(l, cx, cz);
+        let range = land.chunks();
+        if range.clone().count() <= AT_ONCE {
+            return Column { first: *range.start(), chunks: range.map(|cy| OnceLock::from(written(&land, cy))).collect(), written: None };
+        }
+        Column { first: *range.start(), chunks: range.map(|_| OnceLock::new()).collect(), written: Some(land) }
     });
     slot
 }
 
-/// What a thread makes of a column: its octrees, and the mesh of each of its chunks.
+/// What a thread makes of a column: of each chunk it was asked for, which
+/// it is, its mesh, what the grid has for it if it has no octree (`EMPTY`
+/// or `SOLID`), and its octree as the rays have it (`Tree::for_rays`).
 struct Loaded {
     key: Key,
-    column: Arc<OnceLock<Column>>,
-    meshes: Vec<Mesh>,
-    /// Its octrees as the rays have them (`Tree::for_rays`).
-    rays: Vec<Option<Vec<u32>>>,
+    /// The column's first chunk and how many it has.
+    first: i32,
+    count: i32,
+    chunks: Vec<(i32, Mesh, u32, Option<Vec<u32>>)>,
 }
 
-fn load(land: &Land, (l, cx, cz): Key) -> Loaded {
+/// The chunks of the column from `band.0` to `band.1` (`rings::band`), but for those from `have.0` to `have.1`, which are there already.
+fn load(land: &Land, (l, cx, cz): Key, band: (i32, i32), have: (i32, i32)) -> Loaded {
     // The column, and those before it along x, along z and along both: a chunk's mesh joins theirs.
     let slots: [_; 4] = std::array::from_fn(|n| column(land, (l, cx - (n & 1) as i32, cz - (n >> 1) as i32)));
     let near = slots.each_ref().map(|slot| slot.get().unwrap());
-    let meshes = (0..near[0].chunks.len() as i32).map(|up| mesh::with_cards(&near[0].cards[up as usize], mesh::mesh(std::array::from_fn(|n| near[(n & 1) | (n >> 2) << 1].tree(near[0].first + up - (n >> 1 & 1) as i32)), near[0].leaves[up as usize], l == 0))).collect();
-    let rays = near[0].chunks.iter().map(|voxels| voxels.tree().map(Tree::for_rays)).collect();
-    Loaded { key: (l, cx, cz), column: slots[0].clone(), meshes, rays }
+    let (first, count) = (near[0].first, near[0].chunks.len() as i32);
+    let chunks = (band.0.max(first)..=band.1.min(first + count - 1))
+        .filter(|cy| !(have.0..=have.1).contains(cy))
+        .map(|cy| {
+            let made = near[0].made(cy).unwrap();
+            let mesh = mesh::with_cards(&made.cards, mesh::mesh(std::array::from_fn(|n| near[(n & 1) | (n >> 2) << 1].tree(cy - (n >> 1 & 1) as i32)), made.leaves, l == 0));
+            let (voxels, rays) = match &made.voxels {
+                Voxels::Empty => (EMPTY, None),
+                Voxels::Solid => (SOLID, None),
+                Voxels::Tree(tree) => (0, Some(tree.for_rays())),
+            };
+            (cy, mesh, voxels, rays)
+        })
+        .collect();
+    Loaded { key: (l, cx, cz), first, count, chunks }
 }
 
 /// A loaded chunk: its mesh if it has one, and its voxels as the grid has
@@ -95,14 +152,29 @@ struct Chunk {
     nodes: u32,
 }
 
+/// What is loaded of a column: its first chunk and how many it has, and those of them that are loaded.
 struct Stored {
     first: i32,
-    chunks: Vec<Chunk>,
+    count: i32,
+    chunks: HashMap<i32, Chunk>,
+}
+
+impl Stored {
+    /// The chunks it has, from the lowest to the highest (they are next to one another): none, (1, 0).
+    fn have(&self) -> (i32, i32) {
+        (self.chunks.keys().copied().min().unwrap_or(1), self.chunks.keys().copied().max().unwrap_or(0))
+    }
+
+    /// Has it every chunk of the column from `band.0` to `band.1`?
+    fn whole(&self, band: (i32, i32)) -> bool {
+        (band.0.max(self.first)..=band.1.min(self.first + self.count - 1)).all(|cy| self.chunks.contains_key(&cy))
+    }
 }
 
 /// The columns waiting to be made, and where the camera is.
 struct Queue {
-    jobs: Vec<Key>,
+    /// Each with the chunks wanted of it (`rings::band`), and those that are there already (`Stored::have`).
+    jobs: Vec<(Key, (i32, i32), (i32, i32))>,
     eye: DVec3,
     quit: bool,
 }
@@ -116,7 +188,7 @@ struct Shared {
 /// A thread's work: the waiting column nearest the camera, again and again.
 fn work(shared: Arc<Shared>, done: Sender<Loaded>) {
     loop {
-        let key = {
+        let (key, band, have) = {
             let mut queue = shared.queue.lock().unwrap();
             while queue.jobs.is_empty() && !queue.quit {
                 queue = shared.wake.wait(queue).unwrap();
@@ -124,14 +196,14 @@ fn work(shared: Arc<Shared>, done: Sender<Loaded>) {
             if queue.quit {
                 return;
             }
-            let far = |&(l, cx, cz): &Key| {
+            let far = |&((l, cx, cz), _, _): &(Key, (i32, i32), (i32, i32))| {
                 let size = rings::chunk_size(l) as f64;
                 ((cx as f64 + 0.5) * size - queue.eye.x).abs().max(((cz as f64 + 0.5) * size - queue.eye.z).abs())
             };
             let nearest = (0..queue.jobs.len()).min_by(|&a, &b| far(&queue.jobs[a]).total_cmp(&far(&queue.jobs[b]))).unwrap();
             queue.jobs.swap_remove(nearest)
         };
-        if done.send(load(&shared.land, key)).is_err() {
+        if done.send(load(&shared.land, key, band, have)).is_err() {
             return;
         }
     }
@@ -227,7 +299,7 @@ impl Streamer {
                 stale[l] = true;
             }
             // (Gone through again only when the camera has moved an eighth of a chunk: a column is asked for a whole chunk before the ring reaches it.)
-            let moved = (eye - last[l].0).with_y(0.0).length() >= rings::chunk_size(l) as f64 / 8.0;
+            let moved = (eye - last[l].0).length() >= rings::chunk_size(l) as f64 / 8.0;
             if !moved && last[l].1 == hand_over {
                 continue;
             }
@@ -235,18 +307,38 @@ impl Streamer {
             let stays = |&(ring, cx, cz): &Key| ring != l || rings::kept(l, cx, cz, eye, hand_over);
             columns.retain(|key, stored| {
                 if !stays(key) {
-                    stored.chunks.iter().filter(|c| c.nodes > 0).for_each(|c| space.give(c.voxels, c.nodes));
+                    stored.chunks.values().filter(|c| c.nodes > 0).for_each(|c| space.give(c.voxels, c.nodes));
                     stale[l] = true;
                 }
                 stays(key)
             });
-            queue.jobs.retain(|key| stays(key) || !asked.remove(key));
+            queue.jobs.retain(|(key, _, _)| stays(key) || !asked.remove(key));
+            // Of each column, the chunks the ring can show from here: it
+            // loses those that are no longer kept and is asked for those
+            // now wanted that it has not.
+            for (key, stored) in columns.iter_mut().filter(|(key, _)| key.0 == l) {
+                let kept = rings::band(l, key.1, key.2, eye, hand_over, 2.0);
+                stored.chunks.retain(|cy, chunk| {
+                    let stays = (kept.0..=kept.1).contains(cy);
+                    if !stays {
+                        if chunk.nodes > 0 {
+                            space.give(chunk.voxels, chunk.nodes);
+                        }
+                        stale[l] = true;
+                    }
+                    stays
+                });
+                let wanted = rings::band(l, key.1, key.2, eye, hand_over, 1.0);
+                if !stored.whole(wanted) && asked.insert(*key) {
+                    queue.jobs.push((*key, wanted, stored.have()));
+                }
+            }
             // (The octrees of the columns just before those kept stay too: their meshes join them.)
             shared.land.lock().unwrap().retain(|&(ring, cx, cz), _| ring != l || (0..4).any(|n| rings::kept(l, cx + (n & 1), cz + (n >> 1), eye, hand_over)));
             for z in window.z..window.z + *width {
                 for x in window.x..window.x + *width {
                     if l < *loaded && rings::wanted(l, x, z, eye, hand_over) && !columns.contains_key(&(l, x, z)) && asked.insert((l, x, z)) {
-                        queue.jobs.push((l, x, z));
+                        queue.jobs.push(((l, x, z), rings::band(l, x, z, eye, hand_over, 1.0), (1, 0)));
                     }
                 }
             }
@@ -260,38 +352,41 @@ impl Streamer {
     pub fn pump(&mut self, r: &Renderer, budget: Duration) {
         let until = Instant::now() + budget;
         while Instant::now() < until
-            && let Ok(Loaded { key, column, meshes, rays }) = self.done.try_recv()
+            && let Ok(Loaded { key, first, count, chunks }) = self.done.try_recv()
         {
             self.asked.remove(&key);
             // (The camera may have gone on since it was asked for.)
             if !rings::kept(key.0, key.1, key.2, self.eye, self.hand_over) {
                 continue;
             }
-            let column = column.get().unwrap();
-            let chunks = column
-                .chunks
-                .iter()
-                .zip(&meshes)
-                .zip(&rays)
-                .map(|((voxels, mesh), rays)| {
-                    let (voxels, nodes) = match voxels {
-                        Voxels::Empty => (EMPTY, 0),
-                        Voxels::Solid => (SOLID, 0),
-                        Voxels::Tree(_) => match (rays.as_ref().unwrap(), self.space.take(rays.as_ref().unwrap().len() as u32)) {
-                            (tree, Some(at)) => {
-                                r.write_nodes(at, tree);
-                                (at, tree.len() as u32)
-                            }
-                            (_, None) => {
-                                self.left_out += 1;
-                                (EMPTY, 0)
-                            }
-                        },
-                    };
-                    Chunk { mesh: r.upload(mesh), voxels, nodes }
-                })
-                .collect();
-            self.columns.insert(key, Stored { first: column.first, chunks });
+            let kept = rings::band(key.0, key.1, key.2, self.eye, self.hand_over, 2.0);
+            let stored = self.columns.entry(key).or_insert(Stored { first, count, chunks: HashMap::new() });
+            for (cy, mesh, voxels, rays) in chunks {
+                // (A chunk the camera has left behind since, or one that came twice.)
+                if !(kept.0..=kept.1).contains(&cy) || stored.chunks.contains_key(&cy) {
+                    continue;
+                }
+                let (voxels, nodes) = match rays {
+                    None => (voxels, 0),
+                    Some(tree) => match self.space.take(tree.len() as u32) {
+                        Some(at) => {
+                            r.write_nodes(at, &tree);
+                            (at, tree.len() as u32)
+                        }
+                        None => {
+                            self.left_out += 1;
+                            (EMPTY, 0)
+                        }
+                    },
+                };
+                stored.chunks.insert(cy, Chunk { mesh: r.upload(&mesh), voxels, nodes });
+            }
+            // (The camera moved while it was being made: the rest is asked for.)
+            let wanted = rings::band(key.0, key.1, key.2, self.eye, self.hand_over, 1.0);
+            if !stored.whole(wanted) && self.asked.insert(key) {
+                self.shared.queue.lock().unwrap().jobs.push((key, wanted, stored.have()));
+                self.shared.wake.notify_one();
+            }
             self.stale[key.0] = true;
         }
         for l in 0..RINGS {
@@ -311,7 +406,7 @@ impl Streamer {
             let chunk = (p / size).floor().as_ivec3();
             let slot = self.shared.land.lock().unwrap().get(&(l, chunk.x, chunk.z)).cloned()?;
             let in_chunk = ((p - chunk.as_dvec3() * size) / rings::cell(l) as f64).as_vec3();
-            Some(slot.get()?.distance(chunk.y, in_chunk) * rings::cell(l) as f32)
+            Some(slot.get()?.distance(chunk.y, in_chunk)? * rings::cell(l) as f32)
         })
     }
 
@@ -331,8 +426,9 @@ impl Streamer {
                 let Some(column) = self.columns.get(&(l, window.x + x, window.z + z)) else { continue };
                 for y in 0..width {
                     // Under the lowest chunk the surface passes through, the column is solid; over the highest, empty.
+                    // (Between them, a chunk that is not loaded: not at a height the ring shows, or not yet come.)
                     let up = window.y + y - column.first;
-                    let word = if up < 0 { SOLID } else { column.chunks.get(up as usize).map_or(EMPTY, |c| c.voxels) };
+                    let word = if up < 0 { SOLID } else if up >= column.count { EMPTY } else { column.chunks.get(&(window.y + y)).map_or(MISSING, |c| c.voxels) };
                     grid[(x + width * (z + width * y)) as usize] = word;
                 }
             }
@@ -361,9 +457,9 @@ impl Streamer {
                 continue;
             }
             let stands_in = l > 0 && !self.covered((l, cx, cz));
-            for (i, chunk) in stored.chunks.iter().enumerate() {
+            for (&cy, chunk) in &stored.chunks {
                 if let Some(mesh) = &chunk.mesh {
-                    draws.push(Draw { ring: l, chunk: IVec3::new(cx, stored.first + i as i32, cz), stands_in, mesh });
+                    draws.push(Draw { ring: l, chunk: IVec3::new(cx, cy, cz), stands_in, mesh });
                 }
             }
         }
@@ -373,8 +469,8 @@ impl Streamer {
     /// How much is loaded: columns, chunks with a mesh, their triangles,
     /// and the bytes all of it takes on the graphics card.
     pub fn loaded(&self) -> (usize, usize, usize, u64) {
-        let meshes = || self.columns.values().flat_map(|s| &s.chunks).filter_map(|c| c.mesh.as_ref());
-        let nodes: u64 = self.columns.values().flat_map(|s| &s.chunks).map(|c| c.nodes as u64).sum();
+        let meshes = || self.columns.values().flat_map(|s| s.chunks.values()).filter_map(|c| c.mesh.as_ref());
+        let nodes: u64 = self.columns.values().flat_map(|s| s.chunks.values()).map(|c| c.nodes as u64).sum();
         (self.columns.len(), meshes().count(), meshes().map(|m| m.indices as usize / 3).sum(), meshes().map(|m| m.bytes()).sum::<u64>() + nodes * 4)
     }
 }
