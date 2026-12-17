@@ -878,7 +878,8 @@ fn sun_ray(at: vec4<f32>, n: vec3<f32>, material: u32) -> Hit {
 // Three rays, straight up and leaning 45 degrees to two opposite sides,
 // each for `SKY_UP` cm through the foliage of the ring whose cells are
 // 1.28 m wide; each lets through what that depth of leaves does
-// (`through_leaves`), and never less than `SKY_LEAST` gets there. Only
+// (`through_leaves`), and never less than `SKY_LEAST` gets there (0.3
+// at first: a wood by day was not dark enough). Only
 // foliage counts: not wood, nor the land. It is worked out for one
 // pixel in four (first.wgsl) and changes slowly from place to place: a
 // shade with no edge.
@@ -893,7 +894,7 @@ fn sun_ray(at: vec4<f32>, n: vec3<f32>, material: u32) -> Hit {
 // (from 69 to 289 and from 454 to 4 698 among the pairs without it).
 const SKY_COARSER: u32 = 3u;   // rings coarser than the foliage's own
 const SKY_UP: f32 = 3000.0;
-const SKY_LEAST: f32 = 0.3;
+const SKY_LEAST: f32 = 0.15;
 const SKY_RAYS: i32 = 3;
 fn sky_open(at: vec4<f32>, n: vec3<f32>, material: u32) -> f32 {
     let start = at.xyz + n * at.w * select(select(BIAS, BIAS_COARSER, at.w > 1.5), BIAS_FAR, at.w >= FAR_CELL - 0.5);
