@@ -903,7 +903,8 @@ impl Skeleton {
                         up = -up;
                     }
                     let normal = (up + Vec3::Y * 0.6).normalize_or(Vec3::Y);
-                    let scale = rng.between((0.8, 1.2));
+                    // (Of the size of the mass's own: a fir's were full size here, the 3 in 100 of its cards at its twigs' ends larger than the rest.)
+                    let scale = rng.between((0.8, 1.2)) * card_scale;
                     card(id, &mut rng, foot, axis, across, CARD * scale, normal, twig);
                     // A side shoot leaves the twig here, to one side and then the other, forward and a little up or down.
                     let to_side = if k % 2 == 0 { 1.0 } else { -1.0 };
