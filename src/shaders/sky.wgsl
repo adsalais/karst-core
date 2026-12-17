@@ -280,11 +280,6 @@ fn night_sky(d: vec3<f32>, day: f32, clear: f32) -> vec4<f32> {
 }
 
 // ------------------------------------------------------------- weather ---
-// The camera's place in the world (x, z; cm). Fine for cloud-sized features.
-fn cam_xz() -> vec2<f32> {
-    return vec2<f32>(globals.window[0].xz * i32(CHUNK)) + globals.eye_in_window[0].xz;
-}
-
 // The sky's weather. weather.rs decides what it is (see there); here it is
 // drawn: clouds with depth to them, their shadows, haze, and the plain sky
 // behind. Heights are in cm above the lake.
