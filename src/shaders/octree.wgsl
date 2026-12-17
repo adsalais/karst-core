@@ -655,6 +655,16 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
     return hit;
 }
 
+// By how many rings coarser than the foliage's own `leaves_near` goes
+// through it: with cells of 32 cm it takes half the steps. A wood of
+// 100, light pass: 7.5 to 7.7 ms for 8.5 to 8.8 in July, 14.8 to 15.0
+// for 16.4 to 16.7 under the bare oaks of December (A B C C B A). On
+// shaded ground 413 pixels are more than 24 levels off the ring's own
+// cells, and two runs of one build 390 off each other. (Two rings
+// coarser: 6.7 to 6.8 ms and 14.4 to 14.5; 503 pixels, and 20 843 off
+// by more than 8 for 4 666.)
+const NEAR_COARSER: u32 = 1u;
+
 // The foliage a ray from `start` toward `dir` comes through in its first
 // `upto` cm, read from the ring whose cells are as wide as the foliage's
 // own (`FOLIAGE_CELL`): the rings with finer cells hold none of it. A
@@ -668,8 +678,8 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
 // under the surface counts, from the cell's corners: they are the
 // foliage's own grid, the one the finer rings read it from.
 fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32) -> vec4<f32> {
-    let ring = u32(log2(FOLIAGE_CELL) + 0.5);
-    let cell = FOLIAGE_CELL;
+    let ring = u32(log2(FOLIAGE_CELL) + 0.5) + NEAR_COARSER;
+    let cell = FOLIAGE_CELL * f32(1u << NEAR_COARSER);
     let span = CHUNK * f32(WIDTH);
     let step_dir = dir + select(vec3<f32>(0.0), vec3<f32>(1e-6), abs(dir) < vec3<f32>(1e-6));
     let cover = leaf_cover(globals.clock.y);
