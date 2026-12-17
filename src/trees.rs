@@ -133,16 +133,21 @@ pub struct Part {
     pub b: Vec3,
     pub ra: f32,
     pub rb: f32,
-    /// 0 the trunk, 1 a bough (or a root), 2 a branch, 3 a twig. (Not read yet: for the wind.)
+    /// 0 the trunk, 1 a bough, 2 a branch, 3 a twig, `ROOT` a root.
     #[allow(dead_code)]
     pub order: u8,
     /// The mass of foliage it carries, if any: its middle and how far it reaches each way.
     pub leaves: Option<(Vec3, Vec3)>,
 }
 
+/// What a root's `order` is.
+pub const ROOT: u8 = 4;
+
 pub struct Skeleton {
     pub parts: Vec<Part>,
     pub height: f32,
+    /// How thick its trunk is at the foot (its radius, cm).
+    pub girth: f32,
     pub foliage: Foliage,
     /// What its foliage is made of: `terrain::LEAVES` or `terrain::NEEDLES`.
     pub leaf: u8,
@@ -592,9 +597,9 @@ impl Growing {
             let heel = out * girth * 1.15 + Vec3::Y * thick * 0.3;
             let run = (out + side * self.rng.between((-0.4, 0.4))).normalize();
             let end = heel + run * reach - Vec3::Y * thick * 0.9;
-            let ridge = self.bent(Some(on), start, start.lerp(heel, 0.6) - out * girth * 0.1, heel, thick, thick, 2, 1);
+            let ridge = self.bent(Some(on), start, start.lerp(heel, 0.6) - out * girth * 0.1, heel, thick, thick, 2, ROOT);
             let bend = heel.lerp(end, 0.5) + side * reach * self.rng.between((-0.12, 0.12)) + Vec3::Y * thick * 0.5;
-            self.bent(Some(ridge), heel, bend, end, thick, thick * 0.2, 4, 1);
+            self.bent(Some(ridge), heel, bend, end, thick, thick * 0.2, 4, ROOT);
         }
     }
 
@@ -792,7 +797,7 @@ pub fn grow(species: Species, seed: u32, age: f32) -> Skeleton {
         }
     }
     let masses: Vec<(Vec3, Vec3)> = g.parts.iter().filter_map(|p| p.leaves).collect();
-    Skeleton { foliage: Foliage::new(masses, seed), parts: g.parts, height, leaf: if species == Species::Fir { crate::terrain::NEEDLES } else { crate::terrain::LEAVES }, cards: std::sync::OnceLock::new() }
+    Skeleton { foliage: Foliage::new(masses, seed), parts: g.parts, height, girth, leaf: if species == Species::Fir { crate::terrain::NEEDLES } else { crate::terrain::LEAVES }, cards: std::sync::OnceLock::new() }
 }
 
 impl Skeleton {
@@ -909,8 +914,35 @@ impl Skeleton {
     /// under a pixel where the ring is drawn, and are left out. (A part
     /// is never thicker than the one it grows from: what is kept holds
     /// together down to the trunk.)
+    #[cfg(test)]
     pub fn wood(&self, cell: f32) -> Vec<Stick> {
-        let way = |p: &Part| (p.b - p.a).normalize_or_zero();
+        self.sticks(cell, |p, _| p)
+    }
+
+    /// Its wood where it stands, its foot at `foot`, on ground `ground`
+    /// (x, z) high: as `wood`, moved there, with the roots laid on the
+    /// ground as Karst laid them. A root keeps its height over the
+    /// ground under it, not over the tree's foot: on a slope it ran
+    /// level, into the hill on one side and through the air on the
+    /// other. It takes to the ground from where it comes out of the
+    /// trunk to its heel, and climbs no more than two trunks' thickness.
+    pub fn wood_on(&self, cell: f32, foot: Vec3, ground: impl Fn(f32, f32) -> f32) -> Vec<Stick> {
+        self.sticks(cell, |p, root| {
+            let out = ((p.x.hypot(p.z) / self.girth - 0.3) / 0.85).clamp(0.0, 1.0);
+            if !root || out == 0.0 {
+                return p + foot;
+            }
+            p + foot + Vec3::Y * (ground(foot.x + p.x, foot.z + p.z) - foot.y).min(self.girth * 2.0) * out
+        })
+    }
+
+    /// The sticks of `wood`, each end where `place` puts it (the end, and whether it is a root's).
+    fn sticks(&self, cell: f32, place: impl Fn(Vec3, bool) -> Vec3) -> Vec<Stick> {
+        let ends = |p: &Part| (place(p.a, p.order == ROOT), place(p.b, p.order == ROOT));
+        let way = |p: &Part| {
+            let (a, b) = ends(p);
+            (b - a).normalize_or_zero()
+        };
         let least = cell * 0.75;
         self.parts
             .iter()
@@ -918,7 +950,8 @@ impl Skeleton {
             .map(|p| {
                 // (By how much it turns from the part it grows from.)
                 let turn = p.parent.map_or(0.0, |parent| way(p).cross(way(&self.parts[parent as usize])).length());
-                Stick { a: p.a, b: p.b, ra: p.ra.max(least), rb: p.rb.max(least), axis: axis_code(p.b - p.a), blend: p.ra.max(least) * BLEND * turn }
+                let (a, b) = ends(p);
+                Stick { a, b, ra: p.ra.max(least), rb: p.rb.max(least), axis: axis_code(b - a), blend: p.ra.max(least) * BLEND * turn }
             })
             .collect()
     }
@@ -956,7 +989,7 @@ pub fn plant(count: usize, x: f32, z: f32, spacing: f32) {
     for i in 0..side * side {
         let at = Vec3::new(x + ((i % side) as f32 - side as f32 * 0.5 + 0.15 + 0.7 * rng.next()) * spacing, 0.0, z + ((i / side) as f32 - side as f32 * 0.5 + 0.15 + 0.7 * rng.next()) * spacing);
         if planted.len() < count && (at.x - x).hypot(at.z - z) > 300.0 {
-            // (A little into the ground, for the slope.)
+            // (A little into the ground, for the slope: its trunk's foot is level. Its roots follow the ground, `wood_on`.)
             planted.push((grown[i % grown.len()].clone(), at.with_y(crate::terrain::height(at.x as i32, at.z as i32) - 20.0)));
         }
     }

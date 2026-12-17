@@ -207,7 +207,9 @@ impl Column {
             if !reaches(foot - all, foot + all) {
                 continue;
             }
-            let mut wood: Vec<Stick> = tree.wood(s as f32).into_iter().map(|w| Stick { a: w.a + foot, b: w.b + foot, ..w }).collect();
+            // (The viewer's tree stands on a floor, not on land.)
+            let viewer = terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed);
+            let mut wood = tree.wood_on(s as f32, foot, |x, z| if viewer { foot.y } else { terrain::height(x as i32, z as i32) });
             // (A stick is written as far as it swells where it joins another, `blend`, and is known two cells further
             // still: a column that left it out for being past its plain thickness tore the joint along the chunks' sides.)
             let most = wood.iter().map(|w: &Stick| w.blend).fold(0.0, f32::max);
