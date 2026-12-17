@@ -44,6 +44,39 @@ fn leaf_half(a: f32) -> f32 {
     return 0.40 * pow(a, 0.7) * sqrt(1.0 - a) * (0.78 + 0.22 * cos(a * 25.0));
 }
 
+// The relief of a broadleaf's leaf, for the fallen ones (`leaf_carpet` in
+// materials.wgsl). From Karst. `q`: the point in the leaf, `q.x` from -1
+// at the stalk to 1 at the tip, `q.y` across, in half-lengths (signed).
+// `cup`: how much its sides curl up. Gives the midrib and veins (0 to 1,
+// for their colour), where across it is (`s`, 0 on the midrib, 1 at the
+// edge), and how its normal leans, in its own frame (x along, y across):
+// the sides rising from the midrib, and the midrib and the veins standing
+// a little proud of the leaf, so that the light catches one flank of each
+// and not the other. Veins: six pairs, an oak's, slanting toward the tip,
+// fading before the edge.
+struct LeafRelief {
+    tilt: vec2<f32>,
+    rib: f32,
+    vein: f32,
+    s: f32,
+}
+
+fn leaf_relief(q: vec2<f32>, cup: f32) -> LeafRelief {
+    var o: LeafRelief;
+    let a = q.x * 0.5 + 0.5;
+    let half = 2.0 * leaf_half(a);
+    o.s = clamp(abs(q.y) / max(half, 1e-3), 0.0, 1.0);
+    o.rib = 1.0 - smoothstep(0.012, 0.03, abs(q.y) / mix(1.0, 0.3, a));
+    let vpos = (a - 0.55 * o.s * half) * 6.0;
+    o.vein = smoothstep(0.84, 0.94, abs(fract(vpos) - 0.5) * 2.0) * (1.0 - smoothstep(0.5, 0.95, o.s)) * step(0.06, a);
+    var tl = vec2<f32>(0.0, -q.y * cup);                              // a side rises: its normal leans in
+    tl.y += sign(q.y) * o.rib * (1.0 - o.rib) * 4.0 * 0.45;
+    let vdir = normalize(vec2<f32>(1.0, -1.1 * sign(q.y) * half));    // across a vein, toward the next one
+    tl += vdir * select(-1.0, 1.0, fract(vpos) < 0.5) * o.vein * (1.0 - o.vein) * 4.0 * 0.30;
+    o.tilt = tl;
+    return o;
+}
+
 // How much of a strip `half` wide each side covers a place `inside` of
 // its edge (negative: outside), seen blurred over `blur` each side: 0 to
 // 1. With no blur, 1 inside and 0 outside. (All in the same unit.)

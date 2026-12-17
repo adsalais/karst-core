@@ -263,7 +263,13 @@ const NEAR_COARSER: u32 = 1u;
 // In a cell its surface passes through, the share of the way that is
 // under the surface counts, from the cell's corners: they are the
 // foliage's own grid, the one the finer rings read it from.
+//
+// `leaves_crown`: how much broadleaf crown the last ray came through
+// (cm), leaves on it or not: where its leaves fall in autumn.
+var<private> leaves_crown: f32;
+
 fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32, coarser: u32) -> vec4<f32> {
+    leaves_crown = 0.0;
     let ring = u32(log2(FOLIAGE_CELL) + 0.5) + coarser;
     let cell = FOLIAGE_CELL * f32(1u << coarser);
     let span = CHUNK * f32(WIDTH);
@@ -328,6 +334,9 @@ fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32, coarser
                     let going = dot(d.xyz, clamp(p + step_dir * across - corner, vec3<f32>(0.0), vec3<f32>(1.0))) + d.w;
                     share = clamp(max(-coming, 0.0) + max(-going, 0.0), 0.0, 1e9) / max(abs(coming) + abs(going), 1e-6);
                 }
+            }
+            if (leafy == LEAVES) {
+                leaves_crown += way * share;
             }
             if (leafy != 0u && share > 0.0 && !(leafy == LEAVES && cover < 1.0 && leaf_gone(ring, p, cover))) {
                 if (found.x == 0.0) {
@@ -430,10 +439,11 @@ const SKY_COARSER: u32 = 3u;   // rings coarser than the foliage's own
 const SKY_UP: f32 = 3000.0;
 const SKY_LEAST: f32 = 0.15;
 const SKY_RAYS: i32 = 3;
-fn sky_open(at: vec4<f32>, n: vec3<f32>, material: u32) -> vec2<f32> {
+fn sky_open(at: vec4<f32>, n: vec3<f32>, material: u32) -> vec3<f32> {
     let start = ray_start(at, n);
     let inside = select(0u, material, is_foliage(material));
     var open = 0.0;
+    var crown = 0.0;
     for (var k = 0; k < SKY_RAYS; k++) {
         var dir = vec3<f32>(0.0, 1.0, 0.0);
         if (k > 0) {
@@ -441,8 +451,35 @@ fn sky_open(at: vec4<f32>, n: vec3<f32>, material: u32) -> vec2<f32> {
             dir = normalize(vec3<f32>(cos(a), 1.0, sin(a)));
         }
         open += through_leaves(leaves_near(start, dir, SKY_UP, inside, SKY_COARSER).x);
+        if (k == 0) {
+            crown = leaves_crown;
+        }
     }
-    return vec2<f32>(mix(SKY_LEAST, 1.0, open / f32(SKY_RAYS)), rain_reaches(at, start, inside));
+    return vec3<f32>(mix(SKY_LEAST, 1.0, open / f32(SKY_RAYS)), rain_reaches(at, start, inside), under_crowns(start, n, inside, crown));
+}
+
+// How far under broadleaf crowns the ground is, 0 in the open to 1 well
+// under: where the leaves lie thick in autumn (`leaf_carpet` in
+// materials.wgsl). `crown`: how much crown is straight overhead (cm).
+// Leaves drift: they lie somewhat beyond a crown's edge too, and four
+// more rays lean out, a quarter turn apart, for the crowns to the side.
+// Only for ground that leaves lie on, and in the months they do.
+// (Karst marked its meshes with it, from the crowns' shapes: `mark_canopy`
+// there, out to 1.6 times a crown's width.)
+const CROWN_FULL: f32 = 150.0;   // this much crown overhead (cm), and the ground is well under
+const CROWN_LEAN: f32 = 0.6;     // how far out a leaning ray goes for one up
+const CROWN_UP: f32 = 1500.0;
+fn under_crowns(start: vec3<f32>, n: vec3<f32>, inside: u32, crown: f32) -> f32 {
+    if (leaf_fall(globals.clock.y) <= 0.0 || n.y <= 0.45 || inside != 0u) {
+        return 0.0;
+    }
+    var beside = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let a = f32(k) * 1.5707963 + 0.3;
+        leaves_near(start, normalize(vec3<f32>(cos(a) * CROWN_LEAN, 1.0, sin(a) * CROWN_LEAN)), CROWN_UP, 0u, SKY_COARSER);
+        beside += min(leaves_crown / CROWN_FULL, 1.0);
+    }
+    return max(min(crown / CROWN_FULL, 1.0), 0.9 * beside / 4.0);
 }
 
 // Whether rain gets to a surface (1) or something solid is over it (0):

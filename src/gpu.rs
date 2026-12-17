@@ -32,7 +32,7 @@ const KEPT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The sun's light for one pixel in four (first.wgsl).
 const FIRST: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// How much of the sky's light gets to those pixels, under the foliage there is: first.wgsl.
-const OPEN: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
+const OPEN: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// What is overhead, for the falling rain and snow (cover.wgsl): how high the cover stands, and how much foliage is over it.
 const COVER: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 /// Its columns each way, and how wide one is (cm).

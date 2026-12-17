@@ -295,11 +295,11 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let far = length(at.xyz);
     let base = globals.window[ring].xyz * i32(CHUNK * at.w);
     let look = look_of(u32(surface.w), base, globals.eye_in_window[ring].xyz * at.w + at.xyz, n, far, -at.xyz / far, far * globals.up.w, axis);
-    // The sky's light, and whether rain gets there (`sky_open`), are known
-    // for one pixel in four too: from the ones
+    // The sky's light, whether rain gets there and how far under crowns it
+    // is (`sky_open`) are known for one pixel in four too: from the ones
     // this pixel lies between, each by how near it is on the screen and
     // in the world (a leaf in front of far ground takes nothing from it).
-    var open = vec2<f32>(0.0);
+    var open = vec3<f32>(0.0);
     if (globals.sun.w != 0.0) {
         // (A ray for every pixel: the first pass was not run.)
         open = sky_open(at, n, u32(surface.w));
@@ -313,10 +313,10 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             let there = textureLoad(place, other * 2, 0);
             let off = length(there.xyz - at.xyz) / (OPEN_NEAR + far * 0.01);
             let w = (apart.x * apart.y + 1e-4) * f32(there.w >= 1.0) / (1.0 + off * off);
-            open += textureLoad(sky_opens, other, 0).xy * w;
+            open += textureLoad(sky_opens, other, 0).xyz * w;
             weight += w;
         }
-        open = select(vec2<f32>(1.0), open / weight, weight > 0.0);
+        open = select(vec3<f32>(1.0, 1.0, 0.0), open / weight, weight > 0.0);
     }
     // What the weather has left on it (not on the land's own snow): the
     // snow that lies, hoar frost, rain. From Karst. The snow is a look
@@ -327,6 +327,44 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     if (u32(surface.w) != 6u) {
         let local = globals.eye_in_window[ring].xyz * at.w + at.xyz;
         let above = cam_alt() + at.y;
+        // Autumn: the fallen leaves. From Karst, whole (it has more to say
+        // of each choice here). Thick under the broadleaf crowns, a
+        // scattering in the open; on the grass, the rock and the sand,
+        // where they are not too steep.
+        let fall = leaf_fall(globals.clock.y);
+        let material = u32(surface.w);
+        if (fall > 0.0 && n.y > 0.45 && (material == 1u || material == 3u || material == 5u)) {
+            // They do not lie evenly: the wind heaps them in drifts and
+            // clumps, they slide off what slopes, and blow off stone.
+            // (Evenly, a boulder under a crown was dotted all over with
+            // leaves of one size at one spacing.)
+            let heap = clamp(0.5 + 1.1 * (vnoise(base, local, 55) - 0.5) + 0.7 * (vnoise(base, local, 17) - 0.5), 0.0, 1.0);
+            let lie = mix(0.25, 1.0, heap) * smoothstep(0.45, 0.85, n.y) * select(1.0, 0.85, material == 3u);
+            let density = fall * mix(0.08, 0.95, open.z) * lie;
+            // How much of the ground two layers of leaves that thick hide.
+            let hidden = 1.0 - (1.0 - density * 0.62) * (1.0 - density * 0.62);
+            let pixel = far * globals.up.w;
+            let near = 1.0 - smoothstep(1.2, 3.5, pixel);
+            // Far off, where single leaves are not drawn, the layer is a
+            // colour of its own as far as it hides the ground. Up close,
+            // between the leaves drawn, it is the ground as it is. (With
+            // that colour there too, it painted over the ground's grain
+            // where they lay thick and not where they lay thin: smooth
+            // patches and grainy ones.)
+            colour = mix(colour, leaf_carpet_mean(), hidden * (1.0 - near));
+            if (near > 0.0) {
+                let whole = vec3<i32>(floor(local));
+                let leaf = leaf_carpet(base.xz + whole.xz, local.xz - vec2<f32>(whole.xz), density, pixel);
+                let on_leaf = leaf.w * near;
+                colour = mix(colour, leaf.rgb, on_leaf);
+                // A leaf lying on the ground has not the ground's relief
+                // nor its grain; between the leaves the ground keeps its
+                // own, untouched. And it has its own lean and curl (see
+                // `leaf_tilt`).
+                relief = normalize(mix(relief, n, 0.9 * on_leaf));
+                relief = normalize(relief + vec3<f32>(leaf_tilt.x, 0.0, leaf_tilt.y) * on_leaf);
+            }
+        }
         var snowy = 0.0;
         let depth = snow_depth(above);   // cm at this height
         if (depth > 0.0) {

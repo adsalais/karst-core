@@ -19,6 +19,12 @@ fn leaf_fresh(m: f32) -> f32 {
 // How much of its foliage a broadleaf tree carries (pines and firs keep
 // theirs): leaves fall from October to mid-December and grow back from
 // mid-March to mid-May. (Karst's, as the two that follow.)
+// Newly fallen leaves on the ground: from late September, thickest in
+// November and December, rotting away by mid-March. (Karst's.)
+fn leaf_fall(m: f32) -> f32 {
+    return select(1.0 - smoothstep(0.0, 2.5, m), smoothstep(9.2, 10.8, m), m > 6.0);
+}
+
 fn leaf_cover(m: f32) -> f32 {
     return select(smoothstep(2.4, 4.3, m), 1.0 - smoothstep(9.9, 11.4, m), m > 7.0);
 }
