@@ -82,14 +82,33 @@ fn fs(v: VOut) -> Drawn {
         // (they would sparkle), a larger card of a coarser ring later;
         // then only the leaves drawn on it are kept. (The card's number
         // goes where wood has its way: light.wgsl tints it by it.)
-        if (pattern < smoothstep(LEAVES_GO.x, LEAVES_GO.y, px_cm / sqrt(clamp(v.ring.y / 4.0, 1.0, 4.0)))) {
+        //
+        // With distance fewer cards are drawn, each larger (`Card::in_ring`
+        // in trees.rs): one in `fewer`, which goes from 1 where the ring
+        // of 4 cm begins to 2 where it ends and 4 where that of 8 cm
+        // ends, and no further than what the card's own ring holds. The
+        // card is made as large as its ring ever draws it, `most`, and
+        // drawn as much smaller about its middle here; one that is to
+        // be left out a little further off is drawn smaller still, to
+        // nothing where it is left out.
+        let most = clamp(v.ring.y / 2.0, 1.0, 4.0);
+        let fewer = clamp(far / (globals.rings.x * 2.0), clamp(v.ring.y / 4.0, 1.0, 4.0), most);
+        if (pattern < smoothstep(LEAVES_GO.x, LEAVES_GO.y, px_cm / sqrt(fewer))) {
+            discard;
+        }
+        let left = 1.0 - smoothstep(0.93, 1.0, f32(v.card) * fewer / 255.0);
+        if (left <= 0.0) {
+            discard;
+        }
+        let uv = (v.uv - 0.5) * sqrt(most / fewer) / left + 0.5;
+        if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
             discard;
         }
         var drawn = false;
         if (v.material == 15u) {
-            drawn = fir_spray(v.uv);
+            drawn = fir_spray(uv);
         } else {
-            drawn = shoot(v.uv);
+            drawn = shoot(uv);
         }
         if (!drawn) {
             discard;

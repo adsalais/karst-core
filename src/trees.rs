@@ -185,18 +185,26 @@ pub const CARD: f32 = 46.0;
 pub const CARD_OUT: f32 = CARD * 1.25 * 1.2 * 2.0 * 1.2;
 
 impl Card {
-    /// The card as a ring with cells `cell` cm wide draws it, if it does.
-    /// The rings to 4 cm draw them all; that of 8 cm half of them, and
-    /// that of 16 cm a quarter, each as much larger about its middle as
-    /// covers what is left out: the same sprays, fewer and larger, so
-    /// that a crown keeps its look from ring to ring. Beyond, the crown
-    /// is its mass alone.
+    /// The card as a ring with cells `cell` cm wide holds it, if it does.
+    /// The rings to 4 cm hold them all; that of 8 cm half of them, and
+    /// that of 16 cm a quarter. With distance fewer are drawn, each as
+    /// much larger about its middle as covers what is left out: the same
+    /// sprays, fewer and larger, so that a crown keeps its look. Beyond,
+    /// the crown is its mass alone.
+    ///
+    /// How many and how large goes by the distance, not by the ring
+    /// (mesh.wgsl, `fewer`): a ring holds each card as large as it is
+    /// drawn at the ring's far side, and the shader draws it smaller
+    /// nearer. (By the ring, a crown 20 m off went at one step from all
+    /// its sprays to half of them, each twice the area, as the ring of
+    /// 4 cm took it over from that of 8 cm, and back only some steps
+    /// further off, when the window let it go.)
     pub fn in_ring(&self, cell: f32) -> Option<Card> {
         let fewer = (cell / 4.0).clamp(1.0, 4.0);
         if cell > FOLIAGE_CELL || self.hash as f32 > 255.0 / fewer {
             return None;
         }
-        let larger = fewer.sqrt();
+        let larger = (cell / 2.0).clamp(1.0, 4.0).sqrt();
         Some(Card { foot: self.foot - self.along * (larger - 1.0) * 0.5, along: self.along * larger, across: self.across * larger, ..*self })
     }
 }
