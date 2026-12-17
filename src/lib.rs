@@ -128,6 +128,12 @@ fn picture(start: Start, args: &[String], file: &str) {
     let started = Instant::now();
     while !game.ready() {
         game.draw(&mut r, 0.0);
+        // (Waits for the frame to be drawn, as a window waits for the
+        // screen. Without it frames were sent faster than the card
+        // drew them once a frame took it longer than this loop, and
+        // each batch of meshes waited behind them all: a wood of 25
+        // trees seen from 50 m off loaded in 14 to 100 s, for 5 s.)
+        r.wait();
         std::thread::sleep(Duration::from_millis(2));
     }
     // (Read here: the frames drawn after it for the picture are no part of the load.)

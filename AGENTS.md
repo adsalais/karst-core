@@ -154,6 +154,14 @@ attempt is measured and dropped. (Karst's own list is in its `AGENTS.md`.)
 
 Measurements that misled:
 
+- A headless load that sent its frames without waiting for the card
+  to draw them: once a frame took the card longer than the loop took
+  to send one, the frames queued and each batch of meshes waited
+  behind them, longer every time (99 ms, then 135, 179 ... 3244). A
+  wood of 25 trees seen from 50 m off loaded in 14 to 100 s, the
+  start view once in 89 s. The game in its window was never so: the
+  screen holds it back. The loading loop waits for each frame now
+  (4.7 to 5.0 s for that wood).
 - Two pictures of the card's meshes compared as if a build made one
   picture: two runs of one build differ, on the start view, in 6500
   to 7500 pixels by more than 8 levels and in 760 to 800 by more than

@@ -711,6 +711,11 @@ impl Renderer {
         self.mesher.send(&self.device, &self.queue);
     }
 
+    /// Waits until the card has done all it was sent.
+    pub fn wait(&self) {
+        self.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    }
+
     /// Writes a chunk's octree among the nodes, from node `at`.
     pub fn write_nodes(&mut self, at: u32, tree: &[u32]) {
         self.nodes_to_send.add(&self.queue, &self.nodes, at as u64 * 4, &[bytemuck::cast_slice(tree)]);
