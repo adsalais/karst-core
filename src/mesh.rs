@@ -68,9 +68,8 @@ pub const TOLERANCE: f32 = 0.1;
 /// 0.4 it is 7.7 M triangles and 1130 pixels.
 pub const TOLERANCE_COARSER: f32 = 0.25;
 /// From this ring out, the graphics card's meshes (mesher.rs) may be
-/// `TOLERANCE_FAR` of a cell from the whole surface, and their
-/// vertices become one whichever way they face: a cell there is seen
-/// from more than 20 m. The start view has 11.6 M triangles for 17.0 M
+/// `TOLERANCE_FAR` of a cell from the whole surface: a cell there is
+/// seen from more than 20 m. The start view has 11.6 M triangles for 17.0 M
 /// (395 MB for 514, a mesh pass of 1.00 ms for 1.40) and a wood of 100
 /// trees 54.7 M for 66.6 M; 1519 pixels of the start view are more
 /// than 24 levels off, none that could be told looking at the two side
