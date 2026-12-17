@@ -8,6 +8,7 @@
 @group(1) @binding(5) var first: texture_2d<f32>;       // the sun's light for one pixel in four: first.wgsl
 @group(1) @binding(8) var sky_opens: texture_2d<f32>;   // and the sky's, for the same pixels
 @group(1) @binding(9) var metered: texture_2d<f32>;     // the exposure: meter.wgsl
+@group(1) @binding(10) var crowns: texture_2d<f32>;     // how far under broadleaf crowns the ground is: crowns.wgsl
 
 // How far apart (of the sun's whole light) the pixels around may be for
 // one between them to take their light and send no ray.
@@ -327,6 +328,52 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     if (u32(surface.w) != 6u) {
         let local = globals.eye_in_window[ring].xyz * at.w + at.xyz;
         let above = cam_alt() + at.y;
+        // Autumn: the fallen leaves. From Karst, whole (it has more to say
+        // of each choice here). Thick under the broadleaf crowns, a
+        // scattering in the open; on the grass, the rock and the sand,
+        // where they are not too steep.
+        let fall = leaf_fall(globals.clock.y);
+        let material = u32(surface.w);
+        if (fall > 0.0 && n.y > 0.45 && (material == 1u || material == 3u || material == 5u)) {
+            // They do not lie evenly: the wind heaps them in drifts and
+            // clumps, they slide off what slopes, and blow off stone.
+            // (Evenly, a boulder under a crown was dotted all over with
+            // leaves of one size at one spacing.)
+            let heap = clamp(0.5 + 1.1 * (vnoise(base, local, 55) - 0.5) + 0.7 * (vnoise(base, local, 17) - 0.5), 0.0, 1.0);
+            let lie = mix(0.25, 1.0, heap) * smoothstep(0.45, 0.85, n.y) * select(1.0, 0.85, material == 3u);
+            // How far under the crowns: from the map of them (crowns.wgsl),
+            // read between its columns, which come round (the place in
+            // it is taken in whole numbers first). Toward the map's edge
+            // it counts for less and less: no line where it ends.
+            let where_cm = base.xz + vec2<i32>(floor(local.xz));
+            let in_map = (vec2<f32>(where_cm & vec2<i32>(CROWNS_N * CROWNS_COL - 1)) + fract(local.xz)) / f32(CROWNS_N * CROWNS_COL);
+            let out = max(abs(at.x), abs(at.z)) / (0.5 * f32(CROWNS_N * CROWNS_COL));
+            let under = textureSampleLevel(crowns, detail_sampler, in_map, 0.0).r * (1.0 - smoothstep(0.7, 0.92, out));
+            let density = fall * mix(0.08, 0.95, under) * lie;
+            // How much of the ground two layers of leaves that thick hide.
+            let hidden = 1.0 - (1.0 - density * 0.62) * (1.0 - density * 0.62);
+            let pixel = far * globals.up.w;
+            let near = 1.0 - smoothstep(1.2, 3.5, pixel);
+            // Far off, where single leaves are not drawn, the layer is a
+            // colour of its own as far as it hides the ground. Up close,
+            // between the leaves drawn, it is the ground as it is. (With
+            // that colour there too, it painted over the ground's grain
+            // where they lay thick and not where they lay thin: smooth
+            // patches and grainy ones.)
+            colour = mix(colour, leaf_carpet_mean(), hidden * (1.0 - near));
+            if (near > 0.0) {
+                let whole = vec3<i32>(floor(local));
+                let leaf = leaf_carpet(base.xz + whole.xz, local.xz - vec2<f32>(whole.xz), density, pixel);
+                let on_leaf = leaf.w * near;
+                colour = mix(colour, leaf.rgb, on_leaf);
+                // A leaf lying on the ground has not the ground's relief
+                // nor its grain; between the leaves the ground keeps its
+                // own, untouched. And it has its own lean and curl (see
+                // `leaf_tilt`).
+                relief = normalize(mix(relief, n, 0.9 * on_leaf));
+                relief = normalize(relief + vec3<f32>(leaf_tilt.x, 0.0, leaf_tilt.y) * on_leaf);
+            }
+        }
         var snowy = 0.0;
         let depth = snow_depth(above);   // cm at this height
         if (depth > 0.0) {

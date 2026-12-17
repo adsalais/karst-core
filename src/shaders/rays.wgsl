@@ -263,7 +263,13 @@ const NEAR_COARSER: u32 = 1u;
 // In a cell its surface passes through, the share of the way that is
 // under the surface counts, from the cell's corners: they are the
 // foliage's own grid, the one the finer rings read it from.
+//
+// `leaves_crown`: how much broadleaf crown the last ray came through
+// (cm), leaves on it or not: where its leaves fall in autumn (crowns.wgsl).
+var<private> leaves_crown: f32;
+
 fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32, coarser: u32) -> vec4<f32> {
+    leaves_crown = 0.0;
     let ring = u32(log2(FOLIAGE_CELL) + 0.5) + coarser;
     let cell = FOLIAGE_CELL * f32(1u << coarser);
     let span = CHUNK * f32(WIDTH);
@@ -328,6 +334,9 @@ fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32, coarser
                     let going = dot(d.xyz, clamp(p + step_dir * across - corner, vec3<f32>(0.0), vec3<f32>(1.0))) + d.w;
                     share = clamp(max(-coming, 0.0) + max(-going, 0.0), 0.0, 1e9) / max(abs(coming) + abs(going), 1e-6);
                 }
+            }
+            if (leafy == LEAVES) {
+                leaves_crown += way * share;
             }
             if (leafy != 0u && share > 0.0 && !(leafy == LEAVES && cover < 1.0 && leaf_gone(ring, p, cover))) {
                 if (found.x == 0.0) {

@@ -30,6 +30,171 @@ fn hash_cell(c: vec3<i32>) -> u32 {
     return pcg(bitcast<u32>(c.x) ^ pcg(bitcast<u32>(c.y) ^ pcg(bitcast<u32>(c.z))));
 }
 
+// ------------------------------------------------- the fallen leaves ---
+// This year's fallen leaves, one by one: each lying flat at its own
+// angle, with a midrib and a darker rim, over and under its neighbours,
+// and in the shadow of those above it. From Karst, whole, but for two
+// things: every leaf is an oak's (it had a birch's and a camphor's, of
+// trees there are none of here), and a leaf's edge is as soft as a
+// pixel is wide there (it was cut: in or out).
+//
+// The tilt of the leaf `leaf_carpet` found, if it found one: how much its
+// normal leans toward world x and z. Each leaf leans its own way and its
+// sides curl up, so that the sun lights each a little differently.
+var<private> leaf_tilt: vec2<f32>;
+
+// One leaf of the carpet: where it lies, how it is turned, how high it
+// lies above what is under it (1 to 5 cm: some flat, some curled up on
+// others), and which is on top.
+struct CarpetLeaf {
+    centre: vec2<f32>,
+    a: f32,
+    len: f32,      // half its length (from the stalk to the tip, halved)
+    wid: f32,      // scale across (the outline itself is the tree's)
+    lift: f32,
+    rank: f32,
+    h: u32,
+    h2: u32,
+    lot: f32,
+}
+
+fn carpet_leaf(cell: vec2<i32>, k: i32) -> CarpetLeaf {
+    let d = vec2<i32>(k % 3, (k / 3) % 3) - 1;
+    let c = cell + d;
+    let h = pcg(bitcast<u32>(c.x) ^ pcg(bitcast<u32>(c.y) ^ pcg(u32(k / 9) + 0x1eafu)));
+    let h2 = pcg(h);
+    let h3 = pcg(h2);
+    var l: CarpetLeaf;
+    l.h = h;
+    l.h2 = h2;
+    l.lot = f32(h & 1023u) / 1023.0;
+    l.centre = vec2<f32>(d) + vec2<f32>(f32((h >> 10u) & 255u), f32((h >> 18u) & 255u)) / 255.0;
+    l.a = f32(h2 & 255u) / 255.0 * 6.2832;
+    // The size the trees draw them (`shoot` in leaves.wgsl, on cards of
+    // 46 cm): 15 to 23 cm long. In 16 cm squares, halved.
+    let size = 0.8 + 0.4 * f32((h2 >> 8u) & 255u) / 255.0;
+    l.len = 19.3 * size / 32.0;
+    l.wid = l.len * (0.85 + 0.30 * f32((h2 >> 16u) & 15u) / 15.0);
+    l.rank = f32(h2 >> 20u);
+    l.lift = (1.0 + 4.0 * f32(h3 & 255u) / 255.0) / 16.0;         // in 16 cm squares
+    return l;
+}
+
+// Where `p` lies in the leaf: its own frame, scaled to the leaf's size.
+fn in_leaf(l: CarpetLeaf, p: vec2<f32>) -> vec2<f32> {
+    let r = p - l.centre;
+    return vec2<f32>(r.x * cos(l.a) + r.y * sin(l.a), r.y * cos(l.a) - r.x * sin(l.a)) / vec2<f32>(l.len, l.wid);
+}
+
+// Its outline, the trees' own (`leaf_half` in leaves.wgsl): below 1 inside,
+// growing outward. `q.x` from -1 at the stalk to 1 at the tip; `q.y` across,
+// in half-lengths.
+fn leaf_rim(q: vec2<f32>) -> f32 {
+    return max(q.x * q.x, abs(q.y) / max(2.0 * leaf_half(q.x * 0.5 + 0.5), 1e-3));
+}
+
+// `w` + `fr`: world position on the ground plane, cm (whole part and
+// rest); `density`: how thickly they lie (0 to 1); `pixel`: how wide a
+// pixel is there (cm). Returns the leaf's colour and how much of the
+// pixel it covers; nothing between leaves.
+fn leaf_carpet(w: vec2<i32>, fr: vec2<f32>, density_in: f32, pixel: f32) -> vec4<f32> {
+    // (More than the cover says: at that, the ground showed through too much.)
+    let density = min(density_in * 1.8, 1.0);
+    let m = globals.clock.y;
+    let age = select(0.0, smoothstep(0.0, 2.0, m), m < 6.0);
+    // 16 cm squares, up to three leaves in each: the largest leaves reach no
+    // further than the squares round this one, all of which are looked at.
+    // (With 8 cm squares, leaves the size of the trees' were cut off at the
+    // edge of the third.)
+    let cell = w >> vec2<u32>(4u);
+    let p = (vec2<f32>(w & vec2<i32>(15)) + fr) / 16.0;              // place in the square
+    leaf_tilt = vec2<f32>(0.0);
+    // (A pixel, in the measure of the outline: of a leaf's half width, some 4 cm.)
+    let soft = clamp(pixel / 8.0, 0.01, 0.45);
+    // The leaf on top here, if any.
+    var best = -1.0;
+    var top: CarpetLeaf;
+    var top_q = vec2<f32>(0.0);
+    var top_rim = 0.0;
+    for (var k = 0; k < 27; k++) {
+        let l = carpet_leaf(cell, k);
+        if (l.lot >= density) {
+            continue;
+        }
+        let q = in_leaf(l, p);
+        let rim = leaf_rim(q);
+        if (rim < 1.0 + soft && l.rank > best) {
+            best = l.rank;
+            top = l;
+            top_q = q;
+            top_rim = rim;
+        }
+    }
+    // On a leaf, the shadows of the leaves above it: a leaf lying higher
+    // casts it further from itself, away from the sun, and further the lower
+    // the sun. (Before, one shadow of one size beside each leaf, the same way
+    // round whatever the sun: the leaves looked painted on.) None on the
+    // ground: grey on the stone round each leaf, it looked like a stain.
+    if (best < 0.0) {
+        return vec4<f32>(1.0, 1.0, 1.0, 0.0);
+    }
+    let sun = globals.sun.xyz;
+    let toward = sun.xz / max(sun.y, 0.25);                          // shadow offset per unit of height
+    let base_lift = top.lift;
+    var shade = 1.0;
+    for (var k = 0; k < 27; k++) {
+        let l = carpet_leaf(cell, k);
+        if (l.lot >= density || l.rank <= best) {
+            continue;
+        }
+        let q = in_leaf(l, p + toward * (l.lift - base_lift + 0.01));
+        shade = min(shade, mix(0.48, 1.0, smoothstep(0.8, 1.15, leaf_rim(q))));
+    }
+    let l = top;
+    let q = top_q;
+    let h = l.h;
+    let h2 = l.h2;
+    let h4 = pcg(h2 ^ 0x5eedu);
+    var leaf = vec3<f32>(0.72, 0.52, 0.06);
+    let pick = (h >> 26u) & 7u;
+    if (pick == 1u || pick == 2u) { leaf = vec3<f32>(0.68, 0.33, 0.05); } else if (pick == 3u) { leaf = vec3<f32>(0.55, 0.13, 0.05); } else if (pick >= 4u && pick <= 5u) { leaf = vec3<f32>(0.46, 0.25, 0.07); } else if (pick == 6u) { leaf = vec3<f32>(0.62, 0.44, 0.10); }
+    // And some of other colours: deep orange, wine red.
+    let more = (h4 >> 24u) & 15u;
+    if (more == 1u) { leaf = vec3<f32>(0.75, 0.30, 0.03); } else if (more == 2u) { leaf = vec3<f32>(0.42, 0.08, 0.07); }
+    leaf = mix(leaf, vec3<f32>(0.24, 0.135, 0.065), min(age * (0.75 + 0.25 * f32((h2 >> 4u) & 15u) / 15.0), 1.0));
+    // Its detail (`leaf_relief` in leaves.wgsl).
+    // (Before, three vein lines to a leaf whatever its size: the leaves
+    // looked drawn in less detail once they were the trees' size.)
+    let a = q.x * 0.5 + 0.5;
+    let cup = 0.30 + 0.70 * f32((h4 >> 16u) & 255u) / 255.0;
+    let lr = leaf_relief(q, cup);
+    let s = lr.s;
+    let rib = lr.rib;
+    let vein = lr.vein;
+    // Darker and browner toward its edge, which dries first; lighter at the
+    // stalk; and blotched, each leaf its own way.
+    let edge = smoothstep(0.55, 1.0, s) * (0.5 + 0.5 * f32((h4 >> 20u) & 15u) / 15.0);
+    let blot = 0.5 + 0.5 * sin(q.x * (5.0 + f32(h & 7u)) + f32((h2 >> 24u) & 255u)) * sin(q.y * (7.0 + f32((h >> 3u) & 7u)) + f32(h4 & 255u));
+    var col = leaf * (0.80 + 0.30 * f32((h2 >> 12u) & 15u) / 15.0);
+    col *= 1.0 + 0.12 * (1.0 - a) - 0.14 * blot * f32((h4 >> 12u) & 3u) / 3.0;
+    col = mix(col, col * vec3<f32>(0.55, 0.42, 0.30), edge * 0.6);
+    col *= (1.0 + 0.25 * rib + 0.13 * vein * (1.0 - rib)) * (1.0 - 0.30 * smoothstep(0.85, 1.0, max(s, q.x * q.x)));
+    // Its tilt: the relief, and the whole leaf leaning its own way (up to
+    // 0.35) and bending along its length, ends up or ends down; in the
+    // leaf's frame, turned to the world's.
+    let lean = (vec2<f32>(f32(h4 & 255u), f32((h4 >> 8u) & 255u)) / 255.0 - 0.5) * 0.7;
+    let bend = (f32((pcg(l.h2) >> 24u) & 255u) / 255.0 - 0.5) * 0.9;
+    let tl = lr.tilt + vec2<f32>(-q.x * bend, 0.0);
+    leaf_tilt = lean + vec2<f32>(tl.x * cos(l.a) - tl.y * sin(l.a), tl.x * sin(l.a) + tl.y * cos(l.a));
+    return vec4<f32>(col * shade, 1.0 - smoothstep(1.0 - soft, 1.0 + soft, top_rim));
+}
+
+// The carpet's colour where single leaves are not seen.
+fn leaf_carpet_mean() -> vec3<f32> {
+    let m = globals.clock.y;
+    return mix(vec3<f32>(0.60, 0.34, 0.06), vec3<f32>(0.24, 0.135, 0.065), select(0.0, smoothstep(0.0, 2.0, m), m < 6.0) * 0.85);
+}
+
 // Smooth noise, 0 to 1, with features `scale` cm wide along each axis:
 // stretched where they differ (beds of rock, streaks down a cliff).
 fn vnoise3(base: vec3<i32>, local: vec3<f32>, scale: vec3<i32>) -> f32 {

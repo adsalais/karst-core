@@ -774,6 +774,18 @@ Update this list with each piece.
   and under foliage it is by how much of the sky the foliage leaves.
   Light pass 6.72 to 6.91 ms against 5.53 to 5.74 in rain, nine trees
   in view, and the same as before in fair weather.
+- The fallen leaves of autumn, from Karst (`leaf_carpet` in
+  `shaders/materials.wgsl`, laid in `shaders/light.wgsl`; a leaf's
+  outline and relief are the trees' own, `shaders/leaves.wgsl`): single
+  leaves up close, a colour of their own far off, thick under the
+  broadleaf crowns and a scattering in the open. Karst marked its meshes
+  with where the crowns are; here it is a map of the ground 655 m each
+  way round the camera, 1.28 m a column, five rays straight down for
+  each, of which a band of 16 rows is made again each frame
+  (`shaders/crowns.wgsl`). (First by rays from the ground for one pixel
+  in four, every frame: light pass 6.99 to 7.15 ms in November, nine
+  trees in view, for 6.46 to 6.56 with the map and 5.43 to 5.56 without
+  the leaves. The map's own pass is outside that measure.)
 - The sky, from Karst: the sun's course by the hour and the date, the
   moon as the light once the sun has set, its phases, the stars, the
   Milky Way and the shooting stars (`sky.rs`, tested there;
