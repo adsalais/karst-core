@@ -91,6 +91,8 @@ pub struct Draw<'a> {
     pub ring: usize,
     pub chunk: IVec3,
     pub stands_in: bool,
+    /// Drawn behind the finer cubes that are in its place, to show through where they do not quite meet their neighbours.
+    pub under: bool,
     pub mesh: &'a ChunkMesh,
 }
 
@@ -669,9 +671,6 @@ impl Renderer {
         for d in draws.iter().filter(|_| !view.voxels) {
             let size = rings::chunk_size(d.ring) as f32;
             let corner = (d.chunk.as_dvec3() * size as f64 - view.eye).as_vec3();
-            if !d.stands_in && rings::covered_by_finer(d.ring, corner, corner + size, view.hand_over) {
-                continue;
-            }
             // (Round the chunk, a ball: out of view if all of it is further from the way the camera looks than the picture's corner.)
             // (And for foliage what its leaf cards stand out of the chunk, at most.)
             let (centre, radius) = (corner + size * 0.5, size * 0.87 + if d.mesh.leaves { crate::trees::CARD_OUT } else { 0.0 });
@@ -685,7 +684,7 @@ impl Renderer {
                 drawn.hidden += 1;
                 continue;
             }
-            seen.push((far, Instance { chunk: corner.extend(rings::cell(d.ring) as f32).to_array(), ring: [d.ring as f32, d.stands_in as u8 as f32, 0.0, 0.0] }, d.mesh));
+            seen.push((far, Instance { chunk: corner.extend(rings::cell(d.ring) as f32).to_array(), ring: [d.ring as f32, d.under as u8 as f32, 0.0, 0.0] }, d.mesh));
             drawn.chunks += 1;
             drawn.triangles += d.mesh.indices as usize / 3;
         }

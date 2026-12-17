@@ -9,6 +9,11 @@
 //! line, so a ring is a ball round the camera, and of each ring only the
 //! columns of chunks under that ball are loaded (`wanted`).
 //!
+//! The rings are the levels of one tree: a chunk of a ring is a cube, cut
+//! into eight chunks of the ring inside it, and a cube is drawn whole or
+//! as all its eight (`Streamer::mark`). So a ring loads all eight of each
+//! cube of the next ring that it reaches into (`cube_off`).
+//!
 //! The rays find a ring's chunks through a grid, a cube of chunks round
 //! the camera (`window`) wide enough to hold the ball.
 
@@ -37,15 +42,16 @@ pub fn hand_over(fov_y: f32, height: u32, pixels: f32) -> f32 {
 /// How wide (in chunks) a ring's window must be to hold a hand-over of
 /// `hand_over` cells: on each side the chunks it reaches into, one more
 /// that is loaded before it is wanted and one that is kept a while after
-/// (`wanted`, `kept`), and one because the window follows the camera two
-/// chunks at a time.
+/// (`wanted`, `kept`), two for the rest of the cube of the next level
+/// those lie in (`cube_off`), and one because the window follows the
+/// camera two chunks at a time.
 pub fn width_for(hand_over: f32) -> i32 {
-    2 * ((hand_over / CHUNK as f32).ceil() as i32 + 3)
+    2 * ((hand_over / CHUNK as f32).ceil() as i32 + 5)
 }
 
 /// The longest hand-over (in cells) a window `width` chunks wide can hold.
 pub fn most_in(width: i32) -> f32 {
-    ((width / 2 - 3) * CHUNK) as f32
+    ((width / 2 - 5) * CHUNK) as f32
 }
 
 /// The width (cm) of a cell of ring `l`.
@@ -74,42 +80,50 @@ fn column_off(l: usize, cx: i32, cz: i32, cam: DVec3) -> f32 {
     (off(cx, cam.x).hypot(off(cz, cam.z)) / cell(l) as f64) as f32
 }
 
+/// The same for the column of the next level that this one lies in, in
+/// this one's cells: the levels are one tree, each cube of a level cut
+/// into the eight of the level before, and a cube is shown whole or as
+/// all its eight. So what a level loads is counted by the cubes of the
+/// next: all eight of each one it reaches into. (The last level has no
+/// next: it goes by its own.)
+fn cube_off(l: usize, cx: i32, cz: i32, cam: DVec3) -> f32 {
+    if l + 1 < RINGS { 2.0 * column_off(l + 1, cx >> 1, cz >> 1, cam) } else { column_off(l, cx, cz, cam) }
+}
+
 /// The chunks of column (cx, cz) that ring `l` shows from `cam`: from
 /// which to which, both counted in (none: the first after the second).
 /// Those no further from the camera than the ring reaches and `margin`
 /// chunks more: one for what is loaded before it is wanted, two for what
 /// is kept a while after (as `wanted` and `kept`).
 pub fn band(l: usize, cx: i32, cz: i32, cam: DVec3, hand_over: f32, margin: f32) -> (i32, i32) {
-    let (reach, off) = (hand_over + margin * CHUNK as f32, column_off(l, cx, cz, cam));
+    let (reach, off) = (hand_over + margin * CHUNK as f32, cube_off(l, cx, cz, cam));
     if off >= reach {
         return (1, 0);
     }
     let (at, up) = (cam.y / cell(l) as f64, (reach * reach - off * off).sqrt() as f64);
-    (((at - up) / CHUNK as f64).floor() as i32, ((at + up) / CHUNK as f64).floor() as i32)
-}
-
-/// Does ring `l` reach into the column? Then it is drawn there, if it is loaded.
-pub fn reached(l: usize, cx: i32, cz: i32, cam: DVec3, hand_over: f32) -> bool {
-    column_off(l, cx, cz, cam) < hand_over
+    // (By whole cubes of the next level, two chunks high.)
+    let high = if l + 1 < RINGS { 2 * CHUNK } else { CHUNK } as f64;
+    let (lo, hi) = (((at - up) / high).floor() as i32, ((at + up) / high).floor() as i32);
+    if l + 1 < RINGS { (2 * lo, 2 * hi + 1) } else { (lo, hi) }
 }
 
 /// Is the column of ring `l` to be loaded? If the ring reaches into it, or
 /// will within a chunk's walk.
 pub fn wanted(l: usize, cx: i32, cz: i32, cam: DVec3, hand_over: f32) -> bool {
-    column_off(l, cx, cz, cam) < hand_over + CHUNK as f32
+    cube_off(l, cx, cz, cam) < hand_over + CHUNK as f32
 }
 
 /// Is the column of ring `l` to be kept, once loaded? A chunk further than
 /// it is wanted from, so that a step back and forth does not load it again.
 pub fn kept(l: usize, cx: i32, cz: i32, cam: DVec3, hand_over: f32) -> bool {
-    column_off(l, cx, cz, cam) < hand_over + 2.0 * CHUNK as f32
+    cube_off(l, cx, cz, cam) < hand_over + 2.0 * CHUNK as f32
 }
 
-/// Is the box from `lo` to `hi` (cm, from the camera) wholly nearer than
-/// where ring `l` begins to show? Then the ring before it is drawn there
-/// and none of this one.
-pub fn covered_by_finer(l: usize, lo: Vec3, hi: Vec3, hand_over: f32) -> bool {
-    l > 0 && lo.abs().max(hi.abs()).length() < BLEND_FROM * hand_over * cell(l - 1) as f32
+/// Does the level before `l` reach into the box from `lo` to `hi` (cm,
+/// from the camera)? Then it is that level's cubes that should be shown
+/// there, not this one's.
+pub fn finer_reaches(l: usize, lo: Vec3, hi: Vec3, hand_over: f32) -> bool {
+    l > 0 && lo.max(-hi).max(Vec3::ZERO).length() < hand_over * cell(l - 1) as f32
 }
 
 #[cfg(test)]
