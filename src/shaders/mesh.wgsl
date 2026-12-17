@@ -18,7 +18,9 @@ struct VIn {
     @location(2) chunk: vec4<f32>,   // xyz: the chunk's corner from the camera (cm), w: a cell's width (cm)
     @location(3) ring: vec4<f32>,    // x: the chunk's ring, y: 1 if it stands in for the ring before
     // x: the way the wood runs (trees.rs, `axis_code`), 0 if it is not wood;
-    // y: for a leaf card, which of its corners (1 to 4), else 0; z: the card's own number
+    // y: for a leaf card, which of its corners (1 to 4, in three bits), else 0; z: the card's own number.
+    // A card's corner also says where the card's middle is from it: which way in x and w, and how far
+    // in the bits of y over the corner's (mesh.rs, `with_cards`).
     @location(4) extra: vec4<u32>,
 };
 
@@ -37,15 +39,40 @@ struct VOut {
 fn vs(v: VIn) -> VOut {
     var o: VOut;
     o.rel = v.chunk.xyz + v.pos * v.chunk.w;
+    let corner = v.extra.y & 7u;
+    if (corner > 0u) {
+        // A leaf card. With distance fewer are drawn, each larger
+        // (`Card::in_ring` in trees.rs): one in `fewer`, which goes from
+        // 1 where the ring of 4 cm begins to 2 where it ends and 4
+        // where that of 8 cm ends, and no further than what the card's
+        // own ring holds. The card is made as large as its ring ever
+        // draws it, `most`, and its corners are brought in toward its
+        // middle here; one that is to be left out a little further off
+        // is drawn smaller still, to nothing where it is left out.
+        // (The corners, and not the pixels of the card at its largest:
+        // that was 2.64 ms of mesh pass for 2.00, a tree 20 m off.)
+        let told = vec2<f32>(f32(v.extra.x), f32(v.extra.w)) / 255.0 * 2.0 - 1.0;
+        var way = vec3<f32>(told.x, 1.0 - abs(told.x) - abs(told.y), told.y);
+        let under = max(-way.y, 0.0);
+        way.x += select(under, -under, way.x >= 0.0);
+        way.z += select(under, -under, way.z >= 0.0);
+        way = normalize(way);
+        let reach = (f32(v.extra.y >> 3u) + 0.5) / 32.0 * CARD_OUT;
+        let middle = o.rel + way * reach;
+        let most = clamp(v.chunk.w / 2.0, 1.0, 4.0);
+        let fewer = clamp(length(middle) / (globals.rings.x * 2.0), clamp(v.chunk.w / 4.0, 1.0, 4.0), most);
+        let left = 1.0 - smoothstep(0.93, 1.0, f32(v.extra.z) * fewer / 255.0);
+        o.rel = middle - way * reach * sqrt(fewer / most) * left;
+    }
     // (A cube drawn behind the eight in its place, `Streamer::mark`: two of its cells further along the line of sight, so that it shows only where they leave a gap.)
     o.rel += normalize(o.rel) * v.chunk.w * 2.0 * v.ring.y;
     o.clip = globals.view_proj * vec4<f32>(o.rel, 1.0);
     o.normal = v.normal.xyz;
     o.material = select(u32(round(v.normal.w * 127.0)), u32(globals.clock.w), globals.clock.w > 0.0);
     o.ring = vec3<f32>(v.ring.x, v.chunk.w, v.ring.y);
-    o.axis = v.extra.x;
-    o.card = select(0u, v.extra.z, v.extra.y > 0u);
-    o.uv = vec2<f32>(f32((v.extra.y - 1u) & 1u), f32((v.extra.y - 1u) >> 1u));
+    o.axis = select(v.extra.x, 0u, corner > 0u);
+    o.card = select(0u, v.extra.z, corner > 0u);
+    o.uv = vec2<f32>(f32((corner - 1u) & 1u), f32((corner - 1u) >> 1u));
     return o;
 }
 
@@ -82,33 +109,16 @@ fn fs(v: VOut) -> Drawn {
         // (they would sparkle), a larger card of a coarser ring later;
         // then only the leaves drawn on it are kept. (The card's number
         // goes where wood has its way: light.wgsl tints it by it.)
-        //
-        // With distance fewer cards are drawn, each larger (`Card::in_ring`
-        // in trees.rs): one in `fewer`, which goes from 1 where the ring
-        // of 4 cm begins to 2 where it ends and 4 where that of 8 cm
-        // ends, and no further than what the card's own ring holds. The
-        // card is made as large as its ring ever draws it, `most`, and
-        // drawn as much smaller about its middle here; one that is to
-        // be left out a little further off is drawn smaller still, to
-        // nothing where it is left out.
-        let most = clamp(v.ring.y / 2.0, 1.0, 4.0);
-        let fewer = clamp(far / (globals.rings.x * 2.0), clamp(v.ring.y / 4.0, 1.0, 4.0), most);
+        // (As many times later as it is larger: see `vs`.)
+        let fewer = clamp(far / (globals.rings.x * 2.0), clamp(v.ring.y / 4.0, 1.0, 4.0), clamp(v.ring.y / 2.0, 1.0, 4.0));
         if (pattern < smoothstep(LEAVES_GO.x, LEAVES_GO.y, px_cm / sqrt(fewer))) {
-            discard;
-        }
-        let left = 1.0 - smoothstep(0.93, 1.0, f32(v.card) * fewer / 255.0);
-        if (left <= 0.0) {
-            discard;
-        }
-        let uv = (v.uv - 0.5) * sqrt(most / fewer) / left + 0.5;
-        if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
             discard;
         }
         var drawn = false;
         if (v.material == 15u) {
-            drawn = fir_spray(uv);
+            drawn = fir_spray(v.uv);
         } else {
-            drawn = shoot(uv);
+            drawn = shoot(v.uv);
         }
         if (!drawn) {
             discard;
