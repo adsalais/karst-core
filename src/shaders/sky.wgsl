@@ -510,6 +510,9 @@ fn pixel_jitter(px: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(floor(px), vec2<f32>(0.06711056, 0.00583715))));
 }
 
+// How many places along a view ray the sun's rays are looked at.
+const SUN_RAY_STEPS: i32 = 14;
+
 // Shafts of sunlight in damp air under broken cloud ("god rays"): the haze
 // along the ray is bright where the sun reaches it between the clouds and
 // dull in their shadows. Only when weather.rs says so (a low sun, broken
@@ -519,16 +522,14 @@ fn sun_rays(rd: vec3<f32>, dist: f32, jitter: f32) -> vec3<f32> {
     let at = cam_xz();
     let alt = cam_alt();
     var sum = 0.0;
-    var norm = 0.0;
-    for (var i = 0; i < 14; i++) {
-        let t = reach * (f32(i) + jitter) / 14.0;
+    for (var i = 0; i < SUN_RAY_STEPS; i++) {
+        let t = reach * (f32(i) + jitter) / f32(SUN_RAY_STEPS);
         // The haze is in the low air: thinner with height.
         let w = exp(-max(alt + rd.y * t, 0.0) / 22000.0) * exp(-t / 160000.0);
         sum += w * cloud_shadow(at + rd.xz * t, alt + rd.y * t);
-        norm += 1.0;
     }
     let toward = max(dot(rd, globals.sun.xyz), 0.0);
-    return sun_color() * globals.wx[5].z * (sum / norm) * (reach / 250000.0) * (0.07 + 1.3 * pow(toward, 5.0));
+    return sun_color() * globals.wx[5].z * (sum / f32(SUN_RAY_STEPS)) * (reach / 250000.0) * (0.07 + 1.3 * pow(toward, 5.0));
 }
 
 // The sky toward `d`, as a pixel shows it: without the clouds, which go
