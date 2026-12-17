@@ -2,6 +2,8 @@
 name = "karst8"
 version = "0.1.0"
 edition = "2024"
+# (`cargo run` with no `--bin` starts the game, not the viewer.)
+default-run = "karst8"
 
 [dependencies]
 wgpu = "31"
