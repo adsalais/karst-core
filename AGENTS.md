@@ -751,6 +751,14 @@ Tried and dropped:
   for 9.3 to 9.5 from 1500 m up, and 13.7 to 14.1 s for 14.0 to 14.2
   from the ground. Less than two loads differ by.
 
+- The waiting columns made in the order of their distance counted in
+  their own ring's chunks, a coarser one first of two as far (a
+  coarse column under the camera before a fine one at its ring's
+  edge): flying at 300 m/s the land was 7.0 to 7.1 rings too coarse
+  at the worst of a frame, for 5.4 with the coarsest ring first and
+  7.6 with the nearest column first; at 30 m/s 425 chunks a frame
+  stood in for finer ones, for 102 to 112 and 354 to 364.
+
 Weighed and not made:
 
 - The rays finding a cube by going down one tree of pointers, in
