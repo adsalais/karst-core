@@ -172,19 +172,28 @@ fn points(wood: &[WoodBlock]) -> impl Iterator<Item = (usize, (f32, (u8, u8)))> 
 /// (`terrain::exact`), so that a stick's ends are the very same places
 /// whichever column works them out: two columns that both write a limb
 /// must agree where it is, to the last bit, along the side they share.
+///
+/// What is long to work out is shared with the column made of it when
+/// a change by hand reaches it (`changed`), which has all but the
+/// changes as it was.
+#[derive(Clone)]
 pub struct Column {
     l: usize,
+    /// Its corner (cm).
+    corner: (i32, i32),
     /// At every lattice point of a chunk seen from above, x first.
-    ground: Vec<Ground>,
-    boulders: Vec<Boulder>,
+    ground: Arc<Vec<Ground>>,
+    boulders: Arc<Vec<Boulder>>,
     /// The wood of the trees that reach into it.
-    sticks: Vec<Stick>,
+    sticks: Arc<Vec<Stick>>,
     /// How far out of each one's surface its distance counts (cm): see `Column::known`.
-    known: Vec<f32>,
+    known: Arc<Vec<f32>>,
     /// The trees whose foliage reaches into it, and where their feet are.
-    foliage: Vec<(Arc<Skeleton>, Vec3)>,
+    foliage: Arc<Vec<(Arc<Skeleton>, Vec3)>>,
     /// The leaf cards whose feet are in it, as its ring draws them.
-    cards: Vec<trees::Card>,
+    cards: Arc<Vec<trees::Card>>,
+    /// The lowest and highest the surface gets in it as the land is made, before any change by hand (cm).
+    made: (f32, f32),
     /// What was changed by hand in it (`edits`), in order, each with its middle from the column's corner (cm).
     edits: Vec<(Vec3, Edit)>,
     /// The lowest and highest the surface gets in it (cm).
@@ -253,6 +262,17 @@ impl Column {
         for (lo, hi) in foliage.iter().filter_map(|(tree, foot)| tree.foliage.bounds().map(|(lo, hi)| (lo.y + foot.y - trees::Foliage::reach(s as f32), hi.y + foot.y + trees::Foliage::reach(s as f32)))) {
             (low, top) = (low.min(lo), top.max(hi));
         }
+        Column { l, corner: (x0, z0), ground: Arc::new(ground), boulders: Arc::new(boulders), sticks: Arc::new(sticks), known: Arc::new(known), foliage: Arc::new(foliage), cards: Arc::new(cards), made: (low, top), edits: Vec::new(), low, high: top }.changed()
+    }
+
+    /// The column with the changes by hand as they are now: the land
+    /// itself is as it was, and is not worked out again (3.2 ms a
+    /// column among 100 trees, which was a fifth of what the threads
+    /// did for a hole of 4 m).
+    pub fn changed(&self) -> Column {
+        let (s, (x0, z0)) = (rings::cell(self.l), self.corner);
+        let far = POINTS as i32 * s;
+        let (mut low, mut top) = self.made;
         // What was changed by hand: a hole may go under the lowest ground, and a block stand over all the rest.
         // (One cell further out than its shape: a distance is told that far.)
         let reach = IVec3::new(s, 0, s);
@@ -263,7 +283,7 @@ impl Column {
                 top = top.max(at.y + edit.size);
             }
         }
-        Column { l, ground, boulders, sticks, known, foliage, cards, edits, low, high: top }
+        Column { edits, low, high: top, ..self.clone() }
     }
 
     /// The chunks of the column that the surface may pass through, bottom
@@ -365,7 +385,7 @@ impl Column {
         // for wood its direction: none where the chunk is land alone.
         let shapes = leafy || !wood.is_empty() || !self.boulders.is_empty() || !self.edits.is_empty();
         let mut made = vec![(0u8, 0u8); if shapes { lattice.len() } else { 0 }];
-        for b in &self.boulders {
+        for b in self.boulders.iter() {
             let lo = ((b.centre - b.radii - origin) / s).floor().max(Vec3::ZERO);
             let hi = ((b.centre + b.radii - origin) / s).ceil().min(Vec3::splat(POINTS as f32 - 1.0));
             if hi.cmplt(lo).any() {
