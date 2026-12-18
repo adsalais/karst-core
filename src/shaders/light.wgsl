@@ -277,7 +277,7 @@ fn exposure() -> f32 {
 fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // (After the point of the width is the way the wood runs: see mesh.wgsl.)
     let drawn = textureLoad(place, vec2<i32>(fc.xy), 0);
-    let at = vec4<f32>(drawn.xyz, floor(drawn.w));
+    var at = vec4<f32>(drawn.xyz, floor(drawn.w));
     let axis = u32(fract(drawn.w) * AXIS_IN_PLACE + 0.5);
     if (at.w == 0.0) {
         // The sky, the way this pixel looks, through the haze there is.
@@ -298,8 +298,10 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     var land = 0u;
     if (u32(surface.w) == LAND) {
         let found = ground_under(at, n, u32(log2(at.w) + 0.5));
-        n = found.xyz;
-        land = u32(found.w);
+        // (And the place is the cell's: the sun's ray starts from the land, not from a mesh that may be cells off it.)
+        at = vec4<f32>(at.xyz + n * found.off * at.w, at.w);
+        n = found.faces;
+        land = found.material;
     }
     // (No ray where no light would come: the moon under the horizon, a new moon.)
     var sunlight = max(dot(n, globals.sun.xyz), 0.0) * f32(sun_color().b > 0.0);

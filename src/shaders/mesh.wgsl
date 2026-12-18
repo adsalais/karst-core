@@ -16,7 +16,7 @@ struct VIn {
     @location(0) pos: vec3<f32>,     // cells, from the chunk's corner
     @location(1) normal: vec4<f32>,  // w: the material / 127
     @location(2) chunk: vec4<f32>,   // xyz: the chunk's corner from the camera (cm), w: a cell's width (cm)
-    @location(3) ring: vec4<f32>,    // x: the chunk's ring, y: 1 if it stands in for the ring before
+    @location(3) ring: vec4<f32>,    // x: the chunk's ring, y: 1 if it stands in for the ring before, z: how many of the ring's cells wide the mesh's own are (`vs_place`)
     // x: the way the wood runs (trees.rs, `axis_code`), 0 if it is not wood;
     // y: for a leaf card, which of its corners (1 to 4, in three bits), else 0; z: the card's own number.
     // A card's corner also says where the card's middle is from it: which way in x and w, and how far
@@ -109,7 +109,8 @@ struct VPlaced {
 @vertex
 fn vs_place(v: VPlace) -> VPlaced {
     var o: VPlaced;
-    o.rel = v.chunk.xyz + v.pos * v.chunk.w;
+    // (Its cells may be the next ring's, twice as wide: `mesh::wider`.)
+    o.rel = v.chunk.xyz + v.pos * v.chunk.w * v.ring.z;
     // (A cube drawn behind the eight in its place: as in `vs`.)
     o.rel += normalize(o.rel) * v.chunk.w * 2.0 * v.ring.y;
     o.clip = globals.view_proj * vec4<f32>(o.rel, 1.0);

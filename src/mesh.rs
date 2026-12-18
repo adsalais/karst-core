@@ -43,6 +43,8 @@ pub struct Mesh {
     /// and 1854 for 1898, and a mesh pass of 1.28 to 1.29 ms for 1.36
     /// to 1.38 from 1500 m up. The triangles are the same.
     pub place_only: bool,
+    /// Its cells are those of the next ring, twice as wide (`wider`).
+    pub wider: bool,
 }
 
 /// Where the surface passes in a cell, from the corner of the cell (the
@@ -163,21 +165,36 @@ pub fn with_cards(cards: &[crate::trees::Card], cell: f32, mut mesh: Mesh) -> Me
 /// pixels with no cell across the sand near by.
 pub fn cells(near: [Option<&Tree>; 8], leaves: bool, far: bool) -> (Vec<u32>, bool, bool) {
     let last = CHUNK as usize - 1;
+    let from: Vec<Taken> = (0..8)
+        .filter_map(|n| {
+            let before = |axis: usize| n >> axis & 1 == 1;
+            near[n].map(|tree| (tree, std::array::from_fn(|axis| if before(axis) { last } else { 0 }), [last; 3], std::array::from_fn(|axis| if before(axis) { -(last as i32) } else { 1 })))
+        })
+        .collect();
+    gather(&from, CHUNK as u32, leaves, far)
+}
+
+/// Some of a tree's cells for a mesh: those from the first of these
+/// places to the second, each way, and how far each is moved to be at
+/// its place in the mesh (0: the cell before the mesh's own first).
+pub type Taken<'a> = (&'a Tree, [usize; 3], [usize; 3], [i32; 3]);
+
+/// `cells`, from any cells of any trees. `last`: where the mesh's own last cells are, each way.
+fn gather(from: &[Taken], last: u32, leaves: bool, far: bool) -> (Vec<u32>, bool, bool) {
     let (mut out, mut foliage, mut land) = (Vec::new(), false, far);
-    for (n, tree) in near.iter().enumerate() {
-        let Some(tree) = tree else { continue };
-        let before = |axis: usize| n >> axis & 1 == 1;
-        let (lo, hi) = (std::array::from_fn(|axis| if before(axis) { last } else { 0 }), [last; 3]);
-        tree.cells(lo, hi, &mut |at, cell| {
+    for (tree, lo, hi, moved) in from {
+        tree.cells(*lo, *hi, &mut |at, cell| {
             if !leaves && crate::terrain::foliage(cell.material) {
                 return;
             }
             foliage |= crate::terrain::foliage(cell.material);
-            let at: [u32; 3] = std::array::from_fn(|axis| (at[axis] as i32 + 1 - if before(axis) { CHUNK } else { 0 }) as u32);
+            let at: [u32; 3] = std::array::from_fn(|axis| (at[axis] as i32 + moved[axis]) as u32);
             let (pos, normal) = vertex(&cell);
             let (p, n8) = ((pos.clamp(Vec3::ZERO, Vec3::ONE) * 255.0).round(), (normal * 127.0).round());
             let inside = [0, 1, 2, 4].iter().enumerate().fold(0, |bits, (i, &c)| bits | ((cell.corners[c] < 0.0) as u32) << i);
-            out.push(at[0] | at[1] << 7 | at[2] << 14 | inside << 21 | ((n == 0) as u32) << 25);
+            // (Its own: not one before its first. At the mesh's edge: one of those, or one of its last; the mesher leaves its vertex where it is, for the next mesh to meet it.)
+            let (own, edge) = (at.iter().all(|&c| c > 0), (0..3).any(|axis| at[axis] == 0 || at[axis] == last));
+            out.push(at[0] | at[1] << 7 | at[2] << 14 | inside << 21 | (own as u32) << 25 | (edge as u32) << 26);
             out.push(p.x as u32 | (p.y as u32) << 8 | (p.z as u32) << 16 | (cell.axis as u32) << 24);
             let material = if far && crate::terrain::ground(cell.material) { crate::terrain::LAND } else { cell.material };
             land &= material == crate::terrain::LAND;
@@ -187,6 +204,51 @@ pub fn cells(near: [Option<&Tree>; 8], leaves: bool, far: bool) -> (Vec<u32>, bo
     // (The third: all of it is the far land's one material, in few enough cells for a vertex's number to be 16 bits.)
     let land = land && out.len() / 3 < 1 << 16;
     (out, foliage, land)
+}
+
+/// Gives `mesh`, one of places only, the cells of the next ring in
+/// place of its own: half as many each way, twice as wide. `from`:
+/// those cells, in the chunks of that ring they are in. Not where one
+/// of them is of something other than the land's ground.
+///
+/// The far land's place is all a mesh gives (`Mesh::place_only`): what
+/// it is made of and how it slopes are still read from its own ring's
+/// octree, so only its outline is coarser. Measured at 1920 x 1080
+/// with 15 rings, where four rings are made so: 18.30 M triangles for
+/// 20.93 M, 551 MB on the graphics card for 585 and a mesh pass of
+/// 1.25 ms for 1.32 to 1.33 from 1500 m up; 57.25 M for 59.88 M,
+/// 1980 MB for 2014 and 3.82 ms for 3.85 to 3.88 from the ground.
+/// With 12 rings one ring is made so: 17.25 M triangles for 17.89 M
+/// and 480 MB for 488 from 1500 m up.
+///
+/// Such a mesh is further from its own ring's octree, and the light
+/// pass looks for the octree's cell further from the mesh for it
+/// (`ground_under` in rays.wgsl): with 15 rings, 7 pixels of a
+/// picture from 1500 m up found no cell of ground, 1 from 400 m and
+/// none from the ground.
+///
+/// The tolerance is halved: it is in cells, and this keeps the mesh
+/// as near the whole surface as before. A mesh is not made the same
+/// twice, and two pictures of the same far land differed by 1.22
+/// levels a pixel so (1.06 with each ring's own cells); with a whole
+/// wider cell of tolerance by 1.50, for 17.94 M triangles and 547 MB.
+///
+/// The cells at the mesh's edge are the same in the mesh beside it,
+/// and `gather` has the mesher leave their vertices where they are:
+/// without that the land had holes, in bands along the levels where
+/// one chunk ends and the one over it begins. A column's chunks are
+/// those its own cells' surface may pass through, and the wider
+/// cells' surface was in no other: of more than 3200 meshes made so
+/// for a view from 1500 m up, and as many for one from the ground,
+/// none had a cell over its column's top chunk or under its bottom
+/// one.
+pub fn wider(mesh: &mut Mesh, from: &[Taken]) {
+    let (cells, _, land) = gather(from, CHUNK as u32 / 2, false, true);
+    if land {
+        mesh.cells = cells;
+        mesh.wider = true;
+        mesh.tolerance *= 0.5;
+    }
 }
 
 /// A chunk's mesh before the graphics card has made it: its cells, and

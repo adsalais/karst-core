@@ -168,8 +168,8 @@ fn scatter(@builtin(global_invocation_id) id: vec3<u32>) {
     becomes[cell] = cell;
     let n = normalize(facing(cell));
     write_planes(cell, Planes(n.x * n, vec3<f32>(n.y * n.y, n.y * n.z, n.z * n.z), vec3<f32>(0.0), 0.0, 1.0));
-    // (The cells before the chunk and its last ones are the mesh's edge.)
-    atomicStore(&flags[cell], select(0u, STAYS, any(at == vec3<u32>(0u)) || any(at >= vec3<u32>(WIDE - 1u))));
+    // (The cells before the mesh's own and its last ones are its edge: `gather` in mesh.rs says which.)
+    atomicStore(&flags[cell], select(0u, STAYS, ((word >> 26u) & 1u) == 1u));
 }
 
 // The four cells round the edge that leaves `cell` along `axis`, if the surface crosses it and they are all there.

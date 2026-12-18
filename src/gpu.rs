@@ -163,6 +163,8 @@ pub struct ChunkMesh {
     waiting: Option<u32>,
     /// Whether any of it is a tree's foliage.
     leaves: bool,
+    /// Its surface was made from cells twice as wide as its ring's (`mesh::wider`).
+    wider: bool,
 }
 
 impl ChunkMesh {
@@ -821,7 +823,7 @@ impl Renderer {
         if mesh.idx.is_empty() && mesh.cells.is_empty() {
             return None;
         }
-        let mut made = ChunkMesh { parts: [None; 2], waiting: None, leaves: mesh.leaves };
+        let mut made = ChunkMesh { parts: [None; 2], waiting: None, leaves: mesh.leaves, wider: mesh.wider };
         if !mesh.idx.is_empty() {
             let (verts, idx): (&[u8], &[u8]) = (bytemuck::cast_slice(&mesh.verts), bytemuck::cast_slice(&mesh.idx));
             let (slab, at) = self.room((verts.len() + idx.len()) as u32);
@@ -1050,7 +1052,7 @@ impl Renderer {
                 drawn.hidden += 1;
                 continue;
             }
-            seen.push((far, Instance { chunk: corner.extend(rings::cell(d.ring) as f32).to_array(), ring: [d.ring as f32, d.under as u8 as f32, 0.0, 0.0] }, d.mesh));
+            seen.push((far, Instance { chunk: corner.extend(rings::cell(d.ring) as f32).to_array(), ring: [d.ring as f32, d.under as u8 as f32, if d.mesh.wider { 2.0 } else { 1.0 }, 0.0] }, d.mesh));
             drawn.chunks += 1;
             drawn.triangles += d.mesh.indices() as usize / 3;
         }
