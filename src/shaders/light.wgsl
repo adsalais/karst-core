@@ -405,7 +405,24 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let ring = u32(log2(at.w) + 0.5);
     let far = length(at.xyz);
     let base = globals.window[ring].xyz * i32(CHUNK * at.w);
-    let look = look_of(u32(surface.w), base, globals.eye_in_window[ring].xyz * at.w + at.xyz, n, far, -at.xyz / far, far * globals.up.w, axis, ring >= WOODS_FROM);
+    // What it is made of: the mesh's word, but for the far land, whose
+    // mesh is all one material (`LAND`: mesh.rs). There the octree's
+    // cell under it says: a ray back into the ground, from as far off
+    // the mesh as the sun's ray starts. Where it finds none it is
+    // grass: 108 pixels of the picture from 1500 m up at 1920 x 1080,
+    // 29 from 400 m, none from the ground. That ray is 3.25 ms of
+    // light pass for 3.00 to 3.02 from 1500 m up, where the far land
+    // is most of the picture, and nothing that could be measured from
+    // the ground (3.85 to 3.96 ms for 3.90 to 3.96).
+    var material = u32(surface.w);
+    if (material == LAND) {
+        let under = trace(ray_start(at, n), -n, ring, REACH, 0.0, false, 0u, 0.0);
+        material = 1u;
+        if (under.t >= 0.0 && under.cell != NO_CELL) {
+            material = cell_material(under.cell);
+        }
+    }
+    let look = look_of(material, base, globals.eye_in_window[ring].xyz * at.w + at.xyz, n, far, -at.xyz / far, far * globals.up.w, axis, ring >= WOODS_FROM);
     // The sky's light: by the foliage over it.
     let here = globals.eye_in_window[ring].xyz * at.w + at.xyz;
     let here_whole = vec3<i32>(floor(here));
@@ -416,14 +433,14 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     var colour = look.colour;
     var relief = look.normal;
     var wet = 0.0;
-    if (u32(surface.w) != 6u) {
+    if (material != 6u) {
         let local = globals.eye_in_window[ring].xyz * at.w + at.xyz;
         let above = cam_alt() + at.y;
         // What is over it (cover.wgsl): asked only where snow lies or
         // the ground is wet. Foliage is its own cover.
         var over = vec2<f32>(0.0);
         let fallen = snow_depth(above);   // cm at this height, in the open
-        if ((fallen > 0.0 || globals.wx[1].y > 0.0) && !is_foliage(u32(surface.w))) {
+        if ((fallen > 0.0 || globals.wx[1].y > 0.0) && !is_foliage(material)) {
             let whole = vec3<i32>(floor(local));
             over = sheltered(at.xyz, base.xz + whole.xz, local.xz - vec2<f32>(whole.xz), above, n);
         }
@@ -446,7 +463,6 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // scattering in the open; on the grass, the rock and the sand,
         // where they are not too steep.
         let fall = leaf_fall(globals.clock.y);
-        let material = u32(surface.w);
         // (Not where the snow hides them all: on snow they were 1.1 ms of the light pass for nothing.)
         if (fall > 0.0 && snowy < 1.0 && n.y > 0.45 && (material == 1u || material == 3u || material == 5u)) {
             // They do not lie evenly: the wind heaps them in drifts and
@@ -509,7 +525,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     sunlight *= cloud_shadow(at.xz, cam_alt() + at.y);
     let rd = at.xyz / far;
     // (And the sky lights a leaf card from either side as well: the side that faces up.)
-    let turned = select(1.0, sign(n.y), axis != 0u && is_foliage(u32(surface.w)));
+    let turned = select(1.0, sign(n.y), axis != 0u && is_foliage(material));
     // Wet ground shines: the sky in it where it is seen at a low angle,
     // and the sun's glint. From Karst, less its traced mirror image. (Not
     // a mass of leaves, which looked like plastic there.) Grass a third
@@ -519,8 +535,8 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // sun's glint with half: with all of it the film was streaked along
     // every ridge of the ground's grain, and every grain glinted alone.
     var shine = vec3<f32>(0.0);
-    if (wet > 0.0 && !is_foliage(u32(surface.w))) {
-        let much = select(1.0, 0.35, u32(surface.w) == 1u);
+    if (wet > 0.0 && !is_foliage(material)) {
+        let much = select(1.0, 0.35, material == 1u);
         let rough = mix(DRY_ROUGH, WET_ROUGH, 0.75 * wet * much);
         let level = normalize(3.0 * n + relief);
         let low = pow(1.0 - max(dot(level, -rd), 0.0), 5.0);

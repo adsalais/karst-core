@@ -134,7 +134,16 @@ pub fn with_cards(cards: &[crate::trees::Card], cell: f32, mut mesh: Mesh) -> Me
 /// finer cells do not draw it. The ring with those cells does, as near
 /// as the camera (mesh.wgsl). Their octrees hold it all the same, for
 /// the rays. The second value: whether any of it is foliage.
-pub fn cells(near: [Option<&Tree>; 8], leaves: bool) -> (Vec<u32>, bool) {
+///
+/// `far`: the land's grounds are all told as one, `terrain::LAND`.
+/// The mesher makes one vertex of two only where both are of one
+/// material, and every border of rock, sand or grass kept its
+/// vertices. From 1500 m up at 1920 x 1080, with this from the first
+/// ring too far for trees: 17.89 M triangles for 20.79 M, 510 MB on
+/// the graphics card for 573, a mesh pass of 1.24 to 1.25 ms for
+/// 1.36 to 1.37. From the ground, 54.4 M for 57.3 M and 2.68 to
+/// 2.69 ms for 2.74 to 2.76.
+pub fn cells(near: [Option<&Tree>; 8], leaves: bool, far: bool) -> (Vec<u32>, bool) {
     let last = CHUNK as usize - 1;
     let (mut out, mut foliage) = (Vec::new(), false);
     for (n, tree) in near.iter().enumerate() {
@@ -152,7 +161,8 @@ pub fn cells(near: [Option<&Tree>; 8], leaves: bool) -> (Vec<u32>, bool) {
             let inside = [0, 1, 2, 4].iter().enumerate().fold(0, |bits, (i, &c)| bits | ((cell.corners[c] < 0.0) as u32) << i);
             out.push(at[0] | at[1] << 7 | at[2] << 14 | inside << 21 | ((n == 0) as u32) << 25);
             out.push(p.x as u32 | (p.y as u32) << 8 | (p.z as u32) << 16 | (cell.axis as u32) << 24);
-            out.push(bytemuck::cast([n8.x as i8, n8.y as i8, n8.z as i8, cell.material as i8]));
+            let material = if far && crate::terrain::ground(cell.material) { crate::terrain::LAND } else { cell.material };
+            out.push(bytemuck::cast([n8.x as i8, n8.y as i8, n8.z as i8, material as i8]));
         });
     }
     (out, foliage)
@@ -162,7 +172,7 @@ pub fn cells(near: [Option<&Tree>; 8], leaves: bool) -> (Vec<u32>, bool) {
 /// how far its surface may be from the whole one, by its ring `l`. See
 /// `cells` for `near` and `leaves`.
 pub fn mesh(near: [Option<&Tree>; 8], leaves: bool, l: usize) -> Mesh {
-    let (cells, leaves) = cells(near, leaves);
+    let (cells, leaves) = cells(near, leaves, l >= crate::trees::woods_from());
     let tolerance = if l == 0 { TOLERANCE } else if l >= FAR_FROM { TOLERANCE_FAR } else { TOLERANCE_COARSER };
     Mesh { cells, leaves, tolerance, ..Default::default() }
 }

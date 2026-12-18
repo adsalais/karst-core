@@ -607,6 +607,7 @@ impl Renderer {
             ("CARD_OUT: f32", format!("{:?}", crate::trees::CARD_OUT)),
             ("RING_OUT: f32", format!("{:?}", crate::trees::RING_OUT)),
             ("RING_IN: f32", format!("{:?}", crate::trees::RING_IN)),
+            ("LAND: u32", format!("{}u", crate::terrain::LAND)),
             // (The trees' rule, for the woods drawn on the grass from too far for trees: `far_wood` in materials.wgsl.)
             ("WOODS_FROM: u32", format!("{}u", crate::trees::woods_from())),
             ("FOREST_PERIODS: vec2<i32>", format!("vec2<i32>({}, {})", crate::terrain::FOREST_NOISES[0].0, crate::terrain::FOREST_NOISES[1].0)),
