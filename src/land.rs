@@ -256,7 +256,7 @@ impl Column {
         // What was changed by hand: a hole may go under the lowest ground, and a block stand over all the rest.
         // (One cell further out than its shape: a distance is told that far.)
         let reach = IVec3::new(s, 0, s);
-        let edits: Vec<(Vec3, Edit)> = crate::edits::reaching(IVec3::new(x0, i32::MIN, z0) - reach, IVec3::new(x0 + far, i32::MAX, z0 + far) + reach).into_iter().filter(|edit| edit.shows(s)).map(|edit| ((edit.at - IVec3::new(x0, 0, z0)).as_vec3(), edit)).collect();
+        let edits: Vec<(Vec3, Edit)> = crate::edits::reaching(IVec3::new(x0, i32::MIN, z0) - reach, IVec3::new(x0 + far, i32::MAX, z0 + far) + reach, s).into_iter().map(|edit| ((edit.at - IVec3::new(x0, 0, z0)).as_vec3(), edit)).collect();
         for (at, edit) in &edits {
             low = low.min(at.y - edit.size);
             if edit.material.is_some() {

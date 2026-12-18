@@ -103,8 +103,10 @@ pub fn slider_at(w: u32, h: u32, x: f64, y: f64, only: Option<usize>, count: usi
     (0..count).position(|k| (y - (h as f64 - (SLIDER_ROW * (k as i32 + 1)) as f64 * dot)).abs() <= 6.0 * dot).map(|k| (k, along))
 }
 
-/// Shown in place of the progress bar once the world is ready.
-const ENTER: &str = "PRESS SPACE TO ENTER";
+/// Shown in place of the progress bar once the world is ready: with no
+/// game to go on with; with one; and when a new game has been asked
+/// for, which takes the save away (`Loading::line`).
+const ENTER: [&str; 3] = ["PRESS SPACE TO ENTER", "SPACE  CONTINUE    N  NEW GAME", "N  ERASE THE SAVE    ESC  KEEP IT"];
 
 /// A character's place in the font of blit.wgsl: the digits, the letters,
 /// then ". : space / -". Anything else is a space.
@@ -128,6 +130,9 @@ fn lettering(name: &str, text: &str) -> String {
 
 /// The constants blit.wgsl takes from here: the texts and their measures.
 pub fn wgsl() -> String {
+    // (Each in the middle of a line as long as the longest.)
+    let enter_len = ENTER.iter().map(|l| l.len()).max().unwrap();
+    let enter: String = ENTER.iter().map(|l| format!("{l:^enter_len$}")).collect();
     let cols = KEYS.iter().map(|l| l.len()).max().unwrap();
     let keys: String = KEYS.iter().map(|l| format!("{l:cols$}")).collect();
     let names: String = SLIDER_NAMES.iter().map(|l| format!("{l:7}")).collect();
@@ -136,10 +141,10 @@ pub fn wgsl() -> String {
     let menu = crate::viewer::MENU;
     let lines: String = menu.iter().map(|e| format!("{:1$}", e.name(), menu_cols())).collect();
     let mut out = String::new();
-    for (name, value) in [("READOUT_COLS: u32", format!("{READOUT_COLS}u")), ("READOUT_ROWS: u32", format!("{READOUT_ROWS}u")), ("NAME_LEN: i32", NAME.len().to_string()), ("ENTER_LEN: i32", ENTER.len().to_string()), ("KEYS_COLS: i32", cols.to_string()), ("KEYS_LINES: i32", KEYS.len().to_string()), ("SLIDER_ROW: i32", SLIDER_ROW.to_string()), ("SLIDER_SPAN: vec3<i32>", format!("vec3<i32>({}, {}, {})", SLIDER_SPAN.0, SLIDER_SPAN.1, SLIDER_SPAN.2)), ("SLIDER_PARTS: array<i32, 7>", format!("array<i32, 7>({})", list(SLIDER_PARTS.iter().map(|p| p.to_string()).collect()))), ("MENU_TOP: i32", MENU_TOP.to_string()), ("MENU_SHOWN: i32", MENU_SHOWN.to_string()), ("MENU_LINES: i32", menu.len().to_string()), ("MENU_COLS: i32", menu_cols().to_string()), (&format!("MENU_HEADINGS: array<u32, {}>", menu.len()), format!("array<u32, {}>({})", menu.len(), list(menu.iter().map(|e| format!("{}u", e.heading() as u32)).collect())))] {
+    for (name, value) in [("READOUT_COLS: u32", format!("{READOUT_COLS}u")), ("READOUT_ROWS: u32", format!("{READOUT_ROWS}u")), ("NAME_LEN: i32", NAME.len().to_string()), ("ENTER_LEN: i32", enter_len.to_string()), ("KEYS_COLS: i32", cols.to_string()), ("KEYS_LINES: i32", KEYS.len().to_string()), ("SLIDER_ROW: i32", SLIDER_ROW.to_string()), ("SLIDER_SPAN: vec3<i32>", format!("vec3<i32>({}, {}, {})", SLIDER_SPAN.0, SLIDER_SPAN.1, SLIDER_SPAN.2)), ("SLIDER_PARTS: array<i32, 7>", format!("array<i32, 7>({})", list(SLIDER_PARTS.iter().map(|p| p.to_string()).collect()))), ("MENU_TOP: i32", MENU_TOP.to_string()), ("MENU_SHOWN: i32", MENU_SHOWN.to_string()), ("MENU_LINES: i32", menu.len().to_string()), ("MENU_COLS: i32", menu_cols().to_string()), (&format!("MENU_HEADINGS: array<u32, {}>", menu.len()), format!("array<u32, {}>({})", menu.len(), list(menu.iter().map(|e| format!("{}u", e.heading() as u32)).collect())))] {
         out += &format!("const {name} = {value};\n");
     }
-    out + &lettering("WEATHER_WORDS", &words) + &lettering("SLIDER_NAMES", &names) + &lettering("MONTHS", MONTHS) + &lettering("NAME", NAME) + &lettering("ENTER", ENTER) + &lettering("KEYS", &keys) + &lettering("MENU_NAMES", &lines)
+    out + &lettering("WEATHER_WORDS", &words) + &lettering("SLIDER_NAMES", &names) + &lettering("MONTHS", MONTHS) + &lettering("NAME", NAME) + &lettering("ENTER", &enter) + &lettering("KEYS", &keys) + &lettering("MENU_NAMES", &lines)
 }
 
 /// The loading screen: how much is done (0 to 1), whether all of it is and
@@ -148,6 +153,8 @@ pub fn wgsl() -> String {
 pub struct Loading {
     pub done: f32,
     pub ready: bool,
+    /// Which line invites in, once ready (`ENTER`).
+    pub line: u32,
     pub veil: f32,
 }
 
@@ -215,8 +222,8 @@ impl Hud {
                 readout[k / 4][k % 4] = glyph(ch);
             }
         }
-        let (done, ready, veil) = screen.loading.as_ref().map_or((0.0, false, 0.0), |l| (l.done, l.ready, l.veil));
-        let flags = screen.readout.is_some() as u32 | (screen.loading.is_some() as u32) << 1 | (ready as u32) << 2 | (screen.crosshair as u32) << 3 | (encode as u32) << 4 | (screen.clock.is_some() as u32) << 5 | (screen.menu.is_some() as u32) << 7;
+        let (done, ready, veil, line) = screen.loading.as_ref().map_or((0.0, false, 0.0, 0), |l| (l.done, l.ready, l.veil, l.line));
+        let flags = screen.readout.is_some() as u32 | (screen.loading.is_some() as u32) << 1 | (ready as u32) << 2 | (screen.crosshair as u32) << 3 | (encode as u32) << 4 | (screen.clock.is_some() as u32) << 5 | (screen.menu.is_some() as u32) << 7 | line << 8;
         let c = screen.clock.unwrap_or(Clock { hour: None, month: 0.0, temp_here: 0.0, word: 0 });
         let (mut kinds, mut along) = ([[0; 4]; SLIDERS_MOST / 4], [[0.0; 4]; SLIDERS_MOST / 4]);
         for (k, (slider, at)) in screen.sliders.iter().take(SLIDERS_MOST).enumerate() {

@@ -5,6 +5,7 @@ use crate::gpu::{Drawn, Renderer, View};
 use crate::hud::{self, Clock, Loading, Screen, Slider};
 use crate::viewer::{Entry, MENU};
 use crate::rings;
+use crate::save::{self, Player};
 use crate::sky;
 use crate::stream::Streamer;
 use crate::terrain;
@@ -71,6 +72,14 @@ pub struct Game {
     pub entered: bool,
     /// How much of the loading screen is still over the picture (1, then fading to 0).
     veil: f32,
+    /// There is a game to go on with (a save with the player in it), until the loading screen is left.
+    pub saved: bool,
+    /// A new game has been asked for from the loading screen, and not yet said again.
+    pub erasing: bool,
+    /// Where a new game starts, and how: what the program was started with.
+    fresh: Player,
+    /// How long ago the player was last kept in the save (s).
+    kept: f32,
     /// The readout is shown.
     pub readout: bool,
     /// The mark at the middle of the window is shown.
@@ -93,7 +102,7 @@ pub struct Game {
 /// How far a click reaches (cm).
 const REACH: f64 = 6000.0;
 /// The smallest and the largest the brush gets (cm), and how much wider than it a hole is dug.
-const BRUSH: (f32, f32) = (3.0, 400.0);
+const BRUSH: (f32, f32) = (3.0, edits::LARGEST);
 const DIG_WIDER: f32 = 2.5;
 
 /// The land's height as it is generated (cm). Only for placing the camera
@@ -110,7 +119,8 @@ impl Game {
     #[allow(clippy::too_many_arguments)]
     pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), height: u32, pixels: f32, loaded: usize, cache: (usize, u64)) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
-        Game { eye: DVec3::new(x, ground(x, z) + above * 100.0, z), yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(ring_width(height, pixels), loaded, cache.0, cache.1), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
+        let eye = DVec3::new(x, ground(x, z) + above * 100.0, z);
+        Game { saved: false, erasing: false, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(ring_width(height, pixels), loaded, cache.0, cache.1), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
     }
 
     /// Where the middle of the window looks at the world, no further
@@ -153,11 +163,43 @@ impl Game {
             at[side] += (half * facing[side].signum()) as i32;
             Edit { at, size: half, shape: Shape::Block, material: Some(terrain::ROCK) }
         } else {
-            Edit { at: hit.round().as_ivec3(), size: (self.brush * DIG_WIDER).min(BRUSH.1), shape: Shape::Ball, material: None }
+            Edit { at: hit.round().as_ivec3(), size: (self.brush * DIG_WIDER).min(edits::LARGEST), shape: Shape::Ball, material: None }
         };
         edits::add(edit);
         self.streamer.edited(&edit);
         true
+    }
+
+    /// The player as the save keeps them.
+    fn player(&self) -> Player {
+        Player { eye: self.eye, yaw: self.yaw, pitch: self.pitch, walk: self.walk, month: self.month, hour: self.hour }
+    }
+
+    fn set_player(&mut self, p: Player) {
+        (self.eye, self.yaw, self.pitch, self.month, self.hour) = (p.eye, p.yaw, p.pitch, p.month, p.hour);
+        self.set_walk(p.walk);
+    }
+
+    /// Goes on with the game in the save, if there is one: the player
+    /// where they were, at the date and the hour it was. Called once
+    /// the game is set as the program was started, which is what a new
+    /// game goes back to.
+    pub fn resume(&mut self) {
+        self.fresh = self.player();
+        if let Some(player) = save::player() {
+            self.set_player(player);
+            self.saved = true;
+        }
+    }
+
+    /// A new game, from the loading screen: the save is emptied, the
+    /// player is back at the start, and the world is loaded again as
+    /// it was made.
+    pub fn new_game(&mut self) {
+        edits::erase();
+        self.set_player(self.fresh);
+        (self.saved, self.erasing) = (false, false);
+        self.rescene();
     }
 
     /// The wheel: a larger brush, or a smaller.
@@ -307,9 +349,9 @@ impl Game {
             return None;
         }
         if let Some(done) = self.held_at {
-            return Some(Loading { done, ready: done >= 1.0, veil: 1.0 });
+            return Some(Loading { done, ready: done >= 1.0, line: self.saved as u32 + self.erasing as u32, veil: 1.0 });
         }
-        (self.veil > 0.0).then(|| Loading { done: 1.0 - waiting as f32 / self.most_waiting.max(1) as f32, ready: !self.loading, veil: self.veil })
+        (self.veil > 0.0).then(|| Loading { done: 1.0 - waiting as f32 / self.most_waiting.max(1) as f32, ready: !self.loading, line: if self.entered { 0 } else { self.saved as u32 + self.erasing as u32 }, veil: self.veil })
     }
 
     /// What the readout says.
@@ -343,6 +385,12 @@ impl Game {
         // (While it loads, nearly all of each frame goes to taking in chunks: the world is not drawn until it is all there.)
         self.streamer.pump(r, Duration::from_millis(if self.loading { 40 } else { 4 }));
         let loading = self.loading_screen(dt);
+        // The player is kept in the save every second, once in the game. (Handed to the thread that writes: save.rs.)
+        self.kept += dt;
+        if self.entered && self.kept >= 1.0 && save::is_open() {
+            self.kept = 0.0;
+            save::keep_player(self.player());
+        }
         if self.readout && self.frames % 8 == 1 {
             self.write_readout(r);
         }
