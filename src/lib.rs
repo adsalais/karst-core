@@ -57,6 +57,7 @@
 //!   --back                     with --run: and back again the same way
 
 mod clouds;
+mod compact;
 mod detail;
 mod game;
 mod gpu;
