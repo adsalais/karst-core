@@ -58,7 +58,6 @@ pub enum Species {
 }
 
 impl Species {
-    #[cfg(test)]
     pub const ALL: [Species; 7] = [Species::Oak, Species::Fir, Species::TallOak, Species::Camphor, Species::Birch, Species::Pine, Species::Bush];
 
     /// What its bark is.
@@ -1190,21 +1189,39 @@ pub fn shown() -> Option<Arc<Skeleton>> {
 static PLANTED: Mutex<Option<Arc<Vec<(Arc<Skeleton>, DVec3)>>>> = Mutex::new(None);
 
 /// Plants `count` trees round (`x`, `z`) (cm), one to a square `spacing`
-/// cm wide, each somewhere in its square, of six trees grown once (two
-/// oaks, two firs, two tall oaks). None within 3 m of the middle.
+/// cm wide, each somewhere in its square, of fifteen trees grown once:
+/// two of each species (a bush in its three habits) and one camphor,
+/// which is rare: one tree in forty. None within 3 m of the middle.
+///
+/// And round the wood, 15 m out of it, one tree of each species alone,
+/// each at another age, from a third grown to full grown.
 pub fn plant(count: usize, x: f64, z: f64, spacing: f32) {
-    let grown: Vec<Arc<Skeleton>> = [(Species::Oak, 3), (Species::Fir, 3), (Species::TallOak, 3), (Species::Oak, 5), (Species::Fir, 5), (Species::TallOak, 5)].into_iter().map(|(species, seed)| Arc::new(grow(species, seed, 1.0))).collect();
+    const KINDS: [Species; 6] = [Species::Oak, Species::Fir, Species::TallOak, Species::Birch, Species::Pine, Species::Bush];
+    let grow_one = |species, seed, age| Arc::new(grow(species, seed, age));
+    // (Seeds 3, 5 and, for the bush, 4: its three habits.)
+    let grown: Vec<Arc<Skeleton>> = KINDS.iter().flat_map(|&species| [3, 5].map(|seed| grow_one(species, seed, 1.0))).chain([grow_one(Species::Bush, 4, 1.0)]).collect();
+    let camphor = grow_one(Species::Camphor, 3, 1.0);
     let side = (count as f32).sqrt().ceil() as usize;
     let mut rng = Rng(0x5EED);
     let mut planted = Vec::new();
+    // (A foot is at a 64th of a cm, in 64 bits: the same tree 1000 km out as here. See `land::Column`.
+    // A little into the ground, for the slope: its trunk's foot is level, and a bush's stub is not buried. Its roots follow the ground, `wood_on`.)
+    let stand = |tree: Arc<Skeleton>, aside: Vec3| {
+        let at = DVec3::new(((x + aside.x as f64) * 64.0).round() / 64.0, 0.0, ((z + aside.z as f64) * 64.0).round() / 64.0);
+        let sunk = tree.girth.min(20.0) as f64;
+        (tree, at.with_y(crate::terrain::height(at.x as i32, at.z as i32) as f64 - sunk))
+    };
     for i in 0..side * side {
         let aside = Vec3::new(((i % side) as f32 - side as f32 * 0.5 + 0.15 + 0.7 * rng.next()) * spacing, 0.0, ((i / side) as f32 - side as f32 * 0.5 + 0.15 + 0.7 * rng.next()) * spacing);
-        // (A foot is at a 64th of a cm, in 64 bits: the same tree 1000 km out as here. See `land::Column`.)
-        let at = DVec3::new(((x + aside.x as f64) * 64.0).round() / 64.0, 0.0, ((z + aside.z as f64) * 64.0).round() / 64.0);
+        let (rare, which) = (rng.next() < 1.0 / 40.0, (rng.next() * grown.len() as f32) as usize);
         if planted.len() < count && aside.x.hypot(aside.z) > 300.0 {
-            // (A little into the ground, for the slope: its trunk's foot is level. Its roots follow the ground, `wood_on`.)
-            planted.push((grown[i % grown.len()].clone(), at.with_y(crate::terrain::height(at.x as i32, at.z as i32) as f64 - 20.0)));
+            planted.push(stand(if rare { camphor.clone() } else { grown[which.min(grown.len() - 1)].clone() }, aside));
         }
+    }
+    let round = side as f32 * spacing * 0.5 * std::f32::consts::SQRT_2 + 1500.0;
+    for (k, species) in Species::ALL.into_iter().enumerate() {
+        let (turn, age) = (k as f32 / Species::ALL.len() as f32 * std::f32::consts::TAU, 0.35 + 0.65 * (k * 3 % 7) as f32 / 6.0);
+        planted.push(stand(grow_one(species, 11 + k as u32, age), Vec3::new(turn.cos(), 0.0, turn.sin()) * round));
     }
     *PLANTED.lock().unwrap() = Some(Arc::new(planted));
 }
