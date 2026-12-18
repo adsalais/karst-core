@@ -143,6 +143,14 @@ pub fn with_cards(cards: &[crate::trees::Card], cell: f32, mut mesh: Mesh) -> Me
 /// the graphics card for 573, a mesh pass of 1.24 to 1.25 ms for
 /// 1.36 to 1.37. From the ground, 54.4 M for 57.3 M and 2.68 to
 /// 2.69 ms for 2.74 to 2.76.
+///
+/// Tried from nearer rings, one run each: from the ring with cells of
+/// 2.56 m, 16.38 M triangles from 1500 m up and 52.56 M from the
+/// ground, but 10 651 pixels from 1500 m up find no cell of ground
+/// at their place, among the trees. From the finest ring, 49.65 M
+/// from the ground, a mesh pass 0.09 ms shorter and a light pass
+/// 0.27 ms longer than from the ring too far for trees, and lines of
+/// pixels with no cell across the sand near by.
 pub fn cells(near: [Option<&Tree>; 8], leaves: bool, far: bool) -> (Vec<u32>, bool) {
     let last = CHUNK as usize - 1;
     let (mut out, mut foliage) = (Vec::new(), false);

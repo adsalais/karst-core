@@ -407,19 +407,18 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let base = globals.window[ring].xyz * i32(CHUNK * at.w);
     // What it is made of: the mesh's word, but for the far land, whose
     // mesh is all one material (`LAND`: mesh.rs). There the octree's
-    // cell under it says: a ray back into the ground, from as far off
-    // the mesh as the sun's ray starts. Where it finds none it is
-    // grass: 108 pixels of the picture from 1500 m up at 1920 x 1080,
-    // 29 from 400 m, none from the ground. That ray is 3.25 ms of
-    // light pass for 3.00 to 3.02 from 1500 m up, where the far land
-    // is most of the picture, and nothing that could be measured from
-    // the ground (3.85 to 3.96 ms for 3.90 to 3.96).
+    // own cell at the place says (`ground_under` in rays.wgsl). Where
+    // none is found it is grass: 6 pixels of the picture from 1500 m
+    // up at 1920 x 1080, 10 from 400 m, none from the ground. It is
+    // 3.13 to 3.15 ms of light pass for 2.95 to 3.00 from 1500 m up,
+    // where the far land is most of the picture, and nothing that
+    // could be measured from the ground. (A ray back into the ground
+    // in its place: 3.24 to 3.29 ms, and 108 pixels with no cell.)
     var material = u32(surface.w);
     if (material == LAND) {
-        let under = trace(ray_start(at, n), -n, ring, REACH, 0.0, false, 0u, 0.0);
-        material = 1u;
-        if (under.t >= 0.0 && under.cell != NO_CELL) {
-            material = cell_material(under.cell);
+        material = ground_under(at, n, ring);
+        if (material == 0u) {
+            material = 1u;
         }
     }
     let look = look_of(material, base, globals.eye_in_window[ring].xyz * at.w + at.xyz, n, far, -at.xyz / far, far * globals.up.w, axis, ring >= WOODS_FROM);
