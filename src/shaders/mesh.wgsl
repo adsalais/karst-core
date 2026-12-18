@@ -89,6 +89,41 @@ fn vs(v: VIn) -> VOut {
     return o;
 }
 
+// A mesh of places only, the far land's (`Mesh::place_only` in
+// mesh.rs): a vertex is where it is and no more. Its material is the
+// land's one, and the way it faces the triangle's own, from how the
+// place changes across the picture: light.wgsl asks the octree for
+// what it is made of and for the land's own slope.
+struct VPlace {
+    @location(0) pos: vec3<f32>,
+    @location(2) chunk: vec4<f32>,
+    @location(3) ring: vec4<f32>,
+};
+
+struct VPlaced {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) rel: vec3<f32>,
+    @location(1) @interpolate(flat) cell: f32,
+};
+
+@vertex
+fn vs_place(v: VPlace) -> VPlaced {
+    var o: VPlaced;
+    o.rel = v.chunk.xyz + v.pos * v.chunk.w;
+    // (A cube drawn behind the eight in its place: as in `vs`.)
+    o.rel += normalize(o.rel) * v.chunk.w * 2.0 * v.ring.y;
+    o.clip = globals.view_proj * vec4<f32>(o.rel, 1.0);
+    o.cell = v.chunk.w;
+    return o;
+}
+
+@fragment
+fn fs_place(v: VPlaced) -> Drawn {
+    let across = cross(dpdx(v.rel), dpdy(v.rel));
+    let faces = normalize(across) * -sign(dot(across, v.rel));
+    return Drawn(vec4<f32>(v.rel, v.cell), vec4<f32>(faces, f32(LAND)));
+}
+
 // (The leaves and their sprays, `shoot` and `fir_spray_seen`, are in
 // leaves.wgsl: the light pass draws their shadows with them.)
 

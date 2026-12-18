@@ -19,10 +19,14 @@
 
 // A cell: three numbers (mesh::cells).
 @group(0) @binding(0) var<storage, read> cells: array<u32>;
-// Each slot: its first cell, and how far its surface may move (cells).
+// Each slot: its first cell, how far its surface may move (cells), and
+// whether its mesh is of places only: a vertex its place and no more,
+// three numbers of its five, and two indices in each number, 16 bits
+// each (`Mesh::place_only` in mesh.rs).
 struct Slot {
     first: u32,
     tolerance: f32,
+    place_only: u32,
 };
 @group(0) @binding(1) var<storage, read> slots: array<Slot>;
 // For each slot, for each place of a chunk and one cell before it each
@@ -31,7 +35,7 @@ struct Slot {
 // For each slot, how many indices it has, then how many vertices.
 @group(0) @binding(3) var<storage, read_write> counts: array<atomic<u32>>;
 // The slots' indices, one slot's after another's, and each slot's vertices, five numbers each, from its first cell's place.
-@group(0) @binding(4) var<storage, read_write> indices: array<u32>;
+@group(0) @binding(4) var<storage, read_write> indices: array<atomic<u32>>;
 @group(0) @binding(5) var<storage, read_write> vertices: array<u32>;
 // Of each cell: STAYS, UNDONE (its joining to another, the last it made), USED.
 @group(0) @binding(6) var<storage, read_write> flags: array<atomic<u32>>;
@@ -532,13 +536,28 @@ fn before(cell: u32) -> vec2<u32> {
 @compute @workgroup_size(64)
 fn number_them(@builtin(global_invocation_id) id: vec3<u32>) {
     let cell = nth(id);
+    // (For a mesh of places only: the numbers its indices will be put into, half a number each, are emptied first. See `join`.)
+    if (own(cell) && slots[slot_at(cell)].place_only != 0u) {
+        let mine = before(cell).x;
+        let start = atomicLoad(&best[cell]) + sums[cell / RUN * 2u] - mine + mine / 2u;
+        for (var k = 0u; k < 10u && start + k < arrayLength(&indices); k++) {
+            atomicStore(&indices[start + k], 0u);
+        }
+    }
     if (cell >= arrayLength(&cells) / 3u || cells[cell * 3u] == NONE || (atomicLoad(&flags[cell]) & USED) == 0u) {
         return;
     }
     let slot = slot_at(cell);
     atomicAdd(&counts[SLOTS + slot], 1u);
-    let to = (slots[slot].first + before(cell).y) * 5u;
     let p = point(cell);
+    if (slots[slot].place_only != 0u) {
+        let to = slots[slot].first * 5u + before(cell).y * 3u;
+        vertices[to] = bitcast<u32>(p.x);
+        vertices[to + 1u] = bitcast<u32>(p.y);
+        vertices[to + 2u] = bitcast<u32>(p.z);
+        return;
+    }
+    let to = (slots[slot].first + before(cell).y) * 5u;
     vertices[to] = bitcast<u32>(p.x);
     vertices[to + 1u] = bitcast<u32>(p.y);
     vertices[to + 2u] = bitcast<u32>(p.z);
@@ -555,6 +574,14 @@ fn join(@builtin(global_invocation_id) id: vec3<u32>) {
     let slot = slot_at(nth(id));
     // (Where its indices go: after those of all the cells before it, of whatever slot. The slots' indices follow one another with nothing between.)
     var at = atomicLoad(&best[nth(id)]) + sums[nth(id) / RUN * 2u];
+    // A mesh of places only: its indices two to a number, 16 bits
+    // each, from where the slot's begin. Two cells may write into one
+    // number, a half each: the halves are added to a number that
+    // `number_them` emptied.
+    let place_only = slots[slot].place_only != 0u;
+    let mine = before(nth(id)).x;
+    let first = at - mine;
+    var half = mine;
     for (var axis = 0u; axis < 3u; axis++) {
         let q = quad_of(nth(id), axis);
         if (!whole(q)) {
@@ -567,10 +594,21 @@ fn join(@builtin(global_invocation_id) id: vec3<u32>) {
                 continue;
             }
             atomicAdd(&counts[slot], 3u);
+            var numbers = vec3<u32>(before(to.x).y, before(to.y).y, before(to.z).y);
+            if (place_only) {
+                for (var c = 0u; c < 3u; c++) {
+                    let word = first + (half + c) / 2u;
+                    if (word < arrayLength(&indices)) {
+                        atomicOr(&indices[word], numbers[c] << (((half + c) & 1u) * 16u));
+                    }
+                }
+                half += 3u;
+                continue;
+            }
             if (at + 3u <= arrayLength(&indices)) {
-                indices[at] = before(to.x).y;
-                indices[at + 1u] = before(to.y).y;
-                indices[at + 2u] = before(to.z).y;
+                atomicStore(&indices[at], numbers.x);
+                atomicStore(&indices[at + 1u], numbers.y);
+                atomicStore(&indices[at + 2u], numbers.z);
             }
             at += 3u;
         }

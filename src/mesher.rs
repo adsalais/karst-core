@@ -33,6 +33,10 @@ pub struct Made {
     /// Where its vertices and its indices are (bytes), and how many bytes of each.
     pub vertices: (u64, u64),
     pub indices: (u64, u64),
+    /// Its vertices are a place only, 12 bytes each, and its indices 16 bits (`Mesh::place_only`).
+    pub place_only: bool,
+    /// How many indices it has.
+    pub count: u32,
 }
 
 /// How many threads of a pass are sent out in a row: a pass may not be sent out more than 65 535 groups wide.
@@ -59,10 +63,10 @@ pub struct Mesher {
     pub indices: wgpu::Buffer,
     pub vertices: wgpu::Buffer,
     read: wgpu::Buffer,
-    /// The chunks asked for and not yet sent: each its ticket, its cells and how far its surface may move.
-    waiting: VecDeque<(u32, Vec<u32>, f32)>,
-    /// The batch on the card: each chunk's ticket, its first cell and how many it has.
-    flying: Vec<(u32, u32, u32)>,
+    /// The chunks asked for and not yet sent: each its ticket, its cells, how far its surface may move, and whether its mesh is of places only.
+    waiting: VecDeque<(u32, Vec<u32>, f32, bool)>,
+    /// The batch on the card: each chunk's ticket, its first cell, and whether its mesh is of places only.
+    flying: Vec<(u32, u32, bool)>,
     /// 0: no batch on the card; 1: one is; 2: its counts have come back.
     state: Arc<AtomicU8>,
     next: u32,
@@ -80,7 +84,7 @@ impl Mesher {
         let buffer = |label, size: usize, usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: size as u64, usage, mapped_at_creation: false });
         use wgpu::BufferUsages as U;
         let cells = buffer("mesher cells", CELLS * 12, U::STORAGE | U::COPY_DST);
-        let slots = buffer("mesher slots", SLOTS * 8, U::STORAGE | U::COPY_DST);
+        let slots = buffer("mesher slots", SLOTS * 12, U::STORAGE | U::COPY_DST);
         let flags = buffer("mesher flags", CELLS * 4, U::STORAGE);
         let becomes = buffer("mesher becomes", CELLS * 4, U::STORAGE);
         let number = buffer("mesher number", CELLS * 4, U::STORAGE);
@@ -112,9 +116,9 @@ impl Mesher {
     }
 
     /// Asks for the mesh of the chunk that has these cells. The ticket is what `made` will call it.
-    pub fn ask(&mut self, cells: Vec<u32>, tolerance: f32) -> u32 {
+    pub fn ask(&mut self, cells: Vec<u32>, tolerance: f32, place_only: bool) -> u32 {
         self.next += 1;
-        self.waiting.push_back((self.next, cells, tolerance));
+        self.waiting.push_back((self.next, cells, tolerance, place_only));
         self.next
     }
 
@@ -130,10 +134,12 @@ impl Mesher {
             let counts: &[u32] = bytemuck::cast_slice(&data);
             // (Each mesh's indices come after those of the slots before it.)
             let mut before = 0u64;
-            self.flying.drain(..).enumerate().map(|(slot, (ticket, first, _))| {
+            self.flying.drain(..).enumerate().map(|(slot, (ticket, first, place_only))| {
                 let at = before;
                 before += counts[slot] as u64;
-                Made { ticket, vertices: (first as u64 * 20, counts[SLOTS + slot] as u64 * 20), indices: (at * 4, counts[slot] as u64 * 4) }
+                // (A mesh of places only: three numbers a vertex of the five there is room for, and two indices in each number, the last number whole.)
+                let (vertex, index) = if place_only { (12, 2) } else { (20, 4) };
+                Made { ticket, vertices: (first as u64 * 20, counts[SLOTS + slot] as u64 * vertex), indices: (at * 4, (counts[slot] as u64 * index).next_multiple_of(4)), place_only, count: counts[slot] }
             }).collect()
         };
         self.read.unmap();
@@ -147,14 +153,14 @@ impl Mesher {
             return;
         }
         let mut all: Vec<u32> = Vec::new();
-        let mut slots: Vec<[u32; 2]> = Vec::new();
-        while let Some((_, cells, _)) = self.waiting.front() {
+        let mut slots: Vec<[u32; 3]> = Vec::new();
+        while let Some((_, cells, _, _)) = self.waiting.front() {
             if self.flying.len() == SLOTS || (all.len() + cells.len()) / 3 > CELLS - 64 {
                 break;
             }
-            let (ticket, cells, tolerance) = self.waiting.pop_front().unwrap();
-            self.flying.push((ticket, all.len() as u32 / 3, cells.len() as u32 / 3));
-            slots.push([all.len() as u32 / 3, tolerance.to_bits()]);
+            let (ticket, cells, tolerance, place_only) = self.waiting.pop_front().unwrap();
+            self.flying.push((ticket, all.len() as u32 / 3, place_only));
+            slots.push([all.len() as u32 / 3, tolerance.to_bits(), place_only as u32]);
             all.extend(cells);
         }
         let count = all.len() / 3;

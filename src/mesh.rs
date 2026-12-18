@@ -33,6 +33,16 @@ pub struct Mesh {
     pub cells: Vec<u32>,
     /// How far the surface made from `cells` may be from the whole one (`TOLERANCE`).
     pub tolerance: f32,
+    /// Its surface is all the far land's one material (`terrain::LAND`):
+    /// the light pass asks the octree what it is and which way it faces,
+    /// and of the mesh only where it is. Its vertices are a place and
+    /// nothing else, 12 bytes for 20, and its indices 16 bits for 32
+    /// (mesher.rs, `vs_place` in mesh.wgsl). At 1920 x 1080 that is
+    /// 488 MB on the graphics card for 510 from 1500 m up and 1706 for
+    /// 1727 from the ground; with two rings more, tried, 556 for 601
+    /// and 1854 for 1898, and a mesh pass of 1.28 to 1.29 ms for 1.36
+    /// to 1.38 from 1500 m up. The triangles are the same.
+    pub place_only: bool,
 }
 
 /// Where the surface passes in a cell, from the corner of the cell (the
@@ -151,9 +161,9 @@ pub fn with_cards(cards: &[crate::trees::Card], cell: f32, mut mesh: Mesh) -> Me
 /// from the ground, a mesh pass 0.09 ms shorter and a light pass
 /// 0.27 ms longer than from the ring too far for trees, and lines of
 /// pixels with no cell across the sand near by.
-pub fn cells(near: [Option<&Tree>; 8], leaves: bool, far: bool) -> (Vec<u32>, bool) {
+pub fn cells(near: [Option<&Tree>; 8], leaves: bool, far: bool) -> (Vec<u32>, bool, bool) {
     let last = CHUNK as usize - 1;
-    let (mut out, mut foliage) = (Vec::new(), false);
+    let (mut out, mut foliage, mut land) = (Vec::new(), false, far);
     for (n, tree) in near.iter().enumerate() {
         let Some(tree) = tree else { continue };
         let before = |axis: usize| n >> axis & 1 == 1;
@@ -170,17 +180,20 @@ pub fn cells(near: [Option<&Tree>; 8], leaves: bool, far: bool) -> (Vec<u32>, bo
             out.push(at[0] | at[1] << 7 | at[2] << 14 | inside << 21 | ((n == 0) as u32) << 25);
             out.push(p.x as u32 | (p.y as u32) << 8 | (p.z as u32) << 16 | (cell.axis as u32) << 24);
             let material = if far && crate::terrain::ground(cell.material) { crate::terrain::LAND } else { cell.material };
+            land &= material == crate::terrain::LAND;
             out.push(bytemuck::cast([n8.x as i8, n8.y as i8, n8.z as i8, material as i8]));
         });
     }
-    (out, foliage)
+    // (The third: all of it is the far land's one material, in few enough cells for a vertex's number to be 16 bits.)
+    let land = land && out.len() / 3 < 1 << 16;
+    (out, foliage, land)
 }
 
 /// A chunk's mesh before the graphics card has made it: its cells, and
 /// how far its surface may be from the whole one, by its ring `l`. See
 /// `cells` for `near` and `leaves`.
 pub fn mesh(near: [Option<&Tree>; 8], leaves: bool, l: usize) -> Mesh {
-    let (cells, leaves) = cells(near, leaves, l >= crate::trees::woods_from());
+    let (cells, leaves, place_only) = cells(near, leaves, l >= crate::trees::woods_from());
     let tolerance = if l == 0 { TOLERANCE } else if l >= FAR_FROM { TOLERANCE_FAR } else { TOLERANCE_COARSER };
-    Mesh { cells, leaves, tolerance, ..Default::default() }
+    Mesh { cells, leaves, tolerance, place_only, ..Default::default() }
 }

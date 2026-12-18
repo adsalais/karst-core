@@ -136,11 +136,18 @@ struct Part {
     at: u32,
     vertex_bytes: u32,
     indices: u32,
+    /// Its vertices are a place only and its indices 16 bits (`Mesh::place_only`).
+    place_only: bool,
 }
 
 impl Part {
     fn bytes(&self) -> u64 {
-        self.vertex_bytes as u64 + self.indices as u64 * 4
+        // (The indices end on a whole number of four bytes, as they are copied.)
+        self.vertex_bytes as u64 + (self.indices as u64 * self.index_bytes()).next_multiple_of(4)
+    }
+
+    fn index_bytes(&self) -> u64 {
+        if self.place_only { 2 } else { 4 }
     }
 }
 
@@ -264,6 +271,7 @@ pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
     /// The same for the leaf cards, which are seen from both sides.
     cards_pipeline: wgpu::RenderPipeline,
+    place_pipeline: wgpu::RenderPipeline,
     first_rays: wgpu::RenderPipeline,
     meter: wgpu::RenderPipeline,
     /// What is overhead (cover.wgsl, and the picture its two maps are
@@ -700,19 +708,26 @@ impl Renderer {
         };
         let fall_picture = fall_pipeline("fall: the picture", "vs_picture", "fs_picture", None);
         let fall = fall_pipeline("fall", "vs", "fs", Some(wgpu::BlendState::ALPHA_BLENDING));
-        let mesh_pipeline = |label, cull_mode| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        // (`place_only`: for the meshes whose vertices are a place and no more, `Mesh::place_only`.)
+        const WHOLE: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 4 => Uint8x4];
+        const PLACE_ONLY: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
+        let mesh_pipeline = |label, cull_mode, place_only: bool| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &module,
-                entry_point: Some("vs"),
+                entry_point: Some(if place_only { "vs_place" } else { "vs" }),
                 compilation_options: Default::default(),
                 buffers: &[
-                    Some(wgpu::VertexBufferLayout { array_stride: size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 4 => Uint8x4] }),
+                    Some(if place_only {
+                        wgpu::VertexBufferLayout { array_stride: 12, step_mode: wgpu::VertexStepMode::Vertex, attributes: &PLACE_ONLY }
+                    } else {
+                        wgpu::VertexBufferLayout { array_stride: size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &WHOLE }
+                    }),
                     Some(wgpu::VertexBufferLayout { array_stride: size_of::<Instance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4] }),
                 ],
             },
-            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(PLACE.into()), Some(FACING.into())] }),
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(if place_only { "fs_place" } else { "fs" }), compilation_options: Default::default(), targets: &[Some(PLACE.into()), Some(FACING.into())] }),
             primitive: wgpu::PrimitiveState { cull_mode, ..Default::default() },
             // (Depth the other way round, from 1 near to 0 at the horizon: precise from a few centimetres to any distance.)
             depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
@@ -720,9 +735,10 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
-        let pipeline = mesh_pipeline("mesh", Some(wgpu::Face::Back));
+        let pipeline = mesh_pipeline("mesh", Some(wgpu::Face::Back), false);
+        let place_pipeline = mesh_pipeline("mesh: places only", Some(wgpu::Face::Back), true);
         // A leaf card is seen from both its sides: drawn whichever way it is turned. (Each was two triangles more, turned over.)
-        let cards_pipeline = mesh_pipeline("mesh: leaf cards", None);
+        let cards_pipeline = mesh_pipeline("mesh: leaf cards", None, false);
 
         let globals = buffer(&device, "globals", size_of::<Globals>() as u64, wgpu::BufferUsages::UNIFORM);
         let nodes = buffer(&device, "octrees", stream::NODES as u64 * 4, wgpu::BufferUsages::STORAGE);
@@ -775,7 +791,7 @@ impl Renderer {
             ms: [0.0; 3],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, metered: 0, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, metered: 0, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), width, height }
     }
 
     /// The window has changed size.
@@ -815,11 +831,11 @@ impl Renderer {
                 self.slab_to_send = slab;
             }
             self.meshes_to_send.add(&self.queue, &self.slabs[slab].0, at as u64, &[verts, idx]);
-            made.parts[0] = Some(Part { slab, at, vertex_bytes: verts.len() as u32, indices: mesh.idx.len() as u32 });
+            made.parts[0] = Some(Part { slab, at, vertex_bytes: verts.len() as u32, indices: mesh.idx.len() as u32, place_only: false });
         }
         // (Its surface is the graphics card's to make.)
         if !mesh.cells.is_empty() {
-            made.waiting = Some(self.mesher.ask(std::mem::take(&mut mesh.cells), mesh.tolerance));
+            made.waiting = Some(self.mesher.ask(std::mem::take(&mut mesh.cells), mesh.tolerance, mesh.place_only));
         }
         Some(made)
     }
@@ -862,7 +878,7 @@ impl Renderer {
                     let (slab, at) = self.room((made.vertices.1 + made.indices.1) as u32);
                     encoder.copy_buffer_to_buffer(&self.mesher.vertices, made.vertices.0, &self.slabs[slab].0, at as u64, made.vertices.1);
                     encoder.copy_buffer_to_buffer(&self.mesher.indices, made.indices.0, &self.slabs[slab].0, at as u64 + made.vertices.1, made.indices.1);
-                    Part { slab, at, vertex_bytes: made.vertices.1 as u32, indices: (made.indices.1 / 4) as u32 }
+                    Part { slab, at, vertex_bytes: made.vertices.1 as u32, indices: made.count, place_only: made.place_only }
                 });
                 if self.unwanted.remove(&made.ticket) {
                     if let Some(part) = part {
@@ -1075,17 +1091,18 @@ impl Renderer {
             });
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));
-            // (A chunk's leaf cards, then its surface: each by its own pipeline, set when the last drawn was the other's.)
+            // (A chunk's leaf cards, then its surface, which may be of places only: each by its own pipeline, set when the last drawn was another's.)
             let mut set = usize::MAX;
             for (i, mesh) in seen.iter().enumerate() {
                 for (which, part) in mesh.parts.iter().enumerate().filter_map(|(which, part)| Some((which, part.as_ref()?))) {
+                    let which = if part.place_only { 2 } else { which };
                     if set != which {
-                        pass.set_pipeline(if which == 0 { &self.cards_pipeline } else { &self.pipeline });
+                        pass.set_pipeline([&self.cards_pipeline, &self.pipeline, &self.place_pipeline][which]);
                         set = which;
                     }
                     let (slab, from, indices) = (&self.slabs[part.slab].0, part.at as u64, (part.at + part.vertex_bytes) as u64);
                     pass.set_vertex_buffer(0, slab.slice(from..indices));
-                    pass.set_index_buffer(slab.slice(indices..indices + part.indices as u64 * 4), wgpu::IndexFormat::Uint32);
+                    pass.set_index_buffer(slab.slice(indices..indices + part.indices as u64 * part.index_bytes()), if part.place_only { wgpu::IndexFormat::Uint16 } else { wgpu::IndexFormat::Uint32 });
                     pass.draw_indexed(0..part.indices, 0, i as u32..i as u32 + 1);
                 }
             }
