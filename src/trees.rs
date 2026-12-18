@@ -360,9 +360,24 @@ pub struct Foliage {
     seed: u32,
     /// The box all of it is in.
     bounds: Option<(Vec3, Vec3)>,
+    /// The masses as the rings with wider cells than `FOLIAGE_CELL` take them (`lumps`), by the ring: made when first asked for.
+    lumps: [std::sync::OnceLock<Vec<Lump>>; crate::rings::RINGS],
     /// The formula on a grid of `FOLIAGE_CELL`, from `bounds.0`: for the rings with cells that wide and finer. Made when first asked for. (A byte a point, 127 for two cells out: a quarter of a centimetre a step.)
     grid: std::sync::OnceLock<([usize; 3], Vec<i8>)>,
 }
+
+/// A mass as a ring takes it, blurred for its cells: its middle, how
+/// far it reaches each way, how high the formula is at its middle,
+/// and its least radius. Or several masses that the blur has made one.
+struct Lump {
+    middle: Vec3,
+    wide: Vec3,
+    high: f32,
+    least: f32,
+}
+
+/// Masses are made one where their middles are in the same cube this much of the blur wide (`Foliage::lumps`).
+const MERGED: f32 = 0.5;
 
 /// How much the masses are blurred for cells this wide (cm).
 fn blur(cell: f32) -> f32 {
@@ -395,7 +410,7 @@ impl Foliage {
             // (Whole cells of the grid.)
             (lo, lo + ((hi - lo) / FOLIAGE_CELL).ceil() * FOLIAGE_CELL)
         });
-        Foliage { masses, seed, bounds, grid: std::sync::OnceLock::new() }
+        Foliage { masses, seed, bounds, lumps: Default::default(), grid: std::sync::OnceLock::new() }
     }
 
     /// The box all the foliage is in, if there is any, for the rings with cells of `FOLIAGE_CELL` and finer. (For wider cells it is `reach(cell)` more each way.)
@@ -408,28 +423,69 @@ impl Foliage {
         blur(cell) * REACH
     }
 
+    /// The masses as a ring with cells `cell` cm wide takes them: each
+    /// blurred (`blur`), and those the blur has run together made one.
+    ///
+    /// Blurred, a mass is at least half a cell wide every way, and the
+    /// masses of a twig's leaves are many to a cell of a far ring: a
+    /// fir's 1356 were each gone through for every chunk it is in.
+    /// Those whose middles are in the same cube `MERGED` of the blur
+    /// wide are added up: one at the middle of them all, as high as
+    /// their sum, as wide as they are on average. (For cells of
+    /// `FOLIAGE_CELL` and finer nothing is blurred and none are.)
+    fn lumps(&self, cell: f32) -> Vec<Lump> {
+        let blur = blur(cell);
+        let alone = self.masses.iter().map(|(c, r)| {
+            let wide = (*r * *r + blur * blur).powf(0.5);
+            // (Lower by as much as keeps a mass alone its volume: a true blur makes it lower still, and a far tree vanish.)
+            let high = ((r.x * r.y * r.z / (wide.x * wide.y * wide.z)).powf(2.0 / 3.0) - 1.0).exp();
+            Lump { middle: *c, wide, high, least: wide.min_element() }
+        });
+        if blur == 0.0 {
+            return alone.collect();
+        }
+        // (In the order the masses come in, so that the same tree gives the same list.)
+        let mut places = std::collections::HashMap::new();
+        let mut lumps: Vec<Lump> = Vec::new();
+        for lump in alone {
+            let cube = (lump.middle / (blur * MERGED)).floor().as_ivec3();
+            let at = *places.entry(cube).or_insert(lumps.len());
+            if at == lumps.len() {
+                lumps.push(Lump { middle: lump.middle * lump.high, wide: lump.wide * lump.high, least: lump.least * lump.high, ..lump });
+            } else {
+                let sum = &mut lumps[at];
+                (sum.middle, sum.wide, sum.least, sum.high) = (sum.middle + lump.middle * lump.high, sum.wide + lump.wide * lump.high, sum.least + lump.least * lump.high, sum.high + lump.high);
+            }
+        }
+        lumps.into_iter().map(|sum| Lump { middle: sum.middle / sum.high, wide: sum.wide / sum.high, least: sum.least / sum.high, high: sum.high }).collect()
+    }
+
     /// The formula at the points from `lo`, every `step` cm, `n` of them
     /// along each axis, for cells `cell` cm wide: how far each is from the
     /// surface (cm, negative inside; `far` where it is further out than
     /// can be told). A mass is added only to the points it reaches.
     fn sampled(&self, cell: f32, lo: Vec3, step: f32, n: [usize; 3], far: f32) -> Vec<f32> {
-        let blur = blur(cell);
         // (For each point: the sum, and the sum times the least radius of what made it.)
         let mut sum = vec![(0.0f32, 0.0f32); n[0] * n[1] * n[2]];
-        for (c, r) in &self.masses {
-            let wide = (*r * *r + blur * blur).powf(0.5);
-            // (Lower by as much as keeps a mass alone its volume: a true blur makes it lower still, and a far tree vanish.)
-            let high = ((r.x * r.y * r.z / (wide.x * wide.y * wide.z)).powf(2.0 / 3.0) - 1.0).exp();
-            let from = ((*c - wide * REACH - lo) / step).ceil().max(Vec3::ZERO);
-            let to = ((*c + wide * REACH - lo) / step).floor().min(Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32) - 1.0);
+        // (The ring's own list of them, kept, if its cells are a ring's.)
+        let ring = cell.log2().round() as usize;
+        let made;
+        let lumps = if ring < self.lumps.len() && cell == (1u32 << ring) as f32 {
+            self.lumps[ring].get_or_init(|| self.lumps(cell))
+        } else {
+            made = self.lumps(cell);
+            &made
+        };
+        for Lump { middle, wide, high, least } in lumps {
+            let from = ((*middle - *wide * REACH - lo) / step).ceil().max(Vec3::ZERO);
+            let to = ((*middle + *wide * REACH - lo) / step).floor().min(Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32) - 1.0);
             if to.cmplt(from).any() {
                 continue;
             }
-            let least = wide.min_element();
             for y in from.y as usize..=to.y as usize {
                 for z in from.z as usize..=to.z as usize {
                     for x in from.x as usize..=to.x as usize {
-                        let q = (lo + Vec3::new(x as f32, y as f32, z as f32) * step - *c) / wide;
+                        let q = (lo + Vec3::new(x as f32, y as f32, z as f32) * step - *middle) / *wide;
                         let u = q.length_squared();
                         if u < REACH * REACH {
                             let g = high * (-u).exp();
@@ -1681,7 +1737,9 @@ fn grove(x: i32, z: i32, salt: u32) -> f32 {
 
 /// Birch groves are on open ground and at the edge of the woods.
 fn birch_grove(x: i32, z: i32) -> f32 {
-    grove(x, z, 0x7B1) * (1.0 - crate::terrain::smoothstep(0.55, 0.85, crate::terrain::forest(x, z)))
+    let grove = grove(x, z, 0x7B1);
+    // (Most of the land is in no grove: the forest is not asked there.)
+    if grove == 0.0 { 0.0 } else { grove * (1.0 - crate::terrain::smoothstep(0.55, 0.85, crate::terrain::forest(x, z))) }
 }
 
 /// Which species grows at a place where the ground is `ground` high:
@@ -1743,10 +1801,15 @@ fn tree_at(li: usize, gx: i32, gz: i32) -> Option<Plant> {
     let (x, z) = (gx * g + (h % (g as u32 * 3 / 4)) as i32, gz * g + ((h >> 10) % (g as u32 * 3 / 4)) as i32);
     let roll = (h2 & 1023) as f32 / 1023.0;
     // A birch grove is all birch, with its bushes and ferns: the other trees keep out.
+    // (First the most the chance can be, whatever the groves are: most cells are passed over on that, the groves not asked.)
+    let most = if li == BIRCHES { (layer.chance)(0.0) } else { (layer.chance)(t::forest(x, z)) };
+    if roll >= most {
+        return None;
+    }
     let chance = match li {
-        BIRCHES => (layer.chance)(0.0) * birch_grove(x, z),
-        BUSHES | FERNS => (layer.chance)(t::forest(x, z)),
-        _ => (layer.chance)(t::forest(x, z)) * (1.0 - birch_grove(x, z)),
+        BIRCHES => most * birch_grove(x, z),
+        BUSHES | FERNS => most,
+        _ => most * (1.0 - birch_grove(x, z)),
     };
     if roll >= chance {
         return None;
