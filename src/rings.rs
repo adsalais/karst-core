@@ -20,7 +20,19 @@
 use glam::{DVec3, IVec3, Vec3};
 
 /// How many rings there are. The last has cells of 2^(RINGS - 1) cm.
-pub const RINGS: usize = 12;
+///
+/// Fifteen: at 1920 x 1080 the last ends 126 km off. With twelve the
+/// land ended at 15.8 km, in a line that could be seen from 1500 m
+/// up. The rings past those with trees are cheap (`mesh::wider`), and
+/// the three cost, there: 18.30 M triangles for 17.25 M, 551 MB in
+/// use on the graphics card for 480, a mesh pass of 1.24 ms for 1.18
+/// to 1.20, a light pass of 3.40 ms for 2.98 to 3.05 and a load of
+/// 9.0 to 9.5 s for 7.3 to 7.9. From the ground, 57.26 M triangles
+/// for 56.21 M, 1980 MB for 1908, a mesh pass of 3.79 to 3.84 ms for
+/// 3.78 to 3.82, a light pass of 4.82 to 4.83 ms for 4.68 to 4.76, a
+/// load of 13.7 to 14.1 s for 11.8 to 12.5, and 128.9 M numbers in
+/// the rays' octrees for 115.2 M, of the 173 M there is room for.
+pub const RINGS: usize = 15;
 /// A chunk's width in cells: 2^CHUNK_BITS.
 pub const CHUNK_BITS: u32 = 6;
 pub const CHUNK: i32 = 1 << CHUNK_BITS;

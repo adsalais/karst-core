@@ -745,6 +745,11 @@ Tried and dropped:
   over it too, and its bottom one those under it, drawn from a
   little under the chunk: not needed. No wider cell was there in any
   view tried, and a column now has the chunks they would be in.
+- The columns of the far rings not going through the boulders'
+  squares (no boulder is as wide as a cell there, and there are many
+  squares under such a column): with 15 rings a load of 9.0 to 9.5 s
+  for 9.3 to 9.5 from 1500 m up, and 13.7 to 14.1 s for 14.0 to 14.2
+  from the ground. Less than two loads differ by.
 
 Weighed and not made:
 
