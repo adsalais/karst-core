@@ -1738,15 +1738,38 @@ const FERNS: usize = 5;
 /// species has its own places (`salt`).
 fn grove(x: i32, z: i32, salt: u32) -> f32 {
     use crate::terrain as t;
-    t::smoothstep(0.24, 0.30, t::noise(x, z, 4200, t::SEED ^ salt) + 0.25 * t::noise(x, z, 900, t::SEED ^ salt ^ 0x100))
+    t::smoothstep(GROVE_EDGES.0, GROVE_EDGES.1, t::noise(x, z, GROVE_WIDE, t::SEED ^ salt) + 0.25 * t::noise(x, z, 900, t::SEED ^ salt ^ 0x100))
 }
+
+/// A grove's numbers: how wide its noise is (cm; a second, of 9 m, makes its edge uneven), and between which sums a place goes from out of it to in it.
+pub const GROVE_WIDE: i32 = 4200;
+pub const GROVE_EDGES: (f32, f32) = (0.24, 0.30);
+/// Where the forest is this thick the birches' groves begin to give way, and where this thick there are none.
+pub const BIRCH_EDGES: (f32, f32) = (0.55, 0.85);
+/// How many of the oaks a grove of cherries or of ginkgos takes the place of.
+pub const GROVE_SHARE: f32 = 0.9;
 
 /// Birch groves are on open ground and at the edge of the woods.
 fn birch_grove(x: i32, z: i32) -> f32 {
-    let grove = grove(x, z, 0x7B1);
+    let grove = grove(x, z, BIRCH_GROVES);
     // (Most of the land is in no grove: the forest is not asked there.)
-    if grove == 0.0 { 0.0 } else { grove * (1.0 - crate::terrain::smoothstep(0.55, 0.85, crate::terrain::forest(x, z))) }
+    if grove == 0.0 { 0.0 } else { grove * (1.0 - crate::terrain::smoothstep(BIRCH_EDGES.0, BIRCH_EDGES.1, crate::terrain::forest(x, z))) }
 }
+
+/// Between which heights (cm) the trees go from none a fir to all firs (`species_at`). The shaders have it for the woods seen from afar.
+pub const FIRS: (f32, f32) = (9500.0, 14000.0);
+/// The pines: from how high above the water (cm) there are fewer, to where they are rare; and their share of the trees by the water, and where rare.
+pub const PINES: (f32, f32, f32, f32) = (250.0, 650.0, 0.65, 0.03);
+/// The groves of birches, of cherries and of ginkgos: their places (`grove`).
+pub const BIRCH_GROVES: u32 = 0x7B1;
+pub const CHERRIES: u32 = 0x7C1;
+pub const GINKGOS: u32 = 0x7C2;
+/// How far the heights the firs' and the pines' bands go by wander (cm), and the noise they wander by.
+pub const BANDS_UNEVEN: f32 = 1500.0;
+pub const UNEVEN_NOISE: (i32, u32) = (2600, crate::terrain::SEED ^ 0x7B2);
+/// A tree stands this high above the water at least (cm), and on no slope steeper than this.
+pub const SHORE: f32 = 190.0;
+pub const STEEPEST: f32 = 0.55;
 
 /// Which species grows at a place where the ground is `ground` high:
 /// firs on the heights, pines near the shore, and lower down oak woods
@@ -1757,19 +1780,19 @@ fn birch_grove(x: i32, z: i32) -> f32 {
 fn species_at(x: i32, z: i32, ground: f32, h: u32) -> Species {
     use crate::terrain as t;
     let part = |shift: u32| (h >> shift & 1023) as f32 / 1023.0;
-    let uneven = t::noise(x, z, 2600, t::SEED ^ 0x7B2) * 1500.0;
-    if part(4) < t::smoothstep(9500.0, 14000.0, ground + uneven) {
+    let uneven = t::noise(x, z, UNEVEN_NOISE.0, UNEVEN_NOISE.1) * BANDS_UNEVEN;
+    if part(4) < t::smoothstep(FIRS.0, FIRS.1, ground + uneven) {
         return Species::Fir;
     }
     // Pines keep to a strip along the water, and are rare elsewhere.
-    let shore = 1.0 - t::smoothstep(t::WATER + 250.0, t::WATER + 650.0, ground + uneven * 0.1);
-    if part(14) < shore * 0.65 + 0.03 {
+    let shore = 1.0 - t::smoothstep(t::WATER + PINES.0, t::WATER + PINES.1, ground + uneven * 0.1);
+    if part(14) < shore * PINES.2 + PINES.3 {
         return Species::Pine;
     }
     let among = (h >> 24) as f32 / 255.0;
-    if among < 0.9 * grove(x, z, 0x7C1) {
+    if among < GROVE_SHARE * grove(x, z, CHERRIES) {
         Species::Cherry
-    } else if among < 0.9 * grove(x, z, 0x7C2) {
+    } else if among < GROVE_SHARE * grove(x, z, GINKGOS) {
         Species::Ginkgo
     } else if among > 0.8 {
         Species::TallOak
@@ -1778,16 +1801,43 @@ fn species_at(x: i32, z: i32, ground: f32, h: u32) -> Species {
     }
 }
 
+/// The first ring too far for any of the land's own trees to be drawn:
+/// from it on the shaders draw the woods on the grass (`far_wood` in
+/// materials.wgsl), by the rule the trees stand by, whose numbers
+/// they are sent. No ring, where the land's trees are not asked for.
+pub fn woods_from() -> usize {
+    if crate::terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed) || PLANTED.lock().unwrap().is_some() {
+        return crate::rings::RINGS;
+    }
+    (0..crate::rings::RINGS).find(|&l| LAYERS.iter().all(|layer| crate::rings::cell(l) > layer.shown_to)).unwrap_or(crate::rings::RINGS)
+}
+
+/// For the woods drawn on the grass: the chance of a tree in a cell of
+/// the canopy's, where there is no forest and where it is thickest,
+/// and in a cell of the birches' in a grove.
+pub fn chances() -> ((f32, f32), f32) {
+    (((LAYERS[1].chance)(0.0), (LAYERS[1].chance)(1.0)), (LAYERS[BIRCHES].chance)(0.0))
+}
+
+/// And how many cells of its layer's a crown covers, a canopy tree's
+/// and a birch's: the ground of a wood where each cell has a tree with
+/// the chance `p` is covered by 1 - exp(-p times this). (The first set
+/// against the same view with the trees drawn there, from 1500 m up
+/// at 9 h and at 13 h: the woods between 4 and 6 km are within 3 % of
+/// the trees' colour on average, and beyond within 1 %. The birches'
+/// was not set against a picture.)
+pub const FAR_CROWNS: (f32, f32) = (3.5, 4.0);
+
 /// The ground's height where a tree can stand: out of the water and
 /// its shore, under the treeline, and not on a steep slope.
 fn ground_for_tree(x: i32, z: i32) -> Option<f32> {
     use crate::terrain as t;
     let ground = t::height(x, z);
-    if !(t::WATER + 190.0..t::treeline(x, z)).contains(&ground) {
+    if !(t::WATER + SHORE..t::treeline(x, z)).contains(&ground) {
         return None;
     }
     let slope = (t::height(x + 80, z) - t::height(x - 80, z)).abs().max((t::height(x, z + 80) - t::height(x, z - 80)).abs()) / 160.0;
-    (slope <= 0.55).then_some(ground)
+    (slope <= STEEPEST).then_some(ground)
 }
 
 /// The plant of cell (gx, gz) of a layer, if one grows there: its

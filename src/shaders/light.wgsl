@@ -405,7 +405,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let ring = u32(log2(at.w) + 0.5);
     let far = length(at.xyz);
     let base = globals.window[ring].xyz * i32(CHUNK * at.w);
-    let look = look_of(u32(surface.w), base, globals.eye_in_window[ring].xyz * at.w + at.xyz, n, far, -at.xyz / far, far * globals.up.w, axis);
+    let look = look_of(u32(surface.w), base, globals.eye_in_window[ring].xyz * at.w + at.xyz, n, far, -at.xyz / far, far * globals.up.w, axis, ring >= WOODS_FROM);
     // The sky's light: by the foliage over it.
     let here = globals.eye_in_window[ring].xyz * at.w + at.xyz;
     let here_whole = vec3<i32>(floor(here));
@@ -504,7 +504,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         colour *= 1.0 - 0.38 * wet;
     }
     // (The ray was sent, or not, by the way the mesh faces; the light it brings falls on the finer relief.)
-    sunlight *= max(dot(relief, globals.sun.xyz), 0.0) / max(dot(n, globals.sun.xyz), 1e-3);
+    sunlight *= max(dot(relief, globals.sun.xyz), 0.0) / max(dot(n, globals.sun.xyz), 1e-3) * look.sun;
     // (The clouds' shadows move over the ground.)
     sunlight *= cloud_shadow(at.xz, cam_alt() + at.y);
     let rd = at.xyz / far;

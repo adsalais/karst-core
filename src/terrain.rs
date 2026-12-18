@@ -138,14 +138,27 @@ pub fn height(x: i32, z: i32) -> f32 {
     (low + high * high / 9000.0).clamp(400.0, 42000.0) + outcrop + bumps
 }
 
+/// The forest's numbers (`forest`): its two noises, each how wide (cm)
+/// and from which seed; how much the second counts; and between which
+/// sums of them the forest goes from none to thick. And the treeline's
+/// (`treeline`): its height (cm) and how far it wanders, and its noise.
+/// The shaders have them too, for the woods seen from too far for
+/// trees (`far_wood` in materials.wgsl).
+pub const FOREST_NOISES: [(i32, u32); 2] = [(9000, SEED ^ 0xF0), (2200, SEED ^ 0xF1)];
+pub const FOREST_FINE: f32 = 0.4;
+pub const FOREST_EDGES: (f32, f32) = (-0.10, 0.40);
+pub const TREELINE: (f32, f32) = (18500.0, 1500.0);
+pub const TREELINE_NOISE: (i32, u32) = (3000, SEED ^ 0x7E1);
+
 /// How thick the forest is at (x, z), 0 to 1: where the land's own trees stand (`trees::standing`).
 pub fn forest(x: i32, z: i32) -> f32 {
-    smoothstep(-0.10, 0.40, noise(x, z, 9000, SEED ^ 0xF0) + 0.4 * noise(x, z, 2200, SEED ^ 0xF1))
+    let [wide, fine] = FOREST_NOISES;
+    smoothstep(FOREST_EDGES.0, FOREST_EDGES.1, noise(x, z, wide.0, wide.1) + FOREST_FINE * noise(x, z, fine.0, fine.1))
 }
 
 /// The height (cm) above which no tree grows. It wanders by some 15 m.
 pub fn treeline(x: i32, z: i32) -> f32 {
-    18500.0 + noise(x, z, 3000, SEED ^ 0x7E1) * 1500.0
+    TREELINE.0 + noise(x, z, TREELINE_NOISE.0, TREELINE_NOISE.1) * TREELINE.1
 }
 
 /// What the ground is made of where it is `y` high and its surface faces `normal`.

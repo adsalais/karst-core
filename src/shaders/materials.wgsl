@@ -625,14 +625,228 @@ fn bark(m: u32, axis: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, wide
 struct Look {
     colour: vec3<f32>,
     normal: vec3<f32>,
+    // How much of the main light gets to it past what is drawn on it and is not there to stop a ray: the crowns of a wood seen from afar (`far_wood`). 1 for the rest.
+    sun: f32,
 };
 
 // `eye`: toward the eye; `pixel`: a pixel's width there, cm.
 // `axis`: the way the wood runs, if it is a tree's (see `bark`).
-fn look_of(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, eye: vec3<f32>, pixel: f32, axis: u32) -> Look {
+// The land's own noise (`noise` in terrain.rs, with its `hash3` and
+// its gradients), as the program makes it: the trees stand by it, and
+// the woods drawn on the grass from afar (`far_wood`) are where the
+// trees are. `base` and `local`: a place, in whole cm and from there.
+fn land_hash(x: i32, z: i32, seed: u32) -> u32 {
+    var h = seed ^ (bitcast<u32>(x) * 0x8da6b343u) ^ (bitcast<u32>(z) * 0xd8163841u);
+    h ^= h >> 16u;
+    h *= 0x7feb352du;
+    h ^= h >> 15u;
+    h *= 0x846ca68bu;
+    return h ^ (h >> 16u);
+}
+
+fn land_gradient(h: u32, p: vec2<f32>) -> f32 {
+    switch h & 7u {
+        case 0u: { return p.x + p.y; }
+        case 1u: { return p.y - p.x; }
+        case 2u: { return p.x - p.y; }
+        case 3u: { return -p.x - p.y; }
+        case 4u: { return 1.4142 * p.x; }
+        case 5u: { return -1.4142 * p.x; }
+        case 6u: { return 1.4142 * p.y; }
+        default: { return -1.4142 * p.y; }
+    }
+}
+
+fn land_noise(base: vec2<i32>, local: vec2<f32>, period: i32, seed: u32) -> f32 {
+    let whole = floor(local);
+    let at = base + vec2<i32>(whole);
+    // (The division rounds toward zero; below zero that is one too many.)
+    let toward_zero = at / period;
+    let c = toward_zero - vec2<i32>(at - toward_zero * period < vec2<i32>(0));
+    let f = (vec2<f32>(at - c * period) + local - whole) / f32(period);
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let low = mix(land_gradient(land_hash(c.x, c.y, seed), f), land_gradient(land_hash(c.x + 1, c.y, seed), f - vec2<f32>(1.0, 0.0)), u.x);
+    let up = mix(land_gradient(land_hash(c.x, c.y + 1, seed), f - vec2<f32>(0.0, 1.0)), land_gradient(land_hash(c.x + 1, c.y + 1, seed), f - vec2<f32>(1.0)), u.x);
+    return mix(low, up, u.y) * 0.7;
+}
+
+// The crowns' lumps (`far_wood`): a smooth noise over the ground, 0 to
+// 1, with lumps `size` cm wide, and how it slopes along x and z (for a
+// cm). (As `vnoise`, flat: a wood stands on no cliff. And with its
+// slope: by three more of `vnoise` a little way off, the woods seen
+// from 1500 m up were 0.8 ms of the light pass.)
+fn lumps(base: vec2<i32>, local: vec2<f32>, size: i32) -> vec3<f32> {
+    let toward_zero = base / size;
+    let whole = toward_zero - vec2<i32>(base - toward_zero * size < vec2<i32>(0));
+    let q = (vec2<f32>(base - whole * size) + local) / f32(size);
+    let fl = floor(q);
+    let f = q - fl;
+    let u = f * f * (3.0 - 2.0 * f);
+    let c = whole + vec2<i32>(fl);
+    let a = f32(hash_cell(vec3<i32>(c.x, 0, c.y)) & 1023u) / 1023.0;
+    let b = f32(hash_cell(vec3<i32>(c.x + 1, 0, c.y)) & 1023u) / 1023.0;
+    let d = f32(hash_cell(vec3<i32>(c.x, 0, c.y + 1)) & 1023u) / 1023.0;
+    let e = f32(hash_cell(vec3<i32>(c.x + 1, 0, c.y + 1)) & 1023u) / 1023.0;
+    let slope = 6.0 * f * (1.0 - f) / f32(size);
+    return vec3<f32>(mix(mix(a, b, u.x), mix(d, e, u.x), u.y), mix(b - a, e - d, u.y) * slope.x, mix(d - a, e - b, u.x) * slope.y);
+}
+
+// How much a place is in a grove (`grove` in trees.rs, without what makes its edge uneven over 9 m: less than two pixels there).
+fn far_grove(base: vec2<i32>, local: vec2<f32>, seed: u32) -> f32 {
+    return smoothstep(GROVE_EDGES.x, GROVE_EDGES.y, land_noise(base, local, GROVE_WIDE, seed));
+}
+
+// The grass of the land too far for any of its trees to be drawn
+// (`trees::woods_from`), with its woods drawn on it: there are no
+// trees there, and seen from a height the land past the last ring of
+// them was plain grass. (A ring of trees further is 2.6 s more of a
+// load and 3.6 M triangles at 1280 x 720; this is none of either, and
+// of the light pass, at 1920 x 1080: 4.27 to 4.29 ms for 3.83 to 3.87
+// from 1500 m up, where it is most of the picture, 3.79 to 3.90 for
+// 3.69 to 3.78 from 400 m, and nothing that shows from the ground.)
+//
+// Where the woods are, how thick and of what, is the rule the trees
+// themselves stand by (`tree_at`, `species_at`, `ground_for_tree` in
+// trees.rs), from the numbers the program sends: where a ring of
+// trees hands over to this, a wood stays where it was.
+//
+// The crowns are the high places of a noise, lumps `CROWN` cm wide in
+// groups four times as wide, as many of them as cover the ground as
+// the trees would; between them the grass, in their shade. (16 m: a
+// few trees' crowns. At 10 m a pixel covered one where the last ring
+// of trees hands over, at 1920 x 1080, and the woods began smooth
+// where the trees stopped.) The lumps
+// tilt the normal, so that the sun, the moon or the sky alone lights
+// one side of a crown, and a crown that is higher toward the light
+// than the light comes down shades the place (`Look.sun`): there is
+// no relief there to light, and nothing for a ray to meet. Each crown
+// is of one species, told at its middle. A broadleaf's turn in autumn,
+// and go as the far trees' masses do (`leaf_left`).
+//
+// Each size of lump goes as a pixel comes to cover one (RELIEF_FROM),
+// to what it is on average, and so do the crowns one by one: past
+// that the wood is its species' colours by their shares, flat. Many
+// crowns to a pixel, each its own colour, would be another colour at
+// the camera's least move. (Measured from 1500 m up, no frames
+// blended: between two pictures 20 cm apart the land from 4 to 6 km
+// is 2.42 levels apart on average with the woods and 2.68 without,
+// where two of one place are 2.18 and 2.24 apart.)
+//
+// What it cannot do: a wood drawn on the ground hides nothing. Where
+// the trees stop, a lake's shore that they hid is seen again.
+const CROWN: i32 = 1600;
+// How dark a crown is at its edge, against its top (1), and the grass between the crowns of a closed wood, against open grass.
+const CROWN_EDGE: f32 = 0.55;
+const UNDER_CROWNS: f32 = 0.5;
+// How much the lumps tilt the normal.
+const CROWN_RELIEF: f32 = 5.0;
+// The shade of one crown on the next: how much higher (cm) the highest
+// lumps are than the lowest; how far toward the light (cm) a place
+// looks for a higher one; and over how much of height (cm) it goes
+// from shaded to lit.
+const CROWN_HIGH: f32 = 2500.0;
+const CROWN_SHADE: vec2<f32> = vec2<f32>(900.0, 150.0);
+fn far_wood(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, wide: f32) -> Look {
+    var grass = ground_colour(1u, base, local, n, far);
+    let high = f32(base.y) + local.y;
+    if (high < TREES_FROM || max(abs(n.x), abs(n.z)) > STEEPEST * n.y) {
+        return Look(grass, n, 1.0);
+    }
+    // Where the rule is asked: at the middle of the crown the place is in, while crowns are told apart.
+    let apart = 1.0 - smoothstep(RELIEF_FROM * f32(CROWN), RELIEF_GONE * f32(CROWN), wide);
+    let rest = vec3<f32>(base % CROWN);
+    let middle = round((rest + local) / f32(CROWN));
+    let at = mix(local.xz, middle.xz * f32(CROWN) - rest.xz, apart);
+    if (high >= TREELINE.x + land_noise(base.xz, at, TREELINE_PERIOD, TREELINE_SEED) * TREELINE.y) {
+        return Look(grass, n, 1.0);
+    }
+    // (The forest's finer noise goes as a pixel comes to cover it.)
+    let fine = FOREST_FINE * (1.0 - smoothstep(RELIEF_FROM * f32(FOREST_PERIODS.y), RELIEF_GONE * f32(FOREST_PERIODS.y), wide));
+    let forest = smoothstep(FOREST_EDGES.x, FOREST_EDGES.y, land_noise(base.xz, at, FOREST_PERIODS.x, FOREST_SEEDS.x) + fine * land_noise(base.xz, at, FOREST_PERIODS.y, FOREST_SEEDS.y));
+    let birch_grove = far_grove(base.xz, at, GROVE_SEEDS.x) * (1.0 - smoothstep(BIRCH_EDGES.x, BIRCH_EDGES.y, forest));
+    // How much of the ground the birches' crowns cover, and the other trees'.
+    let birches = 1.0 - exp(-FAR_CROWNS.y * BIRCH_CHANCE * birch_grove);
+    let others = 1.0 - exp(-FAR_CROWNS.x * mix(CANOPY_CHANCE.x, CANOPY_CHANCE.y, forest) * (1.0 - birch_grove));
+    let covered = 1.0 - (1.0 - birches) * (1.0 - others);
+    if (covered < 0.02) {
+        return Look(grass, n, 1.0);
+    }
+    // Of what the crowns are: the shares of an oak's kind, a birch, a ginkgo, a cherry, and of firs and pines.
+    // (The noises of the rule are all asked everywhere: asked only where their answer counts, the light pass took as long, 4.33 to 4.37 ms from 1500 m up for 4.27 to 4.29.)
+    let uneven = land_noise(base.xz, at, UNEVEN_PERIOD, UNEVEN_SEED) * UNEVEN;
+    let firs = smoothstep(FIRS.x, FIRS.y, high + uneven);
+    let pines = (1.0 - smoothstep(PINES.x, PINES.y, high + uneven * 0.1)) * PINES.z + PINES.w;
+    let birch = birches / (birches + others * (1.0 - birches));
+    let needles = (1.0 - birch) * (firs + (1.0 - firs) * pines);
+    let cherry = (1.0 - birch - needles) * GROVE_SHARE * far_grove(base.xz, at, GROVE_SEEDS.y);
+    let ginkgo = (1.0 - birch - needles - cherry) * GROVE_SHARE * far_grove(base.xz, at, GROVE_SEEDS.z);
+    var shares = array<f32, 5>(1.0 - birch - needles - cherry - ginkgo, birch, ginkgo, cherry, needles);
+    // (This crown's: one of them, by its number.)
+    let whose = f32(hash_cell((base / CROWN + vec3<i32>(middle)) * vec3<i32>(1, 0, 1)) & 1023u) / 1023.0;
+    var before = 0.0;
+    // How much of its foliage a crown of each has now, and the colour of all the foliage here.
+    var left = 0.0;
+    var foliage = vec3<f32>(0.0);
+    for (var k = 0u; k < 5u; k++) {
+        let share = mix(shares[k], f32(whose >= before && whose < before + shares[k]), apart);
+        before += shares[k];
+        var has = 1.0;
+        var colour = albedo(NEEDLES);
+        if (k < 4u) {
+            // (A cherry's number among the kinds of leaf is 4.)
+            let kind = select(k, 4u, k == 3u);
+            has = leaf_left(leaf_cover_of(kind));
+            colour = season_leaf_mean(kind);
+        }
+        left += share * has;
+        foliage += share * has * colour;
+    }
+    let here = covered * left;
+    grass *= mix(1.0, UNDER_CROWNS, here);
+    if (here <= 0.0) {
+        return Look(grass, n, 1.0);
+    }
+    // (How high the lumps are here, about their middle height, and how they slope; `shown`: how much of them a pixel still tells apart.)
+    var lump = 0.0;
+    var g = vec2<f32>(0.0);
+    // (And how high they are a little way toward the light.)
+    var lightward = 0.0;
+    var shown = 0.0;
+    let flat = length(globals.sun.xz);
+    let toward = globals.sun.xz * (CROWN_SHADE.x / max(flat, 1e-3));
+    for (var o = 0u; o < 2u; o++) {
+        let size = CROWN << (2u * o);
+        let keep = 1.0 - smoothstep(RELIEF_FROM * f32(size), RELIEF_GONE * f32(size), wide);
+        if (keep <= 0.0) {
+            continue;
+        }
+        let v = lumps(base.xz, local.xz, size);
+        let weight = select(0.6, 0.4, o == 1u) * keep;
+        lump += (v.x - 0.5) * weight;
+        // (As much as the lumps rise over a third of their width.)
+        g += v.yz * (0.35 * f32(size) * weight);
+        lightward += (lumps(base.xz, local.xz + toward, size).x - 0.5) * weight;
+        shown += weight;
+    }
+    // (A crown where the lumps are higher than what leaves `here` of the ground above it.)
+    let over = lump / max(shown, 1e-3) - (0.5 - here) * 0.7;
+    let crown = mix(here, clamp(over / 0.1 + 0.5, 0.0, 1.0), shown);
+    let top = mix(0.5, clamp(over / 0.3, 0.0, 1.0), shown);
+    let tilt = vec3<f32>(g.x, 0.0, g.y) * (CROWN_RELIEF * crown);
+    // The crowns' shade: where the lumps toward the light are higher than the light comes down over that way. (Past telling them apart: as much as that is on average, the lumps being some `CROWN_HIGH` / 4 higher or lower.)
+    let down = globals.sun.y / max(flat, 1e-3) * CROWN_SHADE.x;
+    let reached = mix(smoothstep(-CROWN_SHADE.y - 0.25 * CROWN_HIGH, CROWN_SHADE.y + 0.25 * CROWN_HIGH, down), smoothstep(-CROWN_SHADE.y, CROWN_SHADE.y, down - (lightward - lump) / max(shown, 1e-3) * CROWN_HIGH), shown);
+    return Look(mix(grass, foliage / left * mix(CROWN_EDGE, 1.0, top), crown), normalize(n - (tilt - n * dot(tilt, n))), mix(1.0, reached, here));
+}
+
+// (`woods`: the place is too far for the land's trees to be drawn, and its grass has the woods on it.)
+fn look_of(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, eye: vec3<f32>, pixel: f32, axis: u32, woods: bool) -> Look {
     // (A surface seen at a slant: its pixels are longer.)
     let wide = pixel / sqrt(max(dot(n, eye), 0.08));
-    var look = Look(ground_colour(m, base, local, n, far), bumped(m, base, local, n, far, wide));
+    if (m == 1u && woods) {
+        return far_wood(base, local, n, far, wide);
+    }
+    var look = Look(ground_colour(m, base, local, n, far), bumped(m, base, local, n, far, wide), 1.0);
     if (is_wood(m) && far < 6000.0) {
         return bark(m, axis, base, local, n, wide, look);
     }
