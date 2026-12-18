@@ -1195,6 +1195,10 @@ static PLANTED: Mutex<Option<Arc<Vec<(Arc<Skeleton>, DVec3)>>>> = Mutex::new(Non
 ///
 /// And round the wood, 15 m out of it, one tree of each species alone,
 /// each at another age, from a third grown to full grown.
+///
+/// And past those, toward +x, a grove of 20 old camphors to try loading
+/// on: five rows of four, 18 m apart, its near side 30 m past the lone
+/// trees, of four camphors grown once.
 pub fn plant(count: usize, x: f64, z: f64, spacing: f32) {
     const KINDS: [Species; 6] = [Species::Oak, Species::Fir, Species::TallOak, Species::Birch, Species::Pine, Species::Bush];
     let grow_one = |species, seed, age| Arc::new(grow(species, seed, age));
@@ -1222,6 +1226,11 @@ pub fn plant(count: usize, x: f64, z: f64, spacing: f32) {
     for (k, species) in Species::ALL.into_iter().enumerate() {
         let (turn, age) = (k as f32 / Species::ALL.len() as f32 * std::f32::consts::TAU, 0.35 + 0.65 * (k * 3 % 7) as f32 / 6.0);
         planted.push(stand(grow_one(species, 11 + k as u32, age), Vec3::new(turn.cos(), 0.0, turn.sin()) * round));
+    }
+    let old: Vec<Arc<Skeleton>> = [3, 5, 7, 9].map(|seed| grow_one(Species::Camphor, seed, 1.0)).into();
+    for i in 0..20 {
+        let aside = Vec3::new(round + 3000.0 + ((i % 5) as f32 + 0.15 + 0.7 * rng.next()) * 1800.0, 0.0, ((i / 5) as f32 - 2.0 + 0.15 + 0.7 * rng.next()) * 1800.0);
+        planted.push(stand(old[i % old.len()].clone(), aside));
     }
     *PLANTED.lock().unwrap() = Some(Arc::new(planted));
 }
