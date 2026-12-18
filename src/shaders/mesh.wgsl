@@ -136,7 +136,17 @@ fn fs(v: VOut) -> Drawn {
             discard;
         }
         // (A cherry's spray that is its flowers still: by the card's own number, as the light pass colours it.)
-        let in_flower = v.material == CHERRY_LEAVES && cherry_flowers(f32(v.card) / 255.0);
+        // The card's number for its colour and its dates (`look_of`
+        // makes its green, its turn in autumn and a cherry's going to
+        // leaf of it): the card's own, in another order. By its own
+        // number as it is, the sprays drawn far off, which are those of
+        // the lowest numbers (`Card::in_ring`), were all of one end of
+        // the range: a cherry in flower was green from 20 m, its first
+        // sprays to go to leaf being the only ones drawn there, and
+        // every far crown was darker and turned later than a near one.
+        // (97 and 255 share no factor: each number goes to another.)
+        let shuffled = 1u + (v.card * 97u) % 255u;
+        let in_flower = v.material == CHERRY_LEAVES && cherry_flowers(f32(shuffled) / 255.0);
         var drawn = false;
         if (is_needles(v.material)) {
             drawn = fir_spray_seen(v.uv, pixel);
@@ -170,7 +180,7 @@ fn fs(v: VOut) -> Drawn {
         // for each leaf. Not where a leaf is smaller than a few pixels:
         // there the leaf a pixel falls on changes as the camera moves,
         // and the card has its one number.
-        var own = f32(v.card);
+        var own = f32(shuffled);
         // (Nor a cherry's while any of its sprays are in flower: the number says which are, here and to the light pass.)
         if (shoot_leaf != 0u && pixel < LEAF_OWN_GONE && !(v.material == CHERRY_LEAVES && globals.clock.y > 2.0 && globals.clock.y < CHERRY_LEAFS.y)) {
             var h = (v.card * 31u + shoot_leaf) * 0x9E3779B1u;
