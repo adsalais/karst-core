@@ -89,13 +89,21 @@ fn season_grass(c: vec3<f32>) -> vec3<f32> {
     return o * mix(vec3<f32>(1.0), vec3<f32>(1.10, 1.18, 0.80), leaf_fresh(m) * (1.0 - dry));
 }
 
+// A birch's bark: chalk white, its dark marks, and how much of it they are taken to cover seen from far.
+const BIRCH_CHALK: vec3<f32> = vec3<f32>(0.80, 0.79, 0.74);
+const BIRCH_MARK: vec3<f32> = vec3<f32>(0.06, 0.055, 0.05);
+const BIRCH_MARKED: f32 = 0.07;
+
 fn albedo(material: u32) -> vec3<f32> {
     switch material {
         case 1u: { return season_grass(vec3<f32>(0.095, 0.235, 0.05)); }   // grass
         case 3u: { return vec3<f32>(0.42, 0.40, 0.37); }     // rock
         case 5u: { return vec3<f32>(0.62, 0.55, 0.40); }     // sand
         case 6u: { return vec3<f32>(0.90, 0.93, 0.98); }     // snow
-        case 13u: { return vec3<f32>(0.285, 0.245, 0.20); }  // bark (Karst's)
+        case BARK: { return vec3<f32>(0.285, 0.245, 0.20); }  // bark (Karst's)
+        // (A birch's white with its dark marks in it: what it is from too far to tell them. See `bark`.)
+        case BIRCH: { return mix(BIRCH_CHALK, BIRCH_MARK, BIRCH_MARKED); }
+        case PINE_BARK: { return vec3<f32>(0.30, 0.185, 0.125); }  // (Karst's)
         case 14u: { return season_leaf(LEAF, 0.5); }         // leaves
         case 15u: { return vec3<f32>(0.035, 0.10, 0.045); }  // needles (Karst's)
         default: { return vec3<f32>(1.0, 0.0, 1.0); }

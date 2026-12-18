@@ -44,6 +44,11 @@ fn plane(cell: u32) -> vec4<f32> {
 }
 
 // Whether a material is a tree's foliage.
+// Is it a tree's wood (its bark)?
+fn is_wood(material: u32) -> bool {
+    return material == BARK || material == BIRCH || material == PINE_BARK;
+}
+
 fn is_foliage(material: u32) -> bool {
     return material == LEAVES || material == NEEDLES;
 }

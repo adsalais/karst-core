@@ -27,7 +27,6 @@
 // coming and going.)
 
 const COVER_UP: f32 = 3000.0;
-const BARK: u32 = 13u;
 const BOUGH: f32 = 50.0;
 const BOUGHS: i32 = 8;
 
@@ -68,7 +67,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             gone += BOUGH;
             continue;
         }
-        if (hit.cell == NO_CELL || cell_material(hit.cell) != BARK) {
+        if (hit.cell == NO_CELL || !is_wood(cell_material(hit.cell))) {
             top = cam_alt() + start.y + down.y * gone;
             break;
         }

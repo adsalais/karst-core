@@ -487,7 +487,7 @@ const BARK_FINE: vec3<f32> = vec3<f32>(9.0, 54.0, 9.0);
 const CRACKS_FROM: f32 = 0.15;
 const CRACKS_GONE: f32 = 0.3;
 
-fn bark(axis: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, wide: f32, look: Look) -> Look {
+fn bark(m: u32, axis: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, wide: f32, look: Look) -> Look {
     // The way the part runs (the byte back to a direction), and two ways across it.
     var along = vec3<f32>(0.0, 1.0, 0.0);
     if (axis != 0u) {
@@ -515,8 +515,37 @@ fn bark(axis: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, wide: f32, l
     let slope = turned * ((coarse.rgb - 0.5) * (BARK_TILES.x / BARK_TILES) + (fine.rgb - 0.5).zyx * (BARK_FINE.x / BARK_FINE) * 0.6 * cracks);
     // (The furrows of the coarse reading go as low as Karst's did, and dark: the fine one only roughens them.)
     let height = 0.5 + (coarse.a - 0.47) + (fine.a - 0.47) * 0.35 * cracks;
+    let furrowed = (0.6 + 0.8 * height) * mix(0.4, 1.0, smoothstep(0.12, 0.38, height));
+    if (m == BIRCH) {
+        // A birch (Karst's): chalk white in faint bands, short dark
+        // dashes across the trunk, and rough black patches; smooth, with
+        // little of the furrows. The dashes are 3 cm along the trunk and
+        // the patches some 40 cm: each goes to what it comes to on the
+        // whole (`BIRCH_MARKED`, which is in the colour from far) where
+        // a pixel comes to cover it, as the relief does, and not to
+        // specks that come and go.
+        let band = 0.90 + 0.20 * vnoise3(vec3<i32>(0), at, vec3<i32>(107, 20, 107));
+        let dash = smoothstep(0.70, 0.74, vnoise3(vec3<i32>(0), at, vec3<i32>(14, 3, 14))) * 0.85;
+        let scab = smoothstep(0.70, 0.75, 0.7 * vnoise3(vec3<i32>(0), at, vec3<i32>(40, 100, 40)) + 0.3 * vnoise3(vec3<i32>(0), at, vec3<i32>(9)));
+        let dashes = mix(BIRCH_MARKED, dash, 1.0 - smoothstep(RELIEF_FROM * 3.0, RELIEF_GONE * 3.0, wide));
+        let patches = mix(BIRCH_MARKED, scab, 1.0 - smoothstep(RELIEF_FROM * 6.0, RELIEF_GONE * 6.0, wide));
+        out.colour = look.colour / albedo(BIRCH) * mix(BIRCH_CHALK * band, BIRCH_MARK, max(dashes, patches)) * mix(1.0, furrowed, 0.3);
+        out.normal = normalize(out.normal - (slope - n * dot(slope, n)) * 1.1);
+        return out;
+    }
+    if (m == PINE_BARK) {
+        // A pine (Karst's): plates taller than wide, each of its own
+        // tone from grey-brown to orange, and dark cracks between them,
+        // where two noises pass their middle. The cracks go as a pixel
+        // comes to cover a plate's width.
+        let tone = vnoise3(vec3<i32>(0), at, vec3<i32>(11, 37, 11));
+        let ca = abs(vnoise3(vec3<i32>(0), at, vec3<i32>(14, 50, 14)) - 0.5);
+        let cb = abs(vnoise3(vec3<i32>(37, 24, 5), at, vec3<i32>(9, 20, 9)) - 0.5);
+        let crack = (1.0 - smoothstep(0.0, 0.07, min(ca, cb * 1.6))) * (1.0 - smoothstep(RELIEF_FROM * 9.0, RELIEF_GONE * 9.0, wide));
+        out.colour *= mix(vec3<f32>(0.80, 0.82, 0.86), vec3<f32>(1.35, 1.05, 0.80), tone) * (1.0 - 0.78 * crack);
+    }
     out.normal = normalize(out.normal - (slope - n * dot(slope, n)) * 3.6);
-    out.colour *= (0.6 + 0.8 * height) * mix(0.4, 1.0, smoothstep(0.12, 0.38, height));
+    out.colour *= furrowed;
     return out;
 }
 
@@ -533,8 +562,8 @@ fn look_of(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, ey
     // (A surface seen at a slant: its pixels are longer.)
     let wide = pixel / sqrt(max(dot(n, eye), 0.08));
     var look = Look(ground_colour(m, base, local, n, far), bumped(m, base, local, n, far, wide));
-    if (m == 13u && far < 6000.0) {
-        return bark(axis, base, local, n, wide, look);
+    if (is_wood(m) && far < 6000.0) {
+        return bark(m, axis, base, local, n, wide, look);
     }
     if (is_foliage(m)) {
         if (axis != 0u) {
