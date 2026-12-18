@@ -218,6 +218,12 @@ fn picture(start: Start, args: &[String], file: &str) {
         game.brush = brush;
     }
     let mut clicked = None;
+    // (A click is made once the loading screen has faded: the frames kept after it show what it does.)
+    if flag(args, "--dig") || flag(args, "--build") {
+        for _ in 0..50 {
+            game.draw(&mut r, 1.0 / 60.0);
+        }
+    }
     for build in [false, true] {
         if flag(args, if build { "--build" } else { "--dig" }) {
             let t = Instant::now();
