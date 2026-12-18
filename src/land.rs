@@ -230,8 +230,11 @@ impl Column {
         let reaches = |lo: Vec3, hi: Vec3| hi.x >= 0.0 && lo.x <= far as f32 && hi.z >= 0.0 && lo.z <= far as f32;
         for (tree, foot) in crate::trees::standing(s, (x0, z0), (x0 + far, z0 + far)) {
             let foot = Vec3::new((foot.x - x0 as f64) as f32, foot.y as f32, (foot.z - z0 as f64) as f32);
-            // (Not a tree that is nowhere near: none is wider than it is tall, either way from its foot.)
-            let all = Vec3::new(tree.height, 0.0, tree.height) + 4.0 * s as f32;
+            // Not a tree that is nowhere near: none of it is further from its foot than `spread`, and its
+            // wood and foliage are written a little past themselves (`out` and `further` below). By its
+            // height, as this went first, a juniper 67 cm tall with limbs over a metre long had no wood,
+            // leaves or cards in the columns of the finest rings past 67 cm from its foot.
+            let all = Vec3::new(tree.spread, 0.0, tree.spread) + tree.girth + 4.0 * s as f32 + trees::Foliage::reach(s as f32);
             if !reaches(foot - all, foot + all) {
                 continue;
             }

@@ -242,6 +242,10 @@ const ROOTS_CHERRY: Roots = Roots { count: (3.0, 5.0), reach: (5.0, 9.0), thick:
 pub struct Skeleton {
     pub parts: Vec<Part>,
     pub height: f32,
+    /// How far from its foot any of it gets along x or z (cm): its
+    /// wood with its thickness, and its foliage. More than its height
+    /// for a juniper, a bush or a maple.
+    pub spread: f32,
     /// How thick its trunk is at the foot (its radius, cm).
     pub girth: f32,
     pub foliage: Foliage,
@@ -1377,7 +1381,11 @@ pub fn grow(species: Species, seed: u32, age: f32) -> Skeleton {
         }
     }
     let masses: Vec<(Vec3, Vec3)> = g.parts.iter().filter_map(|p| p.leaves).collect();
-    Skeleton { foliage: Foliage::new(masses, seed), parts: g.parts, height, girth, leaf: species.leaf(), bark: species.bark(), cards: std::sync::OnceLock::new() }
+    let foliage = Foliage::new(masses, seed);
+    let sideways = |p: Vec3| p.x.abs().max(p.z.abs());
+    let wood = g.parts.iter().map(|p| sideways(p.a).max(sideways(p.b)) + p.ra.max(p.rb)).fold(0.0, f32::max);
+    let spread = foliage.bounds().map_or(wood, |(lo, hi)| wood.max(sideways(lo)).max(sideways(hi)));
+    Skeleton { foliage, parts: g.parts, height, spread, girth, leaf: species.leaf(), bark: species.bark(), cards: std::sync::OnceLock::new() }
 }
 
 impl Skeleton {
