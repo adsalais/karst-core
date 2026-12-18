@@ -105,7 +105,7 @@ fn fs(v: VOut) -> Drawn {
     // time (each at its own share of the leaves left: not by the number
     // that says which rings draw it, or a far crown would keep its leaves
     // longer than a near one), and the mass behind them goes a cube of
-    // 32 cm at a time, as for the rays (`leaf_gone`).
+    // 32 cm at a time (`leaf_gone`).
     let cover = leaf_cover(globals.clock.y);
     if (v.material == LEAVES && cover < 1.0) {
         if (v.card != 0u) {

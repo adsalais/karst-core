@@ -951,8 +951,8 @@ Update this list with each piece.
   (`through_leaves` in leaves.wgsl), so the leaves inside a mass are lit
   and the shade under a tree is soft. The seasons are Karst's: new
   leaves pale, each spray turning in its own time, sprays falling one by
-  one and the mass a cube of 32 cm at a time, the same cubes for the
-  rays (`leaf_gone`). No wind yet. Not right yet, and not measured in
+  one and the mass a cube of 32 cm at a time (`leaf_gone`; to the
+  rays it is thinner all over, `leaf_left`). No wind yet. Not right yet, and not measured in
   the A B B A order: the cost. One run each, alone in the viewer: an oak
   from 9 m, mesh pass 0.53 ms and light pass 4.40 ms; a fir from 7 m,
   mesh pass 3.58 ms and light pass 8.69 ms (its many cards, and rays
