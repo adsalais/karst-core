@@ -462,7 +462,8 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             let where_cm = base.xz + vec2<i32>(floor(local.xz));
             let in_map = (vec2<f32>(where_cm & vec2<i32>(CROWNS_N * CROWNS_COL - 1)) + fract(local.xz)) / f32(CROWNS_N * CROWNS_COL);
             let out = max(abs(at.x), abs(at.z)) / (0.5 * f32(CROWNS_N * CROWNS_COL));
-            let under = textureSampleLevel(crowns, detail_sampler, in_map, 0.0).r * (1.0 - smoothstep(0.7, 0.92, out));
+            let over = textureSampleLevel(crowns, detail_sampler, in_map, 0.0);
+            let under = over.r * (1.0 - smoothstep(0.7, 0.92, out));
             let density = fall * mix(0.08, 0.95, under) * lie;
             // How much of the ground two layers of leaves that thick hide.
             let hidden = 1.0 - (1.0 - density * 0.62) * (1.0 - density * 0.62);
@@ -477,7 +478,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             colour = mix(colour, leaf_carpet_mean(), hidden * (1.0 - near));
             if (near > 0.0) {
                 let whole = vec3<i32>(floor(local));
-                let leaf = leaf_carpet(base.xz + whole.xz, local.xz - vec2<f32>(whole.xz), density, pixel);
+                let leaf = leaf_carpet(base.xz + whole.xz, local.xz - vec2<f32>(whole.xz), density, pixel, over.gb);
                 let on_leaf = leaf.w * near;
                 colour = mix(colour, leaf.rgb, on_leaf);
                 // A leaf lying on the ground has not the ground's relief

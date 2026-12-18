@@ -125,6 +125,7 @@ fn albedo(material: u32) -> vec3<f32> {
         // (A birch's white with its dark marks in it: what it is from too far to tell them. See `bark`.)
         case BIRCH: { return mix(BIRCH_CHALK, BIRCH_MARK, BIRCH_MARKED); }
         case PINE_BARK: { return vec3<f32>(0.30, 0.185, 0.125); }  // (Karst's)
+        case CAMPHOR_BARK: { return vec3<f32>(0.33, 0.30, 0.255); }
         case LEAVES: { return season_leaf(LEAF, 0u, 0.5); }
         case BIRCH_LEAVES: { return season_leaf(leaf_summer(1u), 1u, 0.5); }
         case CAMPHOR_LEAVES: { return season_leaf(leaf_summer(2u), 2u, 0.5); }

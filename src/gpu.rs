@@ -43,7 +43,7 @@ const COVER_ROWS: u32 = 8;
 const FALL_INSTANCES: u32 = 2 * 3 * 16 * 16 * 16 * 2;
 
 /// Where the broadleaf crowns stand, seen from above (crowns.wgsl): how far under them the ground is.
-const CROWNS: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+const CROWNS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// The foliage over the ground, for the sky's light, column for column with it (crowns.wgsl):
 /// how much there is (cm), and how high it begins and ends (cm above the lake).
 const SKY: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
@@ -614,6 +614,7 @@ impl Renderer {
             ("BARK: u32", format!("{}u", crate::terrain::BARK)),
             ("BIRCH: u32", format!("{}u", crate::terrain::BIRCH)),
             ("PINE_BARK: u32", format!("{}u", crate::terrain::PINE_BARK)),
+            ("CAMPHOR_BARK: u32", format!("{}u", crate::terrain::CAMPHOR_BARK)),
         ];
         let shared = numbers.iter().map(|(name, value)| format!("const {name} = {value};\n")).collect::<String>() + concat!(include_str!("shaders/globals.wgsl"), include_str!("shaders/seasons.wgsl"), include_str!("shaders/air.wgsl"), include_str!("shaders/leaves.wgsl"), include_str!("shaders/rays.wgsl"));
         let shader = |label, source: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl((shared.clone() + source).into()) });

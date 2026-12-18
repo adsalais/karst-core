@@ -63,8 +63,9 @@ fn leaf_half(kind: u32, a: f32) -> f32 {
 // edge), and how its normal leans, in its own frame (x along, y across):
 // the sides rising from the midrib, and the midrib and the veins standing
 // a little proud of the leaf, so that the light catches one flank of each
-// and not the other. Veins: six pairs, an oak's, slanting toward the tip,
-// fading before the edge.
+// and not the other. Veins: as many pairs as the tree's leaf has (an oak's
+// six, a birch's eight, a camphor's five), slanting toward the tip, fading
+// before the edge. `kind`: whose leaf (`leaf_kind`).
 struct LeafRelief {
     tilt: vec2<f32>,
     rib: f32,
@@ -72,13 +73,13 @@ struct LeafRelief {
     s: f32,
 }
 
-fn leaf_relief(q: vec2<f32>, cup: f32) -> LeafRelief {
+fn leaf_relief(kind: u32, q: vec2<f32>, cup: f32) -> LeafRelief {
     var o: LeafRelief;
     let a = q.x * 0.5 + 0.5;
-    let half = 2.0 * leaf_half(0u, a);
+    let half = 2.0 * leaf_half(kind, a);
     o.s = clamp(abs(q.y) / max(half, 1e-3), 0.0, 1.0);
     o.rib = 1.0 - smoothstep(0.012, 0.03, abs(q.y) / mix(1.0, 0.3, a));
-    let vpos = (a - 0.55 * o.s * half) * 6.0;
+    let vpos = (a - 0.55 * o.s * half) * select(select(6.0, 8.0, kind == 1u), 5.0, kind == 2u);
     o.vein = smoothstep(0.84, 0.94, abs(fract(vpos) - 0.5) * 2.0) * (1.0 - smoothstep(0.5, 0.95, o.s)) * step(0.06, a);
     var tl = vec2<f32>(0.0, -q.y * cup);                              // a side rises: its normal leans in
     tl.y += sign(q.y) * o.rib * (1.0 - o.rib) * 4.0 * 0.45;

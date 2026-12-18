@@ -49,9 +49,9 @@ pub enum Species {
     TallOak,
     /// The giant of the forest: an oak's crown, half as tall again and of more limbs.
     Camphor,
-    /// Slender, tall and narrow: boughs that go up close to a white trunk, and small light masses that hang.
+    /// Slender white stems, often two or three from one foot; thin branches that go up steeply and arch over, and light foliage hanging from them.
     Birch,
-    /// A leaning, crooked trunk, bare to more than half its height, and flat pads of needles on level boughs.
+    /// A crooked trunk, bare for half its height; a few long boughs nearly level that turn up at the end, and the needles in flat pads on them, like clouds.
     Pine,
     /// No trunk to speak of: a few stems from the ground, each to its mass of leaves.
     Bush,
@@ -65,6 +65,7 @@ impl Species {
         match self {
             Species::Birch => crate::terrain::BIRCH,
             Species::Pine => crate::terrain::PINE_BARK,
+            Species::Camphor => crate::terrain::CAMPHOR_BARK,
             _ => crate::terrain::BARK,
         }
     }
@@ -120,38 +121,12 @@ struct Form {
 
 fn form(species: Species) -> Form {
     match species {
-        // (An oak takes only its height and girth from here: see `oak`. A camphor too; a bush only its height: `bush`.)
+        // (An oak takes only its height and girth from here: see `oak`. A camphor, a birch (`birch`) and a pine (`pine`) too; a bush only its height: `bush`.)
         Species::Oak => Form { height: (1300.0, 2100.0), girth: 0.036, ..form(Species::Fir) },
         Species::Camphor => Form { height: (2400.0, 3300.0), girth: 0.030, ..form(Species::Fir) },
         Species::Bush => Form { height: (110.0, 260.0), girth: 0.03, ..form(Species::Fir) },
-        Species::Birch => Form {
-            height: (1100.0, 1800.0),
-            girth: 0.0105,
-            orders: [
-                Habit { pieces: 6, length: (1.0, 1.0), angle: (0.0, 0.0), rise: 0.0, wander: 0.25, thick: 1.0, tip: 0.25, children: (10, 14), from: 0.35 },
-                Habit { pieces: 3, length: (0.17, 0.25), angle: (0.55, 0.9), rise: -0.1, wander: 0.3, thick: 0.45, tip: 0.35, children: (3, 4), from: 0.35 },
-                Habit { pieces: 2, length: (0.4, 0.6), angle: (0.5, 0.9), rise: -0.35, wander: 0.3, thick: 0.6, tip: 0.5, children: (1, 2), from: 0.4 },
-                Habit { pieces: 2, length: (0.5, 0.7), angle: (0.4, 0.8), rise: -0.6, wander: 0.3, thick: 0.6, tip: 0.5, children: (0, 0), from: 0.0 },
-            ],
-            narrowing: 0.6,
-            clump: 42.0,
-            flat: 1.0,
-            roots: 3,
-        },
-        Species::Pine => Form {
-            height: (800.0, 1500.0),
-            girth: 0.02,
-            orders: [
-                Habit { pieces: 5, length: (1.0, 1.0), angle: (0.0, 0.0), rise: 0.35, wander: 1.0, thick: 1.0, tip: 0.35, children: (5, 7), from: 0.5 },
-                Habit { pieces: 3, length: (0.28, 0.4), angle: (1.2, 1.55), rise: 0.15, wander: 0.4, thick: 0.5, tip: 0.35, children: (4, 5), from: 0.35 },
-                Habit { pieces: 2, length: (0.3, 0.45), angle: (0.7, 1.1), rise: 0.1, wander: 0.3, thick: 0.6, tip: 0.5, children: (2, 3), from: 0.3 },
-                Habit { pieces: 1, length: (0.4, 0.6), angle: (0.5, 0.9), rise: 0.1, wander: 0.2, thick: 0.7, tip: 0.6, children: (0, 0), from: 0.0 },
-            ],
-            narrowing: 0.3,
-            clump: 62.0,
-            flat: 0.4,
-            roots: 4,
-        },
+        Species::Birch => Form { height: (1100.0, 1800.0), girth: 0.0105, ..form(Species::Fir) },
+        Species::Pine => Form { height: (800.0, 1500.0), girth: 0.02, ..form(Species::Fir) },
         Species::TallOak => Form {
             height: (1000.0, 1400.0),
             girth: 0.034,
@@ -680,10 +655,10 @@ struct Crown {
 /// (The first limb leaves over a walker's head: at 1.7 to 2.4 m the trunk was a stump under its limbs.)
 const OAK: Crown = Crown { places: 30.0, limbs: 5, pad: OAK_PAD, reach: OAK_REACH, fork: (0.19, 0.26), fork_least: 380.0 };
 /// A camphor's, of Karst's proportions against its oak's: a shorter
-/// trunk for its height, more limbs, 1.3 times the places, a dome less
+/// trunk for its height, 1.3 times the places, a dome less
 /// wide for its height (0.52 for 0.64) and smaller masses for it
 /// (0.105 for 0.125).
-const CAMPHOR: Crown = Crown { places: 39.0, limbs: 7, pad: 0.071, reach: 0.52, fork: (0.10, 0.15), fork_least: 300.0 };
+const CAMPHOR: Crown = Crown { places: 39.0, limbs: 5, pad: 0.071, reach: 0.52, fork: (0.10, 0.15), fork_least: 300.0 };
 /// How far up the trunk one great limb of an oak leaves after another, of the tree's height, at the least.
 const FORK_APART: f32 = 0.07;
 /// How much a great limb begins the way the trunk was running (1: quite; the limbs further out: `ALONG`).
@@ -872,6 +847,141 @@ impl Growing {
         }
     }
 
+    /// The point `u` (0 to 1) of the way along the `pieces` parts that end with part `last` (`bent`): the part, the point, and how thick the wood is there.
+    fn along(&self, last: u32, pieces: u32, u: f32) -> (u32, Vec3, f32) {
+        let f = (u * pieces as f32).clamp(0.0, pieces as f32 - 1e-3);
+        let id = last + 1 - pieces + f as u32;
+        let part = &self.parts[id as usize];
+        (id, part.a.lerp(part.b, f.fract()), part.ra + (part.rb - part.ra) * f.fract())
+    }
+
+    /// A twig from the point `on` of the wood, by `over`, to `to`, where it bears a mass of foliage of radii `radii` about `middle`.
+    fn bearing(&mut self, on: (u32, Vec3, f32), over: Vec3, to: Vec3, thick: f32, middle: Vec3, radii: Vec3) {
+        let thick = thick.min(on.2);
+        let twig = self.bent(Some(on.0), on.1, over, to, thick, thick * 0.6, 2, 3);
+        self.parts[twig as usize].leaves = Some((middle, radii));
+    }
+
+    /// A pine of the shore, as Karst grew it, after the red pines of
+    /// Japanese gardens and coasts: a crooked trunk, bare for half its
+    /// height; a few long boughs that leave nearly level and turn up at
+    /// the end; and the needles in flat pads on top of them, like clouds.
+    /// (A young one is straight, and clothed nearly to the ground.)
+    fn pine(&mut self, height: f32, girth: f32) {
+        let age = self.age;
+        let smooth = |a: f32, b: f32, x: f32| {
+            let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let thick = |u: f32| (girth * (1.0 - 0.68 * u)).max(2.5);
+        let foot = self.bent(None, -Vec3::Y * 20.0, Vec3::ZERO, Vec3::Y * girth * 1.2, girth * 1.25, thick(0.0), 1, 0);
+        // The trunk: four pieces, each off at its own slant, and bulging between.
+        let (mut last, mut at, mut drift) = (foot, Vec3::Y * girth * 1.2, Vec3::ZERO);
+        for k in 1..=4 {
+            drift += self.around() * height * self.rng.between((0.02, 0.06)) * smooth(0.25, 0.8, age);
+            let to = Vec3::Y * height * 0.86 * k as f32 / 4.0 + drift;
+            let bulge = self.around() * height * 0.02;
+            last = self.bent(Some(last), at, at.lerp(to, 0.5) + bulge, to, thick((k - 1) as f32 / 4.0), thick(k as f32 / 4.0), 3, 0);
+            at = to;
+        }
+        let (trunk, top) = (last, at);
+        let roots = 2 + (self.rng.next() * 3.0) as u32;
+        self.roots(girth, roots, foot);
+        let w0 = height * 0.095;
+        let pad = |g: &mut Growing, size: (f32, f32)| {
+            let w = w0 * g.rng.between(size);
+            Vec3::new(w * g.rng.between((1.15, 1.5)), w * g.rng.between((0.42, 0.55)), w * g.rng.between((1.15, 1.5)))
+        };
+        let n = ((self.rng.between((5.0, 9.0)).floor() * (0.5 + 0.5 * age)).round() as u32).max(5);
+        let turn = self.rng.next() * std::f32::consts::TAU;
+        for i in 0..n {
+            let low = 0.48 - 0.30 * (1.0 - smooth(0.3, 0.75, age));
+            let u = low + (0.95 - low) * (i as f32 + self.rng.next()) / n as f32;
+            let on = self.along(trunk, 12, u);
+            let az = turn + i as f32 * 2.399_963 + self.rng.between((-0.4, 0.4));
+            let out = Vec3::new(az.cos(), 0.0, az.sin());
+            let len = height * self.rng.between((0.20, 0.34)) * (1.25 - u * 0.7);
+            let mid = on.1 + out * len * 0.55 + Vec3::Y * len * self.rng.between((-0.08, 0.10));
+            let tip = on.1 + out * len + Vec3::Y * len * self.rng.between((0.12, 0.28));
+            let rb = (thick(u) * 0.5).max(3.0).min(on.2);
+            let bough = self.bent(Some(on.0), on.1, mid, tip, rb, (rb * 0.6).max(2.6).min(rb), 3, 1);
+            // The pad at its end, and smaller ones back along it and beside it.
+            let radii = pad(self, (0.9, 1.25));
+            self.parts[bough as usize].leaves = Some((tip + Vec3::Y * radii.y * 0.4, radii));
+            for _ in 0..2 + (self.rng.next() * 2.0) as u32 {
+                let v = self.rng.between((0.45, 0.95));
+                let from = self.along(bough, 3, v);
+                let side = Vec3::new(-out.z, 0.0, out.x) * self.rng.between((-1.0, 1.0)) * w0 * 1.3;
+                let c = from.1 + side + Vec3::Y * w0 * self.rng.between((0.15, 0.6));
+                let radii = pad(self, (0.6, 0.9));
+                self.bearing(from, from.1.lerp(c, 0.5) + Vec3::Y * w0 * 0.1, c, 3.2, c + Vec3::Y * radii.y * 0.4, radii);
+            }
+        }
+        // The top: pads round the end of the trunk.
+        let radii = pad(self, (1.2, 1.2));
+        self.parts[trunk as usize].leaves = Some((top + Vec3::Y * (w0 * 0.3 + radii.y * 0.4), radii));
+        for _ in 0..2 {
+            let c = top + self.around() * w0 * self.rng.between((0.9, 1.5)) - Vec3::Y * w0 * self.rng.between((0.0, 0.5));
+            let from = self.along(trunk, 12, 1.0 - (w0 * 0.6 / (height * 0.86)).min(0.25));
+            let radii = pad(self, (0.65, 0.95));
+            self.bearing(from, from.1.lerp(c, 0.5) + Vec3::Y * w0 * 0.1, c, 3.2, c + Vec3::Y * radii.y * 0.4, radii);
+        }
+    }
+
+    /// A birch, as Karst grew it: slender stems, often two or three from
+    /// one foot, leaning apart and straightening as they rise, with no
+    /// spreading roots; thin branches that leave the stem steeply upward
+    /// and arch over, longest half way up; and light foliage hanging
+    /// from them, so that the crown is a narrow, airy oval.
+    fn birch(&mut self, height: f32, girth: f32) {
+        let age = self.age;
+        let pick = self.rng.next();
+        let stems = if age < 0.5 || pick < 0.5 { 1 } else if pick < 0.8 { 2 } else { 3 };
+        // (One foot for them all, a little swollen.)
+        let foot = self.bent(None, -Vec3::Y * 20.0, Vec3::ZERO, Vec3::Y * girth * 1.4, girth * 1.22, girth * 1.22, 1, 0);
+        let turn = self.rng.next() * std::f32::consts::TAU;
+        for i in 0..stems {
+            let az = turn + (i as f32 + self.rng.between((-0.2, 0.2))) * std::f32::consts::TAU / stems as f32;
+            let d = Vec3::new(az.cos(), 0.0, az.sin());
+            let splay = if stems == 1 { self.rng.between((0.0, 0.07)) } else { self.rng.between((0.10, 0.22)) };
+            let h = height * if i == 0 { 1.0 } else { self.rng.between((0.75, 0.95)) };
+            let r = girth * if stems == 1 { 1.0 } else { 0.8 } * h / height;
+            let base = d * if stems == 1 { 0.0 } else { r * 0.7 };
+            let top = base + d * h * splay * 0.6 + Vec3::Y * h + self.around() * h * 0.03;
+            let ctrl = base + d * h * splay * 0.9 + Vec3::Y * h * 0.45;
+            let thick = |u: f32| (r * (1.0 - 0.9 * u)).max(2.2);
+            let stem = self.bent(Some(foot), base, ctrl, top, thick(0.0), thick(1.0), 7, 0);
+            // Branches, spiralling up the stem from a third of the way.
+            let nb = ((16.0 * age.powf(0.7)) as u32).max(6);
+            for k in 0..nb {
+                let u = 0.32 + 0.66 * (k as f32 + self.rng.next()) / nb as f32;
+                let on = self.along(stem, 7, u);
+                let a = k as f32 * 2.399_963 + self.rng.next();
+                let out = Vec3::new(a.cos(), 0.0, a.sin());
+                // (Longest about half way up: a narrow oval crown.)
+                let shape = (1.0 - ((u - 0.5) / 0.55).powi(2)).max(0.25);
+                let len = height * 0.17 * shape * self.rng.between((0.7, 1.1));
+                let bend = on.1 + (out * 0.35 + Vec3::Y * 0.55) * len;
+                let end = on.1 + out * len * 0.85 + Vec3::Y * len * 0.22;
+                let rb = (on.2 * 0.4).max(2.3).min(on.2);
+                let branch = self.bent(Some(on.0), on.1, bend, end, rb, (rb * 0.7).max(2.2).min(rb), 2, 1);
+                for v in [0.5, 0.78, 1.0] {
+                    let w = height * 0.034 * shape.sqrt() * self.rng.between((0.8, 1.25));
+                    let radii = Vec3::new(w * self.rng.between((1.0, 1.3)), w * self.rng.between((1.5, 2.1)), w * self.rng.between((1.0, 1.3)));
+                    let from = self.along(branch, 2, v);
+                    let c = from.1 - Vec3::Y * radii.y * 0.55 + self.around() * w * 0.3;
+                    // (A twig that hangs to the middle of its mass.)
+                    self.bearing(from, from.1.lerp(c, 0.5) + out * w * 0.2, c, 1.0, c, radii);
+                }
+            }
+            // And the top of the stem.
+            let w = height * 0.034;
+            let from = self.along(stem, 7, 1.0);
+            let aside = self.around() * w * 0.2;
+            self.bearing(from, top - Vec3::Y * w * 0.3 + aside, top - Vec3::Y * w * 0.6, 1.0, top - Vec3::Y * w * 0.6, Vec3::new(w, w * 1.7, w));
+        }
+    }
+
     /// One limb of an oak and all it carries: it runs part of the way
     /// toward the places it must reach, with a kink, then divides in two.
     /// It leaves the way the wood it grows from was running (`heading`)
@@ -971,7 +1081,9 @@ pub fn grow(species: Species, seed: u32, age: f32) -> Skeleton {
     match species {
         Species::Oak | Species::Camphor => g.oak(height, girth),
         Species::Bush => g.bush(height, seed % 3),
-        Species::Fir | Species::TallOak | Species::Birch | Species::Pine => {
+        Species::Pine => g.pine(height, girth),
+        Species::Birch => g.birch(height, girth),
+        Species::Fir | Species::TallOak => {
             let lean = (Vec3::Y + g.rng.any_way() * g.form.orders[0].wander * 0.3).normalize();
             g.limb(0, None, Vec3::ZERO, lean, height, girth);
             let roots = g.form.roots;
