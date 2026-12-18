@@ -3,6 +3,7 @@
 //! as distances from their surface at the corners of the cells. And the
 //! trees' leaf cards, chunk by chunk.
 
+use crate::store::Stored;
 use crate::octree::{self, POINTS, UNIT, Voxels, at};
 use crate::rings::{self, CHUNK};
 use crate::terrain::{self, Boulder};
@@ -192,6 +193,11 @@ pub struct Column {
     foliage: Arc<Vec<(Arc<Skeleton>, Vec3)>>,
     /// The leaf cards whose feet are in it, as its ring draws them.
     cards: Arc<Vec<trees::Card>>,
+    /// What was added to the land as octrees (shapes.rs): each shape
+    /// of the world's that is in it, the level it is read at (the
+    /// column's, or the finest the shape is kept at), and which chunks
+    /// of the column of that level it is in.
+    shapes: Arc<Vec<(Stored, usize, Vec<i32>)>>,
     /// The lowest and highest the surface gets in it as the land is made, before any change by hand (cm).
     made: (f32, f32),
     /// What was changed by hand in it (`edits`), in order, each with its middle from the column's corner (cm).
@@ -262,7 +268,20 @@ impl Column {
         for (lo, hi) in foliage.iter().filter_map(|(tree, foot)| tree.foliage.bounds().map(|(lo, hi)| (lo.y + foot.y - trees::Foliage::reach(s as f32), hi.y + foot.y + trees::Foliage::reach(s as f32)))) {
             (low, top) = (low.min(lo), top.max(hi));
         }
-        Column { l, corner: (x0, z0), ground: Arc::new(ground), boulders: Arc::new(boulders), sticks: Arc::new(sticks), known: Arc::new(known), foliage: Arc::new(foliage), cards: Arc::new(cards), made: (low, top), edits: Vec::new(), low, high: top }.changed()
+        // (The chunks the world has a shape in are the column's too, whatever the land does there.)
+        let mut shapes = Vec::new();
+        let reach = IVec3::new(s, 0, s);
+        for shape in crate::store::shapes_reaching(IVec3::new(x0, i32::MIN, z0) - reach, IVec3::new(x0 + rings::chunk_size(l), i32::MAX, z0 + rings::chunk_size(l)) + reach) {
+            // (Land of wider cells than any it is kept in does not show it.)
+            let read = l.max(shape.finest as usize);
+            let size = rings::chunk_size(read);
+            let chunks = if l > shape.coarsest as usize { Vec::new() } else { crate::store::shape_chunks(shape.id, read, x0.div_euclid(size), z0.div_euclid(size)) };
+            if let (Some(&lowest), Some(&highest)) = (chunks.iter().min(), chunks.iter().max()) {
+                (low, top) = (low.min((lowest * size + s) as f32), top.max(((highest + 1) * size - 2 * s) as f32));
+                shapes.push((shape, read, chunks));
+            }
+        }
+        Column { l, shapes: Arc::new(shapes), corner: (x0, z0), ground: Arc::new(ground), boulders: Arc::new(boulders), sticks: Arc::new(sticks), known: Arc::new(known), foliage: Arc::new(foliage), cards: Arc::new(cards), made: (low, top), edits: Vec::new(), low, high: top }.changed()
     }
 
     /// The column with the changes by hand as they are now: the land
@@ -284,6 +303,106 @@ impl Column {
             }
         }
         Column { edits, low, high: top, ..self.clone() }
+    }
+
+    /// The world's shapes in chunk `cy`, each as a lattice like the
+    /// land's own: how far each point is from its surface, and of what
+    /// it is there. None for one the chunk is all inside.
+    ///
+    /// A shape kept at the column's level is read as it is. Under the
+    /// finest level it is kept at, the chunk of that level which this
+    /// one is in is read, and the distances between its points worked
+    /// out from those at its points: the surface is the same one, to
+    /// the finer cells.
+    fn stored(&self, cy: i32) -> Vec<Option<(Vec<i16>, Vec<(u8, u8)>)>> {
+        let mut found = Vec::new();
+        let origin = IVec3::new(self.corner.0, cy * rings::chunk_size(self.l), self.corner.1);
+        for (shape, read, chunks) in self.shapes.iter() {
+            let within = origin.div_euclid(IVec3::splat(rings::chunk_size(*read)));
+            if !chunks.contains(&within.y) {
+                continue;
+            }
+            let kept = |found: &mut Vec<_>| match crate::store::shape(shape.id, *read, within.x, within.y, within.z).map(|bytes| crate::compact::decode(&bytes)) {
+                Some(Voxels::Tree(tree)) => Some(tree.lattice()),
+                Some(Voxels::Solid) => {
+                    found.push(None);
+                    None
+                }
+                _ => None,
+            };
+            if *read == self.l {
+                let theirs = kept(&mut found);
+                found.extend(theirs.map(Some));
+                continue;
+            }
+            // (The chunks of a column are made one after another, and
+            // many are in the same chunk of theirs: the last one read
+            // is kept by each thread, 1.1 MB.)
+            thread_local! {
+                static LAST: std::cell::RefCell<Option<((u32, usize, IVec3), std::rc::Rc<(Vec<i16>, Vec<(u8, u8)>)>)>> = const { std::cell::RefCell::new(None) };
+            }
+            let which = (shape.id, *read, within);
+            let last = LAST.with_borrow(|last| last.as_ref().filter(|last| last.0 == which).map(|last| last.1.clone()));
+            let Some(theirs) = last.or_else(|| kept(&mut found).map(std::rc::Rc::new)) else { continue };
+            LAST.set(Some((which, theirs.clone())));
+            let (theirs, of) = &*theirs;
+            // One of their cells is `wide` of this chunk's, and the chunk
+            // starts `from` cells into theirs. Their cells are gone
+            // through: one further from the surface at all its corners
+            // than a cell of this chunk is all out of the shape or all
+            // in it, here too, and only the others have the distances
+            // between their corners worked out.
+            let wide = 1usize << (read - self.l);
+            let near = UNIT / wide as f32;
+            let from = ((origin - within * rings::chunk_size(*read)) / rings::cell(self.l)).as_usizevec3();
+            let (first, last) = (from / wide, (from + POINTS - 2) / wide);
+            let (mut lattice, mut made) = (vec![UNIT as i16; theirs.len()], vec![(0, 0); theirs.len()]);
+            let (mut out, mut inside) = (true, true);
+            for cell in (first.y..=last.y).flat_map(|y| (first.z..=last.z).flat_map(move |z| (first.x..=last.x).map(move |x| glam::USizeVec3::new(x, y, z)))) {
+                let corners: [usize; 8] = std::array::from_fn(|c| at(cell.x + (c & 1), cell.y + (c >> 1 & 1), cell.z + (c >> 2)));
+                let d = corners.map(|i| theirs[i] as f32);
+                let (least, most) = d.iter().fold((f32::MAX, f32::MIN), |(least, most), &d| (least.min(d), most.max(d)));
+                if least >= near {
+                    inside = false;
+                    continue;
+                }
+                out = false;
+                // (This chunk's points that are in the cell, its sides too.)
+                let lo = (cell * wide).saturating_sub(from);
+                let hi = ((cell + 1) * wide - from).min(glam::USizeVec3::splat(POINTS - 1));
+                if most <= -near {
+                    for y in lo.y..=hi.y {
+                        for z in lo.z..=hi.z {
+                            lattice[at(lo.x, y, z)..=at(hi.x, y, z)].fill(-(UNIT as i16));
+                        }
+                    }
+                    continue;
+                }
+                inside = false;
+                // (Of what: as a corner of the cell that is of anything.)
+                let material = corners.iter().map(|&i| of[i]).find(|of| of.0 != 0).unwrap_or((0, 0));
+                let part = |p: usize, axis: usize| (from[axis] + p - cell[axis] * wide) as f32 / wide as f32;
+                for y in lo.y..=hi.y {
+                    let ty = part(y, 1);
+                    for z in lo.z..=hi.z {
+                        let tz = part(z, 2);
+                        let along: [f32; 2] = std::array::from_fn(|x| {
+                            let across = |c: usize| d[c | x] * (1.0 - ty) + d[c | x | 2] * ty;
+                            (across(0) * (1.0 - tz) + across(4) * tz) * wide as f32
+                        });
+                        for x in lo.x..=hi.x {
+                            let tx = part(x, 0);
+                            let i = at(x, y, z);
+                            (lattice[i], made[i]) = ((along[0] * (1.0 - tx) + along[1] * tx).clamp(-UNIT, UNIT).round() as i16, material);
+                        }
+                    }
+                }
+            }
+            if !out {
+                found.push((!inside).then_some((lattice, made)));
+            }
+        }
+        found
     }
 
     /// The chunks of the column that the surface may pass through, bottom
@@ -366,7 +485,8 @@ impl Column {
         let wood = wood(&self.sticks, &self.known, origin, s);
         let over_the_ground = near.iter().all(|&(_, hi)| hi < 0);
         let reaches = |lo: Vec3, hi: Vec3| lo.cmple(origin + (POINTS - 1) as f32 * s).all() && hi.cmpge(origin).all();
-        let built = self.edits.iter().any(|(at, edit)| edit.material.is_some() && reaches(*at - edit.size - s, *at + edit.size + s));
+        let stored = self.stored(cy);
+        let built = !stored.is_empty() || self.edits.iter().any(|(at, edit)| edit.material.is_some() && reaches(*at - edit.size - s, *at + edit.size + s));
         if over_the_ground && !leafy && !built && wood.iter().all(|w| w.2.iter().all(|w| w.0 >= s)) && !self.boulders.iter().any(|b| reaches(b.centre - b.radii, b.centre + b.radii)) {
             return Voxels::Empty;
         }
@@ -383,7 +503,7 @@ impl Column {
         };
         // A shape's own material, where it is nearer than the ground, and
         // for wood its direction: none where the chunk is land alone.
-        let shapes = leafy || !wood.is_empty() || !self.boulders.is_empty() || !self.edits.is_empty();
+        let shapes = leafy || !wood.is_empty() || !self.boulders.is_empty() || !self.edits.is_empty() || !stored.is_empty();
         let mut made = vec![(0u8, 0u8); if shapes { lattice.len() } else { 0 }];
         for b in self.boulders.iter() {
             let lo = ((b.centre - b.radii - origin) / s).floor().max(Vec3::ZERO);
@@ -441,6 +561,22 @@ impl Column {
             if d < from_ground(&self.ground[i % POINTS + POINTS * (i / POINTS % POINTS)], i / (POINTS * POINTS)) && kept(d) <= lattice[i] {
                 lattice[i] = kept(d);
                 made[i] = bark;
+            }
+        }
+        // The world's shapes: each is there wherever it is nearer
+        // than what the land has, like a boulder. (A chunk that is
+        // all inside one is solid, with no material: what a hole lays
+        // bare of it is rock.)
+        for shape in &stored {
+            match shape {
+                None => lattice.fill(-(UNIT as i16)),
+                Some((theirs, of)) => {
+                    for i in 0..lattice.len() {
+                        if theirs[i] < lattice[i] {
+                            (lattice[i], made[i]) = (theirs[i], of[i]);
+                        }
+                    }
+                }
             }
         }
         // What was changed by hand, last and in the order it was made:

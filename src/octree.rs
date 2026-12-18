@@ -336,6 +336,32 @@ impl Tree {
         out
     }
 
+    /// How far each of the chunk's lattice points is from the surface
+    /// (see `build`): what its cells say of their corners, and a whole
+    /// cell inside or outside where no cell says. And beside each, the
+    /// material and the direction of wood of a cell it is a corner of
+    /// (0, 0 where it is of none).
+    pub fn lattice(&self) -> (Vec<i16>, Vec<(u8, u8)>) {
+        let far = UNIT as i16;
+        let mut lattice = vec![far; POINTS * POINTS * POINTS];
+        let mut made = vec![(0, 0); lattice.len()];
+        self.leaves(0, [0; 3], CHUNK as usize, &mut |[x, y, z], width, solid| {
+            for y in y..=y + width {
+                for z in z..=z + width {
+                    lattice[at(x, y, z)..=at(x + width, y, z)].fill(if solid { -far } else { far });
+                }
+            }
+        });
+        // (After the cubes that are empty or solid: a corner they share with a cell is the cell's.)
+        self.cells([0; 3], [CHUNK as usize - 1; 3], &mut |[x, y, z], cell| {
+            for (c, d) in cell.corners.into_iter().enumerate() {
+                let i = at(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2));
+                (lattice[i], made[i]) = ((d * UNIT).round() as i16, (cell.material, cell.axis));
+            }
+        });
+        (lattice, made)
+    }
+
     /// See `Voxels::distance`.
     fn distance(&self, p: Vec3) -> f32 {
         let last = Vec3::splat(CHUNK as f32 - 1.0);

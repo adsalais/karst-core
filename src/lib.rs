@@ -38,6 +38,12 @@
 //!   --save DIR                 the folder the game is kept in: what was dug and built, and where
 //!                              the player is. In a window it is karst8/save in the user's data
 //!                              folder if not said; without a window nothing is kept if not said
+//!   --world DIR                the folder of what was added to the world by hand: shapes kept as
+//!                              octrees, and changes. None if not said: the world is the land alone
+//!   --edit-world               what is dug and built now is the world's, kept there, not the player's
+//!   --arch " x,z,span,cell"    first adds an arch of rock that wide (metres) to the world, standing
+//!                              at x, z, kept in cells of that many cm at the finest (a power of
+//!                              two): a shape to try the world's octrees on
 //!   --cache MB --parked MB     how much the streamer's cache may hold (3000), and the chunks kept on
 //!                              the graphics card when no ring shows them (1000)
 //!
@@ -76,8 +82,9 @@ mod mesher;
 mod occlusion;
 mod octree;
 mod rings;
-mod save;
+mod shapes;
 mod sky;
+mod store;
 mod stream;
 mod walk;
 mod weather;
@@ -92,12 +99,12 @@ use std::time::{Duration, Instant};
 
 /// The value after `name` among the arguments.
 /// The options there are: those that are followed by a value, and those that are not.
-const VALUED: [&str; 34] = [
+const VALUED: [&str; 36] = [
     "--cam", "--sun", "--hour", "--month", "--weather", "--temp", "--mist", "--fog", "--rays", "--scene", "--pixels-per-cell", "--forest", "--spacing", "--cache", "--parked",
-    "--screenshot", "--width", "--height", "--frames", "--kept", "--loading", "--run", "--metres", "--brush", "--save",
+    "--screenshot", "--width", "--height", "--frames", "--kept", "--loading", "--run", "--metres", "--brush", "--save", "--world", "--arch",
     "--texture", "--tree", "--orbit", "--look", "--moved", "--age", "--seed", "--snow", "--scroll",
 ];
-const PLAIN: [&str; 11] = ["--voxels", "--steps", "--every-pixel", "--no-taa", "--fixed-exposure", "--no-occlusion", "--overlay", "--ui", "--back", "--dig", "--build"];
+const PLAIN: [&str; 12] = ["--voxels", "--steps", "--every-pixel", "--no-taa", "--fixed-exposure", "--no-occlusion", "--overlay", "--ui", "--back", "--dig", "--build", "--edit-world"];
 
 /// Says what is wrong with the command line and leaves.
 fn refuse(what: String) -> ! {
@@ -339,8 +346,22 @@ pub fn run(viewer: bool) {
         let data = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).or_else(|| Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))?;
         (!viewer && !picture_asked).then(|| data.join("karst8/save"))
     });
+    // The world's own store, before any land is made: what is in it is part of the land.
+    if let Some(folder) = arg::<String>(&args, "--world").map(std::path::PathBuf::from).filter(|_| !viewer) {
+        store::open(&folder, true);
+        if flag(&args, "--edit-world") {
+            store::edit_world();
+        }
+        if let Some(arch) = numbers(&args, "--arch", 4) {
+            let (x, z) = (arch[0] * 100.0, arch[1] * 100.0);
+            let t = Instant::now();
+            let finest = (arch[3].max(1.0).log2().round() as usize).min(rings::RINGS - 1);
+            let (chunks, bytes) = shapes::arch(x, terrain::height(x as i32, z as i32) as f64, z, arch[2] as f32 * 100.0, finest);
+            println!("an arch of {} m kept in the world: {chunks} chunks, {:.1} MB, in {:.1} s", arch[2], bytes as f64 / 1e6, t.elapsed().as_secs_f64());
+        }
+    }
     if let Some(folder) = folder.filter(|_| !viewer) {
-        save::open(&folder);
+        store::open(&folder, false);
         // (Where it says, not where the save does, if a place is asked for.)
         start.resume = !flag(&args, "--cam");
     }
