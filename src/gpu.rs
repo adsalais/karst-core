@@ -611,6 +611,7 @@ impl Renderer {
             ("NEEDLES: u32", format!("{}u", crate::terrain::NEEDLES)),
             ("BIRCH_LEAVES: u32", format!("{}u", crate::terrain::BIRCH_LEAVES)),
             ("GINKGO_LEAVES: u32", format!("{}u", crate::terrain::GINKGO_LEAVES)),
+            ("WILLOW_LEAVES: u32", format!("{}u", crate::terrain::WILLOW_LEAVES)),
             ("BARK: u32", format!("{}u", crate::terrain::BARK)),
             ("BIRCH: u32", format!("{}u", crate::terrain::BIRCH)),
             ("PINE_BARK: u32", format!("{}u", crate::terrain::PINE_BARK)),

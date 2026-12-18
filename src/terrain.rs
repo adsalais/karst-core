@@ -28,12 +28,14 @@ pub const LEAVES: u8 = 14;
 /// A birch's leaves and a ginkgo's: as `LEAVES`, of another shape and colour.
 pub const BIRCH_LEAVES: u8 = 26;
 pub const GINKGO_LEAVES: u8 = 27;
+/// A willow's: narrow, on hanging twigs.
+pub const WILLOW_LEAVES: u8 = 32;
 /// A conifer's foliage: kept all year.
 pub const NEEDLES: u8 = 15;
 
 /// Is it a tree's foliage?
 pub fn foliage(material: u8) -> bool {
-    matches!(material, LEAVES | BIRCH_LEAVES | GINKGO_LEAVES | NEEDLES)
+    matches!(material, LEAVES | BIRCH_LEAVES | GINKGO_LEAVES | WILLOW_LEAVES | NEEDLES)
 }
 
 pub fn hash3(x: i32, y: i32, z: i32, seed: u32) -> u32 {

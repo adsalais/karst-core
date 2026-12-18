@@ -34,8 +34,9 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 }
 
 // How much crown a ray straight down at `xz` from the camera comes through, as a share of `CROWN_FULL`.
-// Beside it, in the map's second and third numbers: what share of the
-// crowns over a column are a birch's, and a ginkgo's (the rest an
+// Beside it, in the map's three other numbers: what share of the crowns
+// over a column are a birch's, a ginkgo's and a maple's, and in the
+// fourth number of the map of the sky's light a willow's (the rest an
 // oak's kind): whose leaves lie there.
 // (`crown_found`: what `leaves_near` said of that ray. `crown_top`: where the rays start, cm above the camera.)
 var<private> crown_found: vec4<f32>;
@@ -66,16 +67,19 @@ fn fs(@builtin(position) fc: vec4<f32>) -> Maps {
     // Its middle, from the camera.
     let middle = vec2<f32>(column * CROWNS_COL - whole) + 0.5 * f32(CROWNS_COL) - part;
     var beside = 0.0;
-    // (Whose crowns the five rays came through: all of it, a birch's, a ginkgo's.)
-    var whose = vec3<f32>(0.0);
+    // (Whose crowns the five rays came through: all of it, and a birch's, a ginkgo's, a maple's, a willow's.)
+    var all = 0.0;
+    var whose = vec4<f32>(0.0);
     for (var k = 0; k < 4; k++) {
         let a = f32(k) * 1.5707963 + 0.3;
         beside += crown_over(middle + vec2<f32>(cos(a), sin(a)) * CROWN_DRIFT);
-        whose += vec3<f32>(leaves_crown, leaves_kinds);
+        all += leaves_crown;
+        whose += leaves_kinds;
     }
     // (The middle ray last: what it leaves behind it is read here.)
     let own = crown_over(middle);
-    whose += vec3<f32>(leaves_crown, leaves_kinds);
+    all += leaves_crown;
+    whose = (whose + leaves_kinds) / max(all, 1e-3);
     let top = cam_alt() + crown_top();
-    return Maps(vec4<f32>(max(own, 0.9 * beside / 4.0), whose.yz / max(whose.x, 1e-3), 1.0), vec4<f32>(crown_found.x, top - crown_found.y, top - leaves_end, 0.0));
+    return Maps(vec4<f32>(max(own, 0.9 * beside / 4.0), whose.xyz), vec4<f32>(crown_found.x, top - crown_found.y, top - leaves_end, whose.w));
 }
