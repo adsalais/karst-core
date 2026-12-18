@@ -79,6 +79,16 @@ pub fn keep(distance: impl Fn(DVec3) -> f32 + Sync, lo: IVec3, hi: IVec3, materi
     (chunks.into_inner(), bytes.into_inner())
 }
 
+/// Whether the place `p` (cm) is inside a shape of the world's. (Read from the finest level the shape is kept at.)
+pub fn holds(p: IVec3) -> bool {
+    store::shapes_reaching(p, p).into_iter().any(|shape| {
+        let (l, size) = (shape.finest as usize, rings::chunk_size(shape.finest as usize));
+        let chunk = p.div_euclid(IVec3::splat(size));
+        let kept = store::shape(shape.id, l, chunk.x, chunk.y, chunk.z).map(|bytes| compact::decode(&bytes));
+        kept.is_some_and(|voxels| voxels.distance((p - chunk * size).as_vec3() / rings::cell(l) as f32) < 0.0)
+    })
+}
+
 /// How far `p` is from a ring standing across x, its middle at
 /// `middle`: `span` cm wide between its feet, a fifth of that thick.
 fn ring(p: DVec3, middle: DVec3, span: f32) -> f32 {
@@ -138,6 +148,9 @@ mod tests {
             }
         }
         assert!(tried > 3_000, "only {tried} points near the surface were tried");
+        // (And a place is told to be in it or not: in the wood of the ring at its top and its side, not in its middle nor beside it.)
+        let at = |x: f64, y: f64, z: f64| holds((middle + DVec3::new(x, y, z)).as_ivec3());
+        assert!(at(0.0, 1000.0, 0.0) && at(-1000.0, 3.0, 150.0) && !at(0.0, 3.0, 0.0) && !at(-1000.0, 3.0, 260.0) && !at(0.0, 1300.0, 0.0));
         let _ = std::fs::remove_dir_all(&folder);
     }
 }
