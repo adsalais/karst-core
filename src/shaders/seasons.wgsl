@@ -29,6 +29,28 @@ fn leaf_cover(m: f32) -> f32 {
     return select(smoothstep(2.4, 4.3, m), 1.0 - smoothstep(9.9, 11.4, m), m > 7.0);
 }
 
+// The same for each kind of tree (`leaf_kind`), now: its own calendar
+// where it has one, the common one (`leaf_cover`) for the rest. A
+// ginkgo keeps its leaves till they are all yellow, then drops them in
+// two weeks. A cherry is covered from late March: by its flowers first
+// (`cherry_flowers`), which its leaves take the place of.
+fn leaf_cover_of(kind: u32) -> f32 {
+    let m = globals.clock.y;
+    if (kind == 2u && m > 7.0) {
+        return 1.0 - smoothstep(10.35, 10.75, m);
+    }
+    if (kind == 5u && m <= 7.0) {
+        return smoothstep(2.2, 2.9, m);
+    }
+    return leaf_cover(m);
+}
+
+// Is a cherry's spray its flowers now, or its leaves? In flower from
+// late March to mid-April.
+fn cherry_flowers() -> bool {
+    return globals.clock.y > 2.0 && globals.clock.y < 3.6;
+}
+
 // How far the leaves have turned to their autumn colour (September to mid-October).
 fn leaf_turn(m: f32) -> f32 {
     return smoothstep(8.5, 10.3, m);
@@ -41,7 +63,11 @@ fn leaf_turn(m: f32) -> f32 {
 fn season_leaf(c: vec3<f32>, kind: u32, v: f32) -> vec3<f32> {
     let m = globals.clock.y;
     // New leaves are pale and yellow-green.
-    let o = c * mix(vec3<f32>(1.0), vec3<f32>(1.32, 1.28, 0.72), leaf_fresh(m));
+    var o = c * mix(vec3<f32>(1.0), vec3<f32>(1.32, 1.28, 0.72), leaf_fresh(m));
+    if (kind == 5u && cherry_flowers()) {
+        // (A cherry's flowers, pale pink, for as long as its sprays are drawn as flowers. Fading to the leaves' green over two weeks, the crown was grey for those weeks: leaves in a colour between the two.)
+        o = vec3<f32>(0.85, 0.62, 0.68);
+    }
     let turn = leaf_turn(m + (v - 0.5) * 0.9);
     if (turn <= 0.0) {
         return o;
@@ -58,6 +84,9 @@ fn season_leaf(c: vec3<f32>, kind: u32, v: f32) -> vec3<f32> {
     } else if (kind == 4u) {
         // (A maple: scarlet.)
         a = mix(vec3<f32>(0.74, 0.06, 0.035), vec3<f32>(0.80, 0.20, 0.03), v);
+    } else if (kind == 5u) {
+        // (A cherry: orange to red.)
+        a = mix(vec3<f32>(0.80, 0.36, 0.05), vec3<f32>(0.66, 0.14, 0.05), v);
     }
     // The last leaves to hang on are brown.
     a = mix(a, vec3<f32>(0.27, 0.15, 0.07), smoothstep(10.4, 11.4, m) * 0.7);
@@ -69,12 +98,12 @@ const LEAF: vec3<f32> = vec3<f32>(0.075, 0.19, 0.045);
 
 // Is it a broadleaf's foliage: what falls in autumn?
 fn is_broadleaf(material: u32) -> bool {
-    return material == LEAVES || material == BIRCH_LEAVES || material == GINKGO_LEAVES || material == WILLOW_LEAVES || material == MAPLE_LEAVES;
+    return material == LEAVES || material == BIRCH_LEAVES || material == GINKGO_LEAVES || material == WILLOW_LEAVES || material == MAPLE_LEAVES || material == CHERRY_LEAVES;
 }
 
-// Whose leaves: 0 an oak's, 1 a birch's, 2 a ginkgo's, 3 a willow's, 4 a maple's.
+// Whose leaves: 0 an oak's, 1 a birch's, 2 a ginkgo's, 3 a willow's, 4 a maple's, 5 a cherry's.
 fn leaf_kind(material: u32) -> u32 {
-    return select(select(select(select(0u, 1u, material == BIRCH_LEAVES), 2u, material == GINKGO_LEAVES), 3u, material == WILLOW_LEAVES), 4u, material == MAPLE_LEAVES);
+    return select(select(select(select(select(0u, 1u, material == BIRCH_LEAVES), 2u, material == GINKGO_LEAVES), 3u, material == WILLOW_LEAVES), 4u, material == MAPLE_LEAVES), 5u, material == CHERRY_LEAVES);
 }
 
 // Their summer colour (a birch's a light, fresh yellow-green, Karst's; a ginkgo's lighter and yellower than an oak's).
@@ -86,6 +115,8 @@ fn leaf_summer(kind: u32) -> vec3<f32> {
         case 3u: { return LEAF * vec3<f32>(1.35, 1.30, 1.15); }
         // (A maple's: a fresh light green.)
         case 4u: { return LEAF * vec3<f32>(1.15, 1.32, 0.70); }
+        // (A cherry's: a little darker and bluer than an oak's.)
+        case 5u: { return LEAF * vec3<f32>(0.92, 1.0, 0.85); }
         default: { return LEAF; }
     }
 }
@@ -128,6 +159,10 @@ fn season_grass(c: vec3<f32>) -> vec3<f32> {
 const BIRCH_CHALK: vec3<f32> = vec3<f32>(0.80, 0.79, 0.74);
 const BIRCH_MARK: vec3<f32> = vec3<f32>(0.06, 0.055, 0.05);
 const BIRCH_MARKED: f32 = 0.07;
+// A cherry's bark, the pale lines across it, and the share of the bark they are taken to cover.
+const CHERRY_DARK: vec3<f32> = vec3<f32>(0.26, 0.13, 0.105);
+const CHERRY_LINE: vec3<f32> = vec3<f32>(0.50, 0.37, 0.28);
+const CHERRY_LINED: f32 = 0.06;
 
 fn albedo(material: u32) -> vec3<f32> {
     switch material {
@@ -145,6 +180,8 @@ fn albedo(material: u32) -> vec3<f32> {
         case GINKGO_LEAVES: { return season_leaf(leaf_summer(2u), 2u, 0.5); }
         case WILLOW_LEAVES: { return season_leaf(leaf_summer(3u), 3u, 0.5); }
         case MAPLE_LEAVES: { return season_leaf(leaf_summer(4u), 4u, 0.5); }
+        case CHERRY_LEAVES: { return season_leaf(leaf_summer(5u), 5u, 0.5); }
+        case CHERRY_BARK: { return mix(CHERRY_DARK, CHERRY_LINE, CHERRY_LINED); }
         case 15u: { return vec3<f32>(0.035, 0.10, 0.045); }  // needles (Karst's)
         default: { return vec3<f32>(1.0, 0.0, 1.0); }
     }

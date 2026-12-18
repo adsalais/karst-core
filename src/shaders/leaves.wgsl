@@ -39,7 +39,8 @@ fn through_leaves(cm: f32) -> f32 {
 // the stalk, widest past the middle, lobed; a birch's, a rounded
 // triangle with a drawn-out point and a toothed edge (Karst's); a
 // ginkgo's, a fan on a long stalk, widest near its end; a willow's, a
-// narrow blade; a maple's, in points like a hand.
+// narrow blade; a maple's, in points like a hand; a cherry's, an oval
+// with a point.
 fn leaf_half(kind: u32, a: f32) -> f32 {
     if (a <= 0.0 || a >= 1.0) {
         return 0.0;
@@ -57,6 +58,10 @@ fn leaf_half(kind: u32, a: f32) -> f32 {
     if (kind == 4u) {
         // (A maple's: a stalk, then three points a side and one at the end.)
         return max(0.012, 0.56 * min(max(a - 0.12, 0.0) / 0.15, 1.0) * sqrt(1.0 - a) * (0.4 + 0.6 * pow(abs(cos((a - 0.3) * 11.0)), 1.5)));
+    }
+    if (kind == 5u) {
+        // (A cherry's: an oval drawn out to a point, finely toothed.)
+        return 0.30 * pow(a, 0.55) * pow(1.0 - a, 0.8) * (0.95 + 0.05 * cos(a * 90.0));
     }
     if (a <= 0.04) {
         return 0.0;
@@ -145,6 +150,17 @@ fn shoot_soft(kind: u32, uv: vec2<f32>, blur: f32) -> f32 {
         }
         return covered;
     }
+    if (kind == 5u && cherry_flowers()) {
+        // A cherry in flower: flowers of five petals in twos and threes along the bare twig.
+        var covered = strip(0.008 - abs(p.x), 0.008, blur) * f32(p.y < 0.9);
+        for (var k = 0; k < 9; k++) {
+            let middle = vec2<f32>(0.20 * sin(f32(k) * 2.4), 0.08 + f32(k) * 0.1);
+            let d = p - middle;
+            let reach = 0.105 * (0.62 + 0.38 * abs(cos(2.5 * atan2(d.y, d.x) + f32(k))));
+            covered = max(covered, strip(reach - length(d), reach, blur));
+        }
+        return covered;
+    }
     if (kind == 4u) {
         // A maple's: small leaves in pairs, face to face along a thin twig, and one at its end.
         var covered = strip(0.006 - abs(p.x), 0.006, blur) * f32(p.y < 0.7);
@@ -154,7 +170,7 @@ fn shoot_soft(kind: u32, uv: vec2<f32>, blur: f32) -> f32 {
         }
         return max(covered, leaf(4u, p - vec2<f32>(0.0, 0.62), vec2<f32>(0.0, 1.0), 0.36, blur));
     }
-    // An oak's (Karst's), and a ginkgo's of its own leaves: fans that stand out from the twig on their stalks.
+    // An oak's (Karst's) and, as an oak's, a cherry's in leaf; and a ginkgo's of its own leaves: fans that stand out from the twig on their stalks.
     let ginkgo = kind == 2u;
     var covered = strip(0.010 - abs(p.x), 0.010, blur) * f32(p.y < 0.66);
     for (var k = 0; k < 5; k++) {

@@ -565,6 +565,18 @@ fn bark(m: u32, axis: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, wide
         out.normal = normalize(out.normal - (slope - n * dot(slope, n)) * 1.1);
         return out;
     }
+    if (m == CHERRY_BARK) {
+        // A cherry: dark red-brown and smooth, with pale lines across the
+        // trunk, 2 cm along it and some 20 cm round it. They go to what
+        // they come to on the whole where a pixel comes to cover them, as
+        // a birch's dashes.
+        let band = 0.88 + 0.24 * vnoise3(vec3<i32>(0), at, vec3<i32>(90, 16, 90));
+        let line = smoothstep(0.66, 0.70, vnoise3(vec3<i32>(0), at, vec3<i32>(20, 2, 20)));
+        let lines = mix(CHERRY_LINED, line, 1.0 - smoothstep(RELIEF_FROM * 2.0, RELIEF_GONE * 2.0, wide));
+        out.colour = look.colour / albedo(CHERRY_BARK) * mix(CHERRY_DARK * band, CHERRY_LINE, lines) * mix(1.0, furrowed, 0.2);
+        out.normal = normalize(out.normal - (slope - n * dot(slope, n)) * 0.8);
+        return out;
+    }
     if (m == PINE_BARK) {
         // A pine (Karst's): plates taller than wide, each of its own
         // tone from grey-brown to orange, and dark cracks between them,

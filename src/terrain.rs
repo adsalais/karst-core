@@ -32,12 +32,16 @@ pub const GINKGO_LEAVES: u8 = 27;
 pub const WILLOW_LEAVES: u8 = 32;
 /// A Japanese maple's: small, in pointed lobes like a hand.
 pub const MAPLE_LEAVES: u8 = 33;
+/// A cherry's: oval and pointed; in spring, its flowers.
+pub const CHERRY_LEAVES: u8 = 34;
+/// A cherry's bark: dark red-brown and smooth, with pale lines across it.
+pub const CHERRY_BARK: u8 = 35;
 /// A conifer's foliage: kept all year.
 pub const NEEDLES: u8 = 15;
 
 /// Is it a tree's foliage?
 pub fn foliage(material: u8) -> bool {
-    matches!(material, LEAVES | BIRCH_LEAVES | GINKGO_LEAVES | WILLOW_LEAVES | MAPLE_LEAVES | NEEDLES)
+    matches!(material, LEAVES | BIRCH_LEAVES | GINKGO_LEAVES | WILLOW_LEAVES | MAPLE_LEAVES | CHERRY_LEAVES | NEEDLES)
 }
 
 pub fn hash3(x: i32, y: i32, z: i32, seed: u32) -> u32 {
