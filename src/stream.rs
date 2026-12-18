@@ -89,6 +89,8 @@ struct Finished {
 #[derive(Default)]
 struct Cube {
     made: OnceLock<Made>,
+    /// TRIAL. Its octree as it would be with no mass of foliage in it, for the meshes of finer rings (`mesh::bare`): none if it has none.
+    bare: OnceLock<Option<Voxels>>,
     /// Its mesh and its octree for the rays, while they are not on the
     /// graphics card: made and not yet sent, or come too late to be
     /// wanted. What is sent is not kept here too (`Streamer::pump`).
@@ -270,6 +272,16 @@ impl Cache {
         Some(cube)
     }
 
+    /// TRIAL. Writes a chunk of `column` without its foliage too, if it was not (`Cube::bare`).
+    fn bare(&self, column: &Column, cube: &Cube, (l, cx, cy, cz): Place) {
+        cube.bare.get_or_init(|| {
+            let land = self.land(column, (l, cx, cz));
+            let voxels = land.leafy(cy).then(|| land.voxels_with(cy, false));
+            cube.count(self, voxels.as_ref().and_then(Voxels::tree).map_or(0, |tree| tree.0.len() * 4));
+            voxels
+        });
+    }
+
     /// No longer counts a cube that has been taken out of the cache.
     fn forget(&self, cube: &Cube) {
         let mut counted = cube.counted.lock().unwrap();
@@ -360,14 +372,18 @@ fn load(cache: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Loaded {
                 // Where the surface is made from the cells of the next ring (`mesh::from_wider`): the chunks of that
                 // ring this one's cells are in, and of each, which are the mesh's and where in it.
                 let mut wider = Vec::new();
-                if mesh::from_wider(l) {
-                    let (whole, half) = (rings::CHUNK, rings::CHUNK / 2);
-                    // (In cells of the next ring from the world's corner: the one before the mesh's first, and its last.)
-                    let (lo, hi) = ([cx, cy, cz].map(|c| c * half - 1), [cx, cy, cz].map(|c| c * half + half - 1));
+                let by = mesh::coarser(l);
+                if by > 0 {
+                    let (whole, part) = (rings::CHUNK, rings::CHUNK >> by);
+                    // (In cells of that ring from the world's corner: the one before the mesh's first, and its last.)
+                    let (lo, hi) = ([cx, cy, cz].map(|c| c * part - 1), [cx, cy, cz].map(|c| c * part + part - 1));
                     for (px, pz) in (lo[0].div_euclid(whole)..=hi[0].div_euclid(whole)).flat_map(|px| (lo[2].div_euclid(whole)..=hi[2].div_euclid(whole)).map(move |pz| (px, pz))) {
-                        let beside = cache.column((l + 1, px, pz));
+                        let beside = cache.column((l + by, px, pz));
                         for py in lo[1].div_euclid(whole)..=hi[1].div_euclid(whole) {
-                            let Some(cube) = cache.made(&beside, (l + 1, px, py, pz)) else { continue };
+                            let Some(cube) = cache.made(&beside, (l + by, px, py, pz)) else { continue };
+                            if mesh::bare(l) {
+                                cache.bare(&beside, &cube, (l + by, px, py, pz));
+                            }
                             let corner = [px, py, pz].map(|p| p * whole);
                             let first: [usize; 3] = std::array::from_fn(|axis| (lo[axis].max(corner[axis]) - corner[axis]) as usize);
                             let last: [usize; 3] = std::array::from_fn(|axis| (hi[axis].min(corner[axis] + whole - 1) - corner[axis]) as usize);
@@ -375,7 +391,11 @@ fn load(cache: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Loaded {
                         }
                     }
                 }
-                let taken: Vec<mesh::Taken> = wider.iter().filter_map(|(cube, first, last, moved)| cube.made.get().unwrap().voxels.tree().map(|tree| (tree, *first, *last, *moved))).collect();
+                fn voxels_of(cube: &Cube, bare: bool) -> &Voxels {
+                    let made = cube.made.get().unwrap();
+                    if bare { cube.bare.get().and_then(Option::as_ref).unwrap_or(&made.voxels) } else { &made.voxels }
+                }
+                let taken: Vec<mesh::Taken> = wider.iter().filter_map(|(cube, first, last, moved)| voxels_of(cube, mesh::bare(l)).tree().map(|tree| (tree, *first, *last, *moved))).collect();
                 let own = std::array::from_fn(|n| near[n].as_ref().and_then(|cube| cube.made.get().unwrap().voxels.tree()));
                 let surface = mesh::mesh(own, mesh::from_wider(l).then_some(&taken[..]), made.leaves, l);
                 let mesh = mesh::with_cards(&made.cards, rings::cell(l) as f32, surface);
@@ -1173,6 +1193,24 @@ impl Streamer {
 
     /// How much is loaded: columns, chunks with a mesh, their triangles,
     /// and the bytes all of it takes on the graphics card.
+    pub fn split(&self) -> Vec<(usize, [u64; 2], u64, u64)> { // TEMPSPLIT
+        let mut rings = vec![(0usize, [0u64; 2], 0u64, 0u64); RINGS];
+        for (key, stored) in &self.columns {
+            for chunk in stored.chunks.values() {
+                let ring = &mut rings[key.0];
+                ring.0 = key.0;
+                if let Some(mesh) = &chunk.mesh {
+                    let split = mesh.split();
+                    ring.1[0] += split[0] as u64 / 3;
+                    ring.1[1] += split[1] as u64 / 3;
+                    ring.2 += mesh.bytes();
+                }
+                ring.3 += chunk.nodes as u64 * 4;
+            }
+        }
+        rings
+    }
+
     pub fn loaded(&self) -> (usize, usize, usize, u64) {
         let meshes = || self.columns.values().flat_map(|s| s.chunks.values()).filter_map(|c| c.mesh.as_ref());
         let nodes: u64 = self.columns.values().flat_map(|s| s.chunks.values()).map(|c| c.nodes as u64).sum();

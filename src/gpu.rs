@@ -164,12 +164,16 @@ pub struct ChunkMesh {
     /// Whether any of it is a tree's foliage.
     leaves: bool,
     /// Its surface was made from cells twice as wide as its ring's (`mesh::from_wider`).
-    wider: bool,
+    wider: u8,
 }
 
 impl ChunkMesh {
     pub fn bytes(&self) -> u64 {
         self.parts.iter().flatten().map(Part::bytes).sum()
+    }
+
+    pub fn split(&self) -> [u32; 2] { // TEMPSPLIT
+        [0, 1].map(|i| self.parts[i].as_ref().map_or(0, |part| part.indices))
     }
 
     pub fn indices(&self) -> u32 {
@@ -1052,7 +1056,7 @@ impl Renderer {
                 drawn.hidden += 1;
                 continue;
             }
-            seen.push((far, Instance { chunk: corner.extend(rings::cell(d.ring) as f32).to_array(), ring: [d.ring as f32, d.under as u8 as f32, if d.mesh.wider { 2.0 } else { 1.0 }, 0.0] }, d.mesh));
+            seen.push((far, Instance { chunk: corner.extend(rings::cell(d.ring) as f32).to_array(), ring: [d.ring as f32, d.under as u8 as f32, d.mesh.wider.max(1) as f32, 0.0] }, d.mesh));
             drawn.chunks += 1;
             drawn.triangles += d.mesh.indices() as usize / 3;
         }

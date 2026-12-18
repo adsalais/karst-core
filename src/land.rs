@@ -447,6 +447,18 @@ impl Column {
 
     /// Chunk `cy` of the column.
     pub fn voxels(&self, cy: i32) -> Voxels {
+        self.voxels_with(cy, true)
+    }
+
+    /// TRIAL. Whether chunk `cy` has any mass of foliage in it.
+    pub fn leafy(&self, cy: i32) -> bool {
+        let s = rings::cell(self.l) as f32;
+        let origin = Vec3::new(0.0, (cy * CHUNK) as f32, 0.0) * s;
+        s >= trees::FOLIAGE_CELL && self.foliage.iter().any(|(tree, foot)| tree.foliage.touches(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s))
+    }
+
+    /// Chunk `cy` of the column; without `leaves`, as it would be with no mass of foliage in it (TRIAL: `mesh::bare`).
+    pub fn voxels_with(&self, cy: i32, leaves: bool) -> Voxels {
         let s = rings::cell(self.l) as f32;
         let origin = Vec3::new(0.0, (cy * CHUNK) as f32, 0.0) * s;
         // How far every lattice point is from the surface, as the octree
@@ -486,7 +498,7 @@ impl Column {
         // (And only in the rings whose cells are as wide as the foliage's own
         // or wider: the rays read it from there, `leaves_near` in rays.wgsl.)
         let touches = |(tree, foot): &(Arc<Skeleton>, Vec3)| tree.foliage.touches(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s);
-        let leafy = s >= trees::FOLIAGE_CELL && self.foliage.iter().any(touches);
+        let leafy = leaves && s >= trees::FOLIAGE_CELL && self.foliage.iter().any(touches);
         // (The wood is known this much further out than it is written, to clear the foliage from round it: below.)
         let sleeve = 2.0 * s;
         let wood = wood(&self.sticks, &self.known, origin, s);

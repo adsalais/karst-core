@@ -38,7 +38,7 @@ pub const CHUNK_BITS: u32 = 6;
 pub const CHUNK: i32 = 1 << CHUNK_BITS;
 /// How wide on the screen (pixels) a cell of the next ring is where a ring
 /// hands over to it, if nothing else is asked.
-pub const PIXELS: f32 = 2.0;
+pub const PIXELS: f32 = 1.0; // TRIAL: it was 2.0
 
 /// How far from the camera (in its cells) a ring hands over to the next,
 /// in a picture `height` pixels high that shows an angle of `fov_y`: where

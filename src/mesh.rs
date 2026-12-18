@@ -43,8 +43,8 @@ pub struct Mesh {
     /// and 1854 for 1898, and a mesh pass of 1.28 to 1.29 ms for 1.36
     /// to 1.38 from 1500 m up. The triangles are the same.
     pub place_only: bool,
-    /// Its cells are those of the next ring, twice as wide (`from_wider`).
-    pub wider: bool,
+    /// How many times as wide as its ring's its cells are (`coarser`; 0 as 1: its own).
+    pub wider: u8,
 }
 
 /// Where the surface passes in a cell, from the corner of the cell (the
@@ -271,12 +271,35 @@ fn gather(from: &[Taken], last: u32, leaves: bool, far: bool) -> (Vec<u32>, bool
 /// without that the land had holes, in bands along the levels where
 /// one chunk ends and the one over it begins.
 pub fn from_wider(l: usize) -> bool {
-    l + 1 < crate::rings::RINGS && l + 1 != crate::trees::woods_from() && crate::rings::cell(l) as f32 >= crate::trees::FOLIAGE_CELL
+    coarser(l) > 0
 }
 
-/// How wide the cells are that the surface of ring `l` is made from (cm): its own, or the next ring's.
+/// TRIAL. How many rings coarser than ring `l` the cells are that its
+/// surface is made from. Asked in TEMP_COARSER: one number for every
+/// ring, or one a ring from the finest, the last for the rest (2 if
+/// nothing is said; "0,0,0,0,1" is what there was). As many as asked
+/// where there is such a ring with the same things in it: a ring with
+/// trees is not made from one without.
+pub fn coarser(l: usize) -> usize {
+    static ASKED: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
+    let asked = ASKED.get_or_init(|| std::env::var("TEMP_COARSER").unwrap_or("2".into()).split(',').filter_map(|v| v.trim().parse().ok()).collect());
+    let asked = asked.get(l).or(asked.last()).copied().unwrap_or(0);
+    let woods = crate::trees::woods_from();
+    (0..=asked).rev().find(|&n| l + n < crate::rings::RINGS && (l < woods) == (l + n < woods)).unwrap()
+}
+
+/// TRIAL. Whether the cells ring `l`'s surface is made from are to be
+/// without the masses of foliage: the ring draws none (its cells are
+/// finer than the foliage's), and the ring they are from holds them.
+/// With them, the ground had a hole wherever a mass shared a cell
+/// with it.
+pub fn bare(l: usize) -> bool {
+    (crate::rings::cell(l) as f32) < crate::trees::FOLIAGE_CELL && meshed(l) as f32 >= crate::trees::FOLIAGE_CELL
+}
+
+/// How wide the cells are that the surface of ring `l` is made from (cm): its own, or a coarser ring's.
 pub fn meshed(l: usize) -> i32 {
-    crate::rings::cell(l + from_wider(l) as usize)
+    crate::rings::cell(l + coarser(l))
 }
 
 /// Gives each of `cells`, cells of the next ring (`gather`), the mean
@@ -290,8 +313,8 @@ pub fn meshed(l: usize) -> i32 {
 /// 6.26 and 3.45; from the ground the two are the same (1.76 and
 /// 1.81, 1.50 and 1.50, 1.03 and 1.04 on three views). Two runs of
 /// one build differ by 0.6 to 2.2.
-fn own_normals(cells: &mut [u32], near: [Option<&Tree>; 8], far: bool) {
-    let (wide, last) = (CHUNK as usize / 2 + 1, CHUNK as usize - 1);
+fn own_normals(cells: &mut [u32], near: [Option<&Tree>; 8], far: bool, by: usize) {
+    let (wide, last) = ((CHUNK as usize >> by) + 1, CHUNK as usize - 1);
     let place = |at: [u32; 3]| at[0] as usize + wide * (at[1] as usize + wide * at[2] as usize);
     let mut which = vec![0u32; wide * wide * wide];
     for (i, cell) in cells.chunks(3).enumerate() {
@@ -301,8 +324,8 @@ fn own_normals(cells: &mut [u32], near: [Option<&Tree>; 8], far: bool) {
     for (n, tree) in near.iter().enumerate() {
         let Some(tree) = tree else { continue };
         let before = |axis: usize| n >> axis & 1 == 1;
-        tree.cells(std::array::from_fn(|axis| if before(axis) { last - 1 } else { 0 }), [last; 3], &mut |at, cell| {
-            let i = which[place(std::array::from_fn(|axis| if before(axis) { 0 } else { at[axis] as u32 / 2 + 1 }))] as usize;
+        tree.cells(std::array::from_fn(|axis| if before(axis) { last + 1 - (1 << by) } else { 0 }), [last; 3], &mut |at, cell| {
+            let i = which[place(std::array::from_fn(|axis| if before(axis) { 0 } else { (at[axis] as u32 >> by) + 1 }))] as usize;
             if i > 0 && cells[i * 3 - 1] >> 24 == shown(cell.material, far) as u32 {
                 sums[i - 1] += vertex(&cell).1;
             }
@@ -332,10 +355,11 @@ pub fn mesh(near: [Option<&Tree>; 8], wider: Option<&[Taken]>, leaves: bool, l: 
         let (cells, leaves, place_only) = cells(near, leaves, far);
         return Mesh { cells, leaves, tolerance, place_only, ..Default::default() };
     };
-    let (mut cells, leaves, place_only) = gather(wider, CHUNK as u32 / 2, leaves, far);
+    let by = coarser(l);
+    let (mut cells, leaves, place_only) = gather(wider, CHUNK as u32 >> by, leaves, far);
     // (Of a mesh of places only, no normal is read.)
     if !place_only {
-        own_normals(&mut cells, near, far);
+        own_normals(&mut cells, near, far, by);
     }
-    Mesh { cells, leaves, tolerance: tolerance * 0.5, place_only, wider: true, ..Default::default() }
+    Mesh { cells, leaves, tolerance: tolerance / (1 << by) as f32, place_only, wider: 1 << by, ..Default::default() }
 }
