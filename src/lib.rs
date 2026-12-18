@@ -33,7 +33,13 @@
 //!   --pixels-per-cell N        how fine the picture is: a cell of the land is never seen wider than
 //!                              N pixels (2 if not said), for nearer than that a ring of finer cells
 //!                              takes over. Smaller is finer and costs more; 4 is coarse and cheap
-//!   --forest N --spacing M     a wood to try things on: N trees round the start, one to a square
+//!   --plant "kind,x,z,seed,age,clear"  first plants a tree in the world (--world), kept there: of
+//!                              that kind (oak, fir, tall-oak, ginkgo, maple, cherry, birch, pine,
+//!                              bush, juniper, fern), its foot at x, z (metres), the one of its
+//!                              kind that seed gives (a whole number, 1 if not said), that old (0
+//!                              to 1, full grown if not said), and the land's own trees kept that
+//!                              many metres from it (4 if not said)
+//!   --forest N --spacing M     a wood to try things on, in place of the land's own trees: N trees round the start, one to a square
 //!                              of M metres (8 if not said)
 //!   --save DIR                 the folder the game is kept in: what was dug and built, and where
 //!                              the player is. In a window it is karst8/save in the user's data
@@ -99,9 +105,9 @@ use std::time::{Duration, Instant};
 
 /// The value after `name` among the arguments.
 /// The options there are: those that are followed by a value, and those that are not.
-const VALUED: [&str; 36] = [
+const VALUED: [&str; 37] = [
     "--cam", "--sun", "--hour", "--month", "--weather", "--temp", "--mist", "--fog", "--rays", "--scene", "--pixels-per-cell", "--forest", "--spacing", "--cache", "--parked",
-    "--screenshot", "--width", "--height", "--frames", "--kept", "--loading", "--run", "--metres", "--brush", "--save", "--world", "--arch",
+    "--screenshot", "--width", "--height", "--frames", "--kept", "--loading", "--run", "--metres", "--brush", "--save", "--world", "--arch", "--plant",
     "--texture", "--tree", "--orbit", "--look", "--moved", "--age", "--seed", "--snow", "--scroll",
 ];
 const PLAIN: [&str; 12] = ["--voxels", "--steps", "--every-pixel", "--no-taa", "--fixed-exposure", "--no-occlusion", "--overlay", "--ui", "--back", "--dig", "--build", "--edit-world"];
@@ -358,6 +364,19 @@ pub fn run(viewer: bool) {
             let finest = (arch[3].max(1.0).log2().round() as usize).min(rings::RINGS - 1);
             let (chunks, bytes) = shapes::arch(x, terrain::height(x as i32, z as i32) as f64, z, arch[2] as f32 * 100.0, finest);
             println!("an arch of {} m kept in the world: {chunks} chunks, {:.1} MB, in {:.1} s", arch[2], bytes as f64 / 1e6, t.elapsed().as_secs_f64());
+        }
+    }
+    if let Some(tree) = arg::<String>(&args, "--plant") {
+        let said: Vec<&str> = tree.split(',').map(str::trim).collect();
+        let kind = trees::Species::ALL.into_iter().find(|kind| said[0].eq_ignore_ascii_case(&format!("{kind:?}")) || said[0].replace('-', "").eq_ignore_ascii_case(&format!("{kind:?}")));
+        let number = |i: usize, or: f64| said.get(i).map_or(Some(or), |v| v.parse().ok());
+        match (kind, number(1, f64::NAN), number(2, f64::NAN), number(3, 1.0), number(4, 1.0), number(5, 4.0)) {
+            (Some(species), Some(x), Some(z), Some(seed), Some(age), Some(clear)) if x.is_finite() && z.is_finite() => {
+                let planted = store::plant(trees::Planted { species, seed: seed as u32, age: age as f32, x: x * 100.0, z: z * 100.0, clear: clear as f32 * 100.0 });
+                assert!(planted, "--plant needs --world: the tree is kept there");
+                store::world_written();
+            }
+            _ => panic!("--plant wants kind,x,z and may have seed,age,clear: not {tree}"),
         }
     }
     if let Some(folder) = folder.filter(|_| !viewer) {

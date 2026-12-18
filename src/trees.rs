@@ -37,7 +37,7 @@
 use glam::{DVec3, Vec3};
 use std::sync::{Arc, Mutex};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Species {
     /// A broad crown on a short thick trunk.
     Oak,
@@ -1554,7 +1554,7 @@ pub fn shown() -> Option<Arc<Skeleton>> {
 }
 
 /// Trees planted in the land, each with its foot (cm): a wood to try
-/// loading on (`--forest`), until trees are placed by the land itself.
+/// loading on (`--forest`), in place of the land's own trees.
 static PLANTED: Mutex<Option<Arc<Vec<(Arc<Skeleton>, DVec3)>>>> = Mutex::new(None);
 
 /// Plants `count` trees round (`x`, `z`) (cm), one to a square `spacing`
@@ -1594,11 +1594,248 @@ pub fn plant(count: usize, x: f64, z: f64, spacing: f32) {
     *PLANTED.lock().unwrap() = Some(Arc::new(planted));
 }
 
-/// Every tree there is with its foot: the viewer's on its floor, and those planted.
-pub fn standing() -> Vec<(Arc<Skeleton>, DVec3)> {
-    let mut all: Vec<_> = shown().into_iter().map(|tree| (tree, DVec3::new(0.0, crate::terrain::FLOOR as f64, 0.0))).collect();
+/// The trees grown so far, by species, seed and age: a tree that
+/// stands in many places, or in many columns of the land, is grown
+/// once. (The land's own are of few seeds and ages each, `tree_at`.)
+static GROWN: Mutex<Option<std::collections::HashMap<(Species, u32, u32), Arc<Skeleton>>>> = Mutex::new(None);
+
+fn grown(species: Species, seed: u32, age: f32) -> Arc<Skeleton> {
+    let key = (species, seed, age.to_bits());
+    if let Some(tree) = GROWN.lock().unwrap().get_or_insert_default().get(&key) {
+        return tree.clone();
+    }
+    // (Grown with the lock let go: two threads may grow the same one, and the first to finish is kept.)
+    let tree = Arc::new(grow(species, seed, age));
+    GROWN.lock().unwrap().get_or_insert_default().entry(key).or_insert(tree).clone()
+}
+
+/// A tree planted by hand, kept in the world's store (store.rs): of
+/// what species, which one of it (`grow`'s seed) and how old (0 to 1),
+/// where its foot is (cm; it stands on the land there), and how far
+/// round it the land's own trees keep out (cm).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Planted {
+    pub species: Species,
+    pub seed: u32,
+    pub age: f32,
+    pub x: f64,
+    pub z: f64,
+    pub clear: f32,
+}
+
+/// The tallest any tree gets (cm), and so the furthest one reaches from its foot: a ginkgo's.
+pub const TALLEST: f32 = 2500.0;
+
+/// One layer of the land's own trees: a grid with at most one plant to a cell.
+struct Layer {
+    /// How wide its cells are (cm).
+    cell: i32,
+    salt: u32,
+    /// The chance of a plant in a cell, from how thick the forest is there (0 to 1).
+    chance: fn(f32) -> f32,
+    /// The widest cells of the land (cm) that still show it.
+    shown_to: i32,
+    /// The tallest a plant of it gets (cm): none reaches further than that from its foot.
+    tallest: f32,
+}
+
+/// The land's own trees (Karst's layers, with karst8's species).
+const LAYERS: [Layer; 6] = [
+    // Old trees, far apart, where the forest is thickest.
+    Layer { cell: 2560, salt: 0xA1, chance: |d| (d - 0.55) * 0.9, shown_to: 256, tallest: 2100.0 },
+    // The canopy, and lone trees out on the meadows.
+    Layer { cell: 640, salt: 0xA2, chance: |d| d * 0.80 + 0.012, shown_to: 256, tallest: 2500.0 },
+    // Young trees under and between them, and the maples.
+    Layer { cell: 320, salt: 0xA3, chance: |d| d * 0.22, shown_to: 64, tallest: 1300.0 },
+    // Bushes, thickest at the forest's edge; junipers on the heights.
+    Layer { cell: 200, salt: 0xA4, chance: |d| 0.02 + 0.22 * (1.0 - (d - 0.35).abs() * 3.0).max(0.0), shown_to: 16, tallest: 260.0 },
+    // Birch groves: close together, only inside a grove (`grove`).
+    Layer { cell: 270, salt: 0xA5, chance: |_| 0.62, shown_to: 256, tallest: 1800.0 },
+    // Ferns, under thick forest.
+    Layer { cell: 120, salt: 0xA6, chance: |d| 0.45 * crate::terrain::smoothstep(0.45, 0.75, d), shown_to: 8, tallest: 85.0 },
+];
+const BUSHES: usize = 3;
+const BIRCHES: usize = 4;
+const FERNS: usize = 5;
+
+/// How much (x, z) belongs to a grove of one species (0: not at all).
+/// A birch, a cherry, a ginkgo, a maple do not stand alone among the
+/// oaks: each comes in groves some tens of metres across, and each
+/// species has its own places (`salt`).
+fn grove(x: i32, z: i32, salt: u32) -> f32 {
+    use crate::terrain as t;
+    t::smoothstep(0.24, 0.30, t::noise(x, z, 4200, t::SEED ^ salt) + 0.25 * t::noise(x, z, 900, t::SEED ^ salt ^ 0x100))
+}
+
+/// Birch groves are on open ground and at the edge of the woods.
+fn birch_grove(x: i32, z: i32) -> f32 {
+    grove(x, z, 0x7B1) * (1.0 - crate::terrain::smoothstep(0.55, 0.85, crate::terrain::forest(x, z)))
+}
+
+/// Which species grows at a place where the ground is `ground` high:
+/// firs on the heights, pines near the shore, and lower down oak woods
+/// with tall oaks among them, and groves of cherries and of ginkgos.
+/// The bands run into each other: between about 95 m and 140 m a tree
+/// is more and more likely to be a fir, and where a band ends is
+/// itself uneven from place to place.
+fn species_at(x: i32, z: i32, ground: f32, h: u32) -> Species {
+    use crate::terrain as t;
+    let part = |shift: u32| (h >> shift & 1023) as f32 / 1023.0;
+    let uneven = t::noise(x, z, 2600, t::SEED ^ 0x7B2) * 1500.0;
+    if part(4) < t::smoothstep(9500.0, 14000.0, ground + uneven) {
+        return Species::Fir;
+    }
+    // Pines keep to a strip along the water, and are rare elsewhere.
+    let shore = 1.0 - t::smoothstep(t::WATER + 250.0, t::WATER + 650.0, ground + uneven * 0.1);
+    if part(14) < shore * 0.65 + 0.03 {
+        return Species::Pine;
+    }
+    let among = (h >> 24) as f32 / 255.0;
+    if among < 0.9 * grove(x, z, 0x7C1) {
+        Species::Cherry
+    } else if among < 0.9 * grove(x, z, 0x7C2) {
+        Species::Ginkgo
+    } else if among > 0.8 {
+        Species::TallOak
+    } else {
+        Species::Oak
+    }
+}
+
+/// The ground's height where a tree can stand: out of the water and
+/// its shore, under the treeline, and not on a steep slope.
+fn ground_for_tree(x: i32, z: i32) -> Option<f32> {
+    use crate::terrain as t;
+    let ground = t::height(x, z);
+    if !(t::WATER + 190.0..t::treeline(x, z)).contains(&ground) {
+        return None;
+    }
+    let slope = (t::height(x + 80, z) - t::height(x - 80, z)).abs().max((t::height(x, z + 80) - t::height(x, z - 80)).abs()) / 160.0;
+    (slope <= 0.55).then_some(ground)
+}
+
+/// The plant of cell (gx, gz) of a layer, if one grows there: its
+/// species, seed and age, and where it stands (cm) on ground how high.
+///
+/// Nothing of it is kept anywhere: it follows from the cell's number,
+/// the same every time it is asked. And the trees of a species are of
+/// three seeds and, in a layer, three ages (fewer steps of age than
+/// 16 in all, with those the treeline stunts): a forest is grown from
+/// a few tens of trees, each standing in many places.
+fn tree_at(li: usize, gx: i32, gz: i32) -> Option<Plant> {
+    use crate::terrain as t;
+    let layer = &LAYERS[li];
+    let g = layer.cell;
+    let h = t::hash3(gx, 91, gz, t::SEED ^ 0x7EE ^ layer.salt);
+    let h2 = t::hash3(gx, 92, gz, t::SEED ^ 0x7EF ^ layer.salt);
+    let (x, z) = (gx * g + (h % (g as u32 * 3 / 4)) as i32, gz * g + ((h >> 10) % (g as u32 * 3 / 4)) as i32);
+    let roll = (h2 & 1023) as f32 / 1023.0;
+    // A birch grove is all birch, with its bushes and ferns: the other trees keep out.
+    let chance = match li {
+        BIRCHES => (layer.chance)(0.0) * birch_grove(x, z),
+        BUSHES | FERNS => (layer.chance)(t::forest(x, z)),
+        _ => (layer.chance)(t::forest(x, z)) * (1.0 - birch_grove(x, z)),
+    };
+    if roll >= chance {
+        return None;
+    }
+    // (The rest takes the ground's height at nine places, and every
+    // column that the plant may reach asks for it: what was found is
+    // kept. 7.0 s of the threads' work in a load without that, for
+    // 480 000 answers in 5 100 columns; 3.0 s with it.)
+    let key = (li as u8, gx, gz);
+    if let Some(found) = FOUND.read().unwrap().as_ref().and_then(|found| found.get(&key)) {
+        return *found;
+    }
+    let found = (|| {
+        let ground = ground_for_tree(x, z)?;
+        // Toward the treeline the forest thins out and the trees are
+        // stunted. Crests and summits that stand well above the land
+        // round them stay bare too.
+        let line = t::treeline(x, z);
+        let thin = t::smoothstep(line - 4500.0, line, ground);
+        let around = (t::height(x + 5000, z) + t::height(x - 5000, z) + t::height(x, z + 5000) + t::height(x, z - 5000)) * 0.25;
+        let exposed = t::smoothstep(500.0, 1700.0, ground - around);
+        (roll < chance * (1.0 - thin) * (1.0 - exposed)).then_some((ground, line))
+    })();
+    let found = found.map(|(ground, line)| plant_of(li, x, z, ground, line, h, h2));
+    let mut all = FOUND.write().unwrap();
+    let all = all.get_or_insert_default();
+    // (Not without end, as the camera travels: begun again at half a million.)
+    if all.len() >= 1 << 19 {
+        all.clear();
+    }
+    all.insert(key, found);
+    found
+}
+
+/// The cells `tree_at` has gone to the ground for, and what it found there.
+static FOUND: std::sync::RwLock<Option<std::collections::HashMap<(u8, i32, i32), Option<Plant>>>> = std::sync::RwLock::new(None);
+
+/// A plant of the land's own: its species, seed and age, and where it stands (x, z, cm) on ground how high.
+type Plant = (Species, u32, f32, i32, i32, f32);
+
+/// What grows in a cell of layer `li` at (x, z), where the ground is `ground` high and the treeline at `line`.
+fn plant_of(li: usize, x: i32, z: i32, ground: f32, line: f32, h: u32, h2: u32) -> Plant {
+    use crate::terrain as t;
+    // (Three sizes.)
+    let size = (h2 >> 10) % 3;
+    let between = |young: f32, old: f32| young + (old - young) * size as f32 * 0.5;
+    let (species, age) = match li {
+        0 => (if ground > 10500.0 { Species::Fir } else { Species::Oak }, between(0.9, 1.0)),
+        1 => (species_at(x, z, ground, h2), between(0.62, 1.0)),
+        2 if (h2 >> 24) as f32 / 255.0 < grove(x, z, 0x7C3) => (Species::Maple, between(0.6, 1.0)),
+        2 => (species_at(x, z, ground, h2), between(0.22, 0.48)),
+        BUSHES => (if ground + t::noise(x, z, 2600, t::SEED ^ 0x7B2) * 1500.0 > 11500.0 { Species::Juniper } else { Species::Bush }, between(0.6, 1.0)),
+        BIRCHES => (Species::Birch, between(0.6, 1.0)),
+        _ => (Species::Fern, between(0.6, 1.0)),
+    };
+    let age = age * (1.0 - 0.45 * t::smoothstep(line - 3500.0, line, ground));
+    (species, 1 + (h >> 20) % 3, (age * 16.0).round() / 16.0, x, z, ground)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test that is about the ground asks for the land without its own trees: on its own thread.
+    pub static BARE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Every tree that can reach the box from (x0, z0) to (x1, z1) (cm)
+/// in land with cells `s` cm wide, each with its foot: the viewer's on
+/// its floor; or the trial wood, if one was planted; or the land's own
+/// (`tree_at`), the small ones left out where the cells are wide. And
+/// with either, those planted by hand in the world (`Planted`).
+pub fn standing(s: i32, (x0, z0): (i32, i32), (x1, z1): (i32, i32)) -> Vec<(Arc<Skeleton>, DVec3)> {
+    if crate::terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed) {
+        return shown().into_iter().map(|tree| (tree, DVec3::new(0.0, crate::terrain::FLOOR as f64, 0.0))).collect();
+    }
+    // (A little into the ground, for the slope: its trunk's foot is level, and a bush's stub is not buried. Its roots follow the ground, `wood_on`.)
+    let stand = |tree: Arc<Skeleton>, x: f64, z: f64, ground: f32| {
+        let sunk = tree.girth.min(20.0);
+        (tree, DVec3::new(x, (ground - sunk) as f64, z))
+    };
+    let out = TALLEST as f64 + 4.0 * s as f64;
+    let by_hand = crate::store::planted((x0 as f64 - out, z0 as f64 - out), (x1 as f64 + out, z1 as f64 + out));
+    let mut all: Vec<_> = by_hand.into_iter().map(|p| stand(grown(p.species, p.seed, p.age), p.x, p.z, crate::terrain::height(p.x as i32, p.z as i32))).collect();
     if let Some(planted) = PLANTED.lock().unwrap().as_ref() {
         all.extend(planted.iter().cloned());
+        return all;
+    }
+    #[cfg(test)]
+    if BARE.get() {
+        return all;
+    }
+    for (li, layer) in LAYERS.iter().enumerate().filter(|(_, layer)| s <= layer.shown_to) {
+        let (g, out) = (layer.cell, layer.tallest.ceil() as i32 + 4 * s);
+        // (A plant is up to three quarters of a cell from its cell's corner.)
+        for gz in (z0 - out - g).div_euclid(g)..=(z1 + out).div_euclid(g) {
+            for gx in (x0 - out - g).div_euclid(g)..=(x1 + out).div_euclid(g) {
+                // (Not within what a tree planted by hand keeps clear.)
+                if let Some((species, seed, age, x, z, ground)) = tree_at(li, gx, gz).filter(|plant| crate::store::clear_of_planted(plant.3 as f64, plant.4 as f64)) {
+                    all.push(stand(grown(species, seed, age), x as f64, z as f64, ground));
+                }
+            }
+        }
     }
     all
 }
@@ -1625,6 +1862,39 @@ mod tests {
                     assert!(p.ra <= on.ra + 1e-3, "{species:?} seed {seed}: part {i} is thicker than its parent");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn no_column_misses_a_tree_of_the_land() {
+        // Every tree of the land with its foot in a square of 300 m, as cells of 1 cm show them: of all six layers.
+        let (x0, z0, wide) = (-30_000, 30_000, 30_000);
+        let inside = |foot: &DVec3, (x, z): (i32, i32), wide: i32| foot.x >= x as f64 && foot.x < (x + wide) as f64 && foot.z >= z as f64 && foot.z < (z + wide) as f64;
+        let feet = |s: i32, (x, z): (i32, i32), wide: i32| -> Vec<(u64, u64, usize)> {
+            let mut feet: Vec<_> = standing(s, (x, z), (x + wide, z + wide)).iter().filter(|(_, foot)| inside(foot, (x, z), wide)).map(|(tree, foot)| (foot.x.to_bits(), foot.z.to_bits(), tree.parts.len())).collect();
+            feet.sort_unstable();
+            feet
+        };
+        let all = feet(1, (x0, z0), wide);
+        assert!(all.len() > 2_000, "only {} trees in 9 ha", all.len());
+        // The same ones when asked again, and when asked a column of 64 cm, of 10 m or of 41 m at a time: none is left out by a column it stands in.
+        assert_eq!(all, feet(1, (x0, z0), wide));
+        for (s, size, step) in [(1, 64, 5_000), (16, 1024, 5_120), (64, 4096, 8_192)] {
+            let shown = |tree: &(u64, u64, usize)| s == 1 || standing(s, (x0, z0), (x0 + wide, z0 + wide)).iter().any(|(_, foot)| (foot.x.to_bits(), foot.z.to_bits()) == (tree.0, tree.1));
+            for (cx, cz) in (0..wide / step).flat_map(|i| (0..wide / step).map(move |k| (x0 + i * step, z0 + k * step))) {
+                let (cx, cz) = (cx.div_euclid(size) * size, cz.div_euclid(size) * size);
+                let here = feet(s, (cx, cz), size);
+                let wanted: Vec<_> = all.iter().filter(|tree| inside(&DVec3::new(f64::from_bits(tree.0), 0.0, f64::from_bits(tree.1)), (cx, cz), size) && inside(&DVec3::new(f64::from_bits(tree.0), 0.0, f64::from_bits(tree.1)), (x0, z0), wide)).filter(|tree| shown(tree)).copied().collect();
+                let here: Vec<_> = here.into_iter().filter(|tree| inside(&DVec3::new(f64::from_bits(tree.0), 0.0, f64::from_bits(tree.1)), (x0, z0), wide)).collect();
+                assert_eq!(here, wanted, "cells of {s} cm, the column at {cx}, {cz}");
+            }
+        }
+        // (And of several kinds: a wood is not one tree many times.)
+        let kinds: std::collections::HashSet<usize> = all.iter().map(|tree| tree.2).collect();
+        assert!(kinds.len() > 12, "only {} trees of their own in it", kinds.len());
+        // No tree is wider than `standing` takes it to be: taller than the tallest, or than its layer's.
+        for species in ALL {
+            assert!(form(species).height.1 <= TALLEST, "{species:?} gets taller than the tallest");
         }
     }
 

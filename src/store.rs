@@ -25,11 +25,15 @@
 //! number, then its level, then its place (`shape_key`): a chunk of
 //! land reads the one chunk of its own level and place, whatever the
 //! size of the whole shape, and a level that is not shown is never
-//! read. The shapes themselves are few and are all listed in memory
+//! read. A tree planted by hand is a few numbers (`trees::Planted`),
+//! and all of them are read when the store is opened, under squares of
+//! 41 m. The shapes themselves are few and are all listed in memory
 //! (`Stored`: the box each is in and the levels it is kept at), so
 //! land away from any of them asks the disk nothing.
 
 use crate::edits::{Edit, Shape};
+use crate::trees::{Planted, Species};
+use std::collections::HashMap;
 use fjall::{Database, Keyspace, KeyspaceCreateOptions, PersistMode};
 use glam::{DVec3, IVec3};
 use std::sync::{OnceLock, RwLock};
@@ -75,6 +79,7 @@ enum Write {
     Player(Player),
     Shape([u8; 17], Vec<u8>),
     Listed(Stored),
+    Planted(u64, Planted),
     /// (And says when it is done.)
     Erase(Sender<()>),
     /// Says when all before it is written.
@@ -86,6 +91,8 @@ struct Store {
     shapes: Keyspace,
     /// The shapes there are.
     listed: RwLock<Vec<Stored>>,
+    /// The trees planted by hand, under the squares their feet are in (`PLOT` wide), and how many there are.
+    planted: RwLock<(HashMap<(i32, i32), Vec<Planted>>, u64)>,
     state: Keyspace,
     write: Sender<Write>,
 }
@@ -133,6 +140,30 @@ fn stored_from(id: &[u8], bytes: &[u8]) -> Option<Stored> {
     Some(Stored { id: u32::from_be_bytes(id.try_into().ok()?), lo: IVec3::new(v(0)?, v(1)?, v(2)?), hi: IVec3::new(v(3)?, v(4)?, v(5)?), finest: *bytes.get(24)?, coarsest: *bytes.get(25)? })
 }
 
+/// How wide the squares are that the trees planted by hand are under (cm).
+const PLOT: f64 = 4096.0;
+
+fn plot(x: f64, z: f64) -> (i32, i32) {
+    ((x / PLOT).floor() as i32, (z / PLOT).floor() as i32)
+}
+
+fn planted_bytes(tree: &Planted) -> [u8; 29] {
+    let mut bytes = [0; 29];
+    bytes[0] = Species::ALL.iter().position(|&species| species == tree.species).unwrap_or(0) as u8;
+    bytes[1..5].copy_from_slice(&tree.seed.to_le_bytes());
+    bytes[5..9].copy_from_slice(&tree.age.to_le_bytes());
+    bytes[9..17].copy_from_slice(&tree.x.to_le_bytes());
+    bytes[17..25].copy_from_slice(&tree.z.to_le_bytes());
+    bytes[25..].copy_from_slice(&tree.clear.to_le_bytes());
+    bytes
+}
+
+fn planted_from(bytes: &[u8]) -> Option<Planted> {
+    let four = |at: usize| Some(<[u8; 4]>::try_from(bytes.get(at..at + 4)?).ok()?);
+    let eight = |at: usize| Some(f64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?));
+    Some(Planted { species: *Species::ALL.get(*bytes.first()? as usize)?, seed: u32::from_le_bytes(four(1)?), age: f32::from_le_bytes(four(5)?), x: eight(9)?, z: eight(17)?, clear: f32::from_le_bytes(four(25)?) })
+}
+
 fn edit_bytes(edit: &Edit) -> Vec<u8> {
     let mut out: Vec<u8> = edit.at.to_array().iter().flat_map(|v| v.to_le_bytes()).collect();
     out.extend(edit.size.to_le_bytes());
@@ -162,7 +193,7 @@ fn player_from(bytes: &[u8]) -> Option<Player> {
 }
 
 /// The thread that writes: each thing as it comes, and all of it put on the disk for good when nothing more is waiting.
-fn write(db: Database, edits: Keyspace, shapes: Keyspace, list: Keyspace, state: Keyspace, waiting: std::sync::mpsc::Receiver<Write>) {
+fn write(db: Database, edits: Keyspace, shapes: Keyspace, list: Keyspace, trees: Keyspace, state: Keyspace, waiting: std::sync::mpsc::Receiver<Write>) {
     let one = |what: Write| match what {
         Write::Edit(square, number, Some(edit)) => edits.insert(key(square, number), edit_bytes(&edit)),
         Write::Edit(square, number, None) => edits.remove(key(square, number)),
@@ -170,6 +201,7 @@ fn write(db: Database, edits: Keyspace, shapes: Keyspace, list: Keyspace, state:
         Write::Player(player) => state.insert("player", player_bytes(&player)),
         Write::Shape(key, bytes) => shapes.insert(key, bytes),
         Write::Listed(shape) => list.insert(shape.id.to_be_bytes(), stored_bytes(&shape)),
+        Write::Planted(number, tree) => trees.insert(number.to_be_bytes(), planted_bytes(&tree)),
         Write::Erase(done) => edits.clear().and_then(|()| state.clear()).map(|()| {
             let _ = done.send(());
         }),
@@ -200,15 +232,20 @@ pub fn open(dir: &std::path::Path, world: bool) {
             }
         }
         old.clear()?;
-        Ok((edits, keyspace("shapes")?, keyspace("shape list")?, keyspace("state")?, db))
+        Ok((edits, keyspace("shapes")?, keyspace("shape list")?, keyspace("trees")?, keyspace("state")?, db))
     });
     match opened {
-        Ok((edits, shapes, list, state, db)) => {
+        Ok((edits, shapes, list, trees, state, db)) => {
             let listed = list.iter().filter_map(|kept| kept.into_inner().ok()).filter_map(|(id, bytes)| stored_from(&id, &bytes)).collect();
+            let mut planted = (HashMap::<_, Vec<Planted>>::new(), 0);
+            for tree in trees.iter().filter_map(|kept| kept.value().ok()).filter_map(|bytes| planted_from(&bytes)) {
+                planted.0.entry(plot(tree.x, tree.z)).or_default().push(tree);
+                planted.1 += 1;
+            }
             let (write_to, waiting) = channel();
             let (e, sh, st) = (edits.clone(), shapes.clone(), state.clone());
-            std::thread::Builder::new().name("store".into()).spawn(move || write(db, e, sh, list, st, waiting)).expect("a thread to write a store");
-            let _ = if world { &WORLD } else { &SAVE }.set(Store { edits, shapes, listed: RwLock::new(listed), state, write: write_to });
+            std::thread::Builder::new().name("store".into()).spawn(move || write(db, e, sh, list, trees, st, waiting)).expect("a thread to write a store");
+            let _ = if world { &WORLD } else { &SAVE }.set(Store { edits, shapes, listed: RwLock::new(listed), planted: RwLock::new(planted), state, write: write_to });
         }
         Err(error) => eprintln!("no store in {}: {error}. {}", dir.display(), if world { "The world is the land alone." } else { "Nothing will be kept." }),
     }
@@ -335,6 +372,33 @@ pub fn keep_shape(id: u32, l: usize, cx: i32, cy: i32, cz: i32, bytes: Vec<u8>) 
     send(false, Write::Shape(shape_key(id, l, cx, cy, cz), bytes));
 }
 
+/// Plants a tree in the world: kept in its store. Whether there is one to keep it.
+pub fn plant(tree: Planted) -> bool {
+    let Some(world) = WORLD.get() else { return false };
+    let mut planted = world.planted.write().unwrap();
+    planted.0.entry(plot(tree.x, tree.z)).or_default().push(tree);
+    send(false, Write::Planted(planted.1, tree));
+    planted.1 += 1;
+    true
+}
+
+/// The trees planted by hand whose feet are in the box from `lo` to `hi` (x and z, cm).
+pub fn planted(lo: (f64, f64), hi: (f64, f64)) -> Vec<Planted> {
+    let Some(world) = WORLD.get() else { return Vec::new() };
+    let planted = world.planted.read().unwrap();
+    if planted.0.is_empty() {
+        return Vec::new();
+    }
+    let (from, to) = (plot(lo.0, lo.1), plot(hi.0, hi.1));
+    let plots = (from.1..=to.1).flat_map(|z| (from.0..=to.0).map(move |x| (x, z)));
+    plots.filter_map(|plot| planted.0.get(&plot)).flatten().copied().filter(|tree| tree.x >= lo.0 && tree.x <= hi.0 && tree.z >= lo.1 && tree.z <= hi.1).collect()
+}
+
+/// Whether no tree planted by hand keeps the land's own out of (x, z) (`Planted::clear`, a plot's width at the most).
+pub fn clear_of_planted(x: f64, z: f64) -> bool {
+    planted((x - PLOT, z - PLOT), (x + PLOT, z + PLOT)).iter().all(|tree| (tree.x - x).hypot(tree.z - z) > tree.clear as f64)
+}
+
 /// Waits until all that was handed to the world's store is written.
 pub fn world_written() {
     let (done, wait) = channel();
@@ -359,6 +423,8 @@ mod tests {
         }
         assert!(key((4, -3, 5), 9) < key((4, -3, 5), 10) && key((4, -3, 5), u64::MAX) < key((4, -3, 6), 0) && key((4, -3, 0), 0) < key((4, 2, -9), 0) && key((4, 9, 9), 9) < key((5, -9, -9), 0));
         assert!(shape_key(1, 3, -2, 7, 5) < shape_key(1, 3, -2, 8, 5) && shape_key(1, 3, -2, 99, 5) < shape_key(1, 3, -2, -99, 6) && shape_key(1, 3, 9, 9, 9) < shape_key(1, 4, -9, -9, -9) && shape_key(1, 11, 9, 9, 9) < shape_key(2, 0, -9, -9, -9));
+        let tree = Planted { species: Species::Cherry, seed: 77, age: 0.8125, x: -1.25e8, z: 3.0e7 + 0.5, clear: 350.0 };
+        assert_eq!(planted_from(&planted_bytes(&tree)), Some(tree));
         let shape = Stored { id: 7, lo: IVec3::new(-5, 2, -900_000), hi: IVec3::new(8, 400, 3), finest: 2, coarsest: 9 };
         assert_eq!(stored_from(&7u32.to_be_bytes(), &stored_bytes(&shape)), Some(shape));
         // (A hole of 50 cm counts in cells up to 1.28 m, and is under one square of 41 m, or two.)
