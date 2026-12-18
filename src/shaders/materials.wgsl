@@ -570,11 +570,26 @@ fn bark(m: u32, axis: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, wide
         // trunk, 2 cm along it and some 20 cm round it. They go to what
         // they come to on the whole where a pixel comes to cover them, as
         // a birch's dashes.
+        // From close: the lines stand proud of the bark (lit on one edge,
+        // dark on the other); the smooth bark between them has a fine
+        // grain round the trunk, a centimetre apart; and in patches some
+        // 30 cm across the bark is old: rough, furrowed and darker.
+        let near = 1.0 - smoothstep(RELIEF_FROM * 2.0, RELIEF_GONE * 2.0, wide);
         let band = 0.88 + 0.24 * vnoise3(vec3<i32>(0), at, vec3<i32>(90, 16, 90));
         let line = smoothstep(0.66, 0.70, vnoise3(vec3<i32>(0), at, vec3<i32>(20, 2, 20)));
-        let lines = mix(CHERRY_LINED, line, 1.0 - smoothstep(RELIEF_FROM * 2.0, RELIEF_GONE * 2.0, wide));
-        out.colour = look.colour / albedo(CHERRY_BARK) * mix(CHERRY_DARK * band, CHERRY_LINE, lines) * mix(1.0, furrowed, 0.2);
-        out.normal = normalize(out.normal - (slope - n * dot(slope, n)) * 0.8);
+        let lines = mix(CHERRY_LINED, line, near);
+        // (How the line's height changes up the trunk, over 0.6 cm.)
+        let above = smoothstep(0.62, 0.70, vnoise3(vec3<i32>(0), at + vec3<f32>(0.0, 0.3, 0.0), vec3<i32>(20, 2, 20)));
+        let below = smoothstep(0.62, 0.70, vnoise3(vec3<i32>(0), at - vec3<f32>(0.0, 0.3, 0.0), vec3<i32>(20, 2, 20)));
+        let grain = vnoise3(vec3<i32>(0), at, vec3<i32>(7, 1, 7)) - 0.5;
+        let fine_near = 1.0 - smoothstep(RELIEF_FROM, RELIEF_GONE, wide);
+        let old = mix(CHERRY_OLD, smoothstep(0.58, 0.68, 0.7 * vnoise3(vec3<i32>(0), at, vec3<i32>(30, 70, 30)) + 0.3 * vnoise3(vec3<i32>(0), at, vec3<i32>(8))), 1.0 - smoothstep(RELIEF_FROM * 6.0, RELIEF_GONE * 6.0, wide));
+        let smooth_bark = CHERRY_DARK * band * (1.0 + 0.30 * grain * fine_near);
+        let bark_here = mix(mix(smooth_bark, CHERRY_LINE, lines * (1.0 - old)), CHERRY_DARK * 0.62 * furrowed, old);
+        out.colour = look.colour / albedo(CHERRY_BARK) * bark_here * mix(1.0, furrowed, 0.2);
+        let rough = slope - n * dot(slope, n);
+        let raised = along * (below - above) * 0.9 * near * (1.0 - old);
+        out.normal = normalize(out.normal - rough * mix(0.5, 1.6, old) + (raised - n * dot(raised, n)));
         return out;
     }
     if (m == PINE_BARK) {

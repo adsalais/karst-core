@@ -92,6 +92,9 @@ fn vs(v: VIn) -> VOut {
 // (The leaves and their sprays, `shoot` and `fir_spray_seen`, are in
 // leaves.wgsl: the light pass draws their shadows with them.)
 
+const FLOWER_RELIEF_FROM: f32 = 0.01;
+const FLOWER_RELIEF_GONE: f32 = 0.03;
+
 @fragment
 fn fs(v: VOut) -> Drawn {
     // (No hand-over between levels here: of a cube and the eight it is
@@ -144,7 +147,18 @@ fn fs(v: VOut) -> Drawn {
         // end of a twig, where sprays lie every way, some were black
         // among the lit ones.)
         let facing = normalize(v.normal);
-        return Drawn(vec4<f32>(v.rel, v.ring.y + f32(v.card) / AXIS_IN_PLACE), vec4<f32>(facing * select(-1.0, 1.0, dot(facing, globals.sun.xyz) >= 0.0), f32(v.material)));
+        var lit = facing * select(-1.0, 1.0, dot(facing, globals.sun.xyz) >= 0.0);
+        if (v.material == CHERRY_LEAVES && cherry_flowers() && pixel < FLOWER_RELIEF_GONE) {
+            // A cherry's flowers from close: their petals' relief
+            // (`cherry_flower_tilt`), along the card's own two ways. It
+            // goes as a pixel comes to cover a petal: from 0.01 of the
+            // card to 0.03 (a flower is 0.2 of it across).
+            let tilt = cherry_flower_tilt(v.uv) * (1.0 - smoothstep(FLOWER_RELIEF_FROM, FLOWER_RELIEF_GONE, pixel));
+            let across = normalize(dpdx(v.rel) * dpdy(v.uv).y - dpdy(v.rel) * dpdx(v.uv).y);
+            let up = normalize(dpdy(v.rel) * dpdx(v.uv).x - dpdx(v.rel) * dpdy(v.uv).x);
+            lit = normalize(lit + across * tilt.x + up * tilt.y);
+        }
+        return Drawn(vec4<f32>(v.rel, v.ring.y + f32(v.card) / AXIS_IN_PLACE), vec4<f32>(lit, f32(v.material)));
     }
     if (foliage) {
         // The mass of foliage is not drawn up close, where its leaves are
