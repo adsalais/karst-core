@@ -424,7 +424,29 @@ struct Shared {
     cache: Cache,
 }
 
-/// A thread's work: the waiting column nearest the camera, again and again.
+/// A thread's work: of the waiting columns, one of the coarsest ring
+/// there is one of, the nearest the camera of those, again and again.
+///
+/// The coarsest first, for a camera that goes faster than the land can
+/// be made: a coarse column covers four times the ground of one of the
+/// ring before for the same work, and is still in sight when it comes.
+/// Before, it was the nearest of all, which is of the finest rings, and
+/// in a flight those are left behind before they are made: at 300 m/s
+/// (1920 x 1080, 12 s, twice each), 2083 and 2246 chunks were sent to
+/// the graphics card of 16 973 and 15 325 made, the land round the
+/// camera was drawn 7.6 rings too coarse at the worst of a frame, 9 at
+/// the most, and the longest frame was 85 to 89 ms. Now 9414 and 9558
+/// of 9435 and 9581, 5.4 rings and 6, and 54 ms. At 30 m/s, 102 to 112
+/// chunks a frame standing in for finer ones for 354 to 364, the
+/// coarsest 1.3 rings too coarse for 3.4.
+///
+/// Where the land keeps up it changes nothing that was measured: on
+/// foot at 12 m/s 261 to 272 chunks a frame standing in for 251 to
+/// 285, at 3 m/s none either way, a hole dug shown in 183 ms for 186,
+/// a load of 15.7 and 15.8 s for 14.7 and 16.3.
+///
+/// (A waiting column that the camera has left is taken out of the list
+/// before any of this, as the camera moves: `Streamer::set_camera`.)
 fn work(shared: Arc<Shared>, done: Sender<Loaded>) {
     loop {
         let (key, wanted) = {
@@ -439,8 +461,9 @@ fn work(shared: Arc<Shared>, done: Sender<Loaded>) {
                 let size = rings::chunk_size(l) as f64;
                 ((cx as f64 + 0.5) * size - queue.eye.x).abs().max(((cz as f64 + 0.5) * size - queue.eye.z).abs())
             };
-            let nearest = (0..queue.jobs.len()).min_by(|&a, &b| far(&queue.jobs[a]).total_cmp(&far(&queue.jobs[b]))).unwrap();
-            queue.jobs.swap_remove(nearest)
+            let before = |a: &(Key, Vec<i32>), b: &(Key, Vec<i32>)| b.0.0.cmp(&a.0.0).then_with(|| far(a).total_cmp(&far(b)));
+            let first = (0..queue.jobs.len()).min_by(|&a, &b| before(&queue.jobs[a], &queue.jobs[b])).unwrap();
+            queue.jobs.swap_remove(first)
         };
         if done.send(load(&shared.cache, key, &wanted)).is_err() {
             return;
