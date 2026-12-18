@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 use winit::application::ApplicationHandler;
-use winit::event::{DeviceEvent, DeviceId, ElementState, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
@@ -157,6 +157,19 @@ impl Play {
             WindowEvent::MouseInput { state: ElementState::Pressed, .. } if self.game.entered && !self.grabbed => {
                 if !self.slide(true) {
                     self.set_grab(true);
+                }
+            }
+            // With the mouse taken, the left button digs and the right one builds, where the middle of the window looks.
+            WindowEvent::MouseInput { state: ElementState::Pressed, button, .. } if self.game.entered && self.grabbed && matches!(button, MouseButton::Left | MouseButton::Right) => {
+                self.game.click(button == MouseButton::Right);
+            }
+            WindowEvent::MouseWheel { delta, .. } if self.game.entered => {
+                let up = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32,
+                };
+                if up != 0.0 {
+                    self.game.resize_brush(up > 0.0);
                 }
             }
             WindowEvent::MouseInput { state: ElementState::Released, .. } => self.drag = None,

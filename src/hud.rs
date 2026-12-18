@@ -11,12 +11,13 @@ pub const READOUT_ROWS: usize = 11;
 /// The project's name, on the loading screen.
 const NAME: &str = "KARST8";
 /// The keys, listed on the loading screen (and at the top of lib.rs).
-pub const KEYS: [&str; 16] = [
+pub const KEYS: [&str; 17] = [
     "CLICK OR TAB   MOUSE LOOK",
     "ESC OR TAB     FREE THE MOUSE",
     "WASD           MOVE     SHIFT  FASTER",
     "F              WALK / FLY",
     "WALKING        SPACE  JUMP",
+    "MOUSE TAKEN    LEFT  DIG    RIGHT  BUILD    WHEEL  THE SIZE OF BOTH",
     "FLYING         SPACE / C  UP / DOWN    CTRL  100 TIMES FASTER",
     "ARROWS         MOVE THE SUN BY HAND",
     "MOUSE FREE     SLIDERS: THE TIME OF DAY, THE DATE, THE WEATHER, THE TEMPERATURE",

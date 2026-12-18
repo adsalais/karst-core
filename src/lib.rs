@@ -7,6 +7,8 @@
 //!   Flying:        W / S go the way the camera looks (the mouse steers,
 //!                  up and down too), Space / C straight up / down,
 //!                  Ctrl 100 times faster
+//!   Mouse taken    left button digs a hole where the middle of the window looks, right button
+//!                  builds a block there; the wheel makes both larger or smaller
 //!   Arrows         move the sun by hand
 //!   Mouse free     the sliders at the bottom set the time of day, the date, the weather and the temperature
 //!   Y              the weather goes its own way again
@@ -52,6 +54,8 @@
 //!   --overlay                  with the readout
 //!   --ui                       with the clock and the sliders
 //!   --loading F                with the loading screen at F done (0 to 1; 1: ready)
+//!   --dig / --build            a click first, where the middle of the picture looks: a hole, or a block
+//!   --brush CM                 with the brush that size (20 if not said)
 //!   --run M_PER_S --metres M   first go forward that far at that speed, on
 //!                              foot, in real time, and say how the loading kept up
 //!   --back                     with --run: and back again the same way
@@ -59,6 +63,7 @@
 mod clouds;
 mod compact;
 mod detail;
+mod edits;
 mod game;
 mod gpu;
 mod hud;
@@ -83,12 +88,12 @@ use std::time::{Duration, Instant};
 
 /// The value after `name` among the arguments.
 /// The options there are: those that are followed by a value, and those that are not.
-const VALUED: [&str; 32] = [
+const VALUED: [&str; 33] = [
     "--cam", "--sun", "--hour", "--month", "--weather", "--temp", "--mist", "--fog", "--rays", "--scene", "--pixels-per-cell", "--forest", "--spacing", "--cache", "--parked",
-    "--screenshot", "--width", "--height", "--frames", "--kept", "--loading", "--run", "--metres",
+    "--screenshot", "--width", "--height", "--frames", "--kept", "--loading", "--run", "--metres", "--brush",
     "--texture", "--tree", "--orbit", "--look", "--moved", "--age", "--seed", "--snow", "--scroll",
 ];
-const PLAIN: [&str; 9] = ["--voxels", "--steps", "--every-pixel", "--no-taa", "--fixed-exposure", "--no-occlusion", "--overlay", "--ui", "--back"];
+const PLAIN: [&str; 11] = ["--voxels", "--steps", "--every-pixel", "--no-taa", "--fixed-exposure", "--no-occlusion", "--overlay", "--ui", "--back", "--dig", "--build"];
 
 /// Says what is wrong with the command line and leaves.
 fn refuse(what: String) -> ! {
@@ -200,8 +205,24 @@ fn picture(start: Start, args: &[String], file: &str) {
     // frame to the next under a camera that stands is counted between
     // frames of one run. Two runs differ by themselves.)
     let (frames, kept) = (arg(args, "--frames").unwrap_or(90u32), arg(args, "--kept").unwrap_or(0u32));
+    if let Some(brush) = arg(args, "--brush") {
+        game.brush = brush;
+    }
+    let mut clicked = None;
+    for build in [false, true] {
+        if flag(args, if build { "--build" } else { "--dig" }) {
+            let t = Instant::now();
+            let reached = game.click(build);
+            println!("{}: {} in {:.2} ms, {} chunks to make again", if build { "a block" } else { "a hole" }, if reached { "made" } else { "nothing in reach" }, t.elapsed().as_secs_f64() * 1e3, game.streamer.remaking());
+            clicked = Some(t);
+        }
+    }
     for frame in 0..frames {
         drawn = game.draw(&mut r, 1.0 / 60.0);
+        // (How long until every chunk shown is the changed one: the frames are drawn as fast as they come.)
+        if game.streamer.remaking() == 0 && let Some(t) = clicked.take() {
+            println!("all of them shown {:.0} ms after the click, in frame {}", t.elapsed().as_secs_f64() * 1e3, frame + 1);
+        }
         let image = r.read_image();
         if frame + kept >= frames {
             write_png(&format!("{file}.{}.png", frames - 1 - frame), width, height, &image);
