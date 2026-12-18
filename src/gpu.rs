@@ -724,7 +724,7 @@ impl Renderer {
         let cards_pipeline = mesh_pipeline("mesh: leaf cards", None);
 
         let globals = buffer(&device, "globals", size_of::<Globals>() as u64, wgpu::BufferUsages::UNIFORM);
-        let nodes = buffer(&device, "octrees", stream::NODES as u64 * 4, wgpu::BufferUsages::STORAGE);
+        let nodes = buffer(&device, "octrees", stream::nodes(ring_width) as u64 * 4, wgpu::BufferUsages::STORAGE);
         let grid = buffer(&device, "grid", (RINGS as i32 * ring_width * ring_width * ring_width) as u64 * 4, wgpu::BufferUsages::STORAGE);
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("globals"),
