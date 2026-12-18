@@ -100,7 +100,7 @@ const FAR_SOFT: f32 = 2.0;
 // where it left them, they were not.) A ray through a crown crosses its
 // surface coming in, going out, and at each tier between. In summer a
 // fir's shade in a wood is a little paler for it.
-const FIR_SHELL: f32 = 3.0;
+const FIR_SHELL: f32 = 7.0;
 fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cubes: bool, inside: u32, leaves_from: f32) -> Hit {
     let span = CHUNK * f32(WIDTH);   // a window's width in cells
     // (Never quite along an axis: no division by nothing.)
