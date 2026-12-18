@@ -46,7 +46,7 @@ fn plane(cell: u32) -> vec4<f32> {
 // Whether a material is a tree's foliage.
 // Is it a tree's wood (its bark)?
 fn is_wood(material: u32) -> bool {
-    return material == BARK || material == BIRCH || material == PINE_BARK || material == CAMPHOR_BARK;
+    return material == BARK || material == BIRCH || material == PINE_BARK || material == GINKGO_BARK;
 }
 
 fn is_foliage(material: u32) -> bool {
@@ -377,7 +377,7 @@ const NEAR_COARSER: u32 = 1u;
 // `leaves_end`: how far along the last ray was when it left the last
 // foliage it counted.
 var<private> leaves_crown: f32;
-// (And how much of that was a birch's crown, and a camphor's.)
+// (And how much of that was a birch's crown, and a ginkgo's.)
 var<private> leaves_kinds: vec2<f32>;
 var<private> leaves_end: f32;
 
@@ -452,7 +452,7 @@ fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32, coarser
             }
             if (is_broadleaf(leafy)) {
                 leaves_crown += way * share;
-                leaves_kinds += way * share * vec2<f32>(f32(leafy == BIRCH_LEAVES), f32(leafy == CAMPHOR_LEAVES));
+                leaves_kinds += way * share * vec2<f32>(f32(leafy == BIRCH_LEAVES), f32(leafy == GINKGO_LEAVES));
             }
             // (A broadleaf's mass by the share of it that is left, evenly: see `leaf_left`.)
             let thin = select(1.0, leaf_left(cover), is_broadleaf(leafy));

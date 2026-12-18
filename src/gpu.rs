@@ -610,11 +610,11 @@ impl Renderer {
             ("LEAVES: u32", format!("{}u", crate::terrain::LEAVES)),
             ("NEEDLES: u32", format!("{}u", crate::terrain::NEEDLES)),
             ("BIRCH_LEAVES: u32", format!("{}u", crate::terrain::BIRCH_LEAVES)),
-            ("CAMPHOR_LEAVES: u32", format!("{}u", crate::terrain::CAMPHOR_LEAVES)),
+            ("GINKGO_LEAVES: u32", format!("{}u", crate::terrain::GINKGO_LEAVES)),
             ("BARK: u32", format!("{}u", crate::terrain::BARK)),
             ("BIRCH: u32", format!("{}u", crate::terrain::BIRCH)),
             ("PINE_BARK: u32", format!("{}u", crate::terrain::PINE_BARK)),
-            ("CAMPHOR_BARK: u32", format!("{}u", crate::terrain::CAMPHOR_BARK)),
+            ("GINKGO_BARK: u32", format!("{}u", crate::terrain::GINKGO_BARK)),
         ];
         let shared = numbers.iter().map(|(name, value)| format!("const {name} = {value};\n")).collect::<String>() + concat!(include_str!("shaders/globals.wgsl"), include_str!("shaders/seasons.wgsl"), include_str!("shaders/air.wgsl"), include_str!("shaders/leaves.wgsl"), include_str!("shaders/rays.wgsl"));
         let shader = |label, source: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl((shared.clone() + source).into()) });

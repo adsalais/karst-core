@@ -46,12 +46,12 @@ fn season_leaf(c: vec3<f32>, kind: u32, v: f32) -> vec3<f32> {
     if (turn <= 0.0) {
         return o;
     }
-    // (Karst's: an oak orange-brown to rust, a birch yellow to gold, a camphor red to orange.)
+    // (An oak orange-brown to rust and a birch yellow to gold, Karst's; a ginkgo one clear yellow.)
     var a = mix(vec3<f32>(0.50, 0.25, 0.045), vec3<f32>(0.34, 0.15, 0.045), v);
     if (kind == 1u) {
         a = mix(vec3<f32>(0.66, 0.50, 0.05), vec3<f32>(0.62, 0.36, 0.04), v);
     } else if (kind == 2u) {
-        a = mix(vec3<f32>(0.58, 0.11, 0.05), vec3<f32>(0.62, 0.27, 0.05), v);
+        a = mix(vec3<f32>(0.86, 0.66, 0.04), vec3<f32>(0.80, 0.57, 0.03), v);
     }
     // The last leaves to hang on are brown.
     a = mix(a, vec3<f32>(0.27, 0.15, 0.07), smoothstep(10.4, 11.4, m) * 0.7);
@@ -63,17 +63,17 @@ const LEAF: vec3<f32> = vec3<f32>(0.075, 0.19, 0.045);
 
 // Is it a broadleaf's foliage: what falls in autumn?
 fn is_broadleaf(material: u32) -> bool {
-    return material == LEAVES || material == BIRCH_LEAVES || material == CAMPHOR_LEAVES;
+    return material == LEAVES || material == BIRCH_LEAVES || material == GINKGO_LEAVES;
 }
 
-// Whose leaves: 0 an oak's, 1 a birch's, 2 a camphor's.
+// Whose leaves: 0 an oak's, 1 a birch's, 2 a ginkgo's.
 fn leaf_kind(material: u32) -> u32 {
-    return select(select(0u, 1u, material == BIRCH_LEAVES), 2u, material == CAMPHOR_LEAVES);
+    return select(select(0u, 1u, material == BIRCH_LEAVES), 2u, material == GINKGO_LEAVES);
 }
 
-// Their summer colour (Karst's: a birch's a light, fresh yellow-green, a camphor's bright).
+// Their summer colour (a birch's a light, fresh yellow-green, Karst's; a ginkgo's lighter and yellower than an oak's).
 fn leaf_summer(kind: u32) -> vec3<f32> {
-    return LEAF * select(select(vec3<f32>(1.0), vec3<f32>(1.42, 1.40, 0.95), kind == 1u), vec3<f32>(1.10, 1.18, 0.80), kind == 2u);
+    return LEAF * select(select(vec3<f32>(1.0), vec3<f32>(1.42, 1.40, 0.95), kind == 1u), vec3<f32>(1.30, 1.34, 0.78), kind == 2u);
 }
 
 // Have the leaves gone from where `p` is (in ring `ring`'s window, in its
@@ -125,10 +125,10 @@ fn albedo(material: u32) -> vec3<f32> {
         // (A birch's white with its dark marks in it: what it is from too far to tell them. See `bark`.)
         case BIRCH: { return mix(BIRCH_CHALK, BIRCH_MARK, BIRCH_MARKED); }
         case PINE_BARK: { return vec3<f32>(0.30, 0.185, 0.125); }  // (Karst's)
-        case CAMPHOR_BARK: { return vec3<f32>(0.33, 0.30, 0.255); }
+        case GINKGO_BARK: { return vec3<f32>(0.33, 0.30, 0.255); }
         case LEAVES: { return season_leaf(LEAF, 0u, 0.5); }
         case BIRCH_LEAVES: { return season_leaf(leaf_summer(1u), 1u, 0.5); }
-        case CAMPHOR_LEAVES: { return season_leaf(leaf_summer(2u), 2u, 0.5); }
+        case GINKGO_LEAVES: { return season_leaf(leaf_summer(2u), 2u, 0.5); }
         case 15u: { return vec3<f32>(0.035, 0.10, 0.045); }  // needles (Karst's)
         default: { return vec3<f32>(1.0, 0.0, 1.0); }
     }
