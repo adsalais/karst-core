@@ -223,10 +223,10 @@ struct Roots {
     crook: f32,
 }
 
-/// An oak: many, long and heavy, dividing twice, winding.
-const ROOTS_OAK: Roots = Roots { count: (5.0, 8.0), reach: (4.5, 7.5), thick: 0.5, flare: 1.25, forks: 2, crook: 0.45 };
+/// An oak: many and heavy, dividing twice, winding. (At 4.5 to 7.5 they went too far from the trunk.)
+const ROOTS_OAK: Roots = Roots { count: (5.0, 8.0), reach: (2.6, 4.2), thick: 0.5, flare: 1.25, forks: 2, crook: 0.45 };
 /// A tall oak: as an oak's, their ridges higher up the trunk, straighter.
-const ROOTS_TALL_OAK: Roots = Roots { count: (5.0, 7.0), reach: (4.0, 6.5), thick: 0.5, flare: 1.7, forks: 2, crook: 0.3 };
+const ROOTS_TALL_OAK: Roots = Roots { count: (5.0, 7.0), reach: (2.4, 4.0), thick: 0.5, flare: 1.7, forks: 2, crook: 0.3 };
 /// A fir: a few short stout ones that do not divide, nearly straight.
 const ROOTS_FIR: Roots = Roots { count: (3.0, 5.0), reach: (2.0, 3.2), thick: 0.42, flare: 0.8, forks: 0, crook: 0.15 };
 /// A pine: a few long ones, gnarled, dividing once.
@@ -745,7 +745,8 @@ impl Growing {
             let big = self.rng.between((0.5, 1.3));
             let (thick, reach) = (girth * habit.thick * (0.55 + 0.45 * big), girth * self.rng.between(habit.reach) * big);
             let start = out * girth * 0.45 + Vec3::Y * girth * habit.flare * self.rng.between((0.8, 1.3));
-            let heel = out * girth * 1.15 + Vec3::Y * thick * 0.3;
+            // (Its middle at the ground's own height from the heel on: half of it shows. At 0.3 of its thickness over the ground, and 0.6 where it bent, a root lay on the soil.)
+            let heel = out * girth * 1.15;
             let ridge = self.bent(Some(on), start, start.lerp(heel, 0.6) - out * girth * 0.1, heel, thick, thick, 2, ROOT);
             let run = (out + side * self.rng.between((-0.5, 0.5))).normalize();
             // (A small root does not divide as often as a great one.)
@@ -763,13 +764,14 @@ impl Growing {
         let swing = self.rng.between((-1.0, 1.0)) * crook;
         // (Where it is heading once round the bend: back across its first line.)
         let after = (dir - side * swing * self.rng.between((0.6, 1.4))).normalize();
-        let over = at + dir * len * 0.25 + side * len * swing * 0.4 + Vec3::Y * thick * 0.3;
+        let over = at + dir * len * 0.25 + side * len * swing * 0.4;
         if forks == 0 {
-            let end = at + dir * len * 0.5 + side * len * swing * 0.5 + after * len * 0.5 - Vec3::Y * thick * 1.2;
+            let end = at + dir * len * 0.5 + side * len * swing * 0.5 + after * len * 0.5 - Vec3::Y * thick * 1.5;
             self.bent(Some(from), at, over, end, thick, (thick * 0.2).max(1.5).min(thick), 4, ROOT);
             return;
         }
-        let mid = at + dir * len * 0.45 + side * len * swing * 0.5;
+        // (And a little deeper at each fork.)
+        let mid = at + dir * len * 0.45 + side * len * swing * 0.5 - Vec3::Y * thick * 0.15;
         let first = self.bent(Some(from), at, over, mid, thick, thick * 0.78, 3, ROOT);
         let part = self.rng.between((0.5, 0.95)) * if self.rng.next() < 0.5 { 1.0 } else { -1.0 };
         let turned = |d: Vec3, by: f32| Vec3::new(d.x * by.cos() - d.z * by.sin(), 0.0, d.x * by.sin() + d.z * by.cos());
