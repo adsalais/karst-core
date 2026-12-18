@@ -49,8 +49,6 @@ pub enum Species {
     TallOak,
     /// A straight leader with a few long boughs that go up at a slant, and short spurs along them that bear the leaves close to the wood: an open, gaunt crown. Fan-shaped leaves, all yellow in autumn.
     Ginkgo,
-    /// A weeping willow: a short stout trunk, a few great limbs that arch up and out, and from them a curtain of thin twigs hanging nearly to the ground, in narrow leaves.
-    Willow,
     /// A Japanese maple: low and wider than it is tall, a short trunk that forks near the ground into a few crooked stems, and the leaves in flat layers on them.
     Maple,
     /// A cherry: a short trunk and a vase of limbs that go out, then up, with small round masses along them; in flower before its leaves come.
@@ -68,7 +66,7 @@ pub enum Species {
 }
 
 impl Species {
-    pub const ALL: [Species; 12] = [Species::Oak, Species::Fir, Species::TallOak, Species::Ginkgo, Species::Willow, Species::Maple, Species::Cherry, Species::Birch, Species::Pine, Species::Bush, Species::Juniper, Species::Fern];
+    pub const ALL: [Species; 11] = [Species::Oak, Species::Fir, Species::TallOak, Species::Ginkgo, Species::Maple, Species::Cherry, Species::Birch, Species::Pine, Species::Bush, Species::Juniper, Species::Fern];
 
     /// What its bark is.
     fn bark(self) -> u8 {
@@ -89,7 +87,6 @@ impl Species {
             Species::Fern => crate::terrain::FERN_LEAVES,
             Species::Birch => crate::terrain::BIRCH_LEAVES,
             Species::Ginkgo => crate::terrain::GINKGO_LEAVES,
-            Species::Willow => crate::terrain::WILLOW_LEAVES,
             Species::Maple => crate::terrain::MAPLE_LEAVES,
             Species::Cherry => crate::terrain::CHERRY_LEAVES,
             _ => crate::terrain::LEAVES,
@@ -137,7 +134,7 @@ struct Form {
 
 fn form(species: Species) -> Form {
     match species {
-        // (An oak takes only its height and girth from here: see `oak`. A birch (`birch`), a pine (`pine`), a willow (`willow`), a maple (`maple`) and a cherry (`cherry`) too; a bush only its height: `bush`.)
+        // (An oak takes only its height and girth from here: see `oak`. A birch (`birch`), a pine (`pine`), a maple (`maple`) and a cherry (`cherry`) too; a bush only its height: `bush`.)
         Species::Oak => Form { height: (1300.0, 2100.0), girth: 0.036, ..form(Species::Fir) },
         Species::Ginkgo => Form {
             height: (1600.0, 2500.0),
@@ -156,7 +153,6 @@ fn form(species: Species) -> Form {
         Species::Bush => Form { height: (110.0, 260.0), girth: 0.03, ..form(Species::Fir) },
         Species::Juniper => Form { height: (45.0, 80.0), girth: 0.06, ..form(Species::Fir) },
         Species::Fern => Form { height: (45.0, 85.0), girth: 0.06, ..form(Species::Fir) },
-        Species::Willow => Form { height: (900.0, 1400.0), girth: 0.035, ..form(Species::Fir) },
         Species::Maple => Form { height: (380.0, 650.0), girth: 0.032, ..form(Species::Fir) },
         Species::Cherry => Form { height: (600.0, 1000.0), girth: 0.03, ..form(Species::Fir) },
         Species::Birch => Form { height: (1100.0, 1800.0), girth: 0.0105, ..form(Species::Fir) },
@@ -1029,21 +1025,6 @@ impl Growing {
         }
     }
 
-    /// A twig that hangs from the point `on` of the wood down to `to`, in three parts, each in its mass of foliage `wide` across: a strand of a willow's curtain.
-    fn strand(&mut self, on: (u32, Vec3, f32), out: Vec3, to: Vec3, wide: f32) {
-        // (Out of the wood a little and already falling: then down. Going up first, each strand left its limb by a square hook.)
-        let knee = on.1 + out * wide * 1.2 - Vec3::Y * wide * 0.8;
-        let thick = 1.6f32.min(on.2);
-        let first = self.bent(Some(on.0), on.1, on.1 + out * wide * 0.8, knee, thick, thick, 2, 3);
-        let sway = self.around() * (knee.y - to.y) * 0.05;
-        let last = self.bent(Some(first), knee, knee.lerp(to, 0.5) + sway, to, thick, thick * 0.5, 3, 3);
-        for id in last - 2..=last {
-            let part = self.parts[id as usize];
-            let w = wide * self.rng.between((0.8, 1.2));
-            self.parts[id as usize].leaves = Some(((part.a + part.b) * 0.5, Vec3::new(w, (part.a - part.b).length() * 0.6, w)));
-        }
-    }
-
     /// A cherry: a short trunk, and four to six limbs that leave it
     /// outward and turn up, a vase; small round masses at their ends and
     /// on twigs along them, with sky between.
@@ -1125,65 +1106,6 @@ impl Growing {
                 let c = from.1 + side + Vec3::Y * w0 * self.rng.between((0.05, 0.3));
                 let radii = pad(self, (0.7, 1.0));
                 self.bearing(from, from.1.lerp(c, 0.5) + Vec3::Y * w0 * 0.1, c, 3.0, c + Vec3::Y * radii.y * 0.4, radii);
-            }
-        }
-    }
-
-    /// A weeping willow: a short stout trunk that leans a little, a few
-    /// great limbs that arch up and out from its top, two side branches
-    /// on each, and from all of them thin twigs hanging in a curtain to
-    /// near the ground.
-    fn willow(&mut self, height: f32, girth: f32) {
-        let age = self.age;
-        let foot = self.bent(None, -Vec3::Y * 20.0, Vec3::ZERO, Vec3::Y * girth * 1.4, girth * 1.3, girth, 1, 0);
-        let fork_h = height * self.rng.between((0.22, 0.3));
-        let lean = self.around() * girth * 0.8;
-        let fork = Vec3::Y * fork_h + lean;
-        let trunk = self.bent(Some(foot), Vec3::Y * girth * 1.4, Vec3::Y * fork_h * 0.5 + lean * 0.2, fork, girth, girth * 0.85, 3, 0);
-        if age > 0.45 {
-            self.roots(girth, 5, foot);
-        }
-        let wide = height * 0.036;
-        // (How low the curtain hangs: to between 0.4 m and a fifth of the tree's height over the ground.)
-        let hem = |g: &mut Growing| g.rng.between((40.0, height * 0.2));
-        let limbs = ((self.rng.between((4.0, 7.0)).floor() * (0.6 + 0.4 * age)).round() as u32).max(3);
-        let turn = self.rng.next() * std::f32::consts::TAU;
-        for i in 0..limbs {
-            let az = turn + (i as f32 + self.rng.between((-0.25, 0.25))) * std::f32::consts::TAU / limbs as f32;
-            let out = Vec3::new(az.cos(), 0.0, az.sin());
-            let reach = height * self.rng.between((0.42, 0.6));
-            // (Up and out to the crown's top, then over and down a little: an arch, so that the curtain hangs as a dome and not as a box.)
-            let top = fork + out * reach * 0.55 + Vec3::Y * (height - fork_h) * self.rng.between((0.85, 1.0));
-            let tip = fork + out * reach + Vec3::Y * (top.y - fork.y) * self.rng.between((0.6, 0.75));
-            let r = girth * 0.85 * (1.0 / limbs as f32).powf(SHARE);
-            let (mid, thin) = ((r * 0.5).max(3.0).min(r), (r * 0.2).max(2.0).min(r));
-            let rising = self.bent(Some(trunk), fork, fork + out * reach * 0.1 + Vec3::Y * (top.y - fork.y) * 0.7, top, r, mid, 4, 1);
-            let limb = self.bent(Some(rising), top, Vec3::new(tip.x, top.y + reach * 0.1, tip.z).lerp(top, 0.3), tip, mid, thin, 4, 1);
-            let strands = (12.0 * (0.5 + 0.5 * age)) as u32;
-            for k in 0..strands {
-                // (A third of them from the rising part's upper half, the rest along the arch.)
-                let (of, u) = if k % 3 == 0 { (rising, 0.5 + 0.5 * self.rng.next()) } else { (limb, (k as f32 + self.rng.next()) / strands as f32) };
-                let on = self.along(of, 4, u);
-                let aside = (out + self.around() * 0.9).normalize_or(out);
-                let low = hem(self);
-                self.strand(on, aside, Vec3::new(on.1.x, low, on.1.z) + aside * wide * 2.0, wide);
-            }
-            for side in 0..2 {
-                let u = 0.2 + 0.5 * side as f32 + self.rng.between((-0.1, 0.1));
-                let on = self.along(limb, 4, u);
-                let to_side = Vec3::new(-out.z, 0.0, out.x) * if side == 0 { 1.0 } else { -1.0 };
-                let way = (out * 0.6 + to_side).normalize();
-                let len = height * self.rng.between((0.16, 0.26));
-                let end = on.1 + way * len - Vec3::Y * len * 0.15;
-                let rb = (on.2 * 0.5).max(2.0).min(on.2);
-                let branch = self.bent(Some(on.0), on.1, on.1 + way * len * 0.5 + Vec3::Y * len * 0.3, end, rb, (rb * 0.5).max(1.6).min(rb), 3, 2);
-                for k in 0..4 {
-                    let u = 0.3 + 0.7 * (k as f32 + self.rng.next()) / 4.0;
-                    let from = self.along(branch, 3, u);
-                    let aside = (way + self.around() * 0.9).normalize_or(way);
-                    let low = hem(self);
-                    self.strand(from, aside, Vec3::new(from.1.x, low, from.1.z) + aside * wide * 2.0, wide);
-                }
             }
         }
     }
@@ -1291,7 +1213,6 @@ pub fn grow(species: Species, seed: u32, age: f32) -> Skeleton {
         Species::Fern => g.fern(height),
         Species::Pine => g.pine(height, girth),
         Species::Birch => g.birch(height, girth),
-        Species::Willow => g.willow(height, girth),
         Species::Maple => g.maple(height, girth),
         Species::Cherry => g.cherry(height, girth),
         Species::Fir | Species::TallOak | Species::Ginkgo => {
@@ -1539,14 +1460,14 @@ pub fn shown() -> Option<Arc<Skeleton>> {
 static PLANTED: Mutex<Option<Arc<Vec<(Arc<Skeleton>, DVec3)>>>> = Mutex::new(None);
 
 /// Plants `count` trees round (`x`, `z`) (cm), one to a square `spacing`
-/// cm wide, each somewhere in its square, of 25 trees grown once:
+/// cm wide, each somewhere in its square, of 23 trees grown once:
 /// two of each species, and a bush in its three habits. None within 3 m
 /// of the middle.
 ///
 /// And round the wood, 15 m out of it, one tree of each species alone,
 /// each at another age, from a third grown to full grown.
 pub fn plant(count: usize, x: f64, z: f64, spacing: f32) {
-    const KINDS: [Species; 12] = [Species::Oak, Species::Fir, Species::TallOak, Species::Ginkgo, Species::Willow, Species::Maple, Species::Cherry, Species::Birch, Species::Pine, Species::Bush, Species::Juniper, Species::Fern];
+    const KINDS: [Species; 11] = [Species::Oak, Species::Fir, Species::TallOak, Species::Ginkgo, Species::Maple, Species::Cherry, Species::Birch, Species::Pine, Species::Bush, Species::Juniper, Species::Fern];
     let grow_one = |species, seed, age| Arc::new(grow(species, seed, age));
     // (Seeds 3, 5 and, for the bush, 4: its three habits.)
     let grown: Vec<Arc<Skeleton>> = KINDS.iter().flat_map(|&species| [3, 5].map(|seed| grow_one(species, seed, 1.0))).chain([grow_one(Species::Bush, 4, 1.0)]).collect();
@@ -1588,7 +1509,7 @@ pub fn standing() -> Vec<(Arc<Skeleton>, DVec3)> {
 mod tests {
     use super::*;
 
-    const ALL: [Species; 12] = Species::ALL;
+    const ALL: [Species; 11] = Species::ALL;
 
     #[test]
     fn every_part_starts_in_the_wood_of_its_parent() {
