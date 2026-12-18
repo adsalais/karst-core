@@ -114,6 +114,19 @@ fn leaf(kind: u32, d: vec2<f32>, dir: vec2<f32>, len: f32, blur: f32) -> f32 {
     return strip(half - abs(d.x * dir.y - d.y * dir.x), half, blur) * f32(half > 0.0);
 }
 
+// Which of a spray's leaves `shoot_soft` last found at the place it was
+// asked of (0: the twig, or none), for a colour of its own
+// (`leaf_own` in mesh.wgsl), and the taking of a leaf into what is
+// covered: the one that covers most is the one seen.
+var<private> shoot_leaf: u32;
+
+fn leaf_over(covered: f32, more: f32, which: u32) -> f32 {
+    if (more > covered) {
+        shoot_leaf = which;
+    }
+    return max(covered, more);
+}
+
 // A card lies along a twig (the twig runs up its middle): leaves leave
 // the twig alternately left and right, angled toward its tip, and one
 // grows from the end. A thin line stands for the twig itself.
@@ -122,6 +135,7 @@ fn leaf(kind: u32, d: vec2<f32>, dir: vec2<f32>, len: f32, blur: f32) -> f32 {
 // much as the sun's width makes it (`leaf_shade` in light.wgsl, which
 // takes every broadleaf's for an oak's). `kind`: whose (`leaf_kind`).
 fn shoot_soft(kind: u32, uv: vec2<f32>, blur: f32) -> f32 {
+    shoot_leaf = 0u;
     let p = vec2<f32>(uv.x - 0.5, uv.y);
     if (kind == 1u) {
         // A birch's (Karst's): a thread, with small leaves hanging off it on stalks, left and right, and one at its end.
@@ -133,9 +147,9 @@ fn shoot_soft(kind: u32, uv: vec2<f32>, blur: f32) -> f32 {
             let d = p - stalk;
             let along = dot(d, dir);
             covered = max(covered, strip(0.006 - abs(d.x * dir.y - d.y * dir.x), 0.006, blur) * f32(along > 0.0 && along < 0.09));
-            covered = max(covered, leaf(1u, d - dir * 0.09, dir, 0.27, blur));
+            covered = leaf_over(covered, leaf(1u, d - dir * 0.09, dir, 0.27, blur), u32(k) + 2u);
         }
-        return max(covered, leaf(1u, p - vec2<f32>(0.0, 0.84), vec2<f32>(0.0, 1.0), 0.15, blur));
+        return leaf_over(covered, leaf(1u, p - vec2<f32>(0.0, 0.84), vec2<f32>(0.0, 1.0), 0.15, blur), 1u);
     }
     if (kind == 5u) {
         // A fern's frond: a rib the card's length, and leaflets close
@@ -145,6 +159,8 @@ fn shoot_soft(kind: u32, uv: vec2<f32>, blur: f32) -> f32 {
         let side = abs(p.x);
         let row = abs(fract((uv.y - side * 0.6) * 14.0) - 0.5);
         let half = 0.32 * (1.0 - side / max(reach, 1e-3)) / 14.0;
+        // (Which leaflet: its row up the rib, and its side.)
+        shoot_leaf = 2u + u32(floor((uv.y - side * 0.6) * 14.0) + 8.0) * 2u + u32(p.x > 0.0);
         let leaflets = strip(min(reach - side, half - row / 14.0), max(half, 1e-4), blur);
         return max(leaflets, strip(0.008 - side, 0.008, blur)) * f32(uv.y > 0.0 && uv.y < 1.0);
     }
@@ -155,7 +171,7 @@ fn shoot_soft(kind: u32, uv: vec2<f32>, blur: f32) -> f32 {
             let middle = vec2<f32>(0.20 * sin(f32(k) * 2.4), 0.08 + f32(k) * 0.1);
             let d = p - middle;
             let reach = 0.105 * (0.62 + 0.38 * abs(cos(2.5 * atan2(d.y, d.x) + f32(k))));
-            covered = max(covered, strip(reach - length(d), reach, blur));
+            covered = leaf_over(covered, strip(reach - length(d), reach, blur), u32(k) + 2u);
         }
         return covered;
     }
@@ -164,9 +180,9 @@ fn shoot_soft(kind: u32, uv: vec2<f32>, blur: f32) -> f32 {
         var covered = strip(0.006 - abs(p.x), 0.006, blur) * f32(p.y < 0.7);
         for (var k = 0; k < 6; k++) {
             let s = select(-1.0, 1.0, (k & 1) == 1);
-            covered = max(covered, leaf(3u, p - vec2<f32>(0.0, 0.06 + f32(k / 2) * 0.22), normalize(vec2<f32>(s * 0.86, 0.5)), 0.40, blur));
+            covered = leaf_over(covered, leaf(3u, p - vec2<f32>(0.0, 0.06 + f32(k / 2) * 0.22), normalize(vec2<f32>(s * 0.86, 0.5)), 0.40, blur), u32(k) + 2u);
         }
-        return max(covered, leaf(3u, p - vec2<f32>(0.0, 0.62), vec2<f32>(0.0, 1.0), 0.36, blur));
+        return leaf_over(covered, leaf(3u, p - vec2<f32>(0.0, 0.62), vec2<f32>(0.0, 1.0), 0.36, blur), 1u);
     }
     // An oak's (Karst's) and, as an oak's, a cherry's in leaf; and a ginkgo's of its own leaves: fans that stand out from the twig on their stalks.
     let ginkgo = kind == 2u;
@@ -174,9 +190,9 @@ fn shoot_soft(kind: u32, uv: vec2<f32>, blur: f32) -> f32 {
     for (var k = 0; k < 5; k++) {
         let s = select(-1.0, 1.0, (k & 1) == 1);
         let foot = vec2<f32>(0.0, select(0.04, 0.05, ginkgo) + f32(k) * 0.125);
-        covered = max(covered, leaf(kind, p - foot, normalize(select(vec2<f32>(s * 0.80, 0.60), vec2<f32>(s * 0.74, 0.67), ginkgo)), select(0.42, 0.33, ginkgo), blur));
+        covered = leaf_over(covered, leaf(kind, p - foot, normalize(select(vec2<f32>(s * 0.80, 0.60), vec2<f32>(s * 0.74, 0.67), ginkgo)), select(0.42, 0.33, ginkgo), blur), u32(k) + 2u);
     }
-    return max(covered, leaf(kind, p - vec2<f32>(0.0, 0.62), vec2<f32>(0.0, 1.0), select(0.38, 0.30, ginkgo), blur));
+    return leaf_over(covered, leaf(kind, p - vec2<f32>(0.0, 0.62), vec2<f32>(0.0, 1.0), select(0.38, 0.30, ginkgo), blur), 1u);
 }
 
 // The relief of a cherry's flowers on their card (`shoot_soft`'s, the

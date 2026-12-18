@@ -92,6 +92,10 @@ fn vs(v: VIn) -> VOut {
 // (The leaves and their sprays, `shoot` and `fir_spray_seen`, are in
 // leaves.wgsl: the light pass draws their shadows with them.)
 
+// How far a leaf's colour is from its spray's, of the whole range between sprays, at the most; and the pixel's width, of a card, from which that goes and where it is gone.
+const LEAF_OWN: f32 = 0.3;
+const LEAF_OWN_FROM: f32 = 0.02;
+const LEAF_OWN_GONE: f32 = 0.05;
 const FLOWER_RELIEF_FROM: f32 = 0.01;
 const FLOWER_RELIEF_GONE: f32 = 0.03;
 
@@ -158,7 +162,20 @@ fn fs(v: VOut) -> Drawn {
             let up = normalize(dpdy(v.rel) * dpdx(v.uv).x - dpdx(v.rel) * dpdy(v.uv).x);
             lit = normalize(lit + across * tilt.x + up * tilt.y);
         }
-        return Drawn(vec4<f32>(v.rel, v.ring.y + f32(v.card) / AXIS_IN_PLACE), vec4<f32>(lit, f32(v.material)));
+        // Each leaf of a spray a little of its own colour: the card's
+        // number, which the light pass makes its green and its turn in
+        // autumn of (`look_of`), is moved by up to LEAF_OWN either way
+        // for each leaf. Not where a leaf is smaller than a few pixels:
+        // there the leaf a pixel falls on changes as the camera moves,
+        // and the card has its one number.
+        var own = f32(v.card);
+        if (shoot_leaf != 0u && pixel < LEAF_OWN_GONE) {
+            var h = (v.card * 31u + shoot_leaf) * 0x9E3779B1u;
+            h = (h ^ (h >> 15u)) * 0x85EBCA77u;
+            let aside = (f32((h >> 8u) & 0xFFFFu) / 65535.0 - 0.5) * 2.0 * LEAF_OWN * (1.0 - smoothstep(LEAF_OWN_FROM, LEAF_OWN_GONE, pixel));
+            own = clamp(round(own + aside * 255.0), 1.0, 255.0);
+        }
+        return Drawn(vec4<f32>(v.rel, v.ring.y + own / AXIS_IN_PLACE), vec4<f32>(lit, f32(v.material)));
     }
     if (foliage) {
         // The mass of foliage is not drawn up close, where its leaves are
