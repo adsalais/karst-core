@@ -1756,7 +1756,8 @@ fn tree_at(li: usize, gx: i32, gz: i32) -> Option<Plant> {
         let thin = t::smoothstep(line - 4500.0, line, ground);
         let around = (t::height(x + 5000, z) + t::height(x - 5000, z) + t::height(x, z + 5000) + t::height(x, z - 5000)) * 0.25;
         let exposed = t::smoothstep(500.0, 1700.0, ground - around);
-        (roll < chance * (1.0 - thin) * (1.0 - exposed)).then_some((ground, line))
+        // (And not where a shape of the world's stands on its place. That is asked of the disk: once, like the rest.)
+        (roll < chance * (1.0 - thin) * (1.0 - exposed) && !crate::shapes::holds(glam::IVec3::new(x, ground as i32 + 5, z))).then_some((ground, line))
     })();
     let found = found.map(|(ground, line)| plant_of(li, x, z, ground, line, h, h2));
     let mut all = FOUND.write().unwrap();
@@ -1804,7 +1805,10 @@ thread_local! {
 /// in land with cells `s` cm wide, each with its foot: the viewer's on
 /// its floor; or the trial wood, if one was planted; or the land's own
 /// (`tree_at`), the small ones left out where the cells are wide. And
-/// with either, those planted by hand in the world (`Planted`).
+/// with either, those planted by hand in the world (`Planted`). Not
+/// one whose foot is in a hole or under something built
+/// (`edits::left_standing`), nor one of the land's own where a shape of
+/// the world's stands.
 pub fn standing(s: i32, (x0, z0): (i32, i32), (x1, z1): (i32, i32)) -> Vec<(Arc<Skeleton>, DVec3)> {
     if crate::terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed) {
         return shown().into_iter().map(|tree| (tree, DVec3::new(0.0, crate::terrain::FLOOR as f64, 0.0))).collect();
@@ -1814,9 +1818,12 @@ pub fn standing(s: i32, (x0, z0): (i32, i32), (x1, z1): (i32, i32)) -> Vec<(Arc<
         let sunk = tree.girth.min(20.0);
         (tree, DVec3::new(x, (ground - sunk) as f64, z))
     };
+    // (None whose foot was dug away or built over before the program started: `edits::left_standing`.)
+    let left = |x: f64, z: f64, ground: f32| crate::edits::left_standing(x.floor() as i32, ground as i32, z.floor() as i32);
     let out = TALLEST as f64 + 4.0 * s as f64;
     let by_hand = crate::store::planted((x0 as f64 - out, z0 as f64 - out), (x1 as f64 + out, z1 as f64 + out));
-    let mut all: Vec<_> = by_hand.into_iter().map(|p| stand(grown(p.species, p.seed, p.age), p.x, p.z, crate::terrain::height(p.x as i32, p.z as i32))).collect();
+    let by_hand = by_hand.into_iter().map(|p| (p, crate::terrain::height(p.x as i32, p.z as i32))).filter(|(p, ground)| left(p.x, p.z, *ground));
+    let mut all: Vec<_> = by_hand.map(|(p, ground)| stand(grown(p.species, p.seed, p.age), p.x, p.z, ground)).collect();
     if let Some(planted) = PLANTED.lock().unwrap().as_ref() {
         all.extend(planted.iter().cloned());
         return all;
@@ -1831,7 +1838,8 @@ pub fn standing(s: i32, (x0, z0): (i32, i32), (x1, z1): (i32, i32)) -> Vec<(Arc<
         for gz in (z0 - out - g).div_euclid(g)..=(z1 + out).div_euclid(g) {
             for gx in (x0 - out - g).div_euclid(g)..=(x1 + out).div_euclid(g) {
                 // (Not within what a tree planted by hand keeps clear.)
-                if let Some((species, seed, age, x, z, ground)) = tree_at(li, gx, gz).filter(|plant| crate::store::clear_of_planted(plant.3 as f64, plant.4 as f64)) {
+                let found = tree_at(li, gx, gz).filter(|plant| crate::store::clear_of_planted(plant.3 as f64, plant.4 as f64) && left(plant.3 as f64, plant.4 as f64, plant.5));
+                if let Some((species, seed, age, x, z, ground)) = found {
                     all.push(stand(grown(species, seed, age), x as f64, z as f64, ground));
                 }
             }
