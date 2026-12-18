@@ -448,7 +448,8 @@ fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32, coarser
                     share = clamp(max(-coming, 0.0) + max(-going, 0.0), 0.0, 1e9) / max(abs(coming) + abs(going), 1e-6);
                 }
             }
-            if (is_broadleaf(leafy)) {
+            // (Not a fern's fronds: they drop no leaves.)
+            if (is_broadleaf(leafy) && leafy != FERN_LEAVES) {
                 leaves_crown += way * share;
                 leaves_kinds += way * share * vec4<f32>(f32(leafy == BIRCH_LEAVES || leafy == CHERRY_LEAVES), f32(leafy == GINKGO_LEAVES), f32(leafy == MAPLE_LEAVES), f32(leafy == WILLOW_LEAVES));
             }

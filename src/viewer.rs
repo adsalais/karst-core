@@ -32,7 +32,7 @@
 //! Options (and --hour, --month, --weather, --temp, --pixels-per-cell, --screenshot,
 //! --width, --height, --frames, --no-taa, --ui, --overlay as in the game)
 //!   --texture NAME             grass, rock, sand, snow, bark or leaves
-//!   --tree NAME                oak, fir, "tall oak", ginkgo, willow, maple, cherry, birch, pine, bush or juniper
+//!   --tree NAME                oak, fir, "tall oak", ginkgo, willow, maple, cherry, birch, pine, bush, juniper or fern
 //!   --seed N --age A           the tree's seed (0 to 99) and its age (0.1 to 1)
 //!   --orbit " yaw,pitch,m"     where from: the angles in radians, and how far (metres)
 //!   --look M                   how high over the floor the camera looks (metres)
@@ -86,7 +86,7 @@ impl Entry {
 }
 
 /// The menu: a new texture or tree is a line here, and nothing else.
-pub const MENU: [Entry; 19] = [
+pub const MENU: [Entry; 20] = [
     Entry::Heading("TEXTURES"),
     Entry::Texture(" GRASS", GRASS),
     Entry::Texture(" ROCK", ROCK),
@@ -106,6 +106,7 @@ pub const MENU: [Entry; 19] = [
     Entry::Tree(" PINE", Species::Pine),
     Entry::Tree(" BUSH", Species::Bush),
     Entry::Tree(" JUNIPER", Species::Juniper),
+    Entry::Tree(" FERN", Species::Fern),
 ];
 
 /// The line of the menu called `name` (a texture's, or a tree's if `tree`).

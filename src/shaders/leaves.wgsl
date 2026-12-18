@@ -150,6 +150,17 @@ fn shoot_soft(kind: u32, uv: vec2<f32>, blur: f32) -> f32 {
         }
         return covered;
     }
+    if (kind == 6u) {
+        // A fern's frond: a rib the card's length, and leaflets close
+        // along both its sides, slanting toward the tip, longest a fifth
+        // of the way up and shorter to nothing at the end.
+        let reach = 0.42 * min(uv.y * 5.0, 1.0) * pow(max(1.0 - uv.y, 0.0), 0.8);
+        let side = abs(p.x);
+        let row = abs(fract((uv.y - side * 0.6) * 14.0) - 0.5);
+        let half = 0.32 * (1.0 - side / max(reach, 1e-3)) / 14.0;
+        let leaflets = strip(min(reach - side, half - row / 14.0), max(half, 1e-4), blur);
+        return max(leaflets, strip(0.008 - side, 0.008, blur)) * f32(uv.y > 0.0 && uv.y < 1.0);
+    }
     if (kind == 5u && cherry_flowers()) {
         // A cherry in flower: flowers of five petals in twos and threes along the bare twig.
         var covered = strip(0.008 - abs(p.x), 0.008, blur) * f32(p.y < 0.9);

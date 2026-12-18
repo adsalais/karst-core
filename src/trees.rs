@@ -63,10 +63,12 @@ pub enum Species {
     Bush,
     /// A creeping juniper: a blue-grey evergreen mat, knee high and some metres across.
     Juniper,
+    /// A fern: one to three tufts of arching fronds, knee high; rust in autumn, gone in winter.
+    Fern,
 }
 
 impl Species {
-    pub const ALL: [Species; 11] = [Species::Oak, Species::Fir, Species::TallOak, Species::Ginkgo, Species::Willow, Species::Maple, Species::Cherry, Species::Birch, Species::Pine, Species::Bush, Species::Juniper];
+    pub const ALL: [Species; 12] = [Species::Oak, Species::Fir, Species::TallOak, Species::Ginkgo, Species::Willow, Species::Maple, Species::Cherry, Species::Birch, Species::Pine, Species::Bush, Species::Juniper, Species::Fern];
 
     /// What its bark is.
     fn bark(self) -> u8 {
@@ -84,6 +86,7 @@ impl Species {
         match self {
             Species::Fir | Species::Pine => crate::terrain::NEEDLES,
             Species::Juniper => crate::terrain::JUNIPER,
+            Species::Fern => crate::terrain::FERN_LEAVES,
             Species::Birch => crate::terrain::BIRCH_LEAVES,
             Species::Ginkgo => crate::terrain::GINKGO_LEAVES,
             Species::Willow => crate::terrain::WILLOW_LEAVES,
@@ -152,6 +155,7 @@ fn form(species: Species) -> Form {
         },
         Species::Bush => Form { height: (110.0, 260.0), girth: 0.03, ..form(Species::Fir) },
         Species::Juniper => Form { height: (45.0, 80.0), girth: 0.06, ..form(Species::Fir) },
+        Species::Fern => Form { height: (45.0, 85.0), girth: 0.06, ..form(Species::Fir) },
         Species::Willow => Form { height: (900.0, 1400.0), girth: 0.035, ..form(Species::Fir) },
         Species::Maple => Form { height: (380.0, 650.0), girth: 0.032, ..form(Species::Fir) },
         Species::Cherry => Form { height: (600.0, 1000.0), girth: 0.03, ..form(Species::Fir) },
@@ -853,6 +857,18 @@ impl Growing {
         }
     }
 
+    /// A fern: one to three tufts from one stub, each a short stalk
+    /// into a mass that its fronds fill (`cards`).
+    fn fern(&mut self, height: f32) {
+        let stub = self.bent(None, -Vec3::Y * 8.0, -Vec3::Y * 2.0, Vec3::Y * 4.0, 3.0, 3.0, 1, 0);
+        for _ in 0..self.rng.between((1.0, 3.99)) as u32 {
+            let c = self.around() * height * self.rng.between((0.0, 0.6)) + Vec3::Y * height * 0.5;
+            let radii = Vec3::new(height * self.rng.between((0.6, 0.8)), height * 0.5, height * self.rng.between((0.6, 0.8)));
+            let stalk = self.bent(Some(stub), Vec3::ZERO, c * Vec3::new(0.5, 0.1, 0.5), c - Vec3::Y * height * 0.35, 1.6, 1.2, 2, 3);
+            self.parts[stalk as usize].leaves = Some((c, radii));
+        }
+    }
+
     /// A creeping juniper: stems from one stub that run out along the
     /// ground, three to five times as far as it is high, each under
     /// flat masses of needles: a mat.
@@ -1272,6 +1288,7 @@ pub fn grow(species: Species, seed: u32, age: f32) -> Skeleton {
         Species::Oak => g.oak(height, girth),
         Species::Bush => g.bush(height, seed % 3),
         Species::Juniper => g.juniper(height),
+        Species::Fern => g.fern(height),
         Species::Pine => g.pine(height, girth),
         Species::Birch => g.birch(height, girth),
         Species::Willow => g.willow(height, girth),
@@ -1306,7 +1323,10 @@ impl Skeleton {
         // Where in a mass its twigs start (-1 its bottom, 1 its top), the
         // three elevations they leave at, and the size of its cards. An
         // oak's rise; a fir's sprays lie flat along the branch. (Karst's `shade_kind`.)
-        let (hub_at, tiers, card_scale) = if crate::terrain::needles(self.leaf) { (0.0, [-0.20, 0.0, 0.22], 0.8) } else { (-0.35, [0.05, 0.45, 0.95], 1.0) };
+        let (hub_at, tiers, card_scale) = if crate::terrain::needles(self.leaf) { (0.0, [-0.20, 0.0, 0.22], 0.8) } else if self.leaf == crate::terrain::FERN_LEAVES {
+            // (A fern's fronds leave from the foot of the tuft, steeply, and arch out.)
+            (-0.9, [0.35, 0.6, 0.9], 1.0)
+        } else { (-0.35, [0.05, 0.45, 0.95], 1.0) };
         self.cards.get_or_init(|| {
             let mut cards = Vec::new();
             let mut rng = Rng(self.foliage.seed.wrapping_mul(0x85EB_CA77) | 1);
@@ -1519,14 +1539,14 @@ pub fn shown() -> Option<Arc<Skeleton>> {
 static PLANTED: Mutex<Option<Arc<Vec<(Arc<Skeleton>, DVec3)>>>> = Mutex::new(None);
 
 /// Plants `count` trees round (`x`, `z`) (cm), one to a square `spacing`
-/// cm wide, each somewhere in its square, of 23 trees grown once:
+/// cm wide, each somewhere in its square, of 25 trees grown once:
 /// two of each species, and a bush in its three habits. None within 3 m
 /// of the middle.
 ///
 /// And round the wood, 15 m out of it, one tree of each species alone,
 /// each at another age, from a third grown to full grown.
 pub fn plant(count: usize, x: f64, z: f64, spacing: f32) {
-    const KINDS: [Species; 11] = [Species::Oak, Species::Fir, Species::TallOak, Species::Ginkgo, Species::Willow, Species::Maple, Species::Cherry, Species::Birch, Species::Pine, Species::Bush, Species::Juniper];
+    const KINDS: [Species; 12] = [Species::Oak, Species::Fir, Species::TallOak, Species::Ginkgo, Species::Willow, Species::Maple, Species::Cherry, Species::Birch, Species::Pine, Species::Bush, Species::Juniper, Species::Fern];
     let grow_one = |species, seed, age| Arc::new(grow(species, seed, age));
     // (Seeds 3, 5 and, for the bush, 4: its three habits.)
     let grown: Vec<Arc<Skeleton>> = KINDS.iter().flat_map(|&species| [3, 5].map(|seed| grow_one(species, seed, 1.0))).chain([grow_one(Species::Bush, 4, 1.0)]).collect();
@@ -1568,14 +1588,15 @@ pub fn standing() -> Vec<(Arc<Skeleton>, DVec3)> {
 mod tests {
     use super::*;
 
-    const ALL: [Species; 11] = Species::ALL;
+    const ALL: [Species; 12] = Species::ALL;
 
     #[test]
     fn every_part_starts_in_the_wood_of_its_parent() {
         for species in ALL {
             for (seed, age) in [(1, 1.0), (7, 0.3), (99, 0.6), (12345, 0.1)] {
                 let tree = grow(species, seed, age);
-                assert!(tree.parts.len() > 8, "{species:?} has {} parts", tree.parts.len());
+                // (A fern is a stub and one to three stalks of two parts.)
+                assert!(tree.parts.len() > if species == Species::Fern { 2 } else { 8 }, "{species:?} has {} parts", tree.parts.len());
                 for (i, p) in tree.parts.iter().enumerate() {
                     let Some(parent) = p.parent else { continue };
                     assert!((parent as usize) < i, "part {i} comes before its parent");
@@ -1613,14 +1634,17 @@ mod tests {
                 hidden as f32 * step * step / 1e4
             };
             let fine = outline(1.0);
-            assert!(fine > if matches!(species, Species::Bush | Species::Juniper) { 1.0 } else { 5.0 }, "{species:?} hides {fine} m2");
+            // (How high its masses stand, bottom to top: `bounds` is wider than they are.)
+            let masses = || tree.parts.iter().filter_map(|p| p.leaves);
+            let tall = masses().map(|(c, r)| c.y + r.y).fold(f32::MIN, f32::max) - masses().map(|(c, r)| c.y - r.y).fold(f32::MAX, f32::min);
+            assert!(fine > if species == Species::Fern { 0.3 } else if matches!(species, Species::Bush | Species::Juniper) { 1.0 } else { 5.0 }, "{species:?} hides {fine} m2");
             assert_eq!(outline(4.0), outline(16.0), "the fine rings do not read the same foliage");
             let mut wood = tree.wood(1.0).len();
             for cell in [32.0, 64.0, 128.0, 256.0] {
                 let coarse = outline(cell);
                 println!("{species:?} ({} parts, {} masses, {} cards): the foliage hides {fine:.1} m2 at 16 cm and finer, {coarse:.1} m2 at {cell} cm; its grid is {grid:.1} MB", tree.parts.len(), tree.parts.iter().filter(|p| p.leaves.is_some()).count(), tree.cards().len());
                 // (At 256 cm a fir is a cell and a half wide: said, not held to. Nor where the foliage is under two cells high, a juniper's mat at 128 cm: one row of cells is its least outline, and that is what it has there.)
-                assert!(cell > 128.0 || cell * 2.0 > hi.y - lo.y || coarse > fine * 0.75 && coarse < fine * 1.5, "{species:?} at {cell} cm: {coarse} m2 hidden for {fine}");
+                assert!(cell > 128.0 || cell * 2.0 > tall || coarse > fine * 0.75 && coarse < fine * 1.5, "{species:?} at {cell} cm: {coarse} m2 hidden for {fine}");
                 assert!(tree.wood(cell).len() <= wood, "{species:?}: more wood at {cell} cm");
                 wood = tree.wood(cell).len();
             }
