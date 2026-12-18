@@ -43,7 +43,7 @@ const COVER_ROWS: u32 = 8;
 const FALL_INSTANCES: u32 = 2 * 3 * 16 * 16 * 16 * 2;
 
 /// Where the broadleaf crowns stand, seen from above (crowns.wgsl): how far under them the ground is.
-const CROWNS: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+const CROWNS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// The foliage over the ground, for the sky's light, column for column with it (crowns.wgsl):
 /// how much there is (cm), and how high it begins and ends (cm above the lake).
 const SKY: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;

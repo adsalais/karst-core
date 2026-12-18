@@ -56,6 +56,7 @@ struct CarpetLeaf {
     h: u32,
     h2: u32,
     lot: f32,
+    kind: u32,     // whose leaf: 0 an oak's, 1 a birch's, 2 a camphor's (`leaf_kind`)
 }
 
 // What is asked of every leaf of the squares round a place before any
@@ -68,6 +69,7 @@ struct CarpetSpot {
     rank: f32,
     h: u32,
     h2: u32,
+    kind: u32,
 }
 
 // (The part of a leaf's hash that is the same for the nine squares: which of a square's three leaves it is.)
@@ -75,7 +77,7 @@ fn carpet_layer(k: i32) -> u32 {
     return pcg(u32(k / 9) + 0x1eafu);
 }
 
-fn carpet_spot(cell: vec2<i32>, k: i32, layer: u32) -> CarpetSpot {
+fn carpet_spot(cell: vec2<i32>, k: i32, layer: u32, kinds: vec2<f32>) -> CarpetSpot {
     let d = vec2<i32>(k % 3, (k / 3) % 3) - 1;
     let c = cell + d;
     let h = pcg(bitcast<u32>(c.x) ^ pcg(bitcast<u32>(c.y) ^ layer));
@@ -86,10 +88,22 @@ fn carpet_spot(cell: vec2<i32>, k: i32, layer: u32) -> CarpetSpot {
     s.h2 = h2;
     s.lot = f32(h & 1023u) / 1023.0;
     s.centre = vec2<f32>(d) + vec2<f32>(f32((h >> 10u) & 255u), f32((h >> 18u) & 255u)) / 255.0;
-    // The size the trees draw them (`shoot` in leaves.wgsl, on cards of
-    // 46 cm): 15 to 23 cm long. In 16 cm squares, halved.
+    // Whose leaf (Karst's rule): seven in ten are of the trees overhead,
+    // by the share of each kind in the crowns there (`kinds`: a birch's
+    // and a camphor's, from the map of the crowns; the rest an oak's),
+    // and the others of any of the three, blown in. (Two more numbers
+    // out of `h2`, by a multiplication each: not another hash for
+    // every leaf asked.)
+    let lot = f32((h2 * 0x9E3779B1u) >> 24u) / 256.0;
+    s.kind = select(select(0u, 2u, lot < kinds.x + kinds.y), 1u, lot < kinds.x);
+    if (((h2 * 0x85EBCA77u) >> 24u) >= 179u) {
+        s.kind = u32(lot * 3.0);
+    }
+    // The size the trees draw them (`shoot_soft` in leaves.wgsl, on
+    // cards of 46 cm; Karst's): an oak's 15 to 23 cm long, a birch's 10
+    // to 15, a camphor's 14 to 22. In 16 cm squares, halved.
     let size = 0.8 + 0.4 * f32((h2 >> 8u) & 255u) / 255.0;
-    s.len = 19.3 * size / 32.0;
+    s.len = select(select(19.3, 12.4, s.kind == 1u), 18.4, s.kind == 2u) * size / 32.0;
     s.rank = f32(h2 >> 20u);
     return s;
 }
@@ -100,6 +114,7 @@ fn carpet_leaf(s: CarpetSpot) -> CarpetLeaf {
     l.h = s.h;
     l.h2 = s.h2;
     l.lot = s.lot;
+    l.kind = s.kind;
     l.centre = s.centre;
     l.a = f32(s.h2 & 255u) / 255.0 * 6.2832;
     l.len = s.len;
@@ -112,11 +127,12 @@ fn carpet_leaf(s: CarpetSpot) -> CarpetLeaf {
 // Can a leaf's outline (`leaf_rim`) be under `rim` at `r` from its
 // middle? Not further than this: along it the outline is the square of
 // the way, and across it never more than 0.354 of a half-length a side
-// (`leaf_half` at its widest, twice), the widest leaf 1.15 times that.
+// (`leaf_half` at its widest, twice; a camphor's 0.374 and a birch's
+// 0.739), the widest leaf 1.15 times that.
 // Most of the 27 leaves asked are further, and their outline, a power,
 // a root and a cosine each, was worked out to find them outside it.
 fn leaf_reaches(s: CarpetSpot, r: vec2<f32>, rim: f32) -> bool {
-    return dot(r, r) < s.len * s.len * (rim + 0.166 * rim * rim);
+    return dot(r, r) < s.len * s.len * (rim + select(select(0.166, 0.722, s.kind == 1u), 0.185, s.kind == 2u) * rim * rim);
 }
 
 // Where `p` lies in the leaf: its own frame, scaled to the leaf's size.
@@ -128,15 +144,15 @@ fn in_leaf(l: CarpetLeaf, p: vec2<f32>) -> vec2<f32> {
 // Its outline, the trees' own (`leaf_half` in leaves.wgsl): below 1 inside,
 // growing outward. `q.x` from -1 at the stalk to 1 at the tip; `q.y` across,
 // in half-lengths.
-fn leaf_rim(q: vec2<f32>) -> f32 {
-    return max(q.x * q.x, abs(q.y) / max(2.0 * leaf_half(0u, q.x * 0.5 + 0.5), 1e-3));
+fn leaf_rim(q: vec2<f32>, kind: u32) -> f32 {
+    return max(q.x * q.x, abs(q.y) / max(2.0 * leaf_half(kind, q.x * 0.5 + 0.5), 1e-3));
 }
 
 // `w` + `fr`: world position on the ground plane, cm (whole part and
 // rest); `density`: how thickly they lie (0 to 1); `pixel`: how wide a
 // pixel is there (cm). Returns the leaf's colour and how much of the
 // pixel it covers; nothing between leaves.
-fn leaf_carpet(w: vec2<i32>, fr: vec2<f32>, density_in: f32, pixel: f32) -> vec4<f32> {
+fn leaf_carpet(w: vec2<i32>, fr: vec2<f32>, density_in: f32, pixel: f32, kinds: vec2<f32>) -> vec4<f32> {
     // (More than the cover says: at that, the ground showed through too much.)
     let density = min(density_in * 1.8, 1.0);
     let m = globals.clock.y;
@@ -160,13 +176,13 @@ fn leaf_carpet(w: vec2<i32>, fr: vec2<f32>, density_in: f32, pixel: f32) -> vec4
         if (k % 9 == 0) {
             layer = carpet_layer(k);
         }
-        let spot = carpet_spot(cell, k, layer);
+        let spot = carpet_spot(cell, k, layer, kinds);
         if (spot.lot >= density || spot.rank <= best || !leaf_reaches(spot, p - spot.centre, 1.0 + soft)) {
             continue;
         }
         let l = carpet_leaf(spot);
         let q = in_leaf(l, p);
-        let rim = leaf_rim(q);
+        let rim = leaf_rim(q, l.kind);
         if (rim < 1.0 + soft && l.rank > best) {
             best = l.rank;
             top = l;
@@ -190,7 +206,7 @@ fn leaf_carpet(w: vec2<i32>, fr: vec2<f32>, density_in: f32, pixel: f32) -> vec4
         if (k % 9 == 0) {
             layer = carpet_layer(k);
         }
-        let spot = carpet_spot(cell, k, layer);
+        let spot = carpet_spot(cell, k, layer, kinds);
         if (spot.lot >= density || spot.rank <= best) {
             continue;
         }
@@ -201,7 +217,7 @@ fn leaf_carpet(w: vec2<i32>, fr: vec2<f32>, density_in: f32, pixel: f32) -> vec4
             continue;
         }
         let q = in_leaf(l, from_it);
-        shade = min(shade, mix(0.48, 1.0, smoothstep(0.8, 1.15, leaf_rim(q))));
+        shade = min(shade, mix(0.48, 1.0, smoothstep(0.8, 1.15, leaf_rim(q, l.kind))));
     }
     let l = top;
     let q = top_q;
@@ -220,7 +236,7 @@ fn leaf_carpet(w: vec2<i32>, fr: vec2<f32>, density_in: f32, pixel: f32) -> vec4
     // looked drawn in less detail once they were the trees' size.)
     let a = q.x * 0.5 + 0.5;
     let cup = 0.30 + 0.70 * f32((h4 >> 16u) & 255u) / 255.0;
-    let lr = leaf_relief(q, cup);
+    let lr = leaf_relief(l.kind, q, cup);
     let s = lr.s;
     let rib = lr.rib;
     let vein = lr.vein;
