@@ -203,9 +203,12 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
                     break;
                 }
                 let divided = word & ~(word >> 8u) & 0xFFu;
-                node = (word >> 16u) + countOneBits(divided & ((1u << child) - 1u));
+                let nth = countOneBits(divided & ((1u << child) - 1u));
+                node = (word >> 16u) + nth;
                 if (size == 1.0) {
-                    surface = root + 1u + (nodes[root] & 0x7FFFFFFFu) + node;
+                    // (The first number of the chunk: how many nodes, and how wide the places of its cells are told. octree.rs.)
+                    let head = nodes[root];
+                    surface = root + 1u + (head & 0xFFFFu) + ((word >> 16u) << ((head >> 29u) & 3u)) + nth;
                 }
             }
         }
@@ -422,9 +425,12 @@ fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32, coarser
                     break;
                 }
                 let divided = word & ~(word >> 8u) & 0xFFu;
-                node = (word >> 16u) + countOneBits(divided & ((1u << child) - 1u));
+                let nth = countOneBits(divided & ((1u << child) - 1u));
+                node = (word >> 16u) + nth;
                 if (size == 1.0) {
-                    surface = root + 1u + (nodes[root] & 0x7FFFFFFFu) + node;
+                    // (The first number of the chunk: how many nodes, and how wide the places of its cells are told. octree.rs.)
+                    let head = nodes[root];
+                    surface = root + 1u + (head & 0xFFFFu) + ((word >> 16u) << ((head >> 29u) & 3u)) + nth;
                 }
             }
         }

@@ -20,6 +20,15 @@
 //! order of their bits. A child's bit is 1 for the upper half in x, 2 in
 //! y, 4 in z.
 //!
+//! A place is 16 bits, enough for the nodes (37 449 at the most) but not
+//! for the cells of a chunk with more than 65 536 surface cells, which
+//! thick foliage does have (65 540 in a chunk of forest with cells of
+//! 16 cm). Such a chunk says so in two bits of its first number (`wide`):
+//! the places of its cells are told in twos or in fours, and the cells of
+//! each node start at such a place, with one to three cells of nothing
+//! before them where needed. In fours every chunk fits, whatever is in
+//! it. Any other chunk is as it would be without this.
+//!
 //! A surface cell's corners are numbered like a node's children. Each has
 //! ten bits, three corners to a number: the distance in cells, from -1
 //! (inside) to 1, times `UNIT`, plus 512. The material is in the top byte
@@ -82,6 +91,18 @@ impl Voxels {
 
 /// The bit of a tree's first number that says it has foliage in it.
 pub(crate) const FOLIAGE: u32 = 1 << 31;
+
+/// A tree's first number: how many nodes it has, how wide the places of
+/// its cells are told (0: one by one; 1: in twos; 2: in fours), and
+/// whether any of its cells is foliage.
+pub(crate) fn head(nodes: usize, wide: u32, foliage: bool) -> u32 {
+    nodes as u32 | wide << 29 | if foliage { FOLIAGE } else { 0 }
+}
+
+/// How many nodes a tree has and how wide the places of its cells are told, from its first number.
+pub(crate) fn head_of(head: u32) -> (usize, u32) {
+    ((head & 0xFFFF) as usize, head >> 29 & 3)
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Fill {
@@ -152,36 +173,48 @@ pub fn build_with(lattice: &[i16], material: impl Fn(usize, usize, usize) -> (u8
     // the usual sun, 4.56 to 4.58 ms against 4.57 to 4.62 under a low
     // one (one run of four at 4.75), the voxel view 2.83 to 2.86 ms
     // against 2.88 to 2.89. Kept for when there are more rays.
-    let (mut nodes, mut cells) = (vec![0u32], Vec::new());
-    let mut to_do = vec![(0usize, [0usize; 3], CHUNK_BITS as usize)]; // which node, which cube, and its level
-    let mut foliage = false;
-    while let Some((node, cube, level)) = to_do.pop() {
-        let (w, below) = (width >> (level - 1), &levels[level - 1]);
-        let (first, waiting) = (if level == 1 { cells.len() / 3 } else { nodes.len() }, to_do.len());
-        assert!(first < 1 << 16, "a chunk's octree has too much in it for a node's 16 bits");
-        let mut word = (first as u32) << 16;
-        for c in 0..8 {
-            match child(below, w, cube, c) {
-                (Fill::Empty, _) => {}
-                (Fill::Solid, _) => word |= 0x101 << c,
-                (Fill::Mixed, [x, y, z]) => {
-                    word |= 1 << c;
-                    if level == 1 {
-                        let (material, axis) = material(x, y, z);
-                        foliage |= crate::terrain::foliage(material);
-                        cells.extend(pack(corners([x, y, z]), material, axis));
-                    } else {
-                        to_do.push((nodes.len(), [x, y, z], level - 1));
-                        nodes.push(0);
+    //
+    // (Made again with the places of its cells told in twos, then in
+    // fours, if they do not fit: `wide`, see the top.)
+    let mut wide = 0;
+    let (nodes, cells, foliage) = 'made: loop {
+        let (mut nodes, mut cells, mut foliage) = (vec![0u32], Vec::new(), false);
+        let mut to_do = vec![(0usize, [0usize; 3], CHUNK_BITS as usize)]; // which node, which cube, and its level
+        while let Some((node, cube, level)) = to_do.pop() {
+            let (w, below) = (width >> (level - 1), &levels[level - 1]);
+            if level == 1 {
+                cells.resize(cells.len().next_multiple_of(3 << wide), 0);
+            }
+            let (first, waiting) = (if level == 1 { cells.len() / 3 >> wide } else { nodes.len() }, to_do.len());
+            if first >= 1 << 16 {
+                wide += 1;
+                continue 'made;
+            }
+            let mut word = (first as u32) << 16;
+            for c in 0..8 {
+                match child(below, w, cube, c) {
+                    (Fill::Empty, _) => {}
+                    (Fill::Solid, _) => word |= 0x101 << c,
+                    (Fill::Mixed, [x, y, z]) => {
+                        word |= 1 << c;
+                        if level == 1 {
+                            let (material, axis) = material(x, y, z);
+                            foliage |= crate::terrain::foliage(material);
+                            cells.extend(pack(corners([x, y, z]), material, axis));
+                        } else {
+                            to_do.push((nodes.len(), [x, y, z], level - 1));
+                            nodes.push(0);
+                        }
                     }
                 }
             }
+            nodes[node] = word;
+            // (The first of its children is the next to be gone into.)
+            to_do[waiting..].reverse();
         }
-        nodes[node] = word;
-        // (The first of its children is the next to be gone into.)
-        to_do[waiting..].reverse();
-    }
-    let mut tree = vec![nodes.len() as u32 | if foliage { FOLIAGE } else { 0 }];
+        break (nodes, cells, foliage);
+    };
+    let mut tree = vec![head(nodes.len(), wide, foliage)];
     tree.extend(nodes);
     tree.extend(cells);
     Voxels::Tree(Tree(tree))
@@ -315,7 +348,7 @@ impl Tree {
     /// were more than 24 levels off, bare twigs among them. The mesh is
     /// made from the corners, which is why the program keeps them.
     pub fn for_rays(&self) -> Vec<u32> {
-        let first = 1 + (self.0[0] & !FOLIAGE) as usize;
+        let first = 1 + head_of(self.0[0]).0;
         let mut out = self.0[..first].to_vec();
         out.extend(self.0[first..].chunks_exact(3).map(|words| {
             let cell = unpack(words);
@@ -382,7 +415,7 @@ impl Tree {
             let which = (word >> 16) as usize + (divided & ((1 << c) - 1)).count_ones() as usize;
             if half == 1 {
                 // In a cell the surface passes through: between its corners.
-                let at = 1 + (self.0[0] & !FOLIAGE) as usize + 3 * which;
+                let at = self.cell((word >> 16) as usize, which - (word >> 16) as usize);
                 let (d, f) = (unpack(&self.0[at..at + 3]).corners, (p - corner.as_vec3()).clamp(Vec3::ZERO, Vec3::ONE));
                 let along = |a: f32, b: f32, f: f32| a + (b - a) * f;
                 let along_x: [f32; 4] = std::array::from_fn(|i| along(d[i * 2], d[i * 2 + 1], f.x));
@@ -390,6 +423,14 @@ impl Tree {
             }
             (node, width) = (which, half);
         }
+    }
+
+    /// Where in the list the three numbers of a surface cell are: the
+    /// one that is `nth` among the cells of a node that says its cells
+    /// are at place `first`.
+    fn cell(&self, first: usize, nth: usize) -> usize {
+        let (nodes, wide) = head_of(self.0[0]);
+        1 + nodes + 3 * ((first << wide) + nth)
     }
 
     /// Calls `found` for every cube of node `node` (the cube `width` cells
@@ -428,7 +469,7 @@ impl Tree {
             }
             let which = first + (divided & ((1 << c) - 1)).count_ones() as usize;
             if half == 1 {
-                let cell = 1 + (self.0[0] & !FOLIAGE) as usize + 3 * which;
+                let cell = self.cell(first, which - first);
                 found(at, unpack(&self.0[cell..cell + 3]));
             } else {
                 self.walk(which, at, half, lo, hi, found);
@@ -492,6 +533,35 @@ mod tests {
         assert!(matches!(build(&vec![5; lattice.len()], material), Voxels::Empty) && matches!(build(&vec![-5; lattice.len()], material), Voxels::Solid));
     }
 
+    /// A chunk with more surface cells than a node's 16 bits can
+    /// number has them all, each where it is and as it was written: one
+    /// in which every cell is cut by the surface (262 144 of them, told
+    /// in fours), and one in which those of its lower 25 layers are (told in twos).
+    #[test]
+    fn a_chunk_of_many_cells_has_them_all() {
+        for (high, wide) in [(POINTS, 2), (24, 1)] {
+            // (In and out from one point to the next along x, up to a height; out above it.)
+            let sign = |x: usize, y: usize| if x % 2 == 0 || y > high { 1.0 } else { -1.0 };
+            let lattice: Vec<i16> = (0..POINTS * POINTS * POINTS).map(|i| (sign(i % POINTS, i / (POINTS * POINTS)) * (40 + i % 400) as f32) as i16).collect();
+            let Voxels::Tree(tree) = build_with(&lattice, |x, y, z| ((1 + (x + y + z) % 30) as u8, (x * 3 + z) as u8)) else { panic!("neither empty nor solid") };
+            assert_eq!(head_of(tree.0[0]).1, wide);
+            let mut found = 0;
+            tree.cells([0; 3], [CHUNK as usize - 1; 3], &mut |[x, y, z], cell| {
+                assert_eq!((cell.material, cell.axis), ((1 + (x + y + z) % 30) as u8, (x * 3 + z) as u8));
+                for (c, d) in cell.corners.into_iter().enumerate() {
+                    assert_eq!((d * UNIT).round() as i16, lattice[at(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))], "cell {x} {y} {z}");
+                }
+                found += 1;
+            });
+            assert_eq!(found, 64 * 64 * (high + 1).min(64), "{found} cells");
+            // (The rays' form has a number for each, and those of nothing between them.)
+            assert_eq!(tree.for_rays().len() - 1 - head_of(tree.0[0]).0, (tree.0.len() - 1 - head_of(tree.0[0]).0) / 3);
+            // (And it tells how far a place in it is from the surface: half way between two points along x, half way between what they say.)
+            let d = Voxels::Tree(tree).distance(Vec3::new(10.5, 20.0, 12.0));
+            assert!((d - (lattice[at(10, 20, 12)] + lattice[at(11, 20, 12)]) as f32 * 0.5 / UNIT).abs() < 0.01, "{d}");
+        }
+    }
+
     #[test]
     fn the_inside_of_a_solid_takes_no_room() {
         // A trunk through the chunk, 24 cells thick, with its direction in its cells.
@@ -503,7 +573,7 @@ mod tests {
             surface += 1;
         });
         // Only the cells of its surface are kept, and the nodes over them: some 115 000 cells are inside it.
-        let nodes = (tree.0[0] & !FOLIAGE) as usize;
+        let nodes = head_of(tree.0[0]).0;
         assert!(surface > 8000 && surface < 14000 && nodes < surface && tree.0.len() == 1 + nodes + 3 * surface, "{surface} cells and {nodes} nodes for {inside} cells inside");
         println!("a trunk with {inside} cells inside: {surface} cells and {nodes} nodes kept");
     }
