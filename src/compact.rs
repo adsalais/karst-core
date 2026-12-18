@@ -42,26 +42,31 @@
 //!
 //! The shapes added to the world are kept so (shapes.rs, store.rs).
 
-use crate::octree::{self, FOLIAGE, POINTS, Tree, Voxels, at};
+use crate::octree::{self, POINTS, Tree, Voxels, at};
 use crate::rings::CHUNK_BITS;
 
-/// Goes through a tree's nodes in the order `octree::build` made them.
+/// Goes through a tree's nodes in the order `octree::build` made them,
+/// for a tree whose cells' places are told `wide` (see octree.rs).
 /// `node`: which of a node's children hold anything and which are solid
 /// all through, by its place among the nodes. `first` is told, for each
 /// node, its place and where the first of its other children is (among
 /// the nodes, or among the surface cells if its children are cells);
-/// `cell`, every surface cell, in the order they are kept.
-fn replay(node: impl Fn(usize) -> (u8, u8), mut first: impl FnMut(usize, usize), mut cell: impl FnMut([usize; 3])) {
-    let (mut nodes, mut cells) = (1, 0);
+/// `cell`, every surface cell, in the order they are kept: which it is
+/// among the cells, and where.
+fn replay(wide: u32, node: impl Fn(usize) -> (u8, u8), mut first: impl FnMut(usize, usize), mut cell: impl FnMut(usize, [usize; 3])) {
+    let (mut nodes, mut cells) = (1, 0usize);
     let mut to_do = vec![(0, [0usize; 3], CHUNK_BITS)];
     while let Some((place, cube, level)) = to_do.pop() {
         let (present, solid) = node(place);
         let waiting = to_do.len();
-        first(place, if level == 1 { cells } else { nodes });
+        if level == 1 {
+            cells = cells.next_multiple_of(1 << wide);
+        }
+        first(place, if level == 1 { cells >> wide } else { nodes });
         for c in (0..8).filter(|c| (present & !solid) >> c & 1 == 1) {
             let child = [cube[0] * 2 + (c & 1), cube[1] * 2 + (c >> 1 & 1), cube[2] * 2 + (c >> 2)];
             if level == 1 {
-                cell(child);
+                cell(cells, child);
                 cells += 1;
             } else {
                 to_do.push((nodes, child, level - 1));
@@ -78,21 +83,22 @@ fn corners([x, y, z]: [usize; 3]) -> [usize; 8] {
 }
 
 /// The chunk as bytes: 0 for an empty one, 1 for one solid all through;
-/// else 2, how many nodes, surface cells and lattice points it has (four
-/// bytes each), and what is said at the top.
+/// else 2 (3 or 4 for one whose cells' places are told in twos or in
+/// fours, see octree.rs), how many nodes, surface cells and lattice
+/// points it has (four bytes each), and what is said at the top.
 pub fn encode(voxels: &Voxels) -> Vec<u8> {
     let tree = match voxels {
         Voxels::Empty => return vec![0],
         Voxels::Solid => return vec![1],
         Voxels::Tree(tree) => &tree.0,
     };
-    let count = (tree[0] & !FOLIAGE) as usize;
+    let (count, wide) = octree::head_of(tree[0]);
     let (nodes, cells) = tree[1..].split_at(count);
     // The points, each as the first cell that has it tells it.
     let mut seen = vec![false; POINTS * POINTS * POINTS];
     let (mut points, mut materials, mut axes) = (Vec::new(), Vec::new(), Vec::new());
-    replay(|place| (nodes[place] as u8, (nodes[place] >> 8) as u8), |_, _| {}, |cell| {
-        let (distances, material, axis) = octree::unpacked(&cells[3 * materials.len()..]);
+    replay(wide, |place| (nodes[place] as u8, (nodes[place] >> 8) as u8), |_, _| {}, |which, cell| {
+        let (distances, material, axis) = octree::unpacked(&cells[3 * which..]);
         materials.push(material);
         axes.push(axis);
         for (c, point) in corners(cell).into_iter().enumerate() {
@@ -101,7 +107,7 @@ pub fn encode(voxels: &Voxels) -> Vec<u8> {
             }
         }
     });
-    let mut out = vec![2];
+    let mut out = vec![2 + wide as u8];
     for count in [count, materials.len(), points.len()] {
         out.extend((count as u32).to_le_bytes());
     }
@@ -130,13 +136,16 @@ pub fn decode(bytes: &[u8]) -> Voxels {
     let (materials, rest) = rest.split_at(cells);
     let (axes, rest) = rest.split_at(cells);
     let (low, high) = rest.split_at(points);
+    let wide = (bytes[0] - 2) as u32;
     let mut tree = vec![0; 1 + nodes];
     let mut places = Vec::with_capacity(cells);
-    replay(|place| (present[place], solid[place]), |place, first| tree[1 + place] = present[place] as u32 | (solid[place] as u32) << 8 | (first as u32) << 16, |cell| places.push(cell));
+    replay(wide, |place| (present[place], solid[place]), |place, first| tree[1 + place] = present[place] as u32 | (solid[place] as u32) << 8 | (first as u32) << 16, |which, cell| places.push((which, cell)));
+    // (With the cells of nothing that are between them in a tree told wide.)
+    tree.resize(1 + nodes + 3 * places.last().map_or(0, |last| last.0 + 1), 0);
     let mut lattice = vec![0; POINTS * POINTS * POINTS];
     let mut seen = vec![false; lattice.len()];
     let (mut next, mut foliage) = (0, false);
-    for (which, cell) in places.into_iter().enumerate() {
+    for (which, (place, cell)) in places.into_iter().enumerate() {
         let corners = corners(cell);
         for &point in &corners {
             if !std::mem::replace(&mut seen[point], true) {
@@ -146,9 +155,9 @@ pub fn decode(bytes: &[u8]) -> Voxels {
             }
         }
         foliage |= crate::terrain::foliage(materials[which]);
-        tree.extend(octree::pack(corners.map(|point| lattice[point]), materials[which], axes[which]));
+        tree[1 + nodes + 3 * place..][..3].copy_from_slice(&octree::pack(corners.map(|point| lattice[point]), materials[which], axes[which]));
     }
-    tree[0] = nodes as u32 | if foliage { FOLIAGE } else { 0 };
+    tree[0] = octree::head(nodes, wide, foliage);
     Voxels::Tree(Tree(tree))
 }
 
@@ -168,7 +177,7 @@ mod tests {
             (Voxels::Empty, Voxels::Empty) | (Voxels::Solid, Voxels::Solid) => 0,
             (Voxels::Tree(a), Voxels::Tree(b)) => {
                 assert!(a.0 == b.0, "not the same tree back");
-                (a.0.len() - 1 - (a.0[0] & !FOLIAGE) as usize) / 3
+                (a.0.len() - 1 - octree::head_of(a.0[0]).0) / 3
             }
             _ => panic!("not the same kind of chunk back"),
         };
@@ -187,6 +196,9 @@ mod tests {
         let lattice: Vec<i16> = (0..POINTS * POINTS * POINTS).map(|i| (((glam::Vec3::new((i % POINTS) as f32, (i / (POINTS * POINTS)) as f32, (i / POINTS % POINTS) as f32) - 30.0).length() - 21.3).clamp(-1.0, 1.0) * octree::UNIT) as i16).collect();
         let ball = octree::build_with(&lattice, |x, y, z| (if y > 30 { terrain::LEAVES } else { terrain::BARK }, (x * 7 + y * 13 + z * 29) as u8));
         cells += same(&ball);
+        // (And one with more surface cells than 16 bits number: every cell of it, their places told in fours.)
+        let lattice: Vec<i16> = (0..POINTS * POINTS * POINTS).map(|i| if i % POINTS % 2 == 0 { 40 + (i % 400) as i16 } else { -40 - (i % 400) as i16 }).collect();
+        assert_eq!(same(&octree::build_with(&lattice, |x, y, z| (terrain::BARK, (x + y + z) as u8))), 1 << 18);
         assert!(cells > 20_000, "only {cells} surface cells were tried");
     }
 }
