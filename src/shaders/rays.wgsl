@@ -50,7 +50,7 @@ fn is_wood(material: u32) -> bool {
 }
 
 fn is_foliage(material: u32) -> bool {
-    return material == LEAVES || material == NEEDLES;
+    return is_broadleaf(material) || material == NEEDLES;
 }
 
 // What surface cell `cell` is made of.
@@ -236,7 +236,7 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
                 if (leafy == 0u) {
                     hit.covered += pending.x;
                 } else {
-                    hit.leaves += pending.y * select(fir_whole(dir.y), leaf_left(cover), leafy == LEAVES);
+                    hit.leaves += pending.y * select(fir_whole(dir.y), leaf_left(cover), is_broadleaf(leafy));
                 }
                 pending = vec2<f32>(0.0);
                 known = true;
@@ -252,7 +252,7 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
             } else if (leafy != 0u) {
                 // Foliage lets the ray by, and counts for nothing where it has lost its leaves.
                 // (A broadleaf's, far off, by the share of its mass that is left, evenly: see `leaf_left`.)
-                let thin = select(1.0, leaf_left(cover), leafy == LEAVES);
+                let thin = select(1.0, leaf_left(cover), is_broadleaf(leafy));
                 // (Nor before `leaves_from`, in a ring that holds some because the finer ones are not loaded: `leaves_near` counts that.)
                 if (!near_to_read && thin > 0.0) {
                     if (hit.leaves == 0.0) {
@@ -447,11 +447,11 @@ fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32, coarser
                     share = clamp(max(-coming, 0.0) + max(-going, 0.0), 0.0, 1e9) / max(abs(coming) + abs(going), 1e-6);
                 }
             }
-            if (leafy == LEAVES) {
+            if (is_broadleaf(leafy)) {
                 leaves_crown += way * share;
             }
             // (A broadleaf's mass by the share of it that is left, evenly: see `leaf_left`.)
-            let thin = select(1.0, leaf_left(cover), leafy == LEAVES);
+            let thin = select(1.0, leaf_left(cover), is_broadleaf(leafy));
             if (leafy != 0u && share > 0.0 && thin > 0.0) {
                 if (found.x == 0.0) {
                     found = vec3<f32>(0.0, t, f32(leafy == NEEDLES));

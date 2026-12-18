@@ -609,6 +609,8 @@ impl Renderer {
             ("RING_IN: f32", format!("{:?}", crate::trees::RING_IN)),
             ("LEAVES: u32", format!("{}u", crate::terrain::LEAVES)),
             ("NEEDLES: u32", format!("{}u", crate::terrain::NEEDLES)),
+            ("BIRCH_LEAVES: u32", format!("{}u", crate::terrain::BIRCH_LEAVES)),
+            ("CAMPHOR_LEAVES: u32", format!("{}u", crate::terrain::CAMPHOR_LEAVES)),
             ("BARK: u32", format!("{}u", crate::terrain::BARK)),
             ("BIRCH: u32", format!("{}u", crate::terrain::BIRCH)),
             ("PINE_BARK: u32", format!("{}u", crate::terrain::PINE_BARK)),
