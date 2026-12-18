@@ -23,12 +23,15 @@ pub const BARK: u8 = 13;
 pub const BIRCH: u8 = 24;
 pub const PINE_BARK: u8 = 30;
 pub const LEAVES: u8 = 14;
+/// A birch's leaves and a camphor's: as `LEAVES`, of another shape and colour. (Karst's numbers.)
+pub const BIRCH_LEAVES: u8 = 26;
+pub const CAMPHOR_LEAVES: u8 = 27;
 /// A conifer's foliage: kept all year.
 pub const NEEDLES: u8 = 15;
 
 /// Is it a tree's foliage?
 pub fn foliage(material: u8) -> bool {
-    material == LEAVES || material == NEEDLES
+    matches!(material, LEAVES | BIRCH_LEAVES | CAMPHOR_LEAVES | NEEDLES)
 }
 
 pub fn hash3(x: i32, y: i32, z: i32, seed: u32) -> u32 {

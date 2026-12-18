@@ -34,11 +34,22 @@ fn through_leaves(cm: f32) -> f32 {
 // The leaves on a card, drawn as Karst draws them: mesh.wgsl draws them,
 // and light.wgsl their shadows.
 
-// A broadleaf's leaf (an oak's): half its width at `a`, from 0 at the
-// stalk to 1 at the tip, in leaf lengths. Narrow at the stalk, widest
-// past the middle, lobed.
-fn leaf_half(a: f32) -> f32 {
-    if (a <= 0.04 || a >= 1.0) {
+// A broadleaf's leaf: half its width at `a`, from 0 at the stalk to 1
+// at the tip, in leaf lengths. `kind` (`leaf_kind`): an oak's, narrow at
+// the stalk, widest past the middle, lobed; a birch's, a rounded
+// triangle with a drawn-out point and a toothed edge; a camphor's,
+// smooth-edged, oval with a drawn-out point. (Karst's.)
+fn leaf_half(kind: u32, a: f32) -> f32 {
+    if (a <= 0.0 || a >= 1.0) {
+        return 0.0;
+    }
+    if (kind == 1u) {
+        return 0.44 * min(a * 5.0, 1.0) * pow(1.0 - a, 0.75) * (0.90 + 0.10 * cos(a * 60.0));
+    }
+    if (kind == 2u) {
+        return select(0.50 * pow(a, 0.6) * pow(1.0 - a, 0.85), 0.0, a <= 0.02);
+    }
+    if (a <= 0.04) {
         return 0.0;
     }
     return 0.40 * pow(a, 0.7) * sqrt(1.0 - a) * (0.78 + 0.22 * cos(a * 25.0));
@@ -64,7 +75,7 @@ struct LeafRelief {
 fn leaf_relief(q: vec2<f32>, cup: f32) -> LeafRelief {
     var o: LeafRelief;
     let a = q.x * 0.5 + 0.5;
-    let half = 2.0 * leaf_half(a);
+    let half = 2.0 * leaf_half(0u, a);
     o.s = clamp(abs(q.y) / max(half, 1e-3), 0.0, 1.0);
     o.rib = 1.0 - smoothstep(0.012, 0.03, abs(q.y) / mix(1.0, 0.3, a));
     let vpos = (a - 0.55 * o.s * half) * 6.0;
@@ -87,8 +98,8 @@ fn strip(inside: f32, half: f32, blur: f32) -> f32 {
 
 // How much a leaf `len` long that points along `dir` covers `d`
 // (measured from its stalk), blurred over `blur`.
-fn leaf(d: vec2<f32>, dir: vec2<f32>, len: f32, blur: f32) -> f32 {
-    let half = len * leaf_half(dot(d, dir) / len);
+fn leaf(kind: u32, d: vec2<f32>, dir: vec2<f32>, len: f32, blur: f32) -> f32 {
+    let half = len * leaf_half(kind, dot(d, dir) / len);
     return strip(half - abs(d.x * dir.y - d.y * dir.x), half, blur) * f32(half > 0.0);
 }
 
@@ -97,20 +108,37 @@ fn leaf(d: vec2<f32>, dir: vec2<f32>, len: f32, blur: f32) -> f32 {
 // grows from the end. A thin line stands for the twig itself.
 // How much of `uv` the spray covers, blurred over `blur` of the card's
 // width: a card's own leaves with none (`shoot`), their shadow with as
-// much as the sun's width makes it (`leaf_shade` in light.wgsl).
-fn shoot_soft(uv: vec2<f32>, blur: f32) -> f32 {
+// much as the sun's width makes it (`leaf_shade` in light.wgsl, which
+// takes every broadleaf's for an oak's). `kind`: whose (`leaf_kind`).
+fn shoot_soft(kind: u32, uv: vec2<f32>, blur: f32) -> f32 {
     let p = vec2<f32>(uv.x - 0.5, uv.y);
+    if (kind == 1u) {
+        // A birch's (Karst's): a thread, with small leaves hanging off it on stalks, left and right, and one at its end.
+        var covered = strip(0.007 - abs(p.x), 0.007, blur) * f32(p.y < 0.86);
+        for (var k = 0; k < 6; k++) {
+            let s = select(-1.0, 1.0, (k & 1) == 1);
+            let dir = normalize(vec2<f32>(s * 0.90, 0.25 + 0.06 * f32(k % 3)));
+            let stalk = vec2<f32>(0.0, 0.06 + f32(k) * 0.13);
+            let d = p - stalk;
+            let along = dot(d, dir);
+            covered = max(covered, strip(0.006 - abs(d.x * dir.y - d.y * dir.x), 0.006, blur) * f32(along > 0.0 && along < 0.09));
+            covered = max(covered, leaf(1u, d - dir * 0.09, dir, 0.27, blur));
+        }
+        return max(covered, leaf(1u, p - vec2<f32>(0.0, 0.84), vec2<f32>(0.0, 1.0), 0.15, blur));
+    }
+    // An oak's, and a camphor's of its own leaves (Karst's numbers for each).
+    let camphor = kind == 2u;
     var covered = strip(0.010 - abs(p.x), 0.010, blur) * f32(p.y < 0.66);
     for (var k = 0; k < 5; k++) {
         let s = select(-1.0, 1.0, (k & 1) == 1);
-        let foot = vec2<f32>(0.0, 0.04 + f32(k) * 0.125);
-        covered = max(covered, leaf(p - foot, normalize(vec2<f32>(s * 0.80, 0.60)), 0.42, blur));
+        let foot = vec2<f32>(0.0, select(0.04, 0.05, camphor) + f32(k) * 0.125);
+        covered = max(covered, leaf(kind, p - foot, normalize(select(vec2<f32>(s * 0.80, 0.60), vec2<f32>(s * 0.78, 0.62), camphor)), select(0.42, 0.40, camphor), blur));
     }
-    return max(covered, leaf(p - vec2<f32>(0.0, 0.62), vec2<f32>(0.0, 1.0), 0.38, blur));
+    return max(covered, leaf(kind, p - vec2<f32>(0.0, 0.62), vec2<f32>(0.0, 1.0), select(0.38, 0.36, camphor), blur));
 }
 
-fn shoot(uv: vec2<f32>) -> bool {
-    return shoot_soft(uv, 0.0) > 0.5;
+fn shoot(kind: u32, uv: vec2<f32>) -> bool {
+    return shoot_soft(kind, uv, 0.0) > 0.5;
 }
 
 // The share of a needle's reach that needles cover, seen blurred: 0.46
