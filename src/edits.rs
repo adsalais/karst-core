@@ -61,6 +61,18 @@ impl Edit {
         self.size * 4.0 >= cell as f32
     }
 
+    /// Whether any of it is in the box from `lo` to `hi` (cm). (Its
+    /// own box says so of a ball's corners too, which are nearly half
+    /// of that box.)
+    pub fn reaches(&self, lo: IVec3, hi: IVec3) -> bool {
+        self.distance((self.at.clamp(lo, hi) - self.at).as_vec3()) <= 0.0
+    }
+
+    /// Whether all of the box from `lo` to `hi` (cm) is inside it.
+    pub fn holds(&self, lo: Vec3, hi: Vec3) -> bool {
+        (0..8).all(|c| self.distance(Vec3::select(glam::BVec3::new(c & 1 == 1, c & 2 == 2, c & 4 == 4), hi, lo)) <= 0.0)
+    }
+
     /// The box it is in (cm).
     pub fn bounds(&self) -> (IVec3, IVec3) {
         let reach = IVec3::splat(self.size.ceil() as i32);
@@ -120,10 +132,7 @@ impl Log {
     }
 
     fn reaching(&self, lo: IVec3, hi: IVec3) -> Vec<Edit> {
-        let mut found: Vec<(u64, Edit)> = squares_of(lo, hi).filter_map(|square| self.squares.get(&square)).flatten().copied().filter(|(_, edit)| {
-            let (from, to) = edit.bounds();
-            from.cmple(hi).all() && to.cmpge(lo).all()
-        }).collect();
+        let mut found: Vec<(u64, Edit)> = squares_of(lo, hi).filter_map(|square| self.squares.get(&square)).flatten().copied().filter(|(_, edit)| edit.reaches(lo, hi)).collect();
         found.sort_unstable_by_key(|(number, _)| *number);
         found.dedup_by_key(|(number, _)| *number);
         found.into_iter().map(|(_, edit)| edit).collect()

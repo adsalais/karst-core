@@ -176,10 +176,7 @@ impl Cache {
     fn changed(&self, version: &AtomicU64, l: usize, (lo, hi): (IVec3, IVec3)) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
         let edits = self.edits.read().unwrap();
-        let reached = edits[version.load(Relaxed) as usize..].iter().filter(|edit| edit.shows(rings::cell(l))).any(|edit| {
-            let (from, to) = edit.bounds();
-            from.cmple(hi).all() && to.cmpge(lo).all()
-        });
+        let reached = edits[version.load(Relaxed) as usize..].iter().filter(|edit| edit.shows(rings::cell(l))).any(|edit| edit.reaches(lo, hi));
         if !reached {
             version.fetch_max(edits.len() as u64, Relaxed);
         }
@@ -828,7 +825,12 @@ impl Streamer {
             let (from, to) = ((lo - cell).div_euclid(IVec3::splat(size)), (hi + cell).div_euclid(IVec3::splat(size)) + 1);
             for cz in from.z..=to.z {
                 for cx in from.x..=to.x {
-                    for cy in from.y..=to.y {
+                    // (Only the chunks the shape itself reaches: of the box a ball of 4 m is in, at cells of 1 cm, it reaches half.)
+                    let reached: Vec<i32> = (from.y..=to.y).filter(|&cy| {
+                        let (lo, hi) = reach((l, cx, cy, cz), true);
+                        edit.reaches(lo, hi)
+                    }).collect();
+                    for &cy in &reached {
                         let place = (l, cx, cy, cz);
                         // (What is on the graphics card of it and not shown is as it was: let go.)
                         if let Some(chunk) = self.parked.remove(&place) {
@@ -840,9 +842,9 @@ impl Streamer {
                             self.remade.insert(place);
                         }
                     }
-                    if self.columns.contains_key(&(l, cx, cz)) {
+                    if !reached.is_empty() && self.columns.contains_key(&(l, cx, cz)) {
                         self.asked.insert((l, cx, cz));
-                        queue.jobs.push(((l, cx, cz), (from.y..=to.y).collect()));
+                        queue.jobs.push(((l, cx, cz), reached));
                     }
                 }
             }
