@@ -71,7 +71,12 @@ impl Species {
 
     /// What its foliage is made of.
     fn leaf(self) -> u8 {
-        if matches!(self, Species::Fir | Species::Pine) { crate::terrain::NEEDLES } else { crate::terrain::LEAVES }
+        match self {
+            Species::Fir | Species::Pine => crate::terrain::NEEDLES,
+            Species::Birch => crate::terrain::BIRCH_LEAVES,
+            Species::Camphor => crate::terrain::CAMPHOR_LEAVES,
+            _ => crate::terrain::LEAVES,
+        }
     }
 }
 
@@ -203,7 +208,7 @@ pub struct Skeleton {
     /// How thick its trunk is at the foot (its radius, cm).
     pub girth: f32,
     pub foliage: Foliage,
-    /// What its foliage is made of: `terrain::LEAVES` or `terrain::NEEDLES`.
+    /// What its foliage is made of: `terrain::LEAVES`, a birch's or a camphor's, or `terrain::NEEDLES`.
     pub leaf: u8,
     /// What its bark is (a material).
     pub bark: u8,
@@ -603,8 +608,8 @@ struct Growing {
     rng: Rng,
     age: f32,
     parts: Vec<Part>,
-    /// For an oak's kind of crown: how many places foliage is grown to on a full-grown tree, the most great limbs, and how big a leaf mass is, of the height.
-    crown: (f32, usize, f32),
+    /// For an oak's kind of crown.
+    crown: Crown,
 }
 
 impl Growing {
@@ -658,8 +663,27 @@ const SHARE: f32 = 0.44;
 /// How far an oak's crown reaches sideways and how big its leaf masses are, of its height (Karst's).
 const OAK_REACH: f32 = 0.64;
 const OAK_PAD: f32 = 0.085;
-/// A camphor's: more places, more great limbs, and smaller masses for its height (Karst's were 0.105 for an oak's 0.125).
-const CAMPHOR: (f32, usize, f32) = (44.0, 7, 0.071);
+/// The numbers of an oak's kind of crown.
+#[derive(Clone, Copy)]
+struct Crown {
+    /// How many places foliage is grown to on a full-grown tree, and the most great limbs.
+    places: f32,
+    limbs: usize,
+    /// How big a leaf mass is, and how far the crown reaches sideways, of the height.
+    pad: f32,
+    reach: f32,
+    /// How high the first limb leaves, of the height, and at the least on a full-grown tree (cm).
+    fork: (f32, f32),
+    fork_least: f32,
+}
+
+/// (The first limb leaves over a walker's head: at 1.7 to 2.4 m the trunk was a stump under its limbs.)
+const OAK: Crown = Crown { places: 30.0, limbs: 5, pad: OAK_PAD, reach: OAK_REACH, fork: (0.19, 0.26), fork_least: 380.0 };
+/// A camphor's, of Karst's proportions against its oak's: a shorter
+/// trunk for its height, more limbs, 1.3 times the places, a dome less
+/// wide for its height (0.52 for 0.64) and smaller masses for it
+/// (0.105 for 0.125).
+const CAMPHOR: Crown = Crown { places: 39.0, limbs: 7, pad: 0.071, reach: 0.52, fork: (0.10, 0.15), fork_least: 300.0 };
 /// How far up the trunk one great limb of an oak leaves after another, of the tree's height, at the least.
 const FORK_APART: f32 = 0.07;
 /// How much a great limb begins the way the trunk was running (1: quite; the limbs further out: `ALONG`).
@@ -717,8 +741,8 @@ impl Growing {
     /// be, then limbs that divide until each place has its own twig.
     fn oak(&mut self, height: f32, girth: f32) {
         let age = self.age;
-        // (The first limb leaves over a walker's head: at 1.7 to 2.4 m the trunk was a stump under its limbs.)
-        let fork_h = (height * self.rng.between((0.19, 0.26))).max(380.0 * age);
+        let crown = self.crown;
+        let fork_h = (height * self.rng.between(crown.fork)).max(crown.fork_least * age);
         let fork = Vec3::Y * fork_h;
         // The trunk: wider toward the soil, and not quite straight.
         let lean = self.around() * girth * 0.25;
@@ -739,9 +763,9 @@ impl Growing {
             self.roots(girth, count, foot);
         }
         // The places on the dome, evenly spread (a spiral), from a little over the fork up to the top; and some more over the top, where the spiral leaves few.
-        let (places, most_limbs, _) = self.crown;
+        let (places, most_limbs) = (crown.places, crown.limbs);
         let n = ((places * age.powf(1.5)) as usize).clamp(5, (places * 1.27) as usize);
-        let (rx, ry) = (height * OAK_REACH * (0.75 + 0.25 * age), height - fork_h);
+        let (rx, ry) = (height * crown.reach * (0.75 + 0.25 * age), height - fork_h);
         let turn = self.rng.next() * std::f32::consts::TAU;
         let squash = self.rng.between((0.85, 1.0));
         let mut ends: Vec<(f32, Vec3)> = (0..n + n / 4)
@@ -896,7 +920,7 @@ impl Growing {
             // no two ends alike. (The limb ran to the place at its full
             // thickness and stopped: a blunt end, with small twigs set
             // along its side.)
-            let rp = height * self.crown.2 * self.rng.between((0.6, 1.2));
+            let rp = height * self.crown.pad * self.rng.between((0.6, 1.2));
             let pad = |g: &mut Growing, k: f32| Vec3::new(rp * k * g.rng.between((0.85, 1.4)), rp * k * g.rng.between((0.5, 0.85)), rp * k * g.rng.between((0.85, 1.4)));
             let side = heading.cross(Vec3::Y).normalize_or(Vec3::X) * if self.rng.next() < 0.5 { 1.0 } else { -1.0 };
             let reach = (centre - to).length();
@@ -937,7 +961,7 @@ impl Growing {
 
 /// The tree of this species that `seed` gives, at `age` (0 to 1, full grown).
 pub fn grow(species: Species, seed: u32, age: f32) -> Skeleton {
-    let mut g = Growing { form: form(species), rng: Rng(seed.wrapping_mul(0x9E37_79B9) | 1), age: age.clamp(0.05, 1.0), parts: Vec::new(), crown: if species == Species::Camphor { CAMPHOR } else { (30.0, 5, OAK_PAD) } };
+    let mut g = Growing { form: form(species), rng: Rng(seed.wrapping_mul(0x9E37_79B9) | 1), age: age.clamp(0.05, 1.0), parts: Vec::new(), crown: if species == Species::Camphor { CAMPHOR } else { OAK } };
     for _ in 0..4 {
         g.rng.next();
     }

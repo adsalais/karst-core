@@ -38,7 +38,7 @@ fn leaf_turn(m: f32) -> f32 {
 // a number (0 to 1) that differs from spray to spray, so that a tree
 // turns spray by spray and not all in one tone. (An oak's: orange-brown
 // to rust.)
-fn season_leaf(c: vec3<f32>, v: f32) -> vec3<f32> {
+fn season_leaf(c: vec3<f32>, kind: u32, v: f32) -> vec3<f32> {
     let m = globals.clock.y;
     // New leaves are pale and yellow-green.
     let o = c * mix(vec3<f32>(1.0), vec3<f32>(1.32, 1.28, 0.72), leaf_fresh(m));
@@ -46,14 +46,35 @@ fn season_leaf(c: vec3<f32>, v: f32) -> vec3<f32> {
     if (turn <= 0.0) {
         return o;
     }
+    // (Karst's: an oak orange-brown to rust, a birch yellow to gold, a camphor red to orange.)
     var a = mix(vec3<f32>(0.50, 0.25, 0.045), vec3<f32>(0.34, 0.15, 0.045), v);
+    if (kind == 1u) {
+        a = mix(vec3<f32>(0.66, 0.50, 0.05), vec3<f32>(0.62, 0.36, 0.04), v);
+    } else if (kind == 2u) {
+        a = mix(vec3<f32>(0.58, 0.11, 0.05), vec3<f32>(0.62, 0.27, 0.05), v);
+    }
     // The last leaves to hang on are brown.
     a = mix(a, vec3<f32>(0.27, 0.15, 0.07), smoothstep(10.4, 11.4, m) * 0.7);
     return mix(o, a * clamp(dot(c, vec3<f32>(0.3, 0.6, 0.1)) / 0.14, 0.35, 2.2), turn);
 }
 
-// The summer colour of leaves.
+// The summer colour of leaves (an oak's).
 const LEAF: vec3<f32> = vec3<f32>(0.075, 0.19, 0.045);
+
+// Is it a broadleaf's foliage: what falls in autumn?
+fn is_broadleaf(material: u32) -> bool {
+    return material == LEAVES || material == BIRCH_LEAVES || material == CAMPHOR_LEAVES;
+}
+
+// Whose leaves: 0 an oak's, 1 a birch's, 2 a camphor's.
+fn leaf_kind(material: u32) -> u32 {
+    return select(select(0u, 1u, material == BIRCH_LEAVES), 2u, material == CAMPHOR_LEAVES);
+}
+
+// Their summer colour (Karst's: a birch's a light, fresh yellow-green, a camphor's bright).
+fn leaf_summer(kind: u32) -> vec3<f32> {
+    return LEAF * select(select(vec3<f32>(1.0), vec3<f32>(1.42, 1.40, 0.95), kind == 1u), vec3<f32>(1.10, 1.18, 0.80), kind == 2u);
+}
 
 // Have the leaves gone from where `p` is (in ring `ring`'s window, in its
 // cells)? In autumn the mass that is drawn (mesh.wgsl) thins out a cube
@@ -104,7 +125,9 @@ fn albedo(material: u32) -> vec3<f32> {
         // (A birch's white with its dark marks in it: what it is from too far to tell them. See `bark`.)
         case BIRCH: { return mix(BIRCH_CHALK, BIRCH_MARK, BIRCH_MARKED); }
         case PINE_BARK: { return vec3<f32>(0.30, 0.185, 0.125); }  // (Karst's)
-        case 14u: { return season_leaf(LEAF, 0.5); }         // leaves
+        case LEAVES: { return season_leaf(LEAF, 0u, 0.5); }
+        case BIRCH_LEAVES: { return season_leaf(leaf_summer(1u), 1u, 0.5); }
+        case CAMPHOR_LEAVES: { return season_leaf(leaf_summer(2u), 2u, 0.5); }
         case 15u: { return vec3<f32>(0.035, 0.10, 0.045); }  // needles (Karst's)
         default: { return vec3<f32>(1.0, 0.0, 1.0); }
     }

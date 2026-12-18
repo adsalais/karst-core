@@ -251,7 +251,7 @@ fn leaf_shade_in(cm: f32, begins: f32, needles: bool, at: vec3<f32>, world: vec3
         if (needles) {
             covered = fir_spray_soft(on, blur);
         } else {
-            covered = shoot_soft(on, blur);
+            covered = shoot_soft(0u, on, blur);
         }
         // (Blurred wider than a leaf, a spray is its square's even
         // share: the blurred forms lose some, an oak's 0.173 of 0.20

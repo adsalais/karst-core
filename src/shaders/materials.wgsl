@@ -129,7 +129,7 @@ fn in_leaf(l: CarpetLeaf, p: vec2<f32>) -> vec2<f32> {
 // growing outward. `q.x` from -1 at the stalk to 1 at the tip; `q.y` across,
 // in half-lengths.
 fn leaf_rim(q: vec2<f32>) -> f32 {
-    return max(q.x * q.x, abs(q.y) / max(2.0 * leaf_half(q.x * 0.5 + 0.5), 1e-3));
+    return max(q.x * q.x, abs(q.y) / max(2.0 * leaf_half(0u, q.x * 0.5 + 0.5), 1e-3));
 }
 
 // `w` + `fr`: world position on the ground plane, cm (whole part and
@@ -570,8 +570,9 @@ fn look_of(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, ey
             // A leaf card (mesh.wgsl: its own number is where wood has its way): no two sprays the same green, and in autumn each turns in its own time.
             let own = f32(axis) / 255.0;
             look.colour *= 0.85 + 0.45 * own;
-            if (m == LEAVES) {
-                look.colour *= season_leaf(LEAF, own) / max(season_leaf(LEAF, 0.5), vec3<f32>(1e-4));
+            if (is_broadleaf(m)) {
+                let kind = leaf_kind(m);
+                look.colour *= season_leaf(leaf_summer(kind), kind, own) / max(season_leaf(leaf_summer(kind), kind, 0.5), vec3<f32>(1e-4));
             }
             look.normal = n;
         } else {

@@ -168,7 +168,7 @@ pub fn build_with(lattice: &[i16], material: impl Fn(usize, usize, usize) -> (u8
                     word |= 1 << c;
                     if level == 1 {
                         let (material, axis) = material(x, y, z);
-                        foliage |= material == crate::terrain::LEAVES || material == crate::terrain::NEEDLES;
+                        foliage |= crate::terrain::foliage(material);
                         cells.extend(pack(corners([x, y, z]), material, axis));
                     } else {
                         to_do.push((nodes.len(), [x, y, z], level - 1));
