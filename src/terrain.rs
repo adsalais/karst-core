@@ -85,7 +85,7 @@ fn grad2(h: u32, x: f32, y: f32) -> f32 {
 }
 
 /// 2D gradient noise with a whole period (cm). Roughly in [-1, 1].
-fn noise(x: i32, z: i32, period: i32, seed: u32) -> f32 {
+pub fn noise(x: i32, z: i32, period: i32, seed: u32) -> f32 {
     let (xi, zi) = (x.div_euclid(period), z.div_euclid(period));
     let inv = 1.0 / period as f32;
     let (fx, fz) = (x.rem_euclid(period) as f32 * inv, z.rem_euclid(period) as f32 * inv);
@@ -136,6 +136,16 @@ pub fn height(x: i32, z: i32) -> f32 {
     let low = hills + mountains * ridged(x, z, 25600, 5, SEED ^ 0x77) * 13000.0;
     let high = (low - 12500.0).max(0.0);
     (low + high * high / 9000.0).clamp(400.0, 42000.0) + outcrop + bumps
+}
+
+/// How thick the forest is at (x, z), 0 to 1: where the land's own trees stand (`trees::standing`).
+pub fn forest(x: i32, z: i32) -> f32 {
+    smoothstep(-0.10, 0.40, noise(x, z, 9000, SEED ^ 0xF0) + 0.4 * noise(x, z, 2200, SEED ^ 0xF1))
+}
+
+/// The height (cm) above which no tree grows. It wanders by some 15 m.
+pub fn treeline(x: i32, z: i32) -> f32 {
+    18500.0 + noise(x, z, 3000, SEED ^ 0x7E1) * 1500.0
 }
 
 /// What the ground is made of where it is `y` high and its surface faces `normal`.

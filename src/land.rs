@@ -225,10 +225,10 @@ impl Column {
         if terrain::CLUTTER.load(std::sync::atomic::Ordering::Relaxed) {
             boulders.extend(terrain::clutter((x0, z0), (x0 + far, z0 + far), s as f32));
         }
-        // The trees: the viewer's, at the world's origin on its floor, and those planted (`trees::standing`). Each ring writes what its cells can show of them.
+        // The trees (`trees::standing`): the land's own, those planted by hand, or the viewer's. Each ring writes what its cells can show of them.
         let (mut sticks, mut foliage, mut cards) = (Vec::new(), Vec::new(), Vec::new());
         let reaches = |lo: Vec3, hi: Vec3| hi.x >= 0.0 && lo.x <= far as f32 && hi.z >= 0.0 && lo.z <= far as f32;
-        for (tree, foot) in crate::trees::standing() {
+        for (tree, foot) in crate::trees::standing(s, (x0, z0), (x0 + far, z0 + far)) {
             let foot = Vec3::new((foot.x - x0 as f64) as f32, foot.y as f32, (foot.z - z0 as f64) as f32);
             // (Not a tree that is nowhere near: none is wider than it is tall, either way from its foot.)
             let all = Vec3::new(tree.height, 0.0, tree.height) + 4.0 * s as f32;
@@ -764,7 +764,9 @@ mod tests {
     /// A chunk made from the eight finer ones has its surface where the land itself would put it, and still has when those were made that way too.
     #[test]
     fn a_chunk_made_from_finer_ones_is_the_land() {
-        // (Round Karst's start, at three sizes of cell: 2, 8 and 64 cm.)
+        // (Round Karst's start, at three sizes of cell: 2, 8 and 64 cm. And without the land's own trees: a tree
+        // is written by each ring as its cells can show it, and is not the same from one ring to the next.)
+        trees::BARE.set(true);
         for l in [1usize, 3, 6] {
             let size = rings::chunk_size(l);
             let (cx, cz) = ((-9200i32).div_euclid(size), 46100i32.div_euclid(size));
