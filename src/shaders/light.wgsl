@@ -14,9 +14,6 @@
 // How far apart (of the sun's whole light) the pixels around may be for
 // one between them to take their light and send no ray.
 const AGREE: f32 = 0.02;
-// And how far apart those right beside a pixel may be for it to take
-// what lies between them, by how near each is.
-const SMOOTH: f32 = 0.25;
 // How many of the nine must be of a pixel's surface for it to take their light.
 const MOST_OF_NINE: f32 = 3.0;
 // How far apart in the world (cm, and a hundredth of how far off they are) two pixels share the sky's light by half.
@@ -297,9 +294,9 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // The sun's light is known for one pixel in four (first.wgsl).
         // Where the nine of them around this one are of its surface and
         // agree, it has their light; where they do not (a shadow's edge,
-        // an outline), it sends its own ray. Nothing is kept from frame
-        // to frame. What it can miss is a shadow narrower than the two
-        // pixels between them. (With the four nearest in place of nine,
+        // an outline), what lies between those right beside it. Nothing
+        // is kept from frame to frame. What it can miss is a shadow
+        // narrower than the two pixels between them. (With the four nearest in place of nine,
         // 4, 1 and 5 pixels of three views were off by more than 24
         // levels from a ray for every pixel; with nine, 2, 0 and 1.)
         let px = vec2<i32>(fc.xy);
@@ -322,8 +319,6 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // between), each by how near it is.
         var beside = vec4<f32>(0.0);
         var near = 0.0;
-        var least = 1.0;
-        var most = -1.0;
         for (var k = 0; k < 9; k++) {
             let other = clamp((px + 1) / 2 + vec2<i32>(k % 3, k / 3) - 1, vec2<i32>(0), last);
             let sent = textureLoad(first, other, 0);
@@ -347,8 +342,6 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
                 if (apart.x * apart.y > 0.0) {
                     beside += sent * apart.x * apart.y;
                     near += apart.x * apart.y;
-                    least = min(least, light);
-                    most = max(most, light);
                 }
             }
         }
@@ -363,22 +356,13 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
                 // (The steps view: no ray of its own.)
                 return vec4<f32>(0.0, 0.0, 0.25 + 0.25 * low, 1.0);
             }
-        } else if (globals.sun.w == 0.0 && !leaf && near > 0.99 && most - least < SMOOTH) {
-            // They do not agree, and the light changes slowly here: the
-            // soft edge of a shadow cast from far off. Under bare trees
-            // and a low sun that is most of the ground, every twig's
-            // shadow as wide as the sun makes it from up there, and
-            // each of those pixels sent its own ray.
-            beside /= near;
-            sunlight *= beside.x * leaf_shade(beside.y, beside.z, beside.w > 0.5, at.xyz);
-            if (globals.rings.w > 0.0) {
-                return vec4<f32>(0.0, 0.25, 0.25 + 0.25 * least, 1.0);
-            }
         } else if (globals.sun.w == 0.0 && (near > 0.0 || count > 0.0 || any_count > 0.0)) {
-            // They do not agree: a shadow's edge, an outline, a twig.
+            // They do not agree: a shadow's edge, an outline, a twig,
+            // or the soft edge of a shadow cast from far off (under
+            // bare trees and a low sun that is most of the ground).
             // It takes the light of those beside it that are of its
-            // surface; with none, of any of the nine that are; with
-            // none, of whatever is nearest in the world. (It sent its
+            // surface, each by how near; with none, of any of the nine
+            // that are; with none, of whatever is nearest in the world. (It sent its
             // own ray: 0.9 % of the pixels of a wood in July, 5.6 % in
             // December, 1.8 and 3.3 ms of the light pass. A group of
             // pixels waits for the one of them that has a ray to send,
@@ -394,23 +378,24 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
                 return vec4<f32>(0.25, 0.0, 0.25, 1.0);
             }
         } else {
-        let ray = sun_ray(at, n, u32(surface.w));
-        sunlight *= sun_reaching(ray) * leaf_shade(ray.leaves, ray.leaf_from, ray.needles > 0.5, at.xyz);
-        if (globals.rings.w > 0.0) {
-            // The steps view: what the ray cost, in place of the picture.
-            // The darker half of each colour is where the ray was stopped.
-            var colour = vec3<f32>(1.0, 0.0, 0.0);
-            if (ray.steps < 64) {
-                colour = vec3<f32>(0.0, 0.4, 1.0);
-            } else if (ray.steps < 128) {
-                colour = vec3<f32>(0.0, 1.0, 0.0);
-            } else if (ray.steps < 256) {
-                colour = vec3<f32>(1.0, 1.0, 0.0);
-            } else if (ray.steps < STEPS - 1) {
-                colour = vec3<f32>(1.0, 0.5, 0.0);
+            // (None of the nine sent a ray, or every pixel is to send its own.)
+            let ray = sun_ray(at, n, u32(surface.w));
+            sunlight *= sun_reaching(ray) * leaf_shade(ray.leaves, ray.leaf_from, ray.needles > 0.5, at.xyz);
+            if (globals.rings.w > 0.0) {
+                // The steps view: what the ray cost, in place of the picture.
+                // The darker half of each colour is where the ray was stopped.
+                var colour = vec3<f32>(1.0, 0.0, 0.0);
+                if (ray.steps < 64) {
+                    colour = vec3<f32>(0.0, 0.4, 1.0);
+                } else if (ray.steps < 128) {
+                    colour = vec3<f32>(0.0, 1.0, 0.0);
+                } else if (ray.steps < 256) {
+                    colour = vec3<f32>(1.0, 1.0, 0.0);
+                } else if (ray.steps < STEPS - 1) {
+                    colour = vec3<f32>(1.0, 0.5, 0.0);
+                }
+                return vec4<f32>(colour * (0.5 + 0.5 * sunlight / max(dot(n, globals.sun.xyz), 1e-3)), 1.0);
             }
-            return vec4<f32>(colour * (0.5 + 0.5 * sunlight / max(dot(n, globals.sun.xyz), 1e-3)), 1.0);
-        }
         }
     } else if (globals.rings.w > 0.0) {
         // (No ray: the ground faces away from the sun.)

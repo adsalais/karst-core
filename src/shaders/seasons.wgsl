@@ -56,10 +56,10 @@ fn season_leaf(c: vec3<f32>, v: f32) -> vec3<f32> {
 const LEAF: vec3<f32> = vec3<f32>(0.075, 0.19, 0.045);
 
 // Have the leaves gone from where `p` is (in ring `ring`'s window, in its
-// cells)? In autumn a crown thins out a cube of 32 cm at a time, the
-// same cubes for the mass that is drawn (mesh.wgsl) and for the rays
-// (`trace`): fixed in the world, so that nothing of it changes from one
-// frame to the next. `cover`: `leaf_cover` now.
+// cells)? In autumn the mass that is drawn (mesh.wgsl) thins out a cube
+// of 32 cm at a time: fixed in the world, so that nothing of it changes
+// from one frame to the next. (The rays take it as thinner all over:
+// `leaf_left`.) `cover`: `leaf_cover` now.
 fn leaf_gone(ring: u32, p: vec3<f32>, cover: f32) -> bool {
     let cell = i32(1u << ring);
     let cube = globals.window[ring].xyz * (2 * cell) + vec3<i32>(floor(p * f32(cell) / 32.0));

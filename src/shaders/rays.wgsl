@@ -1,4 +1,6 @@
-// The rays through the octrees: toward the sun, and up to the sky.
+// The rays through the octrees: toward the sun, and the foliage a ray
+// comes through, which the maps of the ground read too (crowns.wgsl,
+// cover.wgsl).
 // (leaves.wgsl comes before this file.)
 
 // What a ray met.
@@ -114,6 +116,7 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
     var t = 0.0;
     let soft_from = reach * f32(1u << first);
     // Where the ray left the last cell the surface passes through: how far it was from the surface there (in `UNIT`s), how fast that was changing (a cell of the way), and how far along.
+    // (For the ring it began in only: far off nothing reads it.)
     var left = vec3<f32>(0.0, 0.0, -1e9);
     // How many cells of solid it has come through since.
     var through = 0.0;
@@ -277,7 +280,6 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
                 if (hit.covered >= 1.0) {
                     return hit;
                 }
-                left = vec3<f32>(coming, going, 0.0);
             } else {
                 // Is the ray under the surface anywhere on its way across the cell?
                 // (Where it comes in and where it goes out: between the two the distance to a plane goes straight.)
@@ -488,7 +490,6 @@ fn sun_ray(at: vec4<f32>, n: vec3<f32>, material: u32) -> Hit {
 // The foliage's ring as the maps of the ground read it (crowns.wgsl,
 // cover.wgsl): this many rings coarser than its own, cells of 1.28 m.
 const SKY_COARSER: u32 = 3u;
-
 
 // How much of the sun that ray says gets there (0 to 1), but for the
 // foliage it came through: that is `ray.leaves`, for `leaf_shade`.
