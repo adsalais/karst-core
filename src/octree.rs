@@ -81,7 +81,7 @@ impl Voxels {
 }
 
 /// The bit of a tree's first number that says it has foliage in it.
-const FOLIAGE: u32 = 1 << 31;
+pub(crate) const FOLIAGE: u32 = 1 << 31;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Fill {
@@ -280,13 +280,18 @@ fn child(level: &[Fill], w: usize, cube: [usize; 3], c: usize) -> (Fill, [usize;
 }
 
 /// A surface cell as its three numbers.
-fn pack(corners: [i16; 8], material: u8, axis: u8) -> [u32; 3] {
+pub(crate) fn pack(corners: [i16; 8], material: u8, axis: u8) -> [u32; 3] {
     let axis = axis as u32;
     let mut words = [(axis & 3) << 30, (axis >> 2 & 3) << 30, (material as u32) << 24 | (axis >> 4) << 20];
     for (c, d) in corners.into_iter().enumerate() {
         words[c / 3] |= ((d + 512) as u32) << (10 * (c % 3));
     }
     words
+}
+
+/// A surface cell's corners as they were given to `pack`, its material and the direction of its wood.
+pub(crate) fn unpacked(words: &[u32]) -> ([i16; 8], u8, u8) {
+    (std::array::from_fn(|c| (words[c / 3] >> (10 * (c % 3)) & 1023) as i16 - 512), (words[2] >> 24) as u8, (words[0] >> 30 | (words[1] >> 30) << 2 | (words[2] >> 20 & 15) << 4) as u8)
 }
 
 fn unpack(words: &[u32]) -> Cell {
