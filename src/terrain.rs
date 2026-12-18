@@ -19,6 +19,9 @@ pub const ROCK: u8 = 3;
 pub const SAND: u8 = 5;
 pub const SNOW: u8 = 6;
 pub const BARK: u8 = 13;
+/// A birch's white bark, and a pine's plates.
+pub const BIRCH: u8 = 24;
+pub const PINE_BARK: u8 = 30;
 pub const LEAVES: u8 = 14;
 /// A conifer's foliage: kept all year.
 pub const NEEDLES: u8 = 15;

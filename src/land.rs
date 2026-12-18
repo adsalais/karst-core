@@ -102,13 +102,13 @@ fn wood(sticks: &[Stick], known: &[f32], origin: Vec3, s: f32) -> Vec<WoodBlock>
         let last = first.map(|f| (f + BLOCK - 1).min(POINTS - 1));
         let (from, to) = (Vec3::from_array(first.map(|f| f as f32)), Vec3::from_array(last.map(|f| f as f32)));
         let middle = origin + (from + BLOCK as f32 * 0.5) * s;
-        let (mut nearest, mut most, mut joins, mut axis) = (f32::MAX, 0.0f32, 0.0f32, 0);
+        let (mut nearest, mut most, mut joins, mut bark) = (f32::MAX, 0.0f32, 0.0f32, (0, 0));
         here.clear();
         for (k, &(w, _, lo, hi)) in boxed.iter().enumerate() {
             if from.cmple(hi).all() && to.cmpge(lo).all() {
                 let d = w.distance(middle);
                 if d < nearest {
-                    (nearest, axis) = (d, w.axis);
+                    (nearest, bark) = (d, (w.bark, w.axis));
                 }
                 most = most.max(w.blend);
                 joins += 0.25 * w.blend;
@@ -120,10 +120,10 @@ fn wood(sticks: &[Stick], known: &[f32], origin: Vec3, s: f32) -> Vec<WoodBlock>
             continue;
         }
         if deep {
-            wood.push((first, last, vec![(-3.0 * s, axis); BLOCK * BLOCK * BLOCK]));
+            wood.push((first, last, vec![(-3.0 * s, bark); BLOCK * BLOCK * BLOCK]));
             continue;
         }
-        let mut block = vec![(f32::MAX, 0); BLOCK * BLOCK * BLOCK];
+        let mut block = vec![(f32::MAX, (0, 0)); BLOCK * BLOCK * BLOCK];
         for &(k, d) in here.iter().filter(|(_, d)| d - reach <= nearest + reach + most) {
             let (w, known, lo, hi) = boxed[k];
             if d - reach >= sleeve + known {
@@ -134,11 +134,11 @@ fn wood(sticks: &[Stick], known: &[f32], origin: Vec3, s: f32) -> Vec<WoodBlock>
                 for z in lo.z as usize..=hi.z as usize {
                     for x in lo.x as usize..=hi.x as usize {
                         let d = w.distance(origin + Vec3::new(x as f32, y as f32, z as f32) * s);
-                        let (was, axis) = block[within([x, y, z], first)];
+                        let (was, bark) = block[within([x, y, z], first)];
                         if d < sleeve + known && d < was + w.blend {
                             // (Where the two are less than `blend` apart, less far than either.)
                             let near = if w.blend > 0.0 { (w.blend - (d - was).abs()).max(0.0) / w.blend } else { 0.0 };
-                            block[within([x, y, z], first)] = (d.min(was) - near * near * w.blend * 0.25, if d < was { w.axis } else { axis });
+                            block[within([x, y, z], first)] = (d.min(was) - near * near * w.blend * 0.25, if d < was { (w.bark, w.axis) } else { bark });
                         }
                     }
                 }
@@ -150,11 +150,11 @@ fn wood(sticks: &[Stick], known: &[f32], origin: Vec3, s: f32) -> Vec<WoodBlock>
 }
 
 /// A block of a chunk's points near wood: see `wood`.
-type WoodBlock = ([usize; 3], [usize; 3], Vec<(f32, u8)>);
+type WoodBlock = ([usize; 3], [usize; 3], Vec<(f32, (u8, u8))>);
 const BLOCK: usize = 8;
 
 /// The points of the blocks, each with its place in the chunk's lattice.
-fn points(wood: &[WoodBlock]) -> impl Iterator<Item = (usize, (f32, u8))> + '_ {
+fn points(wood: &[WoodBlock]) -> impl Iterator<Item = (usize, (f32, (u8, u8)))> + '_ {
     wood.iter().flat_map(|(first, last, block)| {
         (first[1]..=last[1]).flat_map(move |y| (first[2]..=last[2]).flat_map(move |z| (first[0]..=last[0]).map(move |x| (at(x, y, z), block[x - first[0] + BLOCK * (z - first[2] + BLOCK * (y - first[1]))]))))
     })
@@ -379,7 +379,7 @@ impl Column {
             });
         }
         // The wood, after the foliage: where both are, it is wood.
-        for (i, (d, axis)) in points(&wood).filter(|(_, w)| w.0 < sleeve) {
+        for (i, (d, bark)) in points(&wood).filter(|(_, w)| w.0 < sleeve) {
             // Wood inside a mass of foliage: taken together they are one
             // solid, with no surface where the wood is, and where the mass
             // is not drawn (near, where the leaf cards are; anywhere, when
@@ -391,7 +391,7 @@ impl Column {
             // bears it, which does not show from outside it.)
             if terrain::foliage(made[i].0) {
                 lattice[i] = kept(d);
-                made[i] = if d < s { (terrain::BARK, axis) } else { (0, 0) };
+                made[i] = if d < s { bark } else { (0, 0) };
                 continue;
             }
             if d >= s {
@@ -399,7 +399,7 @@ impl Column {
             }
             if d < from_ground(&self.ground[i % POINTS + POINTS * (i / POINTS % POINTS)], i / (POINTS * POINTS)) && kept(d) <= lattice[i] {
                 lattice[i] = kept(d);
-                made[i] = (terrain::BARK, axis);
+                made[i] = bark;
             }
         }
         octree::build_with(&lattice, |x, y, z| {
@@ -415,8 +415,8 @@ mod tests {
     use super::*;
 
     /// The wood at every point of a chunk, far where no block says.
-    fn whole(wood: &[WoodBlock]) -> Vec<(f32, u8)> {
-        let mut whole = vec![(f32::MAX, 0); POINTS * POINTS * POINTS];
+    fn whole(wood: &[WoodBlock]) -> Vec<(f32, (u8, u8))> {
+        let mut whole = vec![(f32::MAX, (0, 0)); POINTS * POINTS * POINTS];
         points(wood).for_each(|(i, w)| whole[i] = w);
         whole
     }

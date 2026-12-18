@@ -61,6 +61,15 @@ impl Species {
     #[cfg(test)]
     pub const ALL: [Species; 7] = [Species::Oak, Species::Fir, Species::TallOak, Species::Camphor, Species::Birch, Species::Pine, Species::Bush];
 
+    /// What its bark is.
+    fn bark(self) -> u8 {
+        match self {
+            Species::Birch => crate::terrain::BIRCH,
+            Species::Pine => crate::terrain::PINE_BARK,
+            _ => crate::terrain::BARK,
+        }
+    }
+
     /// What its foliage is made of.
     fn leaf(self) -> u8 {
         if matches!(self, Species::Fir | Species::Pine) { crate::terrain::NEEDLES } else { crate::terrain::LEAVES }
@@ -197,6 +206,8 @@ pub struct Skeleton {
     pub foliage: Foliage,
     /// What its foliage is made of: `terrain::LEAVES` or `terrain::NEEDLES`.
     pub leaf: u8,
+    /// What its bark is (a material).
+    pub bark: u8,
     /// Its leaf cards, made when first asked for (`cards`).
     cards: std::sync::OnceLock<Vec<Card>>,
 }
@@ -530,6 +541,8 @@ pub struct Stick {
     pub rb: f32,
     /// The part's direction, as the wood's cells keep it.
     pub axis: u8,
+    /// What its bark is (a material).
+    pub bark: u8,
     /// How far round where it meets the wood written before it the two run into each other (cm): nothing along a limb, most where one leaves another at a wide angle.
     pub blend: f32,
 }
@@ -943,7 +956,7 @@ pub fn grow(species: Species, seed: u32, age: f32) -> Skeleton {
         }
     }
     let masses: Vec<(Vec3, Vec3)> = g.parts.iter().filter_map(|p| p.leaves).collect();
-    Skeleton { foliage: Foliage::new(masses, seed), parts: g.parts, height, girth, leaf: species.leaf(), cards: std::sync::OnceLock::new() }
+    Skeleton { foliage: Foliage::new(masses, seed), parts: g.parts, height, girth, leaf: species.leaf(), bark: species.bark(), cards: std::sync::OnceLock::new() }
 }
 
 impl Skeleton {
@@ -1141,11 +1154,16 @@ impl Skeleton {
                 // (By how much it turns from the part it grows from.)
                 let turn = p.parent.map_or(0.0, |parent| way(p).cross(way(&self.parts[parent as usize])).length());
                 let (a, b) = ends(p);
-                Stick { a, b, ra: p.ra.max(least), rb: p.rb.max(least), axis, blend: p.ra.max(least) * BLEND * turn }
+                // (A birch is white where its wood is stout; its twigs are dark, as Karst's.)
+                let bark = if self.bark == crate::terrain::BIRCH && p.ra < BIRCH_WHITE { crate::terrain::BARK } else { self.bark };
+                Stick { a, b, ra: p.ra.max(least), rb: p.rb.max(least), axis, bark, blend: p.ra.max(least) * BLEND * turn }
             })
             .collect()
     }
 }
+
+/// The thinnest wood of a birch that is white (its radius, cm).
+const BIRCH_WHITE: f32 = 3.6;
 
 /// A part's bark runs its parent's way while the cosine of the angle between them is over this (25 degrees).
 const SAME_BARK: f32 = 0.906;
@@ -1216,7 +1234,7 @@ mod tests {
                     let Some(parent) = p.parent else { continue };
                     assert!((parent as usize) < i, "part {i} comes before its parent");
                     let on = &tree.parts[parent as usize];
-                    let stick = Stick { a: on.a, b: on.b, ra: on.ra, rb: on.rb, axis: 1, blend: 0.0 };
+                    let stick = Stick { a: on.a, b: on.b, ra: on.ra, rb: on.rb, axis: 1, bark: crate::terrain::BARK, blend: 0.0 };
                     assert!(stick.distance(p.a) < 0.0, "{species:?} seed {seed}: part {i} starts {} cm out of its parent's wood", stick.distance(p.a));
                     assert!(p.ra <= on.ra + 1e-3, "{species:?} seed {seed}: part {i} is thicker than its parent");
                 }
