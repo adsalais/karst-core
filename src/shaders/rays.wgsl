@@ -126,6 +126,17 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
     // (Whether the ray is still where no ring holds foliage.)
     var near_to_read = leaves_from > 0.0;
     var unsure = near_to_read;
+    // Far off: whether the ray knows what the solid it is in is made of
+    // (it came into it by a surface), and the solid it has come through
+    // without knowing, as cells of the cone's width and in cm, until a
+    // surface says. A coarser ring's trees are fatter than a finer
+    // one's: a ray that goes on to the next ring in the air beside a
+    // crown is inside the crown's whole cubes there, with no surface
+    // crossed to say they are foliage. Taken for wood, they cast their
+    // own shapes in a crown's shade: dark blocks a metre across, with
+    // straight sides.
+    var known = false;
+    var pending = vec2<f32>(0.0);
     hit.unknown = 0.0;
     hit.leaves = 0.0;
     hit.leaf_from = 0.0;
@@ -198,10 +209,23 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
         var in_unknown = false;
         if (cubes || !(solid || surface != NO_CELL)) {
             leafy = 0u;
+            known = false;
+            // (Out into the air with no surface crossed: nothing says what it was, and it counts for nothing.)
+            pending = vec2<f32>(0.0);
         } else {
             if (surface != NO_CELL) {
                 let material = cell_material(surface);
                 leafy = select(0u, material, is_foliage(material));
+                // What the solid behind was: this surface's. Wood or
+                // ground by its width in the cone, a broadleaf's mass
+                // as foliage, a fir's whole cubes for nothing (`FIR_SHELL`).
+                if (leafy == 0u) {
+                    hit.covered += pending.x;
+                } else if (leafy == LEAVES) {
+                    hit.leaves += pending.y * leaf_left(cover);
+                }
+                pending = vec2<f32>(0.0);
+                known = true;
             }
             if (!near_to_read && unsure && leafy == 0u && surface == NO_CELL) {
                 // Just come to where the rings hold foliage, and in solid:
@@ -242,7 +266,9 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
         }
         // (Unsure only as long as it has been in such solid all the way since.)
         unsure = near_to_read || in_unknown;
-        if (solid && far) {
+        if (solid && far && !known) {
+            pending += vec2<f32>(across / cone_cells, across * cell);
+        } else if (solid && far) {
             hit.covered += across / cone_cells;
             if (hit.covered >= 1.0) {
                 return hit;
