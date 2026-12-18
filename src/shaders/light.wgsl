@@ -475,7 +475,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             // that colour there too, it painted over the ground's grain
             // where they lay thick and not where they lay thin: smooth
             // patches and grainy ones.)
-            colour = mix(colour, leaf_carpet_mean(), hidden * (1.0 - near));
+            colour = mix(colour, leaf_carpet_mean(over.gb), hidden * (1.0 - near));
             if (near > 0.0) {
                 let whole = vec3<i32>(floor(local));
                 let leaf = leaf_carpet(base.xz + whole.xz, local.xz - vec2<f32>(whole.xz), density, pixel, over.gb);

@@ -37,8 +37,8 @@ fn through_leaves(cm: f32) -> f32 {
 // A broadleaf's leaf: half its width at `a`, from 0 at the stalk to 1
 // at the tip, in leaf lengths. `kind` (`leaf_kind`): an oak's, narrow at
 // the stalk, widest past the middle, lobed; a birch's, a rounded
-// triangle with a drawn-out point and a toothed edge; a camphor's,
-// smooth-edged, oval with a drawn-out point. (Karst's.)
+// triangle with a drawn-out point and a toothed edge (Karst's); a
+// ginkgo's, a fan on a long stalk, widest near its end.
 fn leaf_half(kind: u32, a: f32) -> f32 {
     if (a <= 0.0 || a >= 1.0) {
         return 0.0;
@@ -47,7 +47,7 @@ fn leaf_half(kind: u32, a: f32) -> f32 {
         return 0.44 * min(a * 5.0, 1.0) * pow(1.0 - a, 0.75) * (0.90 + 0.10 * cos(a * 60.0));
     }
     if (kind == 2u) {
-        return select(0.50 * pow(a, 0.6) * pow(1.0 - a, 0.85), 0.0, a <= 0.02);
+        return max(0.012, 0.60 * pow(max(a - 0.3, 0.0) / 0.7, 0.8)) * sqrt(clamp((1.0 - a) / 0.08, 0.0, 1.0));
     }
     if (a <= 0.04) {
         return 0.0;
@@ -64,7 +64,7 @@ fn leaf_half(kind: u32, a: f32) -> f32 {
 // the sides rising from the midrib, and the midrib and the veins standing
 // a little proud of the leaf, so that the light catches one flank of each
 // and not the other. Veins: as many pairs as the tree's leaf has (an oak's
-// six, a birch's eight, a camphor's five), slanting toward the tip, fading
+// six, a birch's eight, a ginkgo's ten), slanting toward the tip, fading
 // before the edge. `kind`: whose leaf (`leaf_kind`).
 struct LeafRelief {
     tilt: vec2<f32>,
@@ -79,7 +79,7 @@ fn leaf_relief(kind: u32, q: vec2<f32>, cup: f32) -> LeafRelief {
     let half = 2.0 * leaf_half(kind, a);
     o.s = clamp(abs(q.y) / max(half, 1e-3), 0.0, 1.0);
     o.rib = 1.0 - smoothstep(0.012, 0.03, abs(q.y) / mix(1.0, 0.3, a));
-    let vpos = (a - 0.55 * o.s * half) * select(select(6.0, 8.0, kind == 1u), 5.0, kind == 2u);
+    let vpos = (a - 0.55 * o.s * half) * select(select(6.0, 8.0, kind == 1u), 10.0, kind == 2u);
     o.vein = smoothstep(0.84, 0.94, abs(fract(vpos) - 0.5) * 2.0) * (1.0 - smoothstep(0.5, 0.95, o.s)) * step(0.06, a);
     var tl = vec2<f32>(0.0, -q.y * cup);                              // a side rises: its normal leans in
     tl.y += sign(q.y) * o.rib * (1.0 - o.rib) * 4.0 * 0.45;
@@ -127,15 +127,15 @@ fn shoot_soft(kind: u32, uv: vec2<f32>, blur: f32) -> f32 {
         }
         return max(covered, leaf(1u, p - vec2<f32>(0.0, 0.84), vec2<f32>(0.0, 1.0), 0.15, blur));
     }
-    // An oak's, and a camphor's of its own leaves (Karst's numbers for each).
-    let camphor = kind == 2u;
+    // An oak's (Karst's), and a ginkgo's of its own leaves: fans that stand out from the twig on their stalks.
+    let ginkgo = kind == 2u;
     var covered = strip(0.010 - abs(p.x), 0.010, blur) * f32(p.y < 0.66);
     for (var k = 0; k < 5; k++) {
         let s = select(-1.0, 1.0, (k & 1) == 1);
-        let foot = vec2<f32>(0.0, select(0.04, 0.05, camphor) + f32(k) * 0.125);
-        covered = max(covered, leaf(kind, p - foot, normalize(select(vec2<f32>(s * 0.80, 0.60), vec2<f32>(s * 0.78, 0.62), camphor)), select(0.42, 0.40, camphor), blur));
+        let foot = vec2<f32>(0.0, select(0.04, 0.05, ginkgo) + f32(k) * 0.125);
+        covered = max(covered, leaf(kind, p - foot, normalize(select(vec2<f32>(s * 0.80, 0.60), vec2<f32>(s * 0.74, 0.67), ginkgo)), select(0.42, 0.33, ginkgo), blur));
     }
-    return max(covered, leaf(kind, p - vec2<f32>(0.0, 0.62), vec2<f32>(0.0, 1.0), select(0.38, 0.36, camphor), blur));
+    return max(covered, leaf(kind, p - vec2<f32>(0.0, 0.62), vec2<f32>(0.0, 1.0), select(0.38, 0.30, ginkgo), blur));
 }
 
 fn shoot(kind: u32, uv: vec2<f32>) -> bool {

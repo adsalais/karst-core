@@ -34,8 +34,8 @@ fn hash_cell(c: vec3<i32>) -> u32 {
 // This year's fallen leaves, one by one: each lying flat at its own
 // angle, with a midrib and a darker rim, over and under its neighbours,
 // and in the shadow of those above it. From Karst, whole, but for two
-// things: every leaf is an oak's (it had a birch's and a camphor's, of
-// trees there are none of here), and a leaf's edge is as soft as a
+// things: a leaf is of the trees overhead (`carpet_spot`), a ginkgo's
+// yellow, and a leaf's edge is as soft as a
 // pixel is wide there (it was cut: in or out).
 //
 // The tilt of the leaf `leaf_carpet` found, if it found one: how much its
@@ -56,7 +56,7 @@ struct CarpetLeaf {
     h: u32,
     h2: u32,
     lot: f32,
-    kind: u32,     // whose leaf: 0 an oak's, 1 a birch's, 2 a camphor's (`leaf_kind`)
+    kind: u32,     // whose leaf: 0 an oak's, 1 a birch's, 2 a ginkgo's (`leaf_kind`)
 }
 
 // What is asked of every leaf of the squares round a place before any
@@ -90,7 +90,7 @@ fn carpet_spot(cell: vec2<i32>, k: i32, layer: u32, kinds: vec2<f32>) -> CarpetS
     s.centre = vec2<f32>(d) + vec2<f32>(f32((h >> 10u) & 255u), f32((h >> 18u) & 255u)) / 255.0;
     // Whose leaf (Karst's rule): seven in ten are of the trees overhead,
     // by the share of each kind in the crowns there (`kinds`: a birch's
-    // and a camphor's, from the map of the crowns; the rest an oak's),
+    // and a ginkgo's, from the map of the crowns; the rest an oak's),
     // and the others of any of the three, blown in. (Two more numbers
     // out of `h2`, by a multiplication each: not another hash for
     // every leaf asked.)
@@ -101,9 +101,9 @@ fn carpet_spot(cell: vec2<i32>, k: i32, layer: u32, kinds: vec2<f32>) -> CarpetS
     }
     // The size the trees draw them (`shoot_soft` in leaves.wgsl, on
     // cards of 46 cm; Karst's): an oak's 15 to 23 cm long, a birch's 10
-    // to 15, a camphor's 14 to 22. In 16 cm squares, halved.
+    // to 15, a ginkgo's 9 to 13. In 16 cm squares, halved.
     let size = 0.8 + 0.4 * f32((h2 >> 8u) & 255u) / 255.0;
-    s.len = select(select(19.3, 12.4, s.kind == 1u), 18.4, s.kind == 2u) * size / 32.0;
+    s.len = select(select(19.3, 12.4, s.kind == 1u), 11.0, s.kind == 2u) * size / 32.0;
     s.rank = f32(h2 >> 20u);
     return s;
 }
@@ -127,12 +127,12 @@ fn carpet_leaf(s: CarpetSpot) -> CarpetLeaf {
 // Can a leaf's outline (`leaf_rim`) be under `rim` at `r` from its
 // middle? Not further than this: along it the outline is the square of
 // the way, and across it never more than 0.354 of a half-length a side
-// (`leaf_half` at its widest, twice; a camphor's 0.374 and a birch's
+// (`leaf_half` at its widest, twice; a ginkgo's 1.09 and a birch's
 // 0.739), the widest leaf 1.15 times that.
 // Most of the 27 leaves asked are further, and their outline, a power,
 // a root and a cosine each, was worked out to find them outside it.
 fn leaf_reaches(s: CarpetSpot, r: vec2<f32>, rim: f32) -> bool {
-    return dot(r, r) < s.len * s.len * (rim + select(select(0.166, 0.722, s.kind == 1u), 0.185, s.kind == 2u) * rim * rim);
+    return dot(r, r) < s.len * s.len * (rim + select(select(0.166, 0.722, s.kind == 1u), 1.57, s.kind == 2u) * rim * rim);
 }
 
 // Where `p` lies in the leaf: its own frame, scaled to the leaf's size.
@@ -230,6 +230,10 @@ fn leaf_carpet(w: vec2<i32>, fr: vec2<f32>, density_in: f32, pixel: f32, kinds: 
     // And some of other colours: deep orange, wine red.
     let more = (h4 >> 24u) & 15u;
     if (more == 1u) { leaf = vec3<f32>(0.75, 0.30, 0.03); } else if (more == 2u) { leaf = vec3<f32>(0.42, 0.08, 0.07); }
+    if (l.kind == 2u) {
+        // (A ginkgo's are all of one clear yellow: the ground under one is a yellow disc.)
+        leaf = mix(vec3<f32>(0.86, 0.68, 0.05), vec3<f32>(0.78, 0.56, 0.04), f32((h >> 26u) & 7u) / 7.0);
+    }
     leaf = mix(leaf, vec3<f32>(0.24, 0.135, 0.065), min(age * (0.75 + 0.25 * f32((h2 >> 4u) & 15u) / 15.0), 1.0));
     // Its detail (`leaf_relief` in leaves.wgsl).
     // (Before, three vein lines to a leaf whatever its size: the leaves
@@ -259,9 +263,10 @@ fn leaf_carpet(w: vec2<i32>, fr: vec2<f32>, density_in: f32, pixel: f32, kinds: 
 }
 
 // The carpet's colour where single leaves are not seen.
-fn leaf_carpet_mean() -> vec3<f32> {
+// (`kinds`: as `leaf_carpet`'s. Yellow by as much as the leaves there are a ginkgo's: seven in ten of its share.)
+fn leaf_carpet_mean(kinds: vec2<f32>) -> vec3<f32> {
     let m = globals.clock.y;
-    return mix(vec3<f32>(0.60, 0.34, 0.06), vec3<f32>(0.24, 0.135, 0.065), select(0.0, smoothstep(0.0, 2.0, m), m < 6.0) * 0.85);
+    return mix(mix(vec3<f32>(0.60, 0.34, 0.06), vec3<f32>(0.80, 0.61, 0.045), 0.7 * kinds.y), vec3<f32>(0.24, 0.135, 0.065), select(0.0, smoothstep(0.0, 2.0, m), m < 6.0) * 0.85);
 }
 
 // Smooth noise, 0 to 1, with features `scale` cm wide along each axis:
@@ -560,8 +565,8 @@ fn bark(m: u32, axis: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, wide
         let crack = (1.0 - smoothstep(0.0, 0.07, min(ca, cb * 1.6))) * (1.0 - smoothstep(RELIEF_FROM * 9.0, RELIEF_GONE * 9.0, wide));
         out.colour *= mix(vec3<f32>(0.80, 0.82, 0.86), vec3<f32>(1.35, 1.05, 0.80), tone) * (1.0 - 0.78 * crack);
     }
-    if (m == CAMPHOR_BARK) {
-        // A camphor: paler and greyer than an oak, in long straight
+    if (m == GINKGO_BARK) {
+        // A ginkgo: paler and greyer than an oak, in long straight
         // ridges with deep dark furrows between them, broken across
         // here and there into blocks. (The breaks go as a pixel comes
         // to cover one.)

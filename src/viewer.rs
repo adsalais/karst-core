@@ -32,7 +32,7 @@
 //! Options (and --hour, --month, --weather, --temp, --pixels-per-cell, --screenshot,
 //! --width, --height, --frames, --no-taa, --ui, --overlay as in the game)
 //!   --texture NAME             grass, rock, sand, snow, bark or leaves
-//!   --tree NAME                oak, fir, "tall oak", camphor, birch, pine or bush
+//!   --tree NAME                oak, fir, "tall oak", ginkgo, birch, pine or bush
 //!   --seed N --age A           the tree's seed (0 to 99) and its age (0.1 to 1)
 //!   --orbit " yaw,pitch,m"     where from: the angles in radians, and how far (metres)
 //!   --look M                   how high over the floor the camera looks (metres)
@@ -98,7 +98,7 @@ pub const MENU: [Entry; 15] = [
     Entry::Tree(" OAK", Species::Oak),
     Entry::Tree(" FIR", Species::Fir),
     Entry::Tree(" TALL OAK", Species::TallOak),
-    Entry::Tree(" CAMPHOR", Species::Camphor),
+    Entry::Tree(" GINKGO", Species::Ginkgo),
     Entry::Tree(" BIRCH", Species::Birch),
     Entry::Tree(" PINE", Species::Pine),
     Entry::Tree(" BUSH", Species::Bush),
