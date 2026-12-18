@@ -173,6 +173,8 @@ const BIRCH_MARKED: f32 = 0.07;
 const CHERRY_DARK: vec3<f32> = vec3<f32>(0.26, 0.13, 0.105);
 const CHERRY_LINE: vec3<f32> = vec3<f32>(0.50, 0.37, 0.28);
 const CHERRY_LINED: f32 = 0.06;
+// (And the share of it taken to be old and rough.)
+const CHERRY_OLD: f32 = 0.2;
 
 fn albedo(material: u32) -> vec3<f32> {
     switch material {
@@ -191,7 +193,7 @@ fn albedo(material: u32) -> vec3<f32> {
         case MAPLE_LEAVES: { return season_leaf(leaf_summer(3u), 3u, 0.5); }
         case CHERRY_LEAVES: { return season_leaf(leaf_summer(4u), 4u, 0.5); }
         case FERN_LEAVES: { return season_leaf(leaf_summer(5u), 5u, 0.5); }
-        case CHERRY_BARK: { return mix(CHERRY_DARK, CHERRY_LINE, CHERRY_LINED); }
+        case CHERRY_BARK: { return mix(mix(CHERRY_DARK, CHERRY_LINE, CHERRY_LINED), CHERRY_DARK * 0.62, CHERRY_OLD); }
         case 15u: { return vec3<f32>(0.035, 0.10, 0.045); }  // needles (Karst's)
         case JUNIPER: { return vec3<f32>(0.075, 0.125, 0.115); }
         default: { return vec3<f32>(1.0, 0.0, 1.0); }

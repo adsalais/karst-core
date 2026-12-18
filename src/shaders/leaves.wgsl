@@ -179,6 +179,32 @@ fn shoot_soft(kind: u32, uv: vec2<f32>, blur: f32) -> f32 {
     return max(covered, leaf(kind, p - vec2<f32>(0.0, 0.62), vec2<f32>(0.0, 1.0), select(0.38, 0.30, ginkgo), blur));
 }
 
+// The relief of a cherry's flowers on their card (`shoot_soft`'s, the
+// same nine): how the surface leans at `uv`, along the card's width and
+// its length. Each petal is cupped, rising from the flower's middle to
+// its rim and from its own middle line to its two edges, and the
+// middle of the flower is a pit: lit, a flower has a bright side and a
+// dull one, creases between its petals and a dark eye.
+fn cherry_flower_tilt(uv: vec2<f32>) -> vec2<f32> {
+    let p = vec2<f32>(uv.x - 0.5, uv.y);
+    var best = -1.0;
+    var tilt = vec2<f32>(0.0);
+    for (var k = 0; k < 9; k++) {
+        let d = p - vec2<f32>(0.20 * sin(f32(k) * 2.4), 0.08 + f32(k) * 0.1);
+        let turn = 2.5 * atan2(d.y, d.x) + f32(k);
+        let reach = 0.105 * (0.62 + 0.38 * abs(cos(turn)));
+        let far = length(d);
+        if (reach - far > best) {
+            best = reach - far;
+            let out = d / max(far, 1e-4);
+            let r = far / 0.105;
+            // (Inward as it rises to the rim; inward hard round the pit; and across the petal, toward its middle line.)
+            tilt = -out * (0.7 * r - 1.6 * (1.0 - smoothstep(0.08, 0.26, r))) + vec2<f32>(-out.y, out.x) * sin(2.0 * turn) * 0.55 * smoothstep(0.15, 0.5, r);
+        }
+    }
+    return tilt * f32(best > 0.0);
+}
+
 fn shoot(kind: u32, uv: vec2<f32>) -> bool {
     return shoot_soft(kind, uv, 0.0) > 0.5;
 }
