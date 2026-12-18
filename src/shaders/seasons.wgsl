@@ -55,6 +55,9 @@ fn season_leaf(c: vec3<f32>, kind: u32, v: f32) -> vec3<f32> {
     } else if (kind == 3u) {
         // (A willow: a dull yellow, late to go brown.)
         a = mix(vec3<f32>(0.66, 0.58, 0.10), vec3<f32>(0.58, 0.46, 0.08), v);
+    } else if (kind == 4u) {
+        // (A maple: scarlet.)
+        a = mix(vec3<f32>(0.74, 0.06, 0.035), vec3<f32>(0.80, 0.20, 0.03), v);
     }
     // The last leaves to hang on are brown.
     a = mix(a, vec3<f32>(0.27, 0.15, 0.07), smoothstep(10.4, 11.4, m) * 0.7);
@@ -66,12 +69,12 @@ const LEAF: vec3<f32> = vec3<f32>(0.075, 0.19, 0.045);
 
 // Is it a broadleaf's foliage: what falls in autumn?
 fn is_broadleaf(material: u32) -> bool {
-    return material == LEAVES || material == BIRCH_LEAVES || material == GINKGO_LEAVES || material == WILLOW_LEAVES;
+    return material == LEAVES || material == BIRCH_LEAVES || material == GINKGO_LEAVES || material == WILLOW_LEAVES || material == MAPLE_LEAVES;
 }
 
-// Whose leaves: 0 an oak's, 1 a birch's, 2 a ginkgo's, 3 a willow's.
+// Whose leaves: 0 an oak's, 1 a birch's, 2 a ginkgo's, 3 a willow's, 4 a maple's.
 fn leaf_kind(material: u32) -> u32 {
-    return select(select(select(0u, 1u, material == BIRCH_LEAVES), 2u, material == GINKGO_LEAVES), 3u, material == WILLOW_LEAVES);
+    return select(select(select(select(0u, 1u, material == BIRCH_LEAVES), 2u, material == GINKGO_LEAVES), 3u, material == WILLOW_LEAVES), 4u, material == MAPLE_LEAVES);
 }
 
 // Their summer colour (a birch's a light, fresh yellow-green, Karst's; a ginkgo's lighter and yellower than an oak's).
@@ -81,6 +84,8 @@ fn leaf_summer(kind: u32) -> vec3<f32> {
         case 2u: { return LEAF * vec3<f32>(1.30, 1.34, 0.78); }
         // (A willow's: pale, a little grey.)
         case 3u: { return LEAF * vec3<f32>(1.35, 1.30, 1.15); }
+        // (A maple's: a fresh light green.)
+        case 4u: { return LEAF * vec3<f32>(1.15, 1.32, 0.70); }
         default: { return LEAF; }
     }
 }
@@ -139,6 +144,7 @@ fn albedo(material: u32) -> vec3<f32> {
         case BIRCH_LEAVES: { return season_leaf(leaf_summer(1u), 1u, 0.5); }
         case GINKGO_LEAVES: { return season_leaf(leaf_summer(2u), 2u, 0.5); }
         case WILLOW_LEAVES: { return season_leaf(leaf_summer(3u), 3u, 0.5); }
+        case MAPLE_LEAVES: { return season_leaf(leaf_summer(4u), 4u, 0.5); }
         case 15u: { return vec3<f32>(0.035, 0.10, 0.045); }  // needles (Karst's)
         default: { return vec3<f32>(1.0, 0.0, 1.0); }
     }
