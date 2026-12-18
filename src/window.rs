@@ -59,10 +59,18 @@ impl Play {
 
     fn on_key(&mut self, code: KeyCode) {
         if !self.game.entered {
-            // The loading screen: only Space does anything, once it is ready.
-            if code == KeyCode::Space && self.game.ready() {
-                self.game.entered = true;
-                self.set_grab(true);
+            // The loading screen, once it is ready: Space goes in. With
+            // a game to go on with, N asks for a new one, N again
+            // takes the save away and starts it, and Esc keeps it.
+            match code {
+                KeyCode::Space if self.game.ready() => {
+                    self.game.entered = true;
+                    self.set_grab(true);
+                }
+                KeyCode::KeyN if self.game.ready() && self.game.saved && !self.game.erasing => self.game.erasing = true,
+                KeyCode::KeyN if self.game.erasing => self.game.new_game(),
+                KeyCode::Escape => self.game.erasing = false,
+                _ => {}
             }
             return;
         }
@@ -122,7 +130,10 @@ impl Play {
         let screen = window.current_monitor().map_or(size.height, |m| m.size().height).max(size.height);
         let mut game = start.game(screen);
         (game.readout, game.crosshair, game.clock, game.sliders) = (true, true, true, true);
-        game.set_walk(true);
+        // (On foot, unless the game gone on with was left flying.)
+        if !game.saved {
+            game.set_walk(true);
+        }
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())));
         let renderer = Renderer::new(instance, Some(window.clone()), size.width.max(1), size.height.max(1), game.streamer.width);
         println!("{}", hud::KEYS.join("\n").to_lowercase());

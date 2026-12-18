@@ -9,14 +9,18 @@
 //! taken out: digging in one place for a long time does not make the
 //! list longer.
 //!
-//! It is in memory only, until there is a save to keep it in.
+//! With a save open (save.rs) the list is kept there, and read from
+//! there a square at a time as the land round it is made.
 
+use crate::save;
 use glam::{IVec3, Vec3};
 use std::collections::HashMap;
 use std::sync::RwLock;
 
 /// A square of the index is this wide (cm).
 const SQUARE: i32 = 2048;
+/// The largest a shape may be (cm): `Edit::size`.
+pub const LARGEST: f32 = 400.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Shape {
@@ -70,44 +74,59 @@ impl Edit {
     }
 }
 
+/// The changes that have been asked for so far, under the squares
+/// they reach: each with its number, which says the order they were
+/// made in. With a save (save.rs), a square is read from it the first
+/// time it is wanted, and what is added or taken out is kept there too.
 #[derive(Default)]
 struct Log {
-    edits: Vec<Edit>,
-    /// For each square, the edits that reach it: their places in `edits`, first to last.
-    squares: HashMap<(i32, i32), Vec<u32>>,
+    squares: HashMap<(i32, i32), Vec<(u64, Edit)>>,
+    /// The next change's number, once known.
+    next: Option<u64>,
+}
+
+fn squares_of(lo: IVec3, hi: IVec3) -> impl Iterator<Item = (i32, i32)> {
+    (lo.z.div_euclid(SQUARE)..=hi.z.div_euclid(SQUARE)).flat_map(move |z| (lo.x.div_euclid(SQUARE)..=hi.x.div_euclid(SQUARE)).map(move |x| (x, z)))
 }
 
 impl Log {
-    fn squares_of(edit: &Edit) -> impl Iterator<Item = (i32, i32)> {
-        let (lo, hi) = edit.bounds();
-        (lo.z.div_euclid(SQUARE)..=hi.z.div_euclid(SQUARE)).flat_map(move |z| (lo.x.div_euclid(SQUARE)..=hi.x.div_euclid(SQUARE)).map(move |x| (x, z)))
+    /// Whether nothing of the box from `lo` to `hi` has still to be read from the save.
+    fn read(&self, lo: IVec3, hi: IVec3) -> bool {
+        !save::is_open() || squares_of(lo, hi).all(|square| self.squares.contains_key(&square))
+    }
+
+    fn square(&mut self, square: (i32, i32)) -> &mut Vec<(u64, Edit)> {
+        self.squares.entry(square).or_insert_with(|| save::square(square))
     }
 
     fn add(&mut self, edit: Edit) {
-        let covered: Vec<u32> = Log::squares_of(&edit).filter_map(|square| self.squares.get(&square)).flatten().copied().filter(|&i| self.edits[i as usize].covered_by(&edit)).collect();
-        if !covered.is_empty() {
-            let mut i = 0;
-            self.edits.retain(|_| {
-                i += 1;
-                !covered.contains(&(i - 1))
+        let (lo, hi) = edit.bounds();
+        let number = *self.next.get_or_insert_with(save::edits_made);
+        self.next = Some(number + 1);
+        save::keep_edits_made(number + 1);
+        // (One it covers reaches no square that it does not reach itself.)
+        for square in squares_of(lo, hi) {
+            let kept = self.square(square);
+            kept.retain(|(number, before)| {
+                let covered = before.covered_by(&edit);
+                if covered {
+                    save::keep_edit(square, *number, None);
+                }
+                !covered
             });
-            self.squares.clear();
-            for i in 0..self.edits.len() {
-                Log::squares_of(&self.edits[i]).for_each(|square| self.squares.entry(square).or_default().push(i as u32));
-            }
+            kept.push((number, edit));
+            save::keep_edit(square, number, Some(edit));
         }
-        Log::squares_of(&edit).for_each(|square| self.squares.entry(square).or_default().push(self.edits.len() as u32));
-        self.edits.push(edit);
     }
 
     fn reaching(&self, lo: IVec3, hi: IVec3) -> Vec<Edit> {
-        let mut found: Vec<u32> = (lo.z.div_euclid(SQUARE)..=hi.z.div_euclid(SQUARE)).flat_map(|z| (lo.x.div_euclid(SQUARE)..=hi.x.div_euclid(SQUARE)).map(move |x| (x, z))).filter_map(|square| self.squares.get(&square)).flatten().copied().collect();
-        found.sort_unstable();
-        found.dedup();
-        found.into_iter().map(|i| self.edits[i as usize]).filter(|edit| {
+        let mut found: Vec<(u64, Edit)> = squares_of(lo, hi).filter_map(|square| self.squares.get(&square)).flatten().copied().filter(|(_, edit)| {
             let (from, to) = edit.bounds();
             from.cmple(hi).all() && to.cmpge(lo).all()
-        }).collect()
+        }).collect();
+        found.sort_unstable_by_key(|(number, _)| *number);
+        found.dedup_by_key(|(number, _)| *number);
+        found.into_iter().map(|(_, edit)| edit).collect()
     }
 }
 
@@ -118,9 +137,32 @@ pub fn add(edit: Edit) {
     LOG.write().unwrap().get_or_insert_default().add(edit);
 }
 
-/// The edits that reach the box from `lo` to `hi` (cm), in the order they were made.
-pub fn reaching(lo: IVec3, hi: IVec3) -> Vec<Edit> {
-    LOG.read().unwrap().as_ref().map_or(Vec::new(), |log| log.reaching(lo, hi))
+/// The edits that reach the box from `lo` to `hi` (cm) and count in
+/// cells `cell` cm wide (`Edit::shows`), in the order they were made.
+pub fn reaching(lo: IVec3, hi: IVec3, cell: i32) -> Vec<Edit> {
+    // (None is large enough to count: nothing is looked for, and a column of the widest cells is 4000 squares.)
+    if LARGEST * 4.0 < cell as f32 {
+        return Vec::new();
+    }
+    let shows = |edits: Vec<Edit>| edits.into_iter().filter(|edit| edit.shows(cell)).collect();
+    if let Some(log) = LOG.read().unwrap().as_ref().filter(|log| log.read(lo, hi)) {
+        return shows(log.reaching(lo, hi));
+    }
+    if !save::is_open() {
+        return Vec::new();
+    }
+    let mut log = LOG.write().unwrap();
+    let log = log.get_or_insert_default();
+    for square in squares_of(lo, hi) {
+        log.square(square);
+    }
+    shows(log.reaching(lo, hi))
+}
+
+/// Forgets every change, and the save with them: a new game.
+pub fn erase() {
+    *LOG.write().unwrap() = Some(Log { squares: HashMap::new(), next: Some(0) });
+    save::erase();
 }
 
 #[cfg(test)]
@@ -133,14 +175,14 @@ mod tests {
     #[test]
     fn the_list_keeps_what_still_counts() {
         let edit = |x: i32, size: f32, shape, material| Edit { at: IVec3::new(x, 0, 0), size, shape, material };
-        let mut log = Log::default();
+        let mut log = Log { squares: HashMap::new(), next: Some(0) };
         log.add(edit(0, 20.0, Shape::Ball, None));
         log.add(edit(5000, 30.0, Shape::Block, Some(3)));
         log.add(edit(5, 10.0, Shape::Block, Some(3)));
-        assert_eq!(log.edits.len(), 3);
+        assert_eq!(log.reaching(IVec3::splat(-9000), IVec3::splat(9000)).len(), 3);
         // (A larger hole over the first: the first goes, the block in it stays, and still comes after the far block.)
         log.add(edit(3, 40.0, Shape::Ball, None));
-        assert_eq!(log.edits.len(), 3);
+        assert_eq!(log.reaching(IVec3::splat(-9000), IVec3::splat(9000)).len(), 3);
         let near = log.reaching(IVec3::splat(-50), IVec3::splat(50));
         assert_eq!(near, vec![edit(5, 10.0, Shape::Block, Some(3)), edit(3, 40.0, Shape::Ball, None)]);
         assert_eq!(log.reaching(IVec3::new(4960, -5, -5), IVec3::new(4975, 5, 5)), vec![edit(5000, 30.0, Shape::Block, Some(3))]);

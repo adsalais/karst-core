@@ -35,6 +35,9 @@
 //!                              takes over. Smaller is finer and costs more; 4 is coarse and cheap
 //!   --forest N --spacing M     a wood to try things on: N trees round the start, one to a square
 //!                              of M metres (8 if not said)
+//!   --save DIR                 the folder the game is kept in: what was dug and built, and where
+//!                              the player is. In a window it is karst8/save in the user's data
+//!                              folder if not said; without a window nothing is kept if not said
 //!   --cache MB --parked MB     how much the streamer's cache may hold (3000), and the chunks kept on
 //!                              the graphics card when no ring shows them (1000)
 //!
@@ -73,6 +76,7 @@ mod mesher;
 mod occlusion;
 mod octree;
 mod rings;
+mod save;
 mod sky;
 mod stream;
 mod walk;
@@ -88,9 +92,9 @@ use std::time::{Duration, Instant};
 
 /// The value after `name` among the arguments.
 /// The options there are: those that are followed by a value, and those that are not.
-const VALUED: [&str; 33] = [
+const VALUED: [&str; 34] = [
     "--cam", "--sun", "--hour", "--month", "--weather", "--temp", "--mist", "--fog", "--rays", "--scene", "--pixels-per-cell", "--forest", "--spacing", "--cache", "--parked",
-    "--screenshot", "--width", "--height", "--frames", "--kept", "--loading", "--run", "--metres", "--brush",
+    "--screenshot", "--width", "--height", "--frames", "--kept", "--loading", "--run", "--metres", "--brush", "--save",
     "--texture", "--tree", "--orbit", "--look", "--moved", "--age", "--seed", "--snow", "--scroll",
 ];
 const PLAIN: [&str; 11] = ["--voxels", "--steps", "--every-pixel", "--no-taa", "--fixed-exposure", "--no-occlusion", "--overlay", "--ui", "--back", "--dig", "--build"];
@@ -154,6 +158,8 @@ pub struct Start {
     cache: (usize, u64),
     /// The viewer, not the game (viewer.rs).
     viewer: Option<viewer::Viewer>,
+    /// The game in the save is gone on with, if there is one.
+    resume: bool,
 }
 
 impl Start {
@@ -167,6 +173,9 @@ impl Start {
         game.weather.hold();
         if let Some(viewer) = &self.viewer {
             viewer.set(&mut game);
+        }
+        if self.resume {
+            game.resume();
         }
         game
     }
@@ -302,7 +311,7 @@ pub fn run(viewer: bool) {
     if let Some(count) = arg::<usize>(&args, "--forest") {
         trees::plant(count, cam[0] * 100.0, cam[2] * 100.0, arg::<f32>(&args, "--spacing").unwrap_or(8.0) * 100.0);
     }
-    let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], pixels: arg(&args, "--pixels-per-cell").unwrap_or(rings::PIXELS), cache: (arg::<usize>(&args, "--cache").unwrap_or(CACHE_MB) << 20, arg::<u64>(&args, "--parked").unwrap_or(PARKED_MB) << 20), viewer: None };
+    let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], pixels: arg(&args, "--pixels-per-cell").unwrap_or(rings::PIXELS), cache: (arg::<usize>(&args, "--cache").unwrap_or(CACHE_MB) << 20, arg::<u64>(&args, "--parked").unwrap_or(PARKED_MB) << 20), viewer: None, resume: false };
     if viewer {
         // (Its scene in place of the land; a clock that runs, at ten in
         // the morning, and a clear sky, if nothing else is asked.)
@@ -311,6 +320,17 @@ pub fn run(viewer: bool) {
         start.hour = start.hour.or(Some(10.0));
         start.weather = start.weather.or(Some(0.0));
         start.viewer = Some(viewer::Viewer::new(&args));
+    }
+    // The save: the game's own in a window, and none without one, unless a folder is named.
+    let picture_asked = flag(&args, "--screenshot");
+    let folder = arg::<String>(&args, "--save").map(std::path::PathBuf::from).or_else(|| {
+        let data = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).or_else(|| Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))?;
+        (!viewer && !picture_asked).then(|| data.join("karst8/save"))
+    });
+    if let Some(folder) = folder.filter(|_| !viewer) {
+        save::open(&folder);
+        // (Where it says, not where the save does, if a place is asked for.)
+        start.resume = !flag(&args, "--cam");
     }
     match (arg::<String>(&args, "--screenshot"), viewer) {
         (Some(file), _) => picture(start, &args, &file),

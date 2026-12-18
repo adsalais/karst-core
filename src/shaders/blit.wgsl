@@ -6,7 +6,8 @@ struct Hud {
     size: vec2<u32>,
     // 1: the readout, 2: the loading screen, 4: it is ready, 8: the
     // crosshair, 16: the colours are to be made ready for the screen here,
-    // 32: the clock, 128: the viewer's menu.
+    // 32: the clock, 128: the viewer's menu; and from 256, which line
+    // invites in from the loading screen (0 to 2).
     flags: u32,
     frame: u32,
     done: f32,   // how much is loaded, 0 to 1
@@ -202,7 +203,7 @@ fn title(x: i32, y: i32) -> f32 {
     if ((hud.flags & 4u) != 0u) {
         let ex = x - (w / 2 - (ENTER_LEN * 4 * thick) / 2);
         let ey = y - (by - 2 * thick);
-        if (ex >= 0 && ex < ENTER_LEN * 4 * thick && glyph(FONT[ENTER[ex / (4 * thick)]], ex % (4 * thick), ey, thick)) {
+        if (ex >= 0 && ex < ENTER_LEN * 4 * thick && glyph(FONT[ENTER[i32((hud.flags >> 8u) & 3u) * ENTER_LEN + ex / (4 * thick)]], ex % (4 * thick), ey, thick)) {
             return 0.75 + 0.25 * sin(f32(hud.frame) * 0.07);
         }
     } else if (y >= by && y < by + thick && abs(x - w / 2) <= half) {
