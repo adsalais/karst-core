@@ -38,7 +38,8 @@ fn through_leaves(cm: f32) -> f32 {
 // at the tip, in leaf lengths. `kind` (`leaf_kind`): an oak's, narrow at
 // the stalk, widest past the middle, lobed; a birch's, a rounded
 // triangle with a drawn-out point and a toothed edge (Karst's); a
-// ginkgo's, a fan on a long stalk, widest near its end.
+// ginkgo's, a fan on a long stalk, widest near its end; a willow's, a
+// narrow blade.
 fn leaf_half(kind: u32, a: f32) -> f32 {
     if (a <= 0.0 || a >= 1.0) {
         return 0.0;
@@ -48,6 +49,10 @@ fn leaf_half(kind: u32, a: f32) -> f32 {
     }
     if (kind == 2u) {
         return max(0.012, 0.60 * pow(max(a - 0.3, 0.0) / 0.7, 0.8)) * sqrt(clamp((1.0 - a) / 0.08, 0.0, 1.0));
+    }
+    if (kind == 3u) {
+        // (A willow's: a narrow blade.)
+        return 0.16 * pow(a, 0.6) * pow(1.0 - a, 0.8);
     }
     if (a <= 0.04) {
         return 0.0;
@@ -126,6 +131,15 @@ fn shoot_soft(kind: u32, uv: vec2<f32>, blur: f32) -> f32 {
             covered = max(covered, leaf(1u, d - dir * 0.09, dir, 0.27, blur));
         }
         return max(covered, leaf(1u, p - vec2<f32>(0.0, 0.84), vec2<f32>(0.0, 1.0), 0.15, blur));
+    }
+    if (kind == 3u) {
+        // A willow's: narrow leaves close along a thin twig, nine to a side, pointing down it.
+        var covered = strip(0.006 - abs(p.x), 0.006, blur) * f32(p.y < 0.9);
+        for (var k = 0; k < 9; k++) {
+            let s = select(-1.0, 1.0, (k & 1) == 1);
+            covered = max(covered, leaf(3u, p - vec2<f32>(0.0, 0.03 + f32(k) * 0.085), normalize(vec2<f32>(s * 0.55, 0.83)), 0.36, blur));
+        }
+        return covered;
     }
     // An oak's (Karst's), and a ginkgo's of its own leaves: fans that stand out from the twig on their stalks.
     let ginkgo = kind == 2u;
