@@ -376,13 +376,13 @@ const NEAR_COARSER: u32 = 1u;
 // `leaves_end`: how far along the last ray was when it left the last
 // foliage it counted.
 var<private> leaves_crown: f32;
-// (And how much of that was a birch's crown or a cherry's, whose fallen leaves are drawn as a birch's, a ginkgo's, a maple's and a willow's.)
-var<private> leaves_kinds: vec4<f32>;
+// (And how much of that was a birch's crown or a cherry's, whose fallen leaves are drawn as a birch's, a ginkgo's and a maple's.)
+var<private> leaves_kinds: vec3<f32>;
 var<private> leaves_end: f32;
 
 fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32, coarser: u32) -> vec4<f32> {
     leaves_crown = 0.0;
-    leaves_kinds = vec4<f32>(0.0);
+    leaves_kinds = vec3<f32>(0.0);
     leaves_end = 0.0;
     let ring = u32(log2(FOLIAGE_CELL) + 0.5) + coarser;
     let cell = FOLIAGE_CELL * f32(1u << coarser);
@@ -451,7 +451,7 @@ fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32, coarser
             // (Not a fern's fronds: they drop no leaves.)
             if (is_broadleaf(leafy) && leafy != FERN_LEAVES) {
                 leaves_crown += way * share;
-                leaves_kinds += way * share * vec4<f32>(f32(leafy == BIRCH_LEAVES || leafy == CHERRY_LEAVES), f32(leafy == GINKGO_LEAVES), f32(leafy == MAPLE_LEAVES), f32(leafy == WILLOW_LEAVES));
+                leaves_kinds += way * share * vec3<f32>(f32(leafy == BIRCH_LEAVES || leafy == CHERRY_LEAVES), f32(leafy == GINKGO_LEAVES), f32(leafy == MAPLE_LEAVES));
             }
             // (A broadleaf's mass by the share of it that is left, evenly: see `leaf_left`.)
             let thin = select(1.0, leaf_left(leaf_cover_of(leaf_kind(leafy))), is_broadleaf(leafy));
