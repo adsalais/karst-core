@@ -5,7 +5,7 @@ use crate::gpu::{Drawn, Renderer, View};
 use crate::hud::{self, Clock, Loading, Screen, Slider};
 use crate::viewer::{Entry, MENU};
 use crate::rings;
-use crate::save::{self, Player};
+use crate::store::{self, Player};
 use crate::sky;
 use crate::stream::Streamer;
 use crate::terrain;
@@ -186,7 +186,7 @@ impl Game {
     /// game goes back to.
     pub fn resume(&mut self) {
         self.fresh = self.player();
-        if let Some(player) = save::player() {
+        if let Some(player) = store::player() {
             self.set_player(player);
             self.saved = true;
         }
@@ -385,11 +385,11 @@ impl Game {
         // (While it loads, nearly all of each frame goes to taking in chunks: the world is not drawn until it is all there.)
         self.streamer.pump(r, Duration::from_millis(if self.loading { 40 } else { 4 }));
         let loading = self.loading_screen(dt);
-        // The player is kept in the save every second, once in the game. (Handed to the thread that writes: save.rs.)
+        // The player is kept in the save every second, once in the game. (Handed to the thread that writes: store.rs.)
         self.kept += dt;
-        if self.entered && self.kept >= 1.0 && save::is_open() {
+        if self.entered && self.kept >= 1.0 && store::is_open() {
             self.kept = 0.0;
-            save::keep_player(self.player());
+            store::keep_player(self.player());
         }
         if self.readout && self.frames % 8 == 1 {
             self.write_readout(r);

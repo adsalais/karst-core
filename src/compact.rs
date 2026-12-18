@@ -40,9 +40,7 @@
 //!   bytes a cell, 3.0 to 3.9 after zstd, and the surface 0.03 of a
 //!   cell off on average and up to 0.47. Larger and worse.
 //!
-//! Nothing calls it yet: it is for the stored shapes of the world and
-//! of a save.
-#![allow(dead_code)]
+//! The shapes added to the world are kept so (shapes.rs, store.rs).
 
 use crate::octree::{self, FOLIAGE, POINTS, Tree, Voxels, at};
 use crate::rings::CHUNK_BITS;
