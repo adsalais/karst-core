@@ -67,7 +67,8 @@ fn cherry_flowers(own: f32) -> bool {
     return globals.clock.y > 2.0 && globals.clock.y < mix(CHERRY_LEAFS.x, CHERRY_LEAFS.y, pow(own, CHERRY_LATE));
 }
 
-const CHERRY_PINK: vec3<f32> = vec3<f32>(0.85, 0.62, 0.68);
+// (A little pinker than at first, which was 0.85, 0.62, 0.68: nearly white in the sun.)
+const CHERRY_PINK: vec3<f32> = vec3<f32>(0.86, 0.54, 0.64);
 
 // How far the leaves have turned to their autumn colour (September to mid-October).
 fn leaf_turn(m: f32) -> f32 {
