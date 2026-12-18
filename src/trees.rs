@@ -107,8 +107,9 @@ struct Habit {
     angle: (f32, f32),
     /// How far it bends upward along its length (negative: it droops).
     rise: f32,
-    /// How far it wanders.
+    /// How far it wanders, and how far it sweeps to one side over its length, in one curve (a side of its own).
     wander: f32,
+    sweep: f32,
     /// Its radius where it starts, of its parent's there; and at its tip, of that.
     thick: f32,
     tip: f32,
@@ -140,10 +141,10 @@ fn form(species: Species) -> Form {
             height: (1600.0, 2500.0),
             girth: 0.02,
             orders: [
-                Habit { pieces: 6, length: (1.0, 1.0), angle: (0.0, 0.0), rise: 0.0, wander: 0.1, thick: 1.0, tip: 0.2, children: (9, 12), from: 0.25 },
-                Habit { pieces: 4, length: (0.3, 0.45), angle: (0.6, 0.9), rise: 0.25, wander: 0.25, thick: 0.4, tip: 0.35, children: (4, 6), from: 0.2 },
-                Habit { pieces: 2, length: (0.16, 0.28), angle: (0.9, 1.4), rise: 0.1, wander: 0.3, thick: 0.5, tip: 0.5, children: (1, 2), from: 0.4 },
-                Habit { pieces: 1, length: (0.5, 0.8), angle: (0.5, 1.0), rise: 0.1, wander: 0.3, thick: 0.6, tip: 0.6, children: (0, 0), from: 0.0 },
+                Habit { pieces: 6, length: (1.0, 1.0), angle: (0.0, 0.0), rise: 0.0, wander: 0.1, sweep: 0.0, thick: 1.0, tip: 0.2, children: (9, 12), from: 0.25 },
+                Habit { pieces: 7, length: (0.3, 0.45), angle: (1.15, 1.45), rise: 1.7, wander: 0.25, sweep: 1.3, thick: 0.4, tip: 0.35, children: (4, 6), from: 0.2 },
+                Habit { pieces: 4, length: (0.16, 0.28), angle: (0.7, 1.2), rise: 0.9, wander: 0.2, sweep: 1.2, thick: 0.5, tip: 0.5, children: (1, 2), from: 0.4 },
+                Habit { pieces: 2, length: (0.5, 0.8), angle: (0.5, 1.0), rise: 0.2, wander: 0.2, sweep: 0.5, thick: 0.6, tip: 0.6, children: (0, 0), from: 0.0 },
             ],
             narrowing: 0.55,
             clump: 52.0,
@@ -161,10 +162,10 @@ fn form(species: Species) -> Form {
             height: (1000.0, 1400.0),
             girth: 0.034,
             orders: [
-                Habit { pieces: 5, length: (1.0, 1.0), angle: (0.0, 0.0), rise: 0.0, wander: 0.3, thick: 1.0, tip: 0.4, children: (7, 9), from: 0.26 },
-                Habit { pieces: 5, length: (0.5, 0.7), angle: (0.9, 1.35), rise: 0.35, wander: 0.5, thick: 0.6, tip: 0.3, children: (6, 8), from: 0.3 },
-                Habit { pieces: 3, length: (0.4, 0.6), angle: (0.6, 1.1), rise: 0.3, wander: 0.5, thick: 0.6, tip: 0.35, children: (5, 7), from: 0.2 },
-                Habit { pieces: 2, length: (0.35, 0.55), angle: (0.5, 1.0), rise: 0.2, wander: 0.4, thick: 0.6, tip: 0.5, children: (0, 0), from: 0.0 },
+                Habit { pieces: 5, length: (1.0, 1.0), angle: (0.0, 0.0), rise: 0.0, wander: 0.3, sweep: 0.0, thick: 1.0, tip: 0.4, children: (7, 9), from: 0.26 },
+                Habit { pieces: 5, length: (0.5, 0.7), angle: (0.9, 1.35), rise: 0.35, wander: 0.5, sweep: 0.0, thick: 0.6, tip: 0.3, children: (6, 8), from: 0.3 },
+                Habit { pieces: 3, length: (0.4, 0.6), angle: (0.6, 1.1), rise: 0.3, wander: 0.5, sweep: 0.0, thick: 0.6, tip: 0.35, children: (5, 7), from: 0.2 },
+                Habit { pieces: 2, length: (0.35, 0.55), angle: (0.5, 1.0), rise: 0.2, wander: 0.4, sweep: 0.0, thick: 0.6, tip: 0.5, children: (0, 0), from: 0.0 },
             ],
             narrowing: 0.35,
             clump: 62.0,
@@ -175,10 +176,10 @@ fn form(species: Species) -> Form {
             height: (1500.0, 2100.0),
             girth: 0.016,
             orders: [
-                Habit { pieces: 6, length: (1.0, 1.0), angle: (0.0, 0.0), rise: 0.0, wander: 0.05, thick: 1.0, tip: 0.12, children: (34, 42), from: 0.14 },
-                Habit { pieces: 3, length: (0.22, 0.27), angle: (1.5, 1.75), rise: 0.12, wander: 0.1, thick: 0.34, tip: 0.3, children: (7, 9), from: 0.15 },
-                Habit { pieces: 2, length: (0.3, 0.42), angle: (0.9, 1.3), rise: -0.05, wander: 0.15, thick: 0.6, tip: 0.5, children: (2, 3), from: 0.3 },
-                Habit { pieces: 1, length: (0.4, 0.6), angle: (0.5, 0.9), rise: -0.1, wander: 0.2, thick: 0.7, tip: 0.6, children: (0, 0), from: 0.0 },
+                Habit { pieces: 6, length: (1.0, 1.0), angle: (0.0, 0.0), rise: 0.0, wander: 0.05, sweep: 0.0, thick: 1.0, tip: 0.12, children: (34, 42), from: 0.14 },
+                Habit { pieces: 3, length: (0.22, 0.27), angle: (1.5, 1.75), rise: 0.12, wander: 0.1, sweep: 0.0, thick: 0.34, tip: 0.3, children: (7, 9), from: 0.15 },
+                Habit { pieces: 2, length: (0.3, 0.42), angle: (0.9, 1.3), rise: -0.05, wander: 0.15, sweep: 0.0, thick: 0.6, tip: 0.5, children: (2, 3), from: 0.3 },
+                Habit { pieces: 1, length: (0.4, 0.6), angle: (0.5, 0.9), rise: -0.1, wander: 0.2, sweep: 0.0, thick: 0.7, tip: 0.6, children: (0, 0), from: 0.0 },
             ],
             narrowing: 0.92,
             clump: 52.0,
@@ -651,14 +652,16 @@ struct Growing {
 impl Growing {
     /// A limb of `order`, from `start` (a point of part `parent`'s axis) toward `dir`, with all it carries.
     fn limb(&mut self, order: usize, parent: Option<u32>, start: Vec3, dir: Vec3, length: f32, r0: f32) {
-        let (pieces, rise, wander, tip) = {
+        let (pieces, rise, wander, sweep, tip) = {
             let h = &self.form.orders[order];
-            (h.pieces, h.rise, h.wander, h.tip)
+            (h.pieces, h.rise, h.wander, h.sweep, h.tip)
         };
+        // (The side it sweeps to: across its way and level, the same all along it, so that it is one curve and not a wavering line. Any way across, it could be downward, and undid the rise.)
+        let aside = if sweep == 0.0 { Vec3::ZERO } else { dir.cross(Vec3::Y).normalize_or(Vec3::X) * sweep * if self.rng.next() < 0.5 { 1.0 } else { -1.0 } * self.rng.between((0.5, 1.0)) };
         let (mut at, mut dir, mut last) = (start, dir, parent);
         let first = self.parts.len();
         for k in 0..pieces {
-            dir = (dir + (Vec3::Y * rise + self.rng.any_way() * wander) / pieces as f32).normalize();
+            dir = (dir + (Vec3::Y * rise + aside + self.rng.any_way() * wander) / pieces as f32).normalize();
             let end = at + dir * length / pieces as f32;
             let radius = |t: f32| r0 * (1.0 + (tip - 1.0) * t);
             self.parts.push(Part { parent: last, a: at, b: end, ra: radius(k as f32 / pieces as f32), rb: radius((k + 1) as f32 / pieces as f32), order: order as u8, leaves: None });
@@ -1094,14 +1097,26 @@ impl Growing {
                 // (Longest about half way up: a narrow oval crown.)
                 let shape = (1.0 - ((u - 0.5) / 0.55).powi(2)).max(0.25);
                 let len = height * 0.17 * shape * self.rng.between((0.7, 1.1));
-                let bend = on.1 + (out * 0.35 + Vec3::Y * 0.55) * len;
-                let end = on.1 + out * len * 0.85 + Vec3::Y * len * 0.22;
+                // It leaves the way the stem is running, bends out and up
+                // in one arch, a little to one side, and its end hangs:
+                // six parts, thinning all the way. (It was two straight
+                // parts with an elbow between them, at one angle for
+                // every branch.)
+                let piece = self.parts[on.0 as usize];
+                let up = (piece.b - piece.a).normalize_or(Vec3::Y);
+                let side = Vec3::new(-out.z, 0.0, out.x) * self.rng.between((-0.3, 0.3));
+                let rise = self.rng.between((0.3, 0.6));
+                let crest = on.1 + (out * 0.6 + side + Vec3::Y * rise) * len;
+                let end = on.1 + (out * (1.0 + self.rng.between((-0.1, 0.15))) + side * 1.6) * len + Vec3::Y * len * (rise - self.rng.between((0.15, 0.4)));
                 let rb = (on.2 * 0.4).max(2.3).min(on.2);
-                let branch = self.bent(Some(on.0), on.1, bend, end, rb, (rb * 0.7).max(2.2).min(rb), 2, 1);
+                let mid = (rb * 0.75).max(2.2).min(rb);
+                let arch = self.bent(Some(on.0), on.1, on.1 + up * len * 0.3 + out * len * 0.12, crest, rb, mid, 3, 1);
+                let heading = (crest - (on.1 + up * len * 0.3 + out * len * 0.12)).normalize_or(out);
+                let branch = self.bent(Some(arch), crest, crest + heading * (end - crest).length() * 0.5, end, mid, (mid * 0.6).max(1.6).min(mid), 3, 1);
                 for v in [0.5, 0.78, 1.0] {
                     let w = height * 0.034 * shape.sqrt() * self.rng.between((0.8, 1.25));
                     let radii = Vec3::new(w * self.rng.between((1.0, 1.3)), w * self.rng.between((1.5, 2.1)), w * self.rng.between((1.0, 1.3)));
-                    let from = self.along(branch, 2, v);
+                    let from = self.along(branch, 6, v);
                     let c = from.1 - Vec3::Y * radii.y * 0.55 + self.around() * w * 0.3;
                     // (A twig that hangs to the middle of its mass.)
                     self.bearing(from, from.1.lerp(c, 0.5) + out * w * 0.2, c, 1.0, c, radii);
