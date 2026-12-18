@@ -196,7 +196,9 @@ impl Cache {
         }
         // (Counted before the land reads the changes: it has those at least.)
         let version = self.edits.read().unwrap().len() as u64;
-        let land = Arc::new(land::Column::new(l, cx, cz));
+        // (One that a change by hand has reached, its land still kept: the same land with the changes as they are now.)
+        let before = self.columns.lock().unwrap().get(&(l, cx, cz)).and_then(|column| column.land.lock().unwrap().clone());
+        let land = Arc::new(before.map_or_else(|| land::Column::new(l, cx, cz), |land| land.changed()));
         let range = land.chunks();
         let (first, count) = (*range.start(), range.clone().count() as i32);
         // (Two threads may have made it: the first one's is kept, unless it was made with fewer changes.)
