@@ -53,6 +53,8 @@ pub enum Species {
     Willow,
     /// A Japanese maple: low and wider than it is tall, a short trunk that forks near the ground into a few crooked stems, and the leaves in flat layers on them.
     Maple,
+    /// A cherry: a short trunk and a vase of limbs that go out, then up, with small round masses along them; in flower before its leaves come.
+    Cherry,
     /// Slender white stems, often two or three from one foot; thin branches that go up steeply and arch over, and light foliage hanging from them.
     Birch,
     /// A crooked trunk, bare for half its height; a few long boughs nearly level that turn up at the end, and the needles in flat pads on them, like clouds.
@@ -62,13 +64,14 @@ pub enum Species {
 }
 
 impl Species {
-    pub const ALL: [Species; 9] = [Species::Oak, Species::Fir, Species::TallOak, Species::Ginkgo, Species::Willow, Species::Maple, Species::Birch, Species::Pine, Species::Bush];
+    pub const ALL: [Species; 10] = [Species::Oak, Species::Fir, Species::TallOak, Species::Ginkgo, Species::Willow, Species::Maple, Species::Cherry, Species::Birch, Species::Pine, Species::Bush];
 
     /// What its bark is.
     fn bark(self) -> u8 {
         match self {
             Species::Birch => crate::terrain::BIRCH,
             Species::Pine => crate::terrain::PINE_BARK,
+            Species::Cherry => crate::terrain::CHERRY_BARK,
             Species::Ginkgo => crate::terrain::GINKGO_BARK,
             _ => crate::terrain::BARK,
         }
@@ -82,6 +85,7 @@ impl Species {
             Species::Ginkgo => crate::terrain::GINKGO_LEAVES,
             Species::Willow => crate::terrain::WILLOW_LEAVES,
             Species::Maple => crate::terrain::MAPLE_LEAVES,
+            Species::Cherry => crate::terrain::CHERRY_LEAVES,
             _ => crate::terrain::LEAVES,
         }
     }
@@ -127,7 +131,7 @@ struct Form {
 
 fn form(species: Species) -> Form {
     match species {
-        // (An oak takes only its height and girth from here: see `oak`. A birch (`birch`), a pine (`pine`), a willow (`willow`) and a maple (`maple`) too; a bush only its height: `bush`.)
+        // (An oak takes only its height and girth from here: see `oak`. A birch (`birch`), a pine (`pine`), a willow (`willow`), a maple (`maple`) and a cherry (`cherry`) too; a bush only its height: `bush`.)
         Species::Oak => Form { height: (1300.0, 2100.0), girth: 0.036, ..form(Species::Fir) },
         Species::Ginkgo => Form {
             height: (1600.0, 2500.0),
@@ -146,6 +150,7 @@ fn form(species: Species) -> Form {
         Species::Bush => Form { height: (110.0, 260.0), girth: 0.03, ..form(Species::Fir) },
         Species::Willow => Form { height: (900.0, 1400.0), girth: 0.035, ..form(Species::Fir) },
         Species::Maple => Form { height: (380.0, 650.0), girth: 0.032, ..form(Species::Fir) },
+        Species::Cherry => Form { height: (600.0, 1000.0), girth: 0.03, ..form(Species::Fir) },
         Species::Birch => Form { height: (1100.0, 1800.0), girth: 0.0105, ..form(Species::Fir) },
         Species::Pine => Form { height: (800.0, 1500.0), girth: 0.02, ..form(Species::Fir) },
         Species::TallOak => Form {
@@ -994,6 +999,45 @@ impl Growing {
         }
     }
 
+    /// A cherry: a short trunk, and four to six limbs that leave it
+    /// outward and turn up, a vase; small round masses at their ends and
+    /// on twigs along them, with sky between.
+    fn cherry(&mut self, height: f32, girth: f32) {
+        let age = self.age;
+        let foot = self.bent(None, -Vec3::Y * 20.0, Vec3::ZERO, Vec3::Y * girth * 1.2, girth * 1.25, girth, 1, 0);
+        let fork_h = height * self.rng.between((0.2, 0.28));
+        let fork = Vec3::Y * fork_h + self.around() * girth * 0.5;
+        let trunk = self.bent(Some(foot), Vec3::Y * girth * 1.2, Vec3::Y * fork_h * 0.5, fork, girth, girth * 0.9, 2, 0);
+        if age > 0.45 {
+            self.roots(girth, 4, foot);
+        }
+        let w0 = height * 0.085;
+        let mass = |g: &mut Growing, size: (f32, f32)| {
+            let w = w0 * g.rng.between(size);
+            Vec3::new(w, w * g.rng.between((0.7, 0.9)), w)
+        };
+        let limbs = ((self.rng.between((4.0, 7.0)).floor() * (0.6 + 0.4 * age)).round() as u32).max(3);
+        let turn = self.rng.next() * std::f32::consts::TAU;
+        for i in 0..limbs {
+            let az = turn + (i as f32 + self.rng.between((-0.25, 0.25))) * std::f32::consts::TAU / limbs as f32;
+            let out = Vec3::new(az.cos(), 0.0, az.sin());
+            let reach = height * self.rng.between((0.36, 0.52));
+            let tip = fork + out * reach + Vec3::Y * (height - fork_h) * self.rng.between((0.7, 1.0));
+            let r = girth * 0.9 * (1.0 / limbs as f32).powf(SHARE);
+            let limb = self.bent(Some(trunk), fork, fork + out * reach * 0.6 + Vec3::Y * (tip.y - fork.y) * 0.3, tip, r, (r * 0.3).max(2.6).min(r), 5, 1);
+            let radii = mass(self, (0.9, 1.2));
+            self.parts[limb as usize].leaves = Some((tip, radii));
+            for k in 0..6 {
+                let u = 0.35 + 0.65 * (k as f32 + self.rng.next()) / 6.0;
+                let from = self.along(limb, 5, u);
+                let way = (self.around() + out * 0.4 + Vec3::Y * self.rng.between((0.1, 0.7))).normalize_or(out);
+                let c = from.1 + way * w0 * self.rng.between((1.3, 2.4));
+                let radii = mass(self, (0.6, 0.95));
+                self.bearing(from, from.1.lerp(c, 0.5) + Vec3::Y * w0 * 0.15, c, 3.0, c, radii);
+            }
+        }
+    }
+
     /// A Japanese maple: a short trunk that forks near the ground into
     /// three to five crooked stems, which spread wider than the tree is
     /// tall and end nearly level; the leaves in wide flat pads on and
@@ -1202,6 +1246,7 @@ pub fn grow(species: Species, seed: u32, age: f32) -> Skeleton {
         Species::Birch => g.birch(height, girth),
         Species::Willow => g.willow(height, girth),
         Species::Maple => g.maple(height, girth),
+        Species::Cherry => g.cherry(height, girth),
         Species::Fir | Species::TallOak | Species::Ginkgo => {
             let lean = (Vec3::Y + g.rng.any_way() * g.form.orders[0].wander * 0.3).normalize();
             g.limb(0, None, Vec3::ZERO, lean, height, girth);
@@ -1444,14 +1489,14 @@ pub fn shown() -> Option<Arc<Skeleton>> {
 static PLANTED: Mutex<Option<Arc<Vec<(Arc<Skeleton>, DVec3)>>>> = Mutex::new(None);
 
 /// Plants `count` trees round (`x`, `z`) (cm), one to a square `spacing`
-/// cm wide, each somewhere in its square, of nineteen trees grown once:
+/// cm wide, each somewhere in its square, of 21 trees grown once:
 /// two of each species, and a bush in its three habits. None within 3 m
 /// of the middle.
 ///
 /// And round the wood, 15 m out of it, one tree of each species alone,
 /// each at another age, from a third grown to full grown.
 pub fn plant(count: usize, x: f64, z: f64, spacing: f32) {
-    const KINDS: [Species; 9] = [Species::Oak, Species::Fir, Species::TallOak, Species::Ginkgo, Species::Willow, Species::Maple, Species::Birch, Species::Pine, Species::Bush];
+    const KINDS: [Species; 10] = [Species::Oak, Species::Fir, Species::TallOak, Species::Ginkgo, Species::Willow, Species::Maple, Species::Cherry, Species::Birch, Species::Pine, Species::Bush];
     let grow_one = |species, seed, age| Arc::new(grow(species, seed, age));
     // (Seeds 3, 5 and, for the bush, 4: its three habits.)
     let grown: Vec<Arc<Skeleton>> = KINDS.iter().flat_map(|&species| [3, 5].map(|seed| grow_one(species, seed, 1.0))).chain([grow_one(Species::Bush, 4, 1.0)]).collect();
@@ -1493,7 +1538,7 @@ pub fn standing() -> Vec<(Arc<Skeleton>, DVec3)> {
 mod tests {
     use super::*;
 
-    const ALL: [Species; 9] = Species::ALL;
+    const ALL: [Species; 10] = Species::ALL;
 
     #[test]
     fn every_part_starts_in_the_wood_of_its_parent() {

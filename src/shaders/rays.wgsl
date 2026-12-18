@@ -46,7 +46,7 @@ fn plane(cell: u32) -> vec4<f32> {
 // Whether a material is a tree's foliage.
 // Is it a tree's wood (its bark)?
 fn is_wood(material: u32) -> bool {
-    return material == BARK || material == BIRCH || material == PINE_BARK || material == GINKGO_BARK;
+    return material == BARK || material == BIRCH || material == PINE_BARK || material == GINKGO_BARK || material == CHERRY_BARK;
 }
 
 fn is_foliage(material: u32) -> bool {
@@ -134,8 +134,7 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
     var left = vec3<f32>(0.0, 0.0, -1e9);
     // How many cells of solid it has come through since.
     var through = 0.0;
-    // How much of their leaves the trees have, and the foliage the ray is in (0: none): that of the last surface it came to (what is solid behind it then is foliage too).
-    let cover = leaf_cover(globals.clock.y);
+    // The foliage the ray is in (0: none): that of the last surface it came to (what is solid behind it then is foliage too).
     var leafy = inside;
     // (Whether the ray is still where no ring holds foliage.)
     var near_to_read = leaves_from > 0.0;
@@ -236,7 +235,7 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
                 if (leafy == 0u) {
                     hit.covered += pending.x;
                 } else {
-                    hit.leaves += pending.y * select(fir_whole(dir.y), leaf_left(cover), is_broadleaf(leafy));
+                    hit.leaves += pending.y * select(fir_whole(dir.y), leaf_left(leaf_cover_of(leaf_kind(leafy))), is_broadleaf(leafy));
                 }
                 pending = vec2<f32>(0.0);
                 known = true;
@@ -252,7 +251,7 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
             } else if (leafy != 0u) {
                 // Foliage lets the ray by, and counts for nothing where it has lost its leaves.
                 // (A broadleaf's, far off, by the share of its mass that is left, evenly: see `leaf_left`.)
-                let thin = select(1.0, leaf_left(cover), is_broadleaf(leafy));
+                let thin = select(1.0, leaf_left(leaf_cover_of(leaf_kind(leafy))), is_broadleaf(leafy));
                 // (Nor before `leaves_from`, in a ring that holds some because the finer ones are not loaded: `leaves_near` counts that.)
                 if (!near_to_read && thin > 0.0) {
                     if (hit.leaves == 0.0) {
@@ -377,7 +376,7 @@ const NEAR_COARSER: u32 = 1u;
 // `leaves_end`: how far along the last ray was when it left the last
 // foliage it counted.
 var<private> leaves_crown: f32;
-// (And how much of that was a birch's crown, a ginkgo's, a maple's and a willow's.)
+// (And how much of that was a birch's crown or a cherry's, whose fallen leaves are drawn as a birch's, a ginkgo's, a maple's and a willow's.)
 var<private> leaves_kinds: vec4<f32>;
 var<private> leaves_end: f32;
 
@@ -389,7 +388,6 @@ fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32, coarser
     let cell = FOLIAGE_CELL * f32(1u << coarser);
     let span = CHUNK * f32(WIDTH);
     let step_dir = dir + select(vec3<f32>(0.0), vec3<f32>(1e-6), abs(dir) < vec3<f32>(1e-6));
-    let cover = leaf_cover(globals.clock.y);
     var found = vec3<f32>(0.0);
     var leafy = inside;
     var t = 0.0;
@@ -452,10 +450,10 @@ fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32, coarser
             }
             if (is_broadleaf(leafy)) {
                 leaves_crown += way * share;
-                leaves_kinds += way * share * vec4<f32>(f32(leafy == BIRCH_LEAVES), f32(leafy == GINKGO_LEAVES), f32(leafy == MAPLE_LEAVES), f32(leafy == WILLOW_LEAVES));
+                leaves_kinds += way * share * vec4<f32>(f32(leafy == BIRCH_LEAVES || leafy == CHERRY_LEAVES), f32(leafy == GINKGO_LEAVES), f32(leafy == MAPLE_LEAVES), f32(leafy == WILLOW_LEAVES));
             }
             // (A broadleaf's mass by the share of it that is left, evenly: see `leaf_left`.)
-            let thin = select(1.0, leaf_left(cover), is_broadleaf(leafy));
+            let thin = select(1.0, leaf_left(leaf_cover_of(leaf_kind(leafy))), is_broadleaf(leafy));
             if (leafy != 0u && share > 0.0 && thin > 0.0) {
                 if (found.x == 0.0) {
                     found = vec3<f32>(0.0, t, f32(leafy == NEEDLES));
@@ -518,7 +516,7 @@ fn sun_ray(at: vec4<f32>, n: vec3<f32>, material: u32) -> Hit {
             return ray;
         }
         // (As the ray itself would have counted it: a broadleaf's by the share of its mass that is left, a fir's whole cubes as `fir_whole` says.)
-        ray.leaves += ray.unknown * select(leaf_left(leaf_cover(globals.clock.y)), fir_whole(globals.sun.y), near.w == f32(NEEDLES));
+        ray.leaves += ray.unknown * select(leaf_left(leaf_cover_of(leaf_kind(u32(near.w)))), fir_whole(globals.sun.y), near.w == f32(NEEDLES));
         if (near.x == 0.0) {
             ray.leaf_from = coarse_from;
             ray.needles = f32(near.w == f32(NEEDLES));

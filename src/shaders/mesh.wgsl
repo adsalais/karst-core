@@ -83,7 +83,7 @@ fn vs(v: VIn) -> VOut {
     // the view, and nothing of it is drawn. (Not the masses that have
     // gone: a mass's corners are also those of the triangles beside it,
     // wood and needles, which were drawn out across the picture.)
-    if (is_broadleaf(o.material) && o.card != 0u && fract(f32(o.card) * 0.754877) >= leaf_cover(globals.clock.y)) {
+    if (is_broadleaf(o.material) && o.card != 0u && fract(f32(o.card) * 0.754877) >= leaf_cover_of(leaf_kind(o.material))) {
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     }
     return o;
@@ -106,7 +106,7 @@ fn fs(v: VOut) -> Drawn {
     // that says which rings draw it, or a far crown would keep its leaves
     // longer than a near one), and the mass behind them goes a cube of
     // 32 cm at a time (`leaf_gone`).
-    let cover = leaf_cover(globals.clock.y);
+    let cover = leaf_cover_of(leaf_kind(v.material));
     if (is_broadleaf(v.material) && cover < 1.0) {
         if (v.card != 0u) {
             if (fract(f32(v.card) * 0.754877) >= cover) {
