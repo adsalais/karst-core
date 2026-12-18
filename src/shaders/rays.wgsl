@@ -50,7 +50,7 @@ fn is_wood(material: u32) -> bool {
 }
 
 fn is_foliage(material: u32) -> bool {
-    return is_broadleaf(material) || material == NEEDLES;
+    return is_broadleaf(material) || is_needles(material);
 }
 
 // What surface cell `cell` is made of.
@@ -256,7 +256,7 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
                 if (!near_to_read && thin > 0.0) {
                     if (hit.leaves == 0.0) {
                         hit.leaf_from = t;
-                        hit.needles = f32(leafy == NEEDLES);
+                        hit.needles = f32(is_needles(leafy));
                     }
                     // In a cell its surface passes through, the share of the way across that is under it (as `leaves_near` has it).
                     var share = 1.0;
@@ -268,7 +268,7 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
                     }
                     // (A fir's whole cubes count for nothing under a low sun: see `FIR_SHELL`.)
                     let whole = fir_whole(dir.y);
-                    hit.leaves += across * cell * share * select(thin, select(whole, mix(FIR_SHELL, 1.0, whole), surface != NO_CELL), leafy == NEEDLES);
+                    hit.leaves += across * cell * share * select(thin, select(whole, mix(FIR_SHELL, 1.0, whole), surface != NO_CELL), is_needles(leafy));
                     if (hit.leaves > LEAVES_DEEP) {
                         hit.t = -1.0;
                         return hit;
@@ -456,7 +456,7 @@ fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32, coarser
             let thin = select(1.0, leaf_left(leaf_cover_of(leaf_kind(leafy))), is_broadleaf(leafy));
             if (leafy != 0u && share > 0.0 && thin > 0.0) {
                 if (found.x == 0.0) {
-                    found = vec3<f32>(0.0, t, f32(leafy == NEEDLES));
+                    found = vec3<f32>(0.0, t, f32(is_needles(leafy)));
                 }
                 found.x += thin * way * share;
                 leaves_end = t + way;
@@ -516,10 +516,10 @@ fn sun_ray(at: vec4<f32>, n: vec3<f32>, material: u32) -> Hit {
             return ray;
         }
         // (As the ray itself would have counted it: a broadleaf's by the share of its mass that is left, a fir's whole cubes as `fir_whole` says.)
-        ray.leaves += ray.unknown * select(leaf_left(leaf_cover_of(leaf_kind(u32(near.w)))), fir_whole(globals.sun.y), near.w == f32(NEEDLES));
+        ray.leaves += ray.unknown * select(leaf_left(leaf_cover_of(leaf_kind(u32(near.w)))), fir_whole(globals.sun.y), is_needles(u32(near.w)));
         if (near.x == 0.0) {
             ray.leaf_from = coarse_from;
-            ray.needles = f32(near.w == f32(NEEDLES));
+            ray.needles = f32(is_needles(u32(near.w)));
         }
     }
     if (near.x > 0.0) {

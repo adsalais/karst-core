@@ -129,7 +129,7 @@ fn fs(v: VOut) -> Drawn {
             discard;
         }
         var drawn = false;
-        if (v.material == NEEDLES) {
+        if (is_needles(v.material)) {
             drawn = fir_spray_seen(v.uv, pixel);
         } else {
             drawn = shoot(leaf_kind(v.material), v.uv);
