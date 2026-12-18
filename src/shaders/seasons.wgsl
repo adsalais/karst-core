@@ -101,6 +101,11 @@ fn is_broadleaf(material: u32) -> bool {
     return material == LEAVES || material == BIRCH_LEAVES || material == GINKGO_LEAVES || material == WILLOW_LEAVES || material == MAPLE_LEAVES || material == CHERRY_LEAVES;
 }
 
+// Needles: a fir's kind of foliage, kept all year, in a fir's sprays (a fir's and a pine's, and a juniper's).
+fn is_needles(material: u32) -> bool {
+    return material == NEEDLES || material == JUNIPER;
+}
+
 // Whose leaves: 0 an oak's, 1 a birch's, 2 a ginkgo's, 3 a willow's, 4 a maple's, 5 a cherry's.
 fn leaf_kind(material: u32) -> u32 {
     return select(select(select(select(select(0u, 1u, material == BIRCH_LEAVES), 2u, material == GINKGO_LEAVES), 3u, material == WILLOW_LEAVES), 4u, material == MAPLE_LEAVES), 5u, material == CHERRY_LEAVES);
@@ -183,6 +188,7 @@ fn albedo(material: u32) -> vec3<f32> {
         case CHERRY_LEAVES: { return season_leaf(leaf_summer(5u), 5u, 0.5); }
         case CHERRY_BARK: { return mix(CHERRY_DARK, CHERRY_LINE, CHERRY_LINED); }
         case 15u: { return vec3<f32>(0.035, 0.10, 0.045); }  // needles (Karst's)
+        case JUNIPER: { return vec3<f32>(0.075, 0.125, 0.115); }
         default: { return vec3<f32>(1.0, 0.0, 1.0); }
     }
 }
