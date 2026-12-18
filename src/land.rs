@@ -306,6 +306,13 @@ impl Column {
         // How far every lattice point is from the surface, as the octree
         // keeps it. From the ground: its height above it, made shorter by
         // the slope, which is about the distance straight to it.
+        // A chunk that is all in a hole dug by hand, and a cell further
+        // in, with nothing built in it since: air, whatever was there.
+        let (lo, hi) = (origin - s, origin + (POINTS as f32) * s);
+        let dug = self.edits.iter().rposition(|(at, edit)| edit.material.is_none() && edit.holds(lo - *at, hi - *at));
+        if dug.is_some_and(|dug| self.edits[dug + 1..].iter().all(|(at, edit)| edit.material.is_none() || edit.distance(at.clamp(lo, hi) - *at) > 0.0)) {
+            return Voxels::Empty;
+        }
         let from_ground = |g: &Ground, y: usize| (origin.y + y as f32 * s - g.height) * g.normal.y;
         // (To the nearest whole number, halves away from nothing: `round`
         // itself is a call to the system's library for every point.)
