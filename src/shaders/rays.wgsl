@@ -103,6 +103,15 @@ const FAR_SOFT: f32 = 2.0;
 // surface coming in, going out, and at each tier between. In summer a
 // fir's shade in a wood is a little paler for it.
 const FIR_SHELL: f32 = 7.0;
+// That is for a low sun only. Under a higher one a ray does not run
+// along the cubes' faces, and the crown's surface alone cast a shade of
+// rings, the outline of each tier dark and the middle pale, paler than a
+// fir's is. How much a fir's whole cubes count (0 to 1) for a ray that
+// rises `up` of its way: nothing below 7 degrees, all from 20 on, and
+// the cells of its surface as many times less.
+fn fir_whole(up: f32) -> f32 {
+    return smoothstep(0.12, 0.35, up);
+}
 fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cubes: bool, inside: u32, leaves_from: f32) -> Hit {
     let span = CHUNK * f32(WIDTH);   // a window's width in cells
     // (Never quite along an axis: no division by nothing.)
@@ -218,11 +227,11 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
                 leafy = select(0u, material, is_foliage(material));
                 // What the solid behind was: this surface's. Wood or
                 // ground by its width in the cone, a broadleaf's mass
-                // as foliage, a fir's whole cubes for nothing (`FIR_SHELL`).
+                // as foliage, a fir's whole cubes as `fir_whole` says.
                 if (leafy == 0u) {
                     hit.covered += pending.x;
-                } else if (leafy == LEAVES) {
-                    hit.leaves += pending.y * leaf_left(cover);
+                } else {
+                    hit.leaves += pending.y * select(fir_whole(dir.y), leaf_left(cover), leafy == LEAVES);
                 }
                 pending = vec2<f32>(0.0);
                 known = true;
@@ -253,8 +262,9 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
                         let going = dot(d.xyz, clamp(p + step_dir * across - corner, vec3<f32>(0.0), vec3<f32>(1.0))) + d.w;
                         share = (max(-coming, 0.0) + max(-going, 0.0)) / max(abs(coming) + abs(going), 1e-6);
                     }
-                    // (A fir's whole cubes count for nothing: see `FIR_SHELL`.)
-                    hit.leaves += across * cell * share * select(thin, select(0.0, FIR_SHELL, surface != NO_CELL), leafy == NEEDLES);
+                    // (A fir's whole cubes count for nothing under a low sun: see `FIR_SHELL`.)
+                    let whole = fir_whole(dir.y);
+                    hit.leaves += across * cell * share * select(thin, select(whole, mix(FIR_SHELL, 1.0, whole), surface != NO_CELL), leafy == NEEDLES);
                     if (hit.leaves > LEAVES_DEEP) {
                         hit.t = -1.0;
                         return hit;
@@ -498,8 +508,8 @@ fn sun_ray(at: vec4<f32>, n: vec3<f32>, material: u32) -> Hit {
             ray.t = coarse_from;
             return ray;
         }
-        // (As the ray itself would have counted it: a broadleaf's by the share of its mass that is left, a fir's whole cubes for nothing.)
-        ray.leaves += ray.unknown * select(leaf_left(leaf_cover(globals.clock.y)), 0.0, near.w == f32(NEEDLES));
+        // (As the ray itself would have counted it: a broadleaf's by the share of its mass that is left, a fir's whole cubes as `fir_whole` says.)
+        ray.leaves += ray.unknown * select(leaf_left(leaf_cover(globals.clock.y)), fir_whole(globals.sun.y), near.w == f32(NEEDLES));
         if (near.x == 0.0) {
             ray.leaf_from = coarse_from;
             ray.needles = f32(near.w == f32(NEEDLES));
