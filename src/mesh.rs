@@ -33,6 +33,18 @@ pub struct Mesh {
     pub cells: Vec<u32>,
     /// How far the surface made from `cells` may be from the whole one (`TOLERANCE`).
     pub tolerance: f32,
+    /// Its surface is all the far land's one material (`terrain::LAND`):
+    /// the light pass asks the octree what it is and which way it faces,
+    /// and of the mesh only where it is. Its vertices are a place and
+    /// nothing else, 12 bytes for 20, and its indices 16 bits for 32
+    /// (mesher.rs, `vs_place` in mesh.wgsl). At 1920 x 1080 that is
+    /// 488 MB on the graphics card for 510 from 1500 m up and 1706 for
+    /// 1727 from the ground; with two rings more, tried, 556 for 601
+    /// and 1854 for 1898, and a mesh pass of 1.28 to 1.29 ms for 1.36
+    /// to 1.38 from 1500 m up. The triangles are the same.
+    pub place_only: bool,
+    /// Its cells are those of the next ring, twice as wide (`wider`).
+    pub wider: bool,
 }
 
 /// Where the surface passes in a cell, from the corner of the cell (the
@@ -134,35 +146,116 @@ pub fn with_cards(cards: &[crate::trees::Card], cell: f32, mut mesh: Mesh) -> Me
 /// finer cells do not draw it. The ring with those cells does, as near
 /// as the camera (mesh.wgsl). Their octrees hold it all the same, for
 /// the rays. The second value: whether any of it is foliage.
-pub fn cells(near: [Option<&Tree>; 8], leaves: bool) -> (Vec<u32>, bool) {
+///
+/// `far`: the land's grounds are all told as one, `terrain::LAND`.
+/// The mesher makes one vertex of two only where both are of one
+/// material, and every border of rock, sand or grass kept its
+/// vertices. From 1500 m up at 1920 x 1080, with this from the first
+/// ring too far for trees: 17.89 M triangles for 20.79 M, 510 MB on
+/// the graphics card for 573, a mesh pass of 1.24 to 1.25 ms for
+/// 1.36 to 1.37. From the ground, 54.4 M for 57.3 M and 2.68 to
+/// 2.69 ms for 2.74 to 2.76.
+///
+/// Tried from nearer rings, one run each: from the ring with cells of
+/// 2.56 m, 16.38 M triangles from 1500 m up and 52.56 M from the
+/// ground, but 10 651 pixels from 1500 m up find no cell of ground
+/// at their place, among the trees. From the finest ring, 49.65 M
+/// from the ground, a mesh pass 0.09 ms shorter and a light pass
+/// 0.27 ms longer than from the ring too far for trees, and lines of
+/// pixels with no cell across the sand near by.
+pub fn cells(near: [Option<&Tree>; 8], leaves: bool, far: bool) -> (Vec<u32>, bool, bool) {
     let last = CHUNK as usize - 1;
-    let (mut out, mut foliage) = (Vec::new(), false);
-    for (n, tree) in near.iter().enumerate() {
-        let Some(tree) = tree else { continue };
-        let before = |axis: usize| n >> axis & 1 == 1;
-        let (lo, hi) = (std::array::from_fn(|axis| if before(axis) { last } else { 0 }), [last; 3]);
-        tree.cells(lo, hi, &mut |at, cell| {
+    let from: Vec<Taken> = (0..8)
+        .filter_map(|n| {
+            let before = |axis: usize| n >> axis & 1 == 1;
+            near[n].map(|tree| (tree, std::array::from_fn(|axis| if before(axis) { last } else { 0 }), [last; 3], std::array::from_fn(|axis| if before(axis) { -(last as i32) } else { 1 })))
+        })
+        .collect();
+    gather(&from, CHUNK as u32, leaves, far)
+}
+
+/// Some of a tree's cells for a mesh: those from the first of these
+/// places to the second, each way, and how far each is moved to be at
+/// its place in the mesh (0: the cell before the mesh's own first).
+pub type Taken<'a> = (&'a Tree, [usize; 3], [usize; 3], [i32; 3]);
+
+/// `cells`, from any cells of any trees. `last`: where the mesh's own last cells are, each way.
+fn gather(from: &[Taken], last: u32, leaves: bool, far: bool) -> (Vec<u32>, bool, bool) {
+    let (mut out, mut foliage, mut land) = (Vec::new(), false, far);
+    for (tree, lo, hi, moved) in from {
+        tree.cells(*lo, *hi, &mut |at, cell| {
             if !leaves && crate::terrain::foliage(cell.material) {
                 return;
             }
             foliage |= crate::terrain::foliage(cell.material);
-            let at: [u32; 3] = std::array::from_fn(|axis| (at[axis] as i32 + 1 - if before(axis) { CHUNK } else { 0 }) as u32);
+            let at: [u32; 3] = std::array::from_fn(|axis| (at[axis] as i32 + moved[axis]) as u32);
             let (pos, normal) = vertex(&cell);
             let (p, n8) = ((pos.clamp(Vec3::ZERO, Vec3::ONE) * 255.0).round(), (normal * 127.0).round());
             let inside = [0, 1, 2, 4].iter().enumerate().fold(0, |bits, (i, &c)| bits | ((cell.corners[c] < 0.0) as u32) << i);
-            out.push(at[0] | at[1] << 7 | at[2] << 14 | inside << 21 | ((n == 0) as u32) << 25);
+            // (Its own: not one before its first. At the mesh's edge: one of those, or one of its last; the mesher leaves its vertex where it is, for the next mesh to meet it.)
+            let (own, edge) = (at.iter().all(|&c| c > 0), (0..3).any(|axis| at[axis] == 0 || at[axis] == last));
+            out.push(at[0] | at[1] << 7 | at[2] << 14 | inside << 21 | (own as u32) << 25 | (edge as u32) << 26);
             out.push(p.x as u32 | (p.y as u32) << 8 | (p.z as u32) << 16 | (cell.axis as u32) << 24);
-            out.push(bytemuck::cast([n8.x as i8, n8.y as i8, n8.z as i8, cell.material as i8]));
+            let material = if far && crate::terrain::ground(cell.material) { crate::terrain::LAND } else { cell.material };
+            land &= material == crate::terrain::LAND;
+            out.push(bytemuck::cast([n8.x as i8, n8.y as i8, n8.z as i8, material as i8]));
         });
     }
-    (out, foliage)
+    // (The third: all of it is the far land's one material, in few enough cells for a vertex's number to be 16 bits.)
+    let land = land && out.len() / 3 < 1 << 16;
+    (out, foliage, land)
+}
+
+/// Gives `mesh`, one of places only, the cells of the next ring in
+/// place of its own: half as many each way, twice as wide. `from`:
+/// those cells, in the chunks of that ring they are in. Not where one
+/// of them is of something other than the land's ground.
+///
+/// The far land's place is all a mesh gives (`Mesh::place_only`): what
+/// it is made of and how it slopes are still read from its own ring's
+/// octree, so only its outline is coarser. Measured at 1920 x 1080
+/// with 15 rings, where four rings are made so: 18.30 M triangles for
+/// 20.93 M, 551 MB on the graphics card for 585 and a mesh pass of
+/// 1.25 ms for 1.32 to 1.33 from 1500 m up; 57.25 M for 59.88 M,
+/// 1980 MB for 2014 and 3.82 ms for 3.85 to 3.88 from the ground.
+/// With 12 rings one ring is made so: 17.25 M triangles for 17.89 M
+/// and 480 MB for 488 from 1500 m up.
+///
+/// Such a mesh is further from its own ring's octree, and the light
+/// pass looks for the octree's cell further from the mesh for it
+/// (`ground_under` in rays.wgsl): with 15 rings, 7 pixels of a
+/// picture from 1500 m up found no cell of ground, 1 from 400 m and
+/// none from the ground.
+///
+/// The tolerance is halved: it is in cells, and this keeps the mesh
+/// as near the whole surface as before. A mesh is not made the same
+/// twice, and two pictures of the same far land differed by 1.22
+/// levels a pixel so (1.06 with each ring's own cells); with a whole
+/// wider cell of tolerance by 1.50, for 17.94 M triangles and 547 MB.
+///
+/// The cells at the mesh's edge are the same in the mesh beside it,
+/// and `gather` has the mesher leave their vertices where they are:
+/// without that the land had holes, in bands along the levels where
+/// one chunk ends and the one over it begins. A column's chunks are
+/// those its own cells' surface may pass through, and the wider
+/// cells' surface was in no other: of more than 3200 meshes made so
+/// for a view from 1500 m up, and as many for one from the ground,
+/// none had a cell over its column's top chunk or under its bottom
+/// one.
+pub fn wider(mesh: &mut Mesh, from: &[Taken]) {
+    let (cells, _, land) = gather(from, CHUNK as u32 / 2, false, true);
+    if land {
+        mesh.cells = cells;
+        mesh.wider = true;
+        mesh.tolerance *= 0.5;
+    }
 }
 
 /// A chunk's mesh before the graphics card has made it: its cells, and
 /// how far its surface may be from the whole one, by its ring `l`. See
 /// `cells` for `near` and `leaves`.
 pub fn mesh(near: [Option<&Tree>; 8], leaves: bool, l: usize) -> Mesh {
-    let (cells, leaves) = cells(near, leaves);
+    let (cells, leaves, place_only) = cells(near, leaves, l >= crate::trees::woods_from());
     let tolerance = if l == 0 { TOLERANCE } else if l >= FAR_FROM { TOLERANCE_FAR } else { TOLERANCE_COARSER };
-    Mesh { cells, leaves, tolerance, ..Default::default() }
+    Mesh { cells, leaves, tolerance, place_only, ..Default::default() }
 }

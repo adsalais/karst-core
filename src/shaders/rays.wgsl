@@ -58,6 +58,75 @@ fn cell_material(cell: u32) -> u32 {
     return nodes[cell] >> 24u;
 }
 
+// The surface cell of ring `ring` that place `p` is in (in the ring's
+// window, in its cells), among the nodes: NO_CELL where it is in the
+// air, in a solid cube, or in a chunk that is not there. The way down
+// a chunk's octree is `trace`'s.
+fn cell_at(ring: u32, p: vec3<f32>) -> u32 {
+    if (any(p < vec3<f32>(0.0)) || any(p >= vec3<f32>(CHUNK * f32(WIDTH)))) {
+        return NO_CELL;
+    }
+    let chunk = vec3<u32>(p / CHUNK);
+    let root = grid[(ring * WIDTH + chunk.y) * WIDTH * WIDTH + chunk.z * WIDTH + chunk.x];
+    if (root == MISSING || root == EMPTY || root == SOLID) {
+        return NO_CELL;
+    }
+    var corner = vec3<f32>(chunk) * CHUNK;
+    var size = CHUNK;
+    var node = 0u;
+    for (var level = 0u; level < CHUNK_BITS; level++) {
+        size *= 0.5;
+        let upper = p >= corner + size;
+        let child = u32(upper.x) | (u32(upper.y) << 1u) | (u32(upper.z) << 2u);
+        corner += select(vec3<f32>(0.0), vec3<f32>(size), upper);
+        let word = nodes[root + 1u + node];
+        if ((((word >> child) & 1u) == 0u) || (((word >> (8u + child)) & 1u) == 1u)) {
+            return NO_CELL;
+        }
+        let nth = countOneBits(word & ~(word >> 8u) & 0xFFu & ((1u << child) - 1u));
+        node = (word >> 16u) + nth;
+        if (size == 1.0) {
+            let head = nodes[root];
+            return root + 1u + (head & 0xFFFFu) + ((word >> 16u) << ((head >> 29u) & 3u)) + nth;
+        }
+    }
+    return NO_CELL;
+}
+
+// The land's own ground at a place the mesh pass drew as `LAND`
+// (mesh.rs): the octree's own cell there says what it is made of and
+// which way it faces. `at`: where (cm from the camera) with a cell's
+// width, `n` the way the mesh faces. The mesh is not quite where the
+// octree's surface is, and less so where it was made from wider cells
+// (`mesh::wider`): the cell is looked for at the place, then a little
+// under it and over it, further each time.
+struct Ground {
+    // What it is made of: 0 where none of the places is in a cell of ground.
+    material: u32,
+    // The way the land faces there, by the cell's own plane.
+    faces: vec3<f32>,
+    // How far along `n` the cell was found (cells).
+    off: f32,
+};
+
+fn ground_under(at: vec4<f32>, n: vec3<f32>, ring: u32) -> Ground {
+    let p = at.xyz / at.w + globals.eye_in_window[ring].xyz;
+    for (var i = 0; i < LAND_PROBES; i++) {
+        let off = f32((i + 1) / 2) * select(LAND_PROBE, -LAND_PROBE, (i & 1) == 1);
+        let cell = cell_at(ring, p + n * off);
+        if (cell != NO_CELL) {
+            let material = cell_material(cell);
+            if (material == 1u || material == 3u || material == 5u || material == 6u) {
+                let faces = normalize(plane(cell).xyz);
+                return Ground(material, faces * sign(dot(faces, n)), off);
+            }
+        }
+    }
+    return Ground(0u, n, 0.0);
+}
+const LAND_PROBES: i32 = 11;
+const LAND_PROBE: f32 = 0.7;
+
 // What a ray from `start` (cm from the camera) toward `dir` meets first.
 // It begins in ring `first`, and goes on in the next ring once it is
 // `reach` of a ring's cells from where it started, or where the ring is

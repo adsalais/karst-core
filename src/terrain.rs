@@ -18,6 +18,16 @@ pub const GRASS: u8 = 1;
 pub const ROCK: u8 = 3;
 pub const SAND: u8 = 5;
 pub const SNOW: u8 = 6;
+/// The land's own ground in the meshes of the rings too far for trees
+/// (`mesh::cells`): one material for its grass, rock, sand and snow,
+/// and the shader reads which it is from the octree's cell under the
+/// pixel (light.wgsl). Never in an octree. (Not one of Karst's.)
+pub const LAND: u8 = 40;
+
+/// Is it one of the land's own grounds?
+pub fn ground(material: u8) -> bool {
+    matches!(material, GRASS | ROCK | SAND | SNOW)
+}
 pub const BARK: u8 = 13;
 /// A birch's white bark, and a pine's plates.
 pub const BIRCH: u8 = 24;

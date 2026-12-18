@@ -277,7 +277,7 @@ fn exposure() -> f32 {
 fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // (After the point of the width is the way the wood runs: see mesh.wgsl.)
     let drawn = textureLoad(place, vec2<i32>(fc.xy), 0);
-    let at = vec4<f32>(drawn.xyz, floor(drawn.w));
+    var at = vec4<f32>(drawn.xyz, floor(drawn.w));
     let axis = u32(fract(drawn.w) * AXIS_IN_PLACE + 0.5);
     if (at.w == 0.0) {
         // The sky, the way this pixel looks, through the haze there is.
@@ -287,7 +287,22 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(struck(shown(exposure() * under_clouds(hazed(sky_seen(rd), rd, 1.0e9), rd, 1.0e9, fc.xy)), rd, -1.0), 1.0);
     }
     let surface = textureLoad(facing, vec2<i32>(fc.xy), 0);
-    let n = surface.xyz;
+    // The far land, whose mesh is all one material (`LAND`: mesh.rs):
+    // what it is made of and the way it faces are the octree's own
+    // cell's at the place (`ground_under` in rays.wgsl), and the mesh
+    // gives the place only. A mesh is not made the same twice, and by
+    // the mesh's normals two pictures from one place, from two runs,
+    // were 2.23 levels apart from 4 to 16 km; by the cells' 1.76 (1.23
+    // with the materials in the mesh).
+    var n = surface.xyz;
+    var land = 0u;
+    if (u32(surface.w) == LAND) {
+        let found = ground_under(at, n, u32(log2(at.w) + 0.5));
+        // (And the place is the cell's: the sun's ray starts from the land, not from a mesh that may be cells off it.)
+        at = vec4<f32>(at.xyz + n * found.off * at.w, at.w);
+        n = found.faces;
+        land = found.material;
+    }
     // (No ray where no light would come: the moon under the horizon, a new moon.)
     var sunlight = max(dot(n, globals.sun.xyz), 0.0) * f32(sun_color().b > 0.0);
     if (sunlight > 0.0) {
@@ -405,7 +420,19 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let ring = u32(log2(at.w) + 0.5);
     let far = length(at.xyz);
     let base = globals.window[ring].xyz * i32(CHUNK * at.w);
-    let look = look_of(u32(surface.w), base, globals.eye_in_window[ring].xyz * at.w + at.xyz, n, far, -at.xyz / far, far * globals.up.w, axis, ring >= WOODS_FROM);
+    // What it is made of: the mesh's word, but for the far land (see
+    // `land` above). Where no cell of ground is found it is grass: 6
+    // pixels of the picture from 1500 m up at 1920 x 1080, 10 from
+    // 400 m, none from the ground. The reading is 3.13 to 3.15 ms of
+    // light pass for 2.95 to 3.00 from 1500 m up, where the far land
+    // is most of the picture, and nothing that could be measured from
+    // the ground. (A ray back into the ground in its place: 3.24 to
+    // 3.29 ms, and 108 pixels with no cell.)
+    var material = u32(surface.w);
+    if (material == LAND) {
+        material = max(land, 1u);
+    }
+    let look = look_of(material, base, globals.eye_in_window[ring].xyz * at.w + at.xyz, n, far, -at.xyz / far, far * globals.up.w, axis, ring >= WOODS_FROM);
     // The sky's light: by the foliage over it.
     let here = globals.eye_in_window[ring].xyz * at.w + at.xyz;
     let here_whole = vec3<i32>(floor(here));
@@ -416,14 +443,14 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     var colour = look.colour;
     var relief = look.normal;
     var wet = 0.0;
-    if (u32(surface.w) != 6u) {
+    if (material != 6u) {
         let local = globals.eye_in_window[ring].xyz * at.w + at.xyz;
         let above = cam_alt() + at.y;
         // What is over it (cover.wgsl): asked only where snow lies or
         // the ground is wet. Foliage is its own cover.
         var over = vec2<f32>(0.0);
         let fallen = snow_depth(above);   // cm at this height, in the open
-        if ((fallen > 0.0 || globals.wx[1].y > 0.0) && !is_foliage(u32(surface.w))) {
+        if ((fallen > 0.0 || globals.wx[1].y > 0.0) && !is_foliage(material)) {
             let whole = vec3<i32>(floor(local));
             over = sheltered(at.xyz, base.xz + whole.xz, local.xz - vec2<f32>(whole.xz), above, n);
         }
@@ -446,7 +473,6 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // scattering in the open; on the grass, the rock and the sand,
         // where they are not too steep.
         let fall = leaf_fall(globals.clock.y);
-        let material = u32(surface.w);
         // (Not where the snow hides them all: on snow they were 1.1 ms of the light pass for nothing.)
         if (fall > 0.0 && snowy < 1.0 && n.y > 0.45 && (material == 1u || material == 3u || material == 5u)) {
             // They do not lie evenly: the wind heaps them in drifts and
@@ -509,7 +535,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     sunlight *= cloud_shadow(at.xz, cam_alt() + at.y);
     let rd = at.xyz / far;
     // (And the sky lights a leaf card from either side as well: the side that faces up.)
-    let turned = select(1.0, sign(n.y), axis != 0u && is_foliage(u32(surface.w)));
+    let turned = select(1.0, sign(n.y), axis != 0u && is_foliage(material));
     // Wet ground shines: the sky in it where it is seen at a low angle,
     // and the sun's glint. From Karst, less its traced mirror image. (Not
     // a mass of leaves, which looked like plastic there.) Grass a third
@@ -519,8 +545,8 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // sun's glint with half: with all of it the film was streaked along
     // every ridge of the ground's grain, and every grain glinted alone.
     var shine = vec3<f32>(0.0);
-    if (wet > 0.0 && !is_foliage(u32(surface.w))) {
-        let much = select(1.0, 0.35, u32(surface.w) == 1u);
+    if (wet > 0.0 && !is_foliage(material)) {
+        let much = select(1.0, 0.35, material == 1u);
         let rough = mix(DRY_ROUGH, WET_ROUGH, 0.75 * wet * much);
         let level = normalize(3.0 * n + relief);
         let low = pow(1.0 - max(dot(level, -rd), 0.0), 5.0);

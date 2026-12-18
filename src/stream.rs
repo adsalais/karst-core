@@ -356,8 +356,28 @@ fn load(cache: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Loaded {
                     let other = if dx + dz == 0 { &column } else { before[(dx + 2 * dz - 1) as usize].get_or_init(|| cache.column(beside)) };
                     cache.made(other, (l, cx - dx, cy - dy, cz - dz))
                 });
-                let mesh = mesh::with_cards(&made.cards, rings::cell(l) as f32, mesh::mesh(std::array::from_fn(|n| near[n].as_ref().and_then(|cube| cube.made.get().unwrap().voxels.tree())), made.leaves, l));
-                let version = near.iter().flatten().map(|cube| cube.made.get().unwrap().version.load(Relaxed)).min().unwrap();
+                let mut surface = mesh::mesh(std::array::from_fn(|n| near[n].as_ref().and_then(|cube| cube.made.get().unwrap().voxels.tree())), made.leaves, l);
+                // A mesh of places only, the far land's, is made from the cells of the next ring (`mesh::wider`).
+                let mut wider = Vec::new();
+                if surface.place_only && l + 1 < RINGS {
+                    let (whole, half) = (rings::CHUNK, rings::CHUNK / 2);
+                    // (In cells of the next ring from the world's corner: the one before the mesh's first, and its last.)
+                    let (lo, hi) = ([cx, cy, cz].map(|c| c * half - 1), [cx, cy, cz].map(|c| c * half + half - 1));
+                    for (px, pz) in (lo[0].div_euclid(whole)..=hi[0].div_euclid(whole)).flat_map(|px| (lo[2].div_euclid(whole)..=hi[2].div_euclid(whole)).map(move |pz| (px, pz))) {
+                        let beside = cache.column((l + 1, px, pz));
+                        for py in lo[1].div_euclid(whole)..=hi[1].div_euclid(whole) {
+                            let Some(cube) = cache.made(&beside, (l + 1, px, py, pz)) else { continue };
+                            let corner = [px, py, pz].map(|p| p * whole);
+                            let first: [usize; 3] = std::array::from_fn(|axis| (lo[axis].max(corner[axis]) - corner[axis]) as usize);
+                            let last: [usize; 3] = std::array::from_fn(|axis| (hi[axis].min(corner[axis] + whole - 1) - corner[axis]) as usize);
+                            wider.push((cube, first, last, std::array::from_fn(|axis| corner[axis] - lo[axis])));
+                        }
+                    }
+                    let taken: Vec<mesh::Taken> = wider.iter().filter_map(|(cube, first, last, moved)| cube.made.get().unwrap().voxels.tree().map(|tree| (tree, *first, *last, *moved))).collect();
+                    mesh::wider(&mut surface, &taken);
+                }
+                let mesh = mesh::with_cards(&made.cards, rings::cell(l) as f32, surface);
+                let version = near.iter().flatten().chain(wider.iter().map(|(cube, ..)| cube)).map(|cube| cube.made.get().unwrap().version.load(Relaxed)).min().unwrap();
                 Finished { version: version.into(), mesh, rays: made.voxels.tree().map(Tree::for_rays) }
             });
             (cy, cube, finished)
