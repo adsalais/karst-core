@@ -1708,17 +1708,23 @@ struct Layer {
 }
 
 /// The land's own trees (Karst's layers, with karst8's species).
+///
+/// The tall ones are drawn as far as the ring with cells of 5.12 m: a
+/// ring further than Karst's, past which the land was plain green
+/// seen from a height. It is 0.9 to 1.0 s more of a load (5.0 to 5.5 s
+/// without, 5.9 to 6.5 s with), 4 M triangles and 97 MB on the
+/// graphics card. A ring further still, 8.5 to 9.2 s.
 const LAYERS: [Layer; 6] = [
     // Old trees, far apart, where the forest is thickest.
-    Layer { cell: 2560, salt: 0xA1, chance: |d| (d - 0.55) * 0.9, shown_to: 256, tallest: 2100.0 },
+    Layer { cell: 2560, salt: 0xA1, chance: |d| (d - 0.55) * 0.9, shown_to: 512, tallest: 2100.0 },
     // The canopy, and lone trees out on the meadows.
-    Layer { cell: 640, salt: 0xA2, chance: |d| d * 0.80 + 0.012, shown_to: 256, tallest: 2500.0 },
+    Layer { cell: 640, salt: 0xA2, chance: |d| d * 0.80 + 0.012, shown_to: 512, tallest: 2500.0 },
     // Young trees under and between them, and the maples.
     Layer { cell: 320, salt: 0xA3, chance: |d| d * 0.22, shown_to: 64, tallest: 1300.0 },
     // Bushes, thickest at the forest's edge; junipers on the heights.
     Layer { cell: 200, salt: 0xA4, chance: |d| 0.02 + 0.22 * (1.0 - (d - 0.35).abs() * 3.0).max(0.0), shown_to: 16, tallest: 260.0 },
     // Birch groves: close together, only inside a grove (`grove`).
-    Layer { cell: 270, salt: 0xA5, chance: |_| 0.62, shown_to: 256, tallest: 1800.0 },
+    Layer { cell: 270, salt: 0xA5, chance: |_| 0.62, shown_to: 512, tallest: 1800.0 },
     // Ferns, under thick forest.
     Layer { cell: 120, salt: 0xA6, chance: |d| 0.45 * crate::terrain::smoothstep(0.45, 0.75, d), shown_to: 8, tallest: 85.0 },
 ];
