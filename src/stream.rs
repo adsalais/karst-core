@@ -309,6 +309,8 @@ impl Finished {
 /// it has, and each chunk it was asked for, with its mesh and its octree
 /// for the rays: made now, or taken from the cube if they were there.
 struct Loaded {
+    /// How many changes by hand the column was made with.
+    version: AtomicU64,
     key: Key,
     first: i32,
     count: i32,
@@ -346,7 +348,7 @@ fn load(cache: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Loaded {
             (cy, cube, finished)
         })
         .collect();
-    Loaded { key: (l, cx, cz), first: column.first, count: column.count, chunks }
+    Loaded { version: column.version.load(Relaxed).into(), key: (l, cx, cz), first: column.first, count: column.count, chunks }
 }
 
 /// A loaded chunk: its mesh if it has one, and its voxels as the grid has
@@ -506,12 +508,16 @@ pub struct Streamer {
     parked: HashMap<Place, Chunk>,
     parked_bytes: u64,
     parked_room: u64,
-    /// The chunks shown that a change by hand has reached (`edited`):
-    /// each stays as it was until the chunk made again is there to take
-    /// its place, mesh and all, so that nothing is missing meanwhile.
-    remade: HashSet<Place>,
-    /// Those made again whose surface the graphics card has still to make.
-    coming: HashMap<Place, Chunk>,
+    /// The chunks a change by hand has reached, asked for again
+    /// (`edited`): each is kept here when it has come, and what is
+    /// shown stays as it was until all of them have, their surfaces
+    /// made. Then they are all shown at once. (Each took the place of
+    /// the one before it as it came: for some frames a hole of 4 m was
+    /// part dug and part not, with the sky showing through where the
+    /// ground on top was gone and the bowl under it not yet come.)
+    remade: HashMap<Place, Option<Chunk>>,
+    /// Which chunks a column has now, for those that have come since and until all of `remade` is shown.
+    ranges: HashMap<Key, (i32, i32)>,
     /// Chunks to be taken off the graphics card at the next `pump`.
     gone: Vec<Chunk>,
     /// How many chunks were sent to the graphics card, and how many were found still on it.
@@ -561,7 +567,7 @@ impl Streamer {
             std::thread::Builder::new().name("land".into()).spawn(move || work(shared, send)).expect("a thread to make the land");
         }
         // (No window yet: the first `set_camera` asks for everything.)
-        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [(DVec3::INFINITY, 0.0); RINGS], eye: DVec3::ZERO, hand_over: 0.0, columns: HashMap::new(), asked: HashSet::new(), space: Space { free: vec![(0, NODES)] }, stale: [true; RINGS], meshing: Vec::new(), grids: Default::default(), there: Default::default(), marks: Default::default(), left_out: 0, parked: HashMap::new(), parked_bytes: 0, parked_room, remade: HashSet::new(), coming: HashMap::new(), gone: Vec::new(), sent: 0, found: 0 }
+        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [(DVec3::INFINITY, 0.0); RINGS], eye: DVec3::ZERO, hand_over: 0.0, columns: HashMap::new(), asked: HashSet::new(), space: Space { free: vec![(0, NODES)] }, stale: [true; RINGS], meshing: Vec::new(), grids: Default::default(), there: Default::default(), marks: Default::default(), left_out: 0, parked: HashMap::new(), parked_bytes: 0, parked_room, remade: HashMap::new(), ranges: HashMap::new(), gone: Vec::new(), sent: 0, found: 0 }
     }
 
     /// Brings what is loaded to where the camera is, for rings that hand
@@ -571,7 +577,8 @@ impl Streamer {
         let Streamer { shared, width, windows, last, columns, asked, stale, rings: loaded, parked, parked_bytes, found, remade, gone, .. } = self;
         // (A chunk no longer shown is kept on the graphics card, but not one a change by hand has reached.)
         let mut park = |place: Place, chunk: Chunk, parked: &mut HashMap<Place, Chunk>, parked_bytes: &mut u64| {
-            if remade.remove(&place) {
+            if let Some(come) = remade.remove(&place) {
+                gone.extend(come);
                 gone.push(chunk);
             } else {
                 *parked_bytes += chunk.bytes();
@@ -676,7 +683,7 @@ impl Streamer {
     pub fn pump(&mut self, r: &mut Renderer, budget: Duration) {
         let until = Instant::now() + budget;
         while Instant::now() < until
-            && let Ok(Loaded { key, first, count, chunks }) = self.done.try_recv()
+            && let Ok(Loaded { version, key, first, count, chunks }) = self.done.try_recv()
         {
             self.asked.remove(&key);
             // (What is not sent after all goes back to its cube, for when it is wanted.)
@@ -692,8 +699,12 @@ impl Streamer {
             }
             let kept = rings::band(key.0, key.1, key.2, self.eye, self.hand_over, 2.0);
             let stored = self.columns.entry(key).or_insert(Stored { first, count, chunks: HashMap::new() });
-            // (A block built over a column, or a hole dug under it: it has more chunks than it had.)
-            (stored.first, stored.count) = (first, count);
+            // (A block built over a column, or a hole dug under it: it has more chunks than it had. Said when the chunks made again are shown.)
+            if self.remade.is_empty() {
+                (stored.first, stored.count) = (first, count);
+            } else if !cache.changed(&version, key.0, reach_of_column(key)) {
+                self.ranges.insert(key, (first, count));
+            }
             let mut again = Vec::new();
             for (cy, cube, mut finished) in chunks {
                 let made = cube.made.get().unwrap();
@@ -703,9 +714,9 @@ impl Streamer {
                     again.push(cy);
                     continue;
                 }
-                // (One that came twice.)
-                let shown = stored.chunks.contains_key(&cy);
-                if shown && (!self.remade.contains(&place) || self.coming.contains_key(&place)) {
+                // (One that came twice. `awaited`: it is one of those made again after a change by hand, and has not come yet.)
+                let awaited = self.remade.get(&place).map(Option::is_none);
+                if awaited == Some(false) || (awaited.is_none() && stored.chunks.contains_key(&cy)) {
                     continue;
                 }
                 // (A chunk the camera has left behind since.)
@@ -714,7 +725,7 @@ impl Streamer {
                     continue;
                 }
                 // (Still on the graphics card from before.)
-                if let Some(chunk) = self.parked.remove(&(key.0, key.1, cy, key.2)) {
+                if let Some(chunk) = self.parked.remove(&(key.0, key.1, cy, key.2)).filter(|_| awaited.is_none()) {
                     self.parked_bytes -= chunk.bytes();
                     stored.chunks.insert(cy, chunk);
                     self.found += 1;
@@ -745,12 +756,11 @@ impl Streamer {
                     self.meshing.push((key.0, key.1, cy, key.2));
                 }
                 let chunk = Chunk { mesh, voxels, nodes };
-                if shown && chunk.mesh.as_ref().is_some_and(ChunkMesh::waiting) {
-                    // (In place of the one shown, once its surface is made: below.)
-                    self.coming.insert(place, chunk);
+                if awaited.is_some() {
+                    // (Shown with the others made again, once all have come: below.)
+                    self.remade.insert(place, Some(chunk));
                 } else {
-                    self.remade.remove(&place);
-                    self.gone.extend(stored.chunks.insert(cy, chunk));
+                    stored.chunks.insert(cy, chunk);
                 }
             }
             // (The camera moved while it was being made: the rest is asked for.)
@@ -763,25 +773,42 @@ impl Streamer {
             self.stale[key.0] = true;
         }
         // The chunks whose surface the graphics card has made since: they are there now.
-        let Streamer { meshing, columns, parked, parked_bytes, stale, coming, remade, gone, space, .. } = self;
+        let Streamer { meshing, columns, parked, parked_bytes, stale, remade, ranges, gone, space, asked, shared, eye, hand_over, .. } = self;
+        if !remade.is_empty() {
+            // Of the chunks made again, one that was not shown and will
+            // not come is no longer waited for: its column is gone, or
+            // has no such chunk, or the camera has left it behind.
+            remade.retain(|&(l, cx, cy, cz), come| {
+                let key = (l, cx, cz);
+                let Some(stored) = columns.get(&key) else {
+                    gone.extend(come.take());
+                    return false;
+                };
+                let band = rings::band(l, cx, cz, *eye, *hand_over, 2.0);
+                let has = ranges.get(&key).is_none_or(|&(first, count)| (first..first + count).contains(&cy));
+                let stays = stored.chunks.contains_key(&cy) || (has && (band.0..=band.1).contains(&cy));
+                if !stays {
+                    gone.extend(come.take());
+                }
+                stays
+            });
+            // (And one that is waited for is asked for, if its column is not being made: it came made before a later change, or not at all.)
+            let mut wanted: HashMap<Key, Vec<i32>> = HashMap::new();
+            for (&(l, cx, cy, cz), _) in remade.iter().filter(|(_, come)| come.is_none()) {
+                wanted.entry((l, cx, cz)).or_default().push(cy);
+            }
+            wanted.retain(|key, _| asked.insert(*key));
+            if !wanted.is_empty() {
+                shared.queue.lock().unwrap().jobs.extend(wanted);
+                shared.wake.notify_all();
+            }
+        }
         meshing.retain(|&(l, cx, cy, cz)| {
-            if let Some(chunk) = coming.get_mut(&(l, cx, cy, cz)) {
-                // One made again after a change by hand: it takes the place of the one shown, if that is still shown.
-                let mesh = chunk.mesh.as_mut().unwrap();
+            if let Some(Some(chunk)) = remade.get_mut(&(l, cx, cy, cz)) {
+                // (One made again after a change by hand, not shown yet.)
+                let Some(mesh) = chunk.mesh.as_mut().filter(|mesh| mesh.waiting()) else { return false };
                 r.surface(mesh);
-                if mesh.waiting() {
-                    return true;
-                }
-                let chunk = coming.remove(&(l, cx, cy, cz)).unwrap();
-                match columns.get_mut(&(l, cx, cz)).and_then(|column| column.chunks.get_mut(&cy)) {
-                    Some(shown) => {
-                        gone.push(std::mem::replace(shown, chunk));
-                        remade.remove(&(l, cx, cy, cz));
-                        stale[l] = true;
-                    }
-                    None => gone.push(chunk),
-                }
-                false
+                mesh.waiting()
             } else if let Some(chunk) = columns.get_mut(&(l, cx, cz)).and_then(|column| column.chunks.get_mut(&cy)) {
                 let Some(mesh) = chunk.mesh.as_mut().filter(|mesh| mesh.waiting()) else { return false };
                 if r.surface(mesh) {
@@ -799,6 +826,23 @@ impl Streamer {
                 false
             }
         });
+        // The chunks made again are all there, surfaces and all: each takes its place, in this one frame.
+        if !remade.is_empty() && remade.values().all(|come| come.as_ref().is_some_and(|chunk| !chunk.mesh.as_ref().is_some_and(ChunkMesh::waiting))) {
+            for ((l, cx, cy, cz), chunk) in remade.drain() {
+                match columns.get_mut(&(l, cx, cz)) {
+                    Some(stored) => {
+                        gone.extend(stored.chunks.insert(cy, chunk.unwrap()));
+                        stale[l] = true;
+                    }
+                    None => gone.extend(chunk),
+                }
+            }
+            for (key, (first, count)) in ranges.drain() {
+                if let Some(stored) = columns.get_mut(&key) {
+                    (stored.first, stored.count, stale[key.0]) = (first, count, true);
+                }
+            }
+        }
         for chunk in gone.drain(..) {
             let_go(chunk, space, r);
         }
@@ -839,12 +883,13 @@ impl Streamer {
                             self.parked_bytes -= chunk.bytes();
                             self.gone.push(chunk);
                         }
-                        self.gone.extend(self.coming.remove(&place));
-                        if self.columns.get(&(l, cx, cz)).is_some_and(|stored| stored.chunks.contains_key(&cy)) {
-                            self.remade.insert(place);
+                        // (All of a column that is shown: a chunk it has not yet may hold the bottom of a hole.)
+                        if self.columns.contains_key(&(l, cx, cz)) {
+                            self.gone.extend(self.remade.insert(place, None).flatten());
                         }
                     }
                     if !reached.is_empty() && self.columns.contains_key(&(l, cx, cz)) {
+                        self.ranges.remove(&(l, cx, cz));
                         self.asked.insert((l, cx, cz));
                         queue.jobs.push(((l, cx, cz), reached));
                     }
