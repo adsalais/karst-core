@@ -53,13 +53,18 @@ fn leaf_cover_of(kind: u32) -> f32 {
 // Is a cherry's spray its flowers now, or its leaves? In flower from
 // late March; each spray goes to leaf at its own date, by its number
 // (`own`, 0 to 1), the first on the 10th of April and the last on the
-// 1st of May: the crown is pink, then pink and green, then green.
+// 20th of May, more of them late than early: the crown is pink, then
+// pink and green for five weeks, then green.
 // (They all went on one day: a pink tree one morning, a green one the
-// next.)
-const CHERRY_LEAFS: vec2<f32> = vec2<f32>(3.3, 4.0);
+// next. Then evenly over three weeks, to the 1st of May: the tree was
+// green by the 20th of April, a spray of leaves hiding more than a
+// spray of flowers does.)
+const CHERRY_LEAFS: vec2<f32> = vec2<f32>(3.3, 4.65);
+// (The power of a spray's number its date goes by: under 1, later.)
+const CHERRY_LATE: f32 = 0.55;
 
 fn cherry_flowers(own: f32) -> bool {
-    return globals.clock.y > 2.0 && globals.clock.y < mix(CHERRY_LEAFS.x, CHERRY_LEAFS.y, own);
+    return globals.clock.y > 2.0 && globals.clock.y < mix(CHERRY_LEAFS.x, CHERRY_LEAFS.y, pow(own, CHERRY_LATE));
 }
 
 const CHERRY_PINK: vec3<f32> = vec3<f32>(0.85, 0.62, 0.68);
@@ -80,7 +85,7 @@ fn season_leaf_mean(kind: u32) -> vec3<f32> {
     let m = globals.clock.y;
     let leaves = season_leaf(leaf_summer(kind), kind, -1.0);
     if (kind == 4u && m > 2.0 && m < CHERRY_LEAFS.y) {
-        return mix(CHERRY_PINK, leaves, smoothstep(CHERRY_LEAFS.x, CHERRY_LEAFS.y, m));
+        return mix(CHERRY_PINK, leaves, pow(clamp((m - CHERRY_LEAFS.x) / (CHERRY_LEAFS.y - CHERRY_LEAFS.x), 0.0, 1.0), 1.0 / CHERRY_LATE));
     }
     return leaves;
 }
