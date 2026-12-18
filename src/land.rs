@@ -734,7 +734,9 @@ mod tests {
     #[test]
     fn a_hole_and_a_block_are_written_into_the_land() {
         use crate::edits::{self, Shape};
-        // (Far from where the other tests look: the list of changes is the program's one.)
+        // (Far from where the other tests look: the list of changes is the program's one. And without
+        // the land's own trees: where the cells are 5.12 m wide, the air over the ground there is a crown.)
+        trees::BARE.set(true);
         let (x, z) = (7_300_040, -2_100_040);
         let ground = terrain::height(x, z) as i32;
         let at = |l: usize, y: i32| {
