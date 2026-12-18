@@ -14,8 +14,12 @@ use std::sync::atomic::{AtomicU8, Ordering};
 const SLOTS: usize = 64;
 /// How many cells a batch may have, all its chunks together.
 const CELLS: usize = 1 << 20;
-/// How many indices a chunk's mesh may have.
-const MOST: usize = 3 << 18;
+/// How many indices a cell may write: three squares, two triangles each
+/// (`join` in the shader). A batch's indices follow one another, mesh
+/// after mesh, in room for the most its cells can write: 72 MB. (Each
+/// chunk had room of its own for 786 432 indices, 201 MB for the 64,
+/// and a mesh with more was cut short.)
+const INDICES_A_CELL: usize = 18;
 /// How many rounds of joining there are (`pair` in the shader).
 const ROUNDS: u32 = 16;
 /// How many times the triangles are gone through for those that joining turned over (`check`).
@@ -66,7 +70,7 @@ pub struct Mesher {
 
 impl Mesher {
     pub fn new(device: &wgpu::Device) -> Mesher {
-        let source = format!("const WIDE: u32 = {WIDE}u;\nconst SLOTS: u32 = {SLOTS}u;\nconst MOST: u32 = {MOST}u;\nconst ROW: u32 = {ROW}u;\nconst ROUNDS: u32 = {ROUNDS}u;\n{}", include_str!("shaders/mesher.wgsl"));
+        let source = format!("const WIDE: u32 = {WIDE}u;\nconst SLOTS: u32 = {SLOTS}u;\nconst ROW: u32 = {ROW}u;\nconst ROUNDS: u32 = {ROUNDS}u;\n{}", include_str!("shaders/mesher.wgsl"));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("mesher"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let storage = |binding, read_only| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None }, count: None };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("mesher"), entries: &[storage(0, true), storage(1, true), storage(2, false), storage(3, false), storage(4, false), storage(5, false), storage(6, false), storage(7, false), storage(8, false), storage(9, false), storage(10, false), storage(11, false)] });
@@ -86,7 +90,7 @@ impl Mesher {
         let sums = buffer("mesher sums", CELLS / 1024 * 8, U::STORAGE);
         let table = buffer("mesher table", SLOTS * WIDE * WIDE * WIDE * 4, U::STORAGE | U::COPY_DST);
         let counts = buffer("mesher counts", SLOTS * 8, U::STORAGE | U::COPY_SRC | U::COPY_DST);
-        let indices = buffer("mesher indices", SLOTS * MOST * 4, U::STORAGE | U::COPY_SRC);
+        let indices = buffer("mesher indices", CELLS * INDICES_A_CELL * 4, U::STORAGE | U::COPY_SRC);
         let vertices = buffer("mesher vertices", CELLS * 20, U::STORAGE | U::COPY_SRC);
         let read = buffer("mesher read", SLOTS * 8, U::MAP_READ | U::COPY_DST);
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -124,11 +128,13 @@ impl Mesher {
         let made = {
             let Ok(data) = self.read.slice(..).get_mapped_range() else { return Vec::new() };
             let counts: &[u32] = bytemuck::cast_slice(&data);
-            // (A mesh with more indices than a slot has room for is cut short: said, for it shows as holes.)
-            for slot in (0..self.flying.len()).filter(|&slot| counts[slot] > MOST as u32) {
-                eprintln!("a chunk's mesh has {} indices, and the mesher has room for {MOST}: part of it is missing", counts[slot]);
-            }
-            self.flying.drain(..).enumerate().map(|(slot, (ticket, first, _))| Made { ticket, vertices: (first as u64 * 20, counts[SLOTS + slot] as u64 * 20), indices: ((slot * MOST) as u64 * 4, (counts[slot].min(MOST as u32) / 3 * 3) as u64 * 4) }).collect()
+            // (Each mesh's indices come after those of the slots before it.)
+            let mut before = 0u64;
+            self.flying.drain(..).enumerate().map(|(slot, (ticket, first, _))| {
+                let at = before;
+                before += counts[slot] as u64;
+                Made { ticket, vertices: (first as u64 * 20, counts[SLOTS + slot] as u64 * 20), indices: (at * 4, counts[slot] as u64 * 4) }
+            }).collect()
         };
         self.read.unmap();
         self.state.store(0, Ordering::Release);
@@ -147,11 +153,9 @@ impl Mesher {
                 break;
             }
             let (ticket, cells, tolerance) = self.waiting.pop_front().unwrap();
-            let slot = self.flying.len() as u32;
             self.flying.push((ticket, all.len() as u32 / 3, cells.len() as u32 / 3));
             slots.push([all.len() as u32 / 3, tolerance.to_bits()]);
-            // (Each cell says which slot it is of, in the top bits of its first number.)
-            all.extend(cells.chunks_exact(3).flat_map(|c| [c[0] | slot << 26, c[1], c[2]]));
+            all.extend(cells);
         }
         let count = all.len() / 3;
         // (The cells are gone through 64 at a time: those past the last say that they are none.)

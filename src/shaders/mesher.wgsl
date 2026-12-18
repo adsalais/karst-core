@@ -1,6 +1,6 @@
 // A chunk's surface made into triangles here, from its cells
 // (mesher.rs): surface nets, then made simpler in rounds of joining.
-// Several chunks at once, each in a slot. WIDE, SLOTS, MOST, ROW, ROUNDS
+// Several chunks at once, each in a slot. WIDE, SLOTS, ROW, ROUNDS
 // and the rules' numbers are written before this by mesher.rs.
 //
 // Simpler, in rounds: every vertex looks for the vertex beside it
@@ -30,7 +30,7 @@ struct Slot {
 @group(0) @binding(2) var<storage, read_write> table: array<u32>;
 // For each slot, how many indices it has, then how many vertices.
 @group(0) @binding(3) var<storage, read_write> counts: array<atomic<u32>>;
-// Each slot's indices (MOST numbers a slot), and its vertices, five numbers each, from its first cell's place.
+// The slots' indices, one slot's after another's, and each slot's vertices, five numbers each, from its first cell's place.
 @group(0) @binding(4) var<storage, read_write> indices: array<u32>;
 @group(0) @binding(5) var<storage, read_write> vertices: array<u32>;
 // Of each cell: STAYS, UNDONE (its joining to another, the last it made), USED.
@@ -60,8 +60,19 @@ const USED: u32 = 4u;
 const REFUSED: u32 = 8u;
 const NONE: u32 = 0xffffffffu;
 
-fn slot_of(word: u32) -> u32 {
-    return word >> 26u;
+// The slot a cell is of: the last whose first cell is not after it (a slot's cells follow one another).
+fn slot_at(cell: u32) -> u32 {
+    var lo = 0u;
+    var hi = level.y;
+    while (lo + 1u < hi) {
+        let middle = (lo + hi) / 2u;
+        if (slots[middle].first <= cell) {
+            lo = middle;
+        } else {
+            hi = middle;
+        }
+    }
+    return lo;
 }
 
 // Where a cell is: each of x, y, z from 0 (the cell before the chunk's first) in seven bits.
@@ -149,7 +160,7 @@ fn scatter(@builtin(global_invocation_id) id: vec3<u32>) {
         return;   // (past the last cell)
     }
     let at = at_of(word);
-    table[place(slot_of(word), at)] = cell + 1u;
+    table[place(slot_at(cell), at)] = cell + 1u;
     becomes[cell] = cell;
     let n = normalize(facing(cell));
     write_planes(cell, Planes(n.x * n, vec3<f32>(n.y * n.y, n.y * n.z, n.z * n.z), vec3<f32>(0.0), 0.0, 1.0));
@@ -172,7 +183,7 @@ fn quad_of(cell: u32, axis: u32) -> Quad {
     if (here == (((word >> (22u + axis)) & 1u) == 1u)) {
         return q;
     }
-    let slot = slot_of(word);
+    let slot = slot_at(cell);
     let at = at_of(word);
     var du = vec3<u32>(0u);
     var dv = vec3<u32>(0u);
@@ -263,7 +274,7 @@ fn propose(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let word = cells[cell * 3u];
-    let slot = slot_of(word);
+    let slot = slot_at(cell);
     let at = vec3<i32>(at_of(word));
     for (var side = 0u; side < 6u; side++) {
         var beside = at;
@@ -512,7 +523,7 @@ fn add_runs(@builtin(global_invocation_id) id: vec3<u32>) {
 
 // How many indices and vertices the cells before this one write, in its slot's mesh.
 fn before(cell: u32) -> vec2<u32> {
-    let first = slots[slot_of(cells[cell * 3u])].first;
+    let first = slots[slot_at(cell)].first;
     return vec2<u32>(atomicLoad(&best[cell]) + sums[cell / RUN * 2u], number[cell] + sums[cell / RUN * 2u + 1u])
         - vec2<u32>(atomicLoad(&best[first]) + sums[first / RUN * 2u], number[first] + sums[first / RUN * 2u + 1u]);
 }
@@ -524,7 +535,7 @@ fn number_them(@builtin(global_invocation_id) id: vec3<u32>) {
     if (cell >= arrayLength(&cells) / 3u || cells[cell * 3u] == NONE || (atomicLoad(&flags[cell]) & USED) == 0u) {
         return;
     }
-    let slot = slot_of(cells[cell * 3u]);
+    let slot = slot_at(cell);
     atomicAdd(&counts[SLOTS + slot], 1u);
     let to = (slots[slot].first + before(cell).y) * 5u;
     let p = point(cell);
@@ -541,8 +552,9 @@ fn join(@builtin(global_invocation_id) id: vec3<u32>) {
     if (!own(nth(id))) {
         return;
     }
-    let slot = slot_of(cells[nth(id) * 3u]);
-    var at = before(nth(id)).x;
+    let slot = slot_at(nth(id));
+    // (Where its indices go: after those of all the cells before it, of whatever slot. The slots' indices follow one another with nothing between.)
+    var at = atomicLoad(&best[nth(id)]) + sums[nth(id) / RUN * 2u];
     for (var axis = 0u; axis < 3u; axis++) {
         let q = quad_of(nth(id), axis);
         if (!whole(q)) {
@@ -555,10 +567,10 @@ fn join(@builtin(global_invocation_id) id: vec3<u32>) {
                 continue;
             }
             atomicAdd(&counts[slot], 3u);
-            if (at + 3u <= MOST) {
-                indices[slot * MOST + at] = before(to.x).y;
-                indices[slot * MOST + at + 1u] = before(to.y).y;
-                indices[slot * MOST + at + 2u] = before(to.z).y;
+            if (at + 3u <= arrayLength(&indices)) {
+                indices[at] = before(to.x).y;
+                indices[at + 1u] = before(to.y).y;
+                indices[at + 2u] = before(to.z).y;
             }
             at += 3u;
         }
