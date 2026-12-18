@@ -88,6 +88,19 @@ fn cell_material(cell: u32) -> u32 {
 // the cells: a bough thinner than the cone casts a pale shade with a
 // soft edge, wider than the sun would make it, and a trunk a dark one.
 const FAR_SOFT: f32 = 2.0;
+// Past where `leaves_near` reads them, a fir's needles count along a ray
+// only in the cells the crown's surface passes through, by the share of
+// the way across each that is under it, this many times over; the whole
+// cubes inside the crown count for nothing. Inside a crown the octree
+// has whole cubes of many cells, and a sun near the horizon runs along
+// their faces: all of a cube's length through needles on one side of a
+// face and none on the other, and on snow at sunrise the firs' shade
+// was in blocks a metre across. (Without the far needles the blocks
+// were gone; with the stretch from where a ray came into needles to
+// where it left them, they were not.) A ray through a crown crosses its
+// surface coming in, going out, and at each tier between. In summer a
+// fir's shade in a wood is a little paler for it.
+const FIR_SHELL: f32 = 3.0;
 fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cubes: bool, inside: u32, leaves_from: f32) -> Hit {
     let span = CHUNK * f32(WIDTH);   // a window's width in cells
     // (Never quite along an axis: no division by nothing.)
@@ -203,7 +216,17 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
                         hit.leaf_from = t;
                         hit.needles = f32(leafy == NEEDLES);
                     }
-                    hit.leaves += across * cell * select(1.0, 0.5, surface != NO_CELL);
+                    if (leafy == NEEDLES) {
+                        // (See `FIR_SHELL`.)
+                        if (surface != NO_CELL) {
+                            let d = plane(surface);
+                            let coming = dot(d.xyz, clamp(p - corner, vec3<f32>(0.0), vec3<f32>(1.0))) + d.w;
+                            let going = dot(d.xyz, clamp(p + step_dir * across - corner, vec3<f32>(0.0), vec3<f32>(1.0))) + d.w;
+                            hit.leaves += FIR_SHELL * across * cell * (max(-coming, 0.0) + max(-going, 0.0)) / max(abs(coming) + abs(going), 1e-6);
+                        }
+                    } else {
+                        hit.leaves += across * cell * select(1.0, 0.5, surface != NO_CELL);
+                    }
                     if (hit.leaves > LEAVES_DEEP) {
                         hit.t = -1.0;
                         return hit;
