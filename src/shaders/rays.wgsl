@@ -452,7 +452,7 @@ fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32, coarser
             }
             if (is_broadleaf(leafy)) {
                 leaves_crown += way * share;
-                leaves_kinds += way * share * vec4<f32>(f32(leafy == BIRCH_LEAVES), f32(leafy == GINKGO_LEAVES), 0.0, f32(leafy == WILLOW_LEAVES));
+                leaves_kinds += way * share * vec4<f32>(f32(leafy == BIRCH_LEAVES), f32(leafy == GINKGO_LEAVES), f32(leafy == MAPLE_LEAVES), f32(leafy == WILLOW_LEAVES));
             }
             // (A broadleaf's mass by the share of it that is left, evenly: see `leaf_left`.)
             let thin = select(1.0, leaf_left(cover), is_broadleaf(leafy));

@@ -56,7 +56,7 @@ struct CarpetLeaf {
     h: u32,
     h2: u32,
     lot: f32,
-    kind: u32,     // whose leaf: 0 an oak's, 1 a birch's, 2 a ginkgo's, 3 a willow's (`leaf_kind`)
+    kind: u32,     // whose leaf: 0 an oak's, 1 a birch's, 2 a ginkgo's, 3 a willow's, 4 a maple's (`leaf_kind`)
 }
 
 // What is asked of every leaf of the squares round a place before any
@@ -101,7 +101,7 @@ fn carpet_spot(cell: vec2<i32>, k: i32, layer: u32, kinds: vec4<f32>) -> CarpetS
     }
     // The size the trees draw them (`shoot_soft` in leaves.wgsl, on
     // cards of 46 cm; Karst's): an oak's 15 to 23 cm long, a birch's 10
-    // to 15, a ginkgo's 9 to 13, a willow's 8 to 12 (`LEAF_LONG`). In 16 cm
+    // to 15, a ginkgo's 9 to 13, a willow's 8 to 12, a maple's 7 to 11 (`LEAF_LONG`). In 16 cm
     // squares, halved.
     let size = 0.8 + 0.4 * f32((h2 >> 8u) & 255u) / 255.0;
     s.len = LEAF_LONG[s.kind] * size / 32.0;
@@ -129,15 +129,15 @@ fn carpet_leaf(s: CarpetSpot) -> CarpetLeaf {
 // middle? Not further than this: along it the outline is the square of
 // the way, and across it never more than 0.354 of a half-length a side
 // (`leaf_half` at its widest, twice; a birch's 0.739, a ginkgo's 1.09, a
-// willow's 0.123), the widest leaf 1.15 times that: squared, `LEAF_ACROSS`.
+// willow's 0.123, a maple's 0.939), the widest leaf 1.15 times that: squared, `LEAF_ACROSS`.
 // Most of the 27 leaves asked are further, and their outline, a power,
 // a root and a cosine each, was worked out to find them outside it.
 // How many kinds of leaf lie on the ground (`leaf_kind`: the oak's, the
-// birch's, the ginkgo's, the willow's), how long each is (cm) and how
+// birch's, the ginkgo's, the willow's, the maple's), how long each is (cm) and how
 // far across it can reach (see `leaf_reaches`).
-const LEAF_KINDS: f32 = 4.0;
-const LEAF_LONG: array<f32, 4> = array<f32, 4>(19.3, 12.4, 11.0, 10.0);
-const LEAF_ACROSS: array<f32, 4> = array<f32, 4>(0.166, 0.722, 1.57, 0.02);
+const LEAF_KINDS: f32 = 5.0;
+const LEAF_LONG: array<f32, 5> = array<f32, 5>(19.3, 12.4, 11.0, 10.0, 9.0);
+const LEAF_ACROSS: array<f32, 5> = array<f32, 5>(0.166, 0.722, 1.57, 0.02, 1.17);
 
 fn leaf_reaches(s: CarpetSpot, r: vec2<f32>, rim: f32) -> bool {
     return dot(r, r) < s.len * s.len * (rim + LEAF_ACROSS[s.kind] * rim * rim);
@@ -241,6 +241,9 @@ fn leaf_carpet(w: vec2<i32>, fr: vec2<f32>, density_in: f32, pixel: f32, kinds: 
     if (l.kind == 2u) {
         // (A ginkgo's are all of one clear yellow: the ground under one is a yellow disc.)
         leaf = mix(vec3<f32>(0.86, 0.68, 0.05), vec3<f32>(0.78, 0.56, 0.04), f32((h >> 26u) & 7u) / 7.0);
+    } else if (l.kind == 4u) {
+        // (A maple's: scarlet to orange-red.)
+        leaf = mix(vec3<f32>(0.70, 0.07, 0.04), vec3<f32>(0.78, 0.22, 0.03), f32((h >> 26u) & 7u) / 7.0);
     }
     leaf = mix(leaf, vec3<f32>(0.24, 0.135, 0.065), min(age * (0.75 + 0.25 * f32((h2 >> 4u) & 15u) / 15.0), 1.0));
     // Its detail (`leaf_relief` in leaves.wgsl).
@@ -271,10 +274,10 @@ fn leaf_carpet(w: vec2<i32>, fr: vec2<f32>, density_in: f32, pixel: f32, kinds: 
 }
 
 // The carpet's colour where single leaves are not seen.
-// (`kinds`: as `leaf_carpet`'s. Yellow by as much as the leaves there are a ginkgo's: seven in ten of its share.)
+// (`kinds`: as `leaf_carpet`'s. Yellow by as much as the leaves there are a ginkgo's, red a maple's: seven in ten of the share of each.)
 fn leaf_carpet_mean(kinds: vec4<f32>) -> vec3<f32> {
     let m = globals.clock.y;
-    return mix(mix(vec3<f32>(0.60, 0.34, 0.06), vec3<f32>(0.80, 0.61, 0.045), 0.7 * kinds.y), vec3<f32>(0.24, 0.135, 0.065), select(0.0, smoothstep(0.0, 2.0, m), m < 6.0) * 0.85);
+    return mix(mix(mix(vec3<f32>(0.60, 0.34, 0.06), vec3<f32>(0.80, 0.61, 0.045), 0.7 * kinds.y), vec3<f32>(0.73, 0.14, 0.035), 0.7 * kinds.z), vec3<f32>(0.24, 0.135, 0.065), select(0.0, smoothstep(0.0, 2.0, m), m < 6.0) * 0.85);
 }
 
 // Smooth noise, 0 to 1, with features `scale` cm wide along each axis:
