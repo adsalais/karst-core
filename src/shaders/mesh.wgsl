@@ -135,11 +135,13 @@ fn fs(v: VOut) -> Drawn {
         if (pattern < smoothstep(LEAVES_GO.x, LEAVES_GO.y, px_cm / sqrt(fewer))) {
             discard;
         }
+        // (A cherry's spray that is its flowers still: by the card's own number, as the light pass colours it.)
+        let in_flower = v.material == CHERRY_LEAVES && cherry_flowers(f32(v.card) / 255.0);
         var drawn = false;
         if (is_needles(v.material)) {
             drawn = fir_spray_seen(v.uv, pixel);
         } else {
-            drawn = shoot(leaf_kind(v.material), v.uv);
+            drawn = shoot(select(leaf_kind(v.material), CHERRY_IN_FLOWER, in_flower), v.uv);
         }
         if (!drawn) {
             discard;
@@ -152,7 +154,7 @@ fn fs(v: VOut) -> Drawn {
         // among the lit ones.)
         let facing = normalize(v.normal);
         var lit = facing * select(-1.0, 1.0, dot(facing, globals.sun.xyz) >= 0.0);
-        if (v.material == CHERRY_LEAVES && cherry_flowers() && pixel < FLOWER_RELIEF_GONE) {
+        if (in_flower && pixel < FLOWER_RELIEF_GONE) {
             // A cherry's flowers from close: their petals' relief
             // (`cherry_flower_tilt`), along the card's own two ways. It
             // goes as a pixel comes to cover a petal: from 0.01 of the
@@ -169,7 +171,8 @@ fn fs(v: VOut) -> Drawn {
         // there the leaf a pixel falls on changes as the camera moves,
         // and the card has its one number.
         var own = f32(v.card);
-        if (shoot_leaf != 0u && pixel < LEAF_OWN_GONE) {
+        // (Nor a cherry's while any of its sprays are in flower: the number says which are, here and to the light pass.)
+        if (shoot_leaf != 0u && pixel < LEAF_OWN_GONE && !(v.material == CHERRY_LEAVES && globals.clock.y > 2.0 && globals.clock.y < CHERRY_LEAFS.y)) {
             var h = (v.card * 31u + shoot_leaf) * 0x9E3779B1u;
             h = (h ^ (h >> 15u)) * 0x85EBCA77u;
             let aside = (f32((h >> 8u) & 0xFFFFu) / 65535.0 - 0.5) * 2.0 * LEAF_OWN * (1.0 - smoothstep(LEAF_OWN_FROM, LEAF_OWN_GONE, pixel));

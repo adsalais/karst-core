@@ -51,10 +51,18 @@ fn leaf_cover_of(kind: u32) -> f32 {
 }
 
 // Is a cherry's spray its flowers now, or its leaves? In flower from
-// late March to mid-April.
-fn cherry_flowers() -> bool {
-    return globals.clock.y > 2.0 && globals.clock.y < 3.6;
+// late March; each spray goes to leaf at its own date, by its number
+// (`own`, 0 to 1), the first on the 10th of April and the last on the
+// 1st of May: the crown is pink, then pink and green, then green.
+// (They all went on one day: a pink tree one morning, a green one the
+// next.)
+const CHERRY_LEAFS: vec2<f32> = vec2<f32>(3.3, 4.0);
+
+fn cherry_flowers(own: f32) -> bool {
+    return globals.clock.y > 2.0 && globals.clock.y < mix(CHERRY_LEAFS.x, CHERRY_LEAFS.y, own);
 }
+
+const CHERRY_PINK: vec3<f32> = vec3<f32>(0.85, 0.62, 0.68);
 
 // How far the leaves have turned to their autumn colour (September to mid-October).
 fn leaf_turn(m: f32) -> f32 {
@@ -65,13 +73,26 @@ fn leaf_turn(m: f32) -> f32 {
 // a number (0 to 1) that differs from spray to spray, so that a tree
 // turns spray by spray and not all in one tone. (An oak's: orange-brown
 // to rust.)
-fn season_leaf(c: vec3<f32>, kind: u32, v: f32) -> vec3<f32> {
+// The same for a crown seen whole, where single sprays are not: the
+// middle spray's, but for a cherry going from flower to leaf, which is
+// the two colours by the share of its sprays in each.
+fn season_leaf_mean(kind: u32) -> vec3<f32> {
+    let m = globals.clock.y;
+    let leaves = season_leaf(leaf_summer(kind), kind, -1.0);
+    if (kind == 4u && m > 2.0 && m < CHERRY_LEAFS.y) {
+        return mix(CHERRY_PINK, leaves, smoothstep(CHERRY_LEAFS.x, CHERRY_LEAFS.y, m));
+    }
+    return leaves;
+}
+
+// (`v` below 0: the middle spray's, and a cherry's as in leaf.)
+fn season_leaf(c: vec3<f32>, kind: u32, v_in: f32) -> vec3<f32> {
+    let v = select(v_in, 0.5, v_in < 0.0);
     let m = globals.clock.y;
     // New leaves are pale and yellow-green.
     var o = c * mix(vec3<f32>(1.0), vec3<f32>(1.32, 1.28, 0.72), leaf_fresh(m));
-    if (kind == 4u && cherry_flowers()) {
-        // (A cherry's flowers, pale pink, for as long as its sprays are drawn as flowers. Fading to the leaves' green over two weeks, the crown was grey for those weeks: leaves in a colour between the two.)
-        o = vec3<f32>(0.85, 0.62, 0.68);
+    if (kind == 4u && v_in >= 0.0 && cherry_flowers(v)) {
+        return CHERRY_PINK;
     }
     let turn = leaf_turn(m + (v - 0.5) * 0.9);
     if (turn <= 0.0) {
@@ -187,12 +208,12 @@ fn albedo(material: u32) -> vec3<f32> {
         case BIRCH: { return mix(BIRCH_CHALK, BIRCH_MARK, BIRCH_MARKED); }
         case PINE_BARK: { return vec3<f32>(0.30, 0.185, 0.125); }  // (Karst's)
         case GINKGO_BARK: { return vec3<f32>(0.33, 0.30, 0.255); }
-        case LEAVES: { return season_leaf(LEAF, 0u, 0.5); }
-        case BIRCH_LEAVES: { return season_leaf(leaf_summer(1u), 1u, 0.5); }
-        case GINKGO_LEAVES: { return season_leaf(leaf_summer(2u), 2u, 0.5); }
-        case MAPLE_LEAVES: { return season_leaf(leaf_summer(3u), 3u, 0.5); }
-        case CHERRY_LEAVES: { return season_leaf(leaf_summer(4u), 4u, 0.5); }
-        case FERN_LEAVES: { return season_leaf(leaf_summer(5u), 5u, 0.5); }
+        case LEAVES: { return season_leaf_mean(0u); }
+        case BIRCH_LEAVES: { return season_leaf_mean(1u); }
+        case GINKGO_LEAVES: { return season_leaf_mean(2u); }
+        case MAPLE_LEAVES: { return season_leaf_mean(3u); }
+        case CHERRY_LEAVES: { return season_leaf_mean(4u); }
+        case FERN_LEAVES: { return season_leaf_mean(5u); }
         case CHERRY_BARK: { return mix(mix(CHERRY_DARK, CHERRY_LINE, CHERRY_LINED), CHERRY_DARK * 0.62, CHERRY_OLD); }
         case 15u: { return vec3<f32>(0.035, 0.10, 0.045); }  // needles (Karst's)
         case JUNIPER: { return vec3<f32>(0.075, 0.125, 0.115); }
