@@ -65,6 +65,7 @@ impl Species {
         match self {
             Species::Birch => crate::terrain::BIRCH,
             Species::Pine => crate::terrain::PINE_BARK,
+            Species::Camphor => crate::terrain::CAMPHOR_BARK,
             _ => crate::terrain::BARK,
         }
     }

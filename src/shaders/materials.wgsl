@@ -560,6 +560,18 @@ fn bark(m: u32, axis: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, wide
         let crack = (1.0 - smoothstep(0.0, 0.07, min(ca, cb * 1.6))) * (1.0 - smoothstep(RELIEF_FROM * 9.0, RELIEF_GONE * 9.0, wide));
         out.colour *= mix(vec3<f32>(0.80, 0.82, 0.86), vec3<f32>(1.35, 1.05, 0.80), tone) * (1.0 - 0.78 * crack);
     }
+    if (m == CAMPHOR_BARK) {
+        // A camphor: paler and greyer than an oak, in long straight
+        // ridges with deep dark furrows between them, broken across
+        // here and there into blocks. (The breaks go as a pixel comes
+        // to cover one.)
+        let ridge = vnoise3(vec3<i32>(0), at, vec3<i32>(7, 160, 7));
+        let broken = (1.0 - smoothstep(0.0, 0.06, abs(vnoise3(vec3<i32>(11, 3, 7), at, vec3<i32>(30, 12, 30)) - 0.5))) * (1.0 - smoothstep(RELIEF_FROM * 6.0, RELIEF_GONE * 6.0, wide));
+        out.colour *= mix(vec3<f32>(0.86, 0.88, 0.92), vec3<f32>(1.14, 1.10, 1.02), ridge) * (1.0 - 0.3 * broken);
+        out.normal = normalize(out.normal - (slope - n * dot(slope, n)) * 4.6);
+        out.colour *= (0.6 + 0.8 * height) * mix(0.28, 1.0, smoothstep(0.14, 0.42, height));
+        return out;
+    }
     out.normal = normalize(out.normal - (slope - n * dot(slope, n)) * 3.6);
     out.colour *= furrowed;
     return out;

@@ -22,6 +22,8 @@ pub const BARK: u8 = 13;
 /// A birch's white bark, and a pine's plates.
 pub const BIRCH: u8 = 24;
 pub const PINE_BARK: u8 = 30;
+/// A camphor's: grey-brown, in deep straight furrows. (Not Karst's, whose camphor had the oak's bark.)
+pub const CAMPHOR_BARK: u8 = 31;
 pub const LEAVES: u8 = 14;
 /// A birch's leaves and a camphor's: as `LEAVES`, of another shape and colour. (Karst's numbers.)
 pub const BIRCH_LEAVES: u8 = 26;
