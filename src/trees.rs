@@ -1125,16 +1125,27 @@ impl Growing {
         }
     }
 
-    /// A Japanese maple: a short trunk that forks near the ground into
-    /// three to five crooked stems, which spread wider than the tree is
-    /// tall and end nearly level; the leaves in wide flat pads on and
-    /// beside them, in layers with air between.
+    /// A Japanese maple: a short trunk that gives off three to five
+    /// crooked stems near the ground, one after another, which spread
+    /// wider than the tree is tall and end nearly level; the leaves in
+    /// wide flat pads on and beside them, in layers with air between.
+    ///
+    /// Its wood is joined as an oak's (`oak`, `oak_limb`): the foot is a
+    /// bell; a stem and the trunk above it both go on the way the trunk
+    /// was running and bend apart from there, and their sections add up
+    /// to the trunk's below; a stem thins evenly to its tip; and a twig
+    /// leaves the way its stem is running and bends aside to its pad.
+    /// (The stems all left one point at their own angles, each of one
+    /// thickness to its knee, and the twigs were straight sticks set on
+    /// them: elbows everywhere.)
     fn maple(&mut self, height: f32, girth: f32) {
         let age = self.age;
-        let foot = self.bent(None, -Vec3::Y * 20.0, Vec3::ZERO, Vec3::Y * girth * 1.2, girth * 1.25, girth, 1, 0);
+        let foot = self.bent(None, -Vec3::Y * 20.0, Vec3::Y * girth * 0.7, Vec3::Y * girth * 1.6, girth * 1.4, girth * 1.02, 2, 0);
         let fork_h = height * self.rng.between((0.16, 0.26));
-        let fork = Vec3::Y * fork_h + self.around() * girth;
-        let trunk = self.bent(Some(foot), Vec3::Y * girth * 1.2, Vec3::Y * fork_h * 0.5 - fork.with_y(0.0) * 0.5, fork, girth, girth * 0.9, 2, 0);
+        let lean = self.around() * girth;
+        let begins = Vec3::Y * girth * 1.6;
+        let first = Vec3::Y * fork_h.max(girth * 2.2) + lean;
+        let trunk = self.bent(Some(foot), begins, begins.lerp(first, 0.5) - lean * 0.2, first, girth * 1.02, girth * 0.9, 2, 0);
         if age > 0.45 {
             self.roots(girth, ROOTS_MAPLE, foot);
         }
@@ -1145,28 +1156,50 @@ impl Growing {
         };
         let stems = ((self.rng.between((3.0, 6.0)).floor() * (0.6 + 0.4 * age)).round() as u32).max(3);
         let turn = self.rng.next() * std::f32::consts::TAU;
+        let (mut on, mut at, mut r, mut running) = (trunk, first, girth * 0.9, (first - begins).normalize_or(Vec3::Y));
         for i in 0..stems {
             let az = turn + (i as f32 + self.rng.between((-0.3, 0.3))) * std::f32::consts::TAU / stems as f32;
             let out = Vec3::new(az.cos(), 0.0, az.sin());
-            // (Each stem to its own layer: the lowest at 0.45 of the height, the highest at the top.)
-            let layer = fork_h + (height - fork_h) * (0.45 + 0.55 * ((i * 2) % stems) as f32 / (stems - 1) as f32);
+            // (Each stem to its own layer: the first to leave the lowest, at 0.45 of the height, the last, which is the trunk going on, to the top.)
+            let layer = fork_h + (height - fork_h) * (0.45 + 0.55 * i as f32 / (stems - 1) as f32);
             let reach = height * self.rng.between((0.5, 0.8)) * (1.25 - 0.5 * (layer - fork_h) / (height - fork_h));
-            let knee = fork + out * reach * 0.4 + Vec3::Y * (layer - fork_h) * 0.85 + self.around() * reach * 0.12;
-            let tip = fork + out * reach + Vec3::Y * (layer - fork_h);
-            let r = girth * 0.9 * (1.0 / stems as f32).powf(SHARE);
-            let mid = (r * 0.6).max(3.0).min(r);
-            let rising = self.bent(Some(trunk), fork, fork + out * reach * 0.05 + Vec3::Y * (knee.y - fork.y) * 0.6, knee, r, mid, 3, 1);
+            let share = 1.0 / (stems - i) as f32;
+            let thick = r * share.powf(SHARE);
+            let tip = Vec3::new(at.x, layer, at.z) + out * reach;
+            let knee = at + out * reach * 0.4 + Vec3::Y * (layer - at.y) * 0.85 + self.around() * reach * 0.12;
+            // (It leaves the way the trunk is running, and thins all the way: to 0.62 at its knee, to a twig at its tip.)
+            let span = (knee - at).length();
+            let mid = (thick * 0.62).max(2.6).min(thick);
+            let rising = self.bent(Some(on), at, at + running * span * 0.5, knee, thick, mid, 4, 1);
+            let heading = (knee - (at + running * span * 0.5)).normalize_or(out);
             let crook = self.around() * reach * 0.1 + Vec3::Y * reach * 0.06;
-            let level = self.bent(Some(rising), knee, knee.lerp(tip, 0.5) + crook, tip, mid, (mid * 0.5).max(2.6).min(mid), 3, 1);
+            let level_ctrl = (knee + heading * (tip - knee).length() * 0.4).lerp(knee.lerp(tip, 0.5) + crook, 0.5);
+            let level = self.bent(Some(rising), knee, level_ctrl, tip, mid, (mid * 0.3).max(1.4).min(mid), 4, 1);
             let radii = pad(self, (0.9, 1.2));
             self.parts[level as usize].leaves = Some((tip + Vec3::Y * radii.y * 0.4, radii));
             for k in 0..4 {
-                let u = (k as f32 + self.rng.next()) / 4.0;
-                let from = self.along(level, 3, u);
-                let side = Vec3::new(-out.z, 0.0, out.x) * if k % 2 == 0 { 1.0 } else { -1.0 } * w0 * self.rng.between((0.7, 1.6));
-                let c = from.1 + side + Vec3::Y * w0 * self.rng.between((0.05, 0.3));
+                let u = (k as f32 + self.rng.next()) / 4.0 * 0.9;
+                let from = self.along(level, 4, u);
+                let piece = self.parts[from.0 as usize];
+                let way = (piece.b - piece.a).normalize_or(out);
+                let side = Vec3::new(-way.z, 0.0, way.x).normalize_or(Vec3::X) * if k % 2 == 0 { 1.0 } else { -1.0 };
+                let far = w0 * self.rng.between((0.7, 1.6));
+                let c = from.1 + side * far + way * far * 0.5 + Vec3::Y * w0 * self.rng.between((0.05, 0.3));
                 let radii = pad(self, (0.7, 1.0));
-                self.bearing(from, from.1.lerp(c, 0.5) + Vec3::Y * w0 * 0.1, c, 3.0, c + Vec3::Y * radii.y * 0.4, radii);
+                // (Half as thick as the stem there, at the most, thinning to its end; out along the stem first.)
+                let twig = (from.2 * 0.5f32.powf(SHARE)).max(1.4).min(from.2);
+                let end = self.bent(Some(from.0), from.1, from.1 + way * far * 0.6 + Vec3::Y * w0 * 0.05, c, twig, (twig * 0.4).max(1.0), 3, 3);
+                self.parts[end as usize].leaves = Some((c + Vec3::Y * radii.y * 0.4, radii));
+            }
+            if i + 1 < stems {
+                // The trunk above the stem: thinner by the stem's share, leaning away from it.
+                let above = r * (1.0 - share).powf(SHARE);
+                let rise = (height * 0.05).max(girth * 1.5);
+                let next = at + (Vec3::Y * 0.7 + running * 0.3 - out * 0.55 * share.sqrt()).normalize() * rise;
+                let ctrl = at + running * rise * 0.5;
+                let last = self.bent(Some(on), at, ctrl, next, r, above, 3, 0);
+                running = (next - ctrl).normalize_or(Vec3::Y);
+                (on, at, r) = (last, next, above);
             }
         }
     }
