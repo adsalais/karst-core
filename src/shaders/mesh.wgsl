@@ -233,7 +233,17 @@ fn fs(v: VOut) -> Drawn {
         // the distance at which they fade out, a little before, and is
         // whole from there on (Karst's). (By the cards of the ring of
         // 16 cm, twice life size, the last to go.)
-        if (pattern >= smoothstep(LEAVES_GO.x - 0.5, LEAVES_GO.y - 1.5, px_cm / 2.0)) {
+        //
+        // Only in the rings that have leaves to draw, those with cells
+        // no wider than the foliage's. A coarser ring's chunk is up
+        // close only while it stands in for finer ones that have not
+        // come, flying faster than the land is made: with its mass
+        // left out too, every crown near the camera was a bare trunk
+        // and boughs over the shadow of its leaves (Karst keeps it
+        // there as well). Where such a ring is in its own place the
+        // mass is whole already: it begins where a pixel is 16 cm
+        // (`rings::PIXELS`), and the mass is whole from 12.
+        if (v.ring.y <= FOLIAGE_CELL && pattern >= smoothstep(LEAVES_GO.x - 0.5, LEAVES_GO.y - 1.5, px_cm / 2.0)) {
             discard;
         }
         // It is lit as the leaves it stands for, which face out of the
