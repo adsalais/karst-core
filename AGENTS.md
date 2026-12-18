@@ -733,6 +733,12 @@ Tried and dropped:
   triangles for 3.52 M: nothing. (It has 1.29 M with the processor's
   meshes. What held them was the blocks: see the rounds above.)
 
+- The columns of the far rings not going through the boulders'
+  squares (no boulder is as wide as a cell there, and there are many
+  squares under such a column): with 15 rings a load of 9.0 to 9.5 s
+  for 9.3 to 9.5 from 1500 m up, and 13.7 to 14.1 s for 14.0 to 14.2
+  from the ground. Less than two loads differ by.
+
 Weighed and not made:
 
 - The rays finding a cube by going down one tree of pointers, in
