@@ -42,8 +42,23 @@ use std::time::{Duration, Instant};
 pub const EMPTY: u32 = u32::MAX;
 pub const SOLID: u32 = u32::MAX - 1;
 pub const MISSING: u32 = u32::MAX - 2;
-/// How many numbers of octrees the graphics card has room for, all chunks together.
-pub const NODES: u32 = 96 << 20;
+/// How many numbers of octrees the graphics card has room for, all
+/// chunks together, where the rings' windows are `width` chunks wide.
+///
+/// By the windows' width, squared: a ring has that many columns. It
+/// was 96 M (of 2^20) whatever the width, from when a window was 28
+/// chunks wide (1280 x 720), where the octrees of a view from the
+/// ground are 58 M and those of the thickest forest found 70 M. At
+/// 1920 x 1080 the windows are 36 wide, and the same two are 115 M
+/// and 133 M: 1829 chunks of 12 088 were left out of the first, and
+/// a chunk that is left out stops no ray, and casts no shadow. This
+/// is 173 M there (726 MB), and 104 M at 28 wide.
+pub fn nodes(width: i32) -> u32 {
+    (width * width) as u32 * NODES_A_COLUMN
+}
+
+/// (That forest, the trees all round, is 108 000 numbers for each column of a ring.)
+const NODES_A_COLUMN: u32 = 140_000;
 
 /// A column of chunks: its ring, and which it is along x and z.
 type Key = (usize, i32, i32);
@@ -551,7 +566,7 @@ fn place(windows: &[IVec3; RINGS], width: i32, l: usize, c: IVec3) -> Option<usi
 impl Streamer {
     /// How many numbers of octrees are on the graphics card.
     pub fn octree_numbers(&self) -> u32 {
-        NODES - self.space.free.iter().map(|run| run.1).sum::<u32>()
+        nodes(self.width) - self.space.free.iter().map(|run| run.1).sum::<u32>()
     }
 
     /// With windows `width` chunks wide (`rings::width_for`), and only
@@ -567,7 +582,7 @@ impl Streamer {
             std::thread::Builder::new().name("land".into()).spawn(move || work(shared, send)).expect("a thread to make the land");
         }
         // (No window yet: the first `set_camera` asks for everything.)
-        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [(DVec3::INFINITY, 0.0); RINGS], eye: DVec3::ZERO, hand_over: 0.0, columns: HashMap::new(), asked: HashSet::new(), space: Space { free: vec![(0, NODES)] }, stale: [true; RINGS], meshing: Vec::new(), grids: Default::default(), there: Default::default(), marks: Default::default(), left_out: 0, parked: HashMap::new(), parked_bytes: 0, parked_room, remade: HashMap::new(), ranges: HashMap::new(), gone: Vec::new(), sent: 0, found: 0 }
+        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [(DVec3::INFINITY, 0.0); RINGS], eye: DVec3::ZERO, hand_over: 0.0, columns: HashMap::new(), asked: HashSet::new(), space: Space { free: vec![(0, nodes(width))] }, stale: [true; RINGS], meshing: Vec::new(), grids: Default::default(), there: Default::default(), marks: Default::default(), left_out: 0, parked: HashMap::new(), parked_bytes: 0, parked_room, remade: HashMap::new(), ranges: HashMap::new(), gone: Vec::new(), sent: 0, found: 0 }
     }
 
     /// Brings what is loaded to where the camera is, for rings that hand
