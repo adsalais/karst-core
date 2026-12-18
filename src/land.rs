@@ -453,12 +453,12 @@ mod tests {
 
     /// The wood's distances, worked out block by block with the sticks
     /// that count in each, are what every stick at every point gives,
-    /// wherever they are less than two cells: for the three trees, in
+    /// wherever they are less than two cells: for every species, in
     /// the rings of 1, 4 and 16 cm, in the chunks about the trunk.
     #[test]
     fn the_blocks_of_wood_leave_nothing_out() {
         let mut compared = 0;
-        for species in [trees::Species::Oak, trees::Species::Fir, trees::Species::TallOak] {
+        for species in trees::Species::ALL {
             let tree = trees::grow(species, 1, 1.0);
             for s in [1.0f32, 4.0, 16.0] {
                 let sticks = tree.wood(s);

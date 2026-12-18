@@ -47,6 +47,24 @@ pub enum Species {
     /// boughs all the way up it, each with its branches and twigs. A
     /// taller, narrower crown of many small masses.
     TallOak,
+    /// The giant of the forest: an oak's crown, half as tall again and of more limbs.
+    Camphor,
+    /// Slender, tall and narrow: boughs that go up close to a white trunk, and small light masses that hang.
+    Birch,
+    /// A leaning, crooked trunk, bare to more than half its height, and flat pads of needles on level boughs.
+    Pine,
+    /// No trunk to speak of: a few stems from the ground, each to its mass of leaves.
+    Bush,
+}
+
+impl Species {
+    #[cfg(test)]
+    pub const ALL: [Species; 7] = [Species::Oak, Species::Fir, Species::TallOak, Species::Camphor, Species::Birch, Species::Pine, Species::Bush];
+
+    /// What its foliage is made of.
+    fn leaf(self) -> u8 {
+        if matches!(self, Species::Fir | Species::Pine) { crate::terrain::NEEDLES } else { crate::terrain::LEAVES }
+    }
 }
 
 /// The orders of limb: the trunk, the boughs, the branches, the twigs.
@@ -89,8 +107,38 @@ struct Form {
 
 fn form(species: Species) -> Form {
     match species {
-        // (An oak takes only its height and girth from here: see `oak`.)
+        // (An oak takes only its height and girth from here: see `oak`. A camphor too; a bush only its height: `bush`.)
         Species::Oak => Form { height: (1300.0, 2100.0), girth: 0.036, ..form(Species::Fir) },
+        Species::Camphor => Form { height: (2400.0, 3300.0), girth: 0.030, ..form(Species::Fir) },
+        Species::Bush => Form { height: (110.0, 260.0), girth: 0.03, ..form(Species::Fir) },
+        Species::Birch => Form {
+            height: (1100.0, 1800.0),
+            girth: 0.0105,
+            orders: [
+                Habit { pieces: 6, length: (1.0, 1.0), angle: (0.0, 0.0), rise: 0.0, wander: 0.25, thick: 1.0, tip: 0.25, children: (10, 14), from: 0.35 },
+                Habit { pieces: 3, length: (0.17, 0.25), angle: (0.55, 0.9), rise: -0.1, wander: 0.3, thick: 0.45, tip: 0.35, children: (3, 4), from: 0.35 },
+                Habit { pieces: 2, length: (0.4, 0.6), angle: (0.5, 0.9), rise: -0.35, wander: 0.3, thick: 0.6, tip: 0.5, children: (1, 2), from: 0.4 },
+                Habit { pieces: 2, length: (0.5, 0.7), angle: (0.4, 0.8), rise: -0.6, wander: 0.3, thick: 0.6, tip: 0.5, children: (0, 0), from: 0.0 },
+            ],
+            narrowing: 0.6,
+            clump: 42.0,
+            flat: 1.0,
+            roots: 3,
+        },
+        Species::Pine => Form {
+            height: (800.0, 1500.0),
+            girth: 0.02,
+            orders: [
+                Habit { pieces: 5, length: (1.0, 1.0), angle: (0.0, 0.0), rise: 0.35, wander: 1.0, thick: 1.0, tip: 0.35, children: (5, 7), from: 0.5 },
+                Habit { pieces: 3, length: (0.28, 0.4), angle: (1.2, 1.55), rise: 0.15, wander: 0.4, thick: 0.5, tip: 0.35, children: (4, 5), from: 0.35 },
+                Habit { pieces: 2, length: (0.3, 0.45), angle: (0.7, 1.1), rise: 0.1, wander: 0.3, thick: 0.6, tip: 0.5, children: (2, 3), from: 0.3 },
+                Habit { pieces: 1, length: (0.4, 0.6), angle: (0.5, 0.9), rise: 0.1, wander: 0.2, thick: 0.7, tip: 0.6, children: (0, 0), from: 0.0 },
+            ],
+            narrowing: 0.3,
+            clump: 62.0,
+            flat: 0.4,
+            roots: 4,
+        },
         Species::TallOak => Form {
             height: (1000.0, 1400.0),
             girth: 0.034,
@@ -543,6 +591,8 @@ struct Growing {
     rng: Rng,
     age: f32,
     parts: Vec<Part>,
+    /// For an oak's kind of crown: how many places foliage is grown to on a full-grown tree, the most great limbs, and how big a leaf mass is, of the height.
+    crown: (f32, usize, f32),
 }
 
 impl Growing {
@@ -596,6 +646,8 @@ const SHARE: f32 = 0.44;
 /// How far an oak's crown reaches sideways and how big its leaf masses are, of its height (Karst's).
 const OAK_REACH: f32 = 0.64;
 const OAK_PAD: f32 = 0.085;
+/// A camphor's: more places, more great limbs, and smaller masses for its height (Karst's were 0.105 for an oak's 0.125).
+const CAMPHOR: (f32, usize, f32) = (44.0, 7, 0.071);
 /// How far up the trunk one great limb of an oak leaves after another, of the tree's height, at the least.
 const FORK_APART: f32 = 0.07;
 /// How much a great limb begins the way the trunk was running (1: quite; the limbs further out: `ALONG`).
@@ -675,7 +727,8 @@ impl Growing {
             self.roots(girth, count, foot);
         }
         // The places on the dome, evenly spread (a spiral), from a little over the fork up to the top; and some more over the top, where the spiral leaves few.
-        let n = ((30.0 * age.powf(1.5)) as usize).clamp(5, 38);
+        let (places, most_limbs, _) = self.crown;
+        let n = ((places * age.powf(1.5)) as usize).clamp(5, (places * 1.27) as usize);
         let (rx, ry) = (height * OAK_REACH * (0.75 + 0.25 * age), height - fork_h);
         let turn = self.rng.next() * std::f32::consts::TAU;
         let squash = self.rng.between((0.85, 1.0));
@@ -692,7 +745,7 @@ impl Growing {
         let n = ends.len();
         // The great limbs: each takes a sector of the dome.
         ends.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let limbs = ((n as f32 / 6.0).round() as usize).clamp(2, 5);
+        let limbs = ((n as f32 / 6.0).round() as usize).clamp(2, most_limbs);
         let all: Vec<Vec3> = ends.iter().map(|e| e.1).collect();
         // They do not all leave the trunk at its top, which made a pole
         // ending in a broom: the lowest-reaching leave it lowest, one
@@ -745,6 +798,44 @@ impl Growing {
         }
     }
 
+    /// A bush, as Karst grew it: stems from one stub in the ground, each
+    /// to its mass of leaves, in one of three habits: a rounded shrub, a
+    /// low spreading one, and a taller one on bare leaning stems with two
+    /// masses at the top of each.
+    fn bush(&mut self, height: f32, habit: u32) {
+        let stub = self.bent(None, -Vec3::Y * 8.0, -Vec3::Y * 2.0, Vec3::Y * 4.0, 4.0, 4.0, 1, 0);
+        let stems = match habit { 0 => (6.0, 10.0), 1 => (5.0, 9.0), _ => (4.0, 7.0) };
+        for _ in 0..self.rng.between(stems) as u32 {
+            if habit == 2 {
+                let tall = height * 1.7;
+                let top = self.around() * tall * self.rng.between((0.15, 0.45)) + Vec3::Y * tall * self.rng.between((0.65, 1.0));
+                let elbow = top * 0.5 + self.around() * tall * 0.06;
+                let stem = self.bent(Some(stub), Vec3::ZERO, elbow, top, 3.6, 2.6, 4, 2);
+                for _ in 0..2 {
+                    let rc = tall * self.rng.between((0.10, 0.17));
+                    let c = top + self.around() * rc * 0.8 - Vec3::Y * rc * self.rng.between((0.0, 0.9));
+                    let radii = Vec3::new(rc * self.rng.between((0.8, 1.3)), rc * self.rng.between((0.6, 0.9)), rc * self.rng.between((0.8, 1.3)));
+                    let twig = self.bent(Some(stem), top, top.lerp(c, 0.5) + Vec3::Y * rc * 0.15, c, 2.2, 1.2, 2, 3);
+                    self.parts[twig as usize].leaves = Some((c, radii));
+                }
+                continue;
+            }
+            let (rc, c, radii);
+            if habit == 0 {
+                rc = height * self.rng.between((0.17, 0.30));
+                c = self.around() * height * self.rng.between((0.0, 0.45)) + Vec3::Y * self.rng.between((rc * 0.5, height * 0.75));
+                radii = Vec3::new(rc * self.rng.between((0.8, 1.3)), rc * self.rng.between((0.6, 0.95)), rc * self.rng.between((0.8, 1.3)));
+            } else {
+                rc = height * self.rng.between((0.20, 0.34));
+                c = self.around() * height * self.rng.between((0.1, 0.95)) + Vec3::Y * rc * self.rng.between((0.25, 0.6));
+                radii = Vec3::new(rc * self.rng.between((0.9, 1.4)), rc * 0.5, rc * self.rng.between((0.9, 1.4)));
+            }
+            // (Out along the ground a little, then up into its mass.)
+            let stem = self.bent(Some(stub), Vec3::ZERO, c * Vec3::new(0.6, 0.25, 0.6), c, 2.5, 1.2, 3, 3);
+            self.parts[stem as usize].leaves = Some((c, radii));
+        }
+    }
+
     /// One limb of an oak and all it carries: it runs part of the way
     /// toward the places it must reach, with a kink, then divides in two.
     /// It leaves the way the wood it grows from was running (`heading`)
@@ -793,7 +884,7 @@ impl Growing {
             // no two ends alike. (The limb ran to the place at its full
             // thickness and stopped: a blunt end, with small twigs set
             // along its side.)
-            let rp = height * OAK_PAD * self.rng.between((0.6, 1.2));
+            let rp = height * self.crown.2 * self.rng.between((0.6, 1.2));
             let pad = |g: &mut Growing, k: f32| Vec3::new(rp * k * g.rng.between((0.85, 1.4)), rp * k * g.rng.between((0.5, 0.85)), rp * k * g.rng.between((0.85, 1.4)));
             let side = heading.cross(Vec3::Y).normalize_or(Vec3::X) * if self.rng.next() < 0.5 { 1.0 } else { -1.0 };
             let reach = (centre - to).length();
@@ -834,7 +925,7 @@ impl Growing {
 
 /// The tree of this species that `seed` gives, at `age` (0 to 1, full grown).
 pub fn grow(species: Species, seed: u32, age: f32) -> Skeleton {
-    let mut g = Growing { form: form(species), rng: Rng(seed.wrapping_mul(0x9E37_79B9) | 1), age: age.clamp(0.05, 1.0), parts: Vec::new() };
+    let mut g = Growing { form: form(species), rng: Rng(seed.wrapping_mul(0x9E37_79B9) | 1), age: age.clamp(0.05, 1.0), parts: Vec::new(), crown: if species == Species::Camphor { CAMPHOR } else { (30.0, 5, OAK_PAD) } };
     for _ in 0..4 {
         g.rng.next();
     }
@@ -842,8 +933,9 @@ pub fn grow(species: Species, seed: u32, age: f32) -> Skeleton {
     // (An old tree is stouter for its height than a young one.)
     let girth = height * g.form.girth * (0.6 + 0.4 * g.age);
     match species {
-        Species::Oak => g.oak(height, girth),
-        Species::Fir | Species::TallOak => {
+        Species::Oak | Species::Camphor => g.oak(height, girth),
+        Species::Bush => g.bush(height, seed % 3),
+        Species::Fir | Species::TallOak | Species::Birch | Species::Pine => {
             let lean = (Vec3::Y + g.rng.any_way() * g.form.orders[0].wander * 0.3).normalize();
             g.limb(0, None, Vec3::ZERO, lean, height, girth);
             let roots = g.form.roots;
@@ -851,7 +943,7 @@ pub fn grow(species: Species, seed: u32, age: f32) -> Skeleton {
         }
     }
     let masses: Vec<(Vec3, Vec3)> = g.parts.iter().filter_map(|p| p.leaves).collect();
-    Skeleton { foliage: Foliage::new(masses, seed), parts: g.parts, height, girth, leaf: if species == Species::Fir { crate::terrain::NEEDLES } else { crate::terrain::LEAVES }, cards: std::sync::OnceLock::new() }
+    Skeleton { foliage: Foliage::new(masses, seed), parts: g.parts, height, girth, leaf: species.leaf(), cards: std::sync::OnceLock::new() }
 }
 
 impl Skeleton {
@@ -1112,14 +1204,14 @@ pub fn standing() -> Vec<(Arc<Skeleton>, DVec3)> {
 mod tests {
     use super::*;
 
-    const ALL: [Species; 3] = [Species::Oak, Species::Fir, Species::TallOak];
+    const ALL: [Species; 7] = Species::ALL;
 
     #[test]
     fn every_part_starts_in_the_wood_of_its_parent() {
         for species in ALL {
             for (seed, age) in [(1, 1.0), (7, 0.3), (99, 0.6), (12345, 0.1)] {
                 let tree = grow(species, seed, age);
-                assert!(tree.parts.len() > 20, "{species:?} has {} parts", tree.parts.len());
+                assert!(tree.parts.len() > 8, "{species:?} has {} parts", tree.parts.len());
                 for (i, p) in tree.parts.iter().enumerate() {
                     let Some(parent) = p.parent else { continue };
                     assert!((parent as usize) < i, "part {i} comes before its parent");
@@ -1157,12 +1249,12 @@ mod tests {
                 hidden as f32 * step * step / 1e4
             };
             let fine = outline(1.0);
-            assert!(fine > 5.0, "{species:?} hides {fine} m2");
+            assert!(fine > if species == Species::Bush { 1.0 } else { 5.0 }, "{species:?} hides {fine} m2");
             assert_eq!(outline(4.0), outline(16.0), "the fine rings do not read the same foliage");
             let mut wood = tree.wood(1.0).len();
             for cell in [32.0, 64.0, 128.0, 256.0] {
                 let coarse = outline(cell);
-                println!("{species:?}: the foliage hides {fine:.0} m2 at 16 cm and finer, {coarse:.0} m2 at {cell} cm; its grid is {grid:.1} MB");
+                println!("{species:?} ({} parts, {} masses, {} cards): the foliage hides {fine:.1} m2 at 16 cm and finer, {coarse:.1} m2 at {cell} cm; its grid is {grid:.1} MB", tree.parts.len(), tree.parts.iter().filter(|p| p.leaves.is_some()).count(), tree.cards().len());
                 // (At 256 cm a fir is a cell and a half wide: said, not held to.)
                 assert!(cell > 128.0 || coarse > fine * 0.75 && coarse < fine * 1.5, "{species:?} at {cell} cm: {coarse} m2 hidden for {fine}");
                 assert!(tree.wood(cell).len() <= wood, "{species:?}: more wood at {cell} cm");
@@ -1173,7 +1265,7 @@ mod tests {
 
     #[test]
     fn every_leaf_card_knows_the_part_it_grows_on() {
-        for species in [Species::Oak, Species::Fir, Species::TallOak] {
+        for species in ALL {
             let tree = grow(species, 3, 1.0);
             assert!(!tree.cards().is_empty());
             for card in tree.cards() {
