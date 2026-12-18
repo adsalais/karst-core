@@ -110,7 +110,7 @@ const VALUED: [&str; 37] = [
     "--screenshot", "--width", "--height", "--frames", "--kept", "--loading", "--run", "--metres", "--brush", "--save", "--world", "--arch", "--plant",
     "--texture", "--tree", "--orbit", "--look", "--moved", "--age", "--seed", "--snow", "--scroll",
 ];
-const PLAIN: [&str; 12] = ["--voxels", "--steps", "--every-pixel", "--no-taa", "--fixed-exposure", "--no-occlusion", "--overlay", "--ui", "--back", "--dig", "--build", "--edit-world"];
+const PLAIN: [&str; 13] = ["--voxels", "--steps", "--every-pixel", "--no-taa", "--fixed-exposure", "--no-occlusion", "--overlay", "--ui", "--back", "--fly", "--dig", "--build", "--edit-world"];
 
 /// Says what is wrong with the command line and leaves.
 fn refuse(what: String) -> ! {
@@ -268,12 +268,15 @@ fn picture(start: Start, args: &[String], file: &str) {
     println!("loaded in {:.2} s: {columns} columns, {chunks} chunks, {:.2} M triangles, {:.0} MB on the graphics card", loading, triangles as f64 / 1e6, bytes as f64 / 1e6);
 
     if let (Some(speed), Some(metres)) = (arg::<f32>(args, "--run"), arg::<f32>(args, "--metres")) {
-        game.set_walk(true);
+        // (On foot, or with `--fly` level through the air at the camera's height, as fast as is asked and waiting for nothing.)
+        game.set_walk(!flag(args, "--fly"));
         let (forward, _, _) = game.basis();
         let flat = Vec3::new(forward.x, 0.0, forward.z).normalize();
         // (There, and with `--back` back again the same way: what was left behind is asked for once more.)
         for (way, name) in [(flat, "went"), (-flat, "came back")].into_iter().take(if flag(args, "--back") { 2 } else { 1 }) {
             let (mut gone, mut frames, mut most_waiting, mut lagging, mut worst) = (0.0, 0, 0, 0, 0f32);
+            // (The chunks standing in for finer ones: how many in all the frames, and by how many rings the coarsest of each frame was too coarse, summed and at the most.)
+            let (mut stood, mut too_coarse, mut coarsest) = (0, 0, 0);
             let (start, mut last) = (Instant::now(), Instant::now());
             let (_, asked, made) = game.streamer.cache();
             let (sent, found) = (game.streamer.sent, game.streamer.found);
@@ -293,11 +296,15 @@ fn picture(start: Start, args: &[String], file: &str) {
                 frames += 1;
                 most_waiting = most_waiting.max(game.streamer.outstanding());
                 lagging += game.streamer.draws().iter().any(|d| d.stands_in) as usize;
+                let by = game.streamer.too_coarse();
+                stood += by.len();
+                too_coarse += by.iter().copied().max().unwrap_or(0);
+                coarsest = coarsest.max(by.iter().copied().max().unwrap_or(0));
                 worst = worst.max(last.elapsed().as_secs_f32());
             }
             let took = start.elapsed().as_secs_f32();
             let (bytes, asked, made) = (game.streamer.cache().0, game.streamer.cache().1 - asked, game.streamer.cache().2 - made);
-            println!("{name} {:.1} m at {speed} m/s: {frames} frames in {took:.1} s, the longest {:.0} ms; at most {most_waiting} columns waiting; a coarser chunk was seen in place of finer ones in {lagging} frames; {made} chunks made of {asked} asked for, {} MB kept; {} chunks sent to the graphics card and {} found still on it, where {} MB are parked", gone / 100.0, worst * 1000.0, bytes >> 20, game.streamer.sent - sent, game.streamer.found - found, game.streamer.parked() >> 20);
+            println!("{name} {:.1} m at {speed} m/s: {frames} frames in {took:.1} s, the longest {:.0} ms; at most {most_waiting} columns waiting; a coarser chunk was seen in place of finer ones in {lagging} frames, {:.1} of them a frame, the coarsest {:.2} rings too coarse (at most {coarsest}); {made} chunks made of {asked} asked for, {} MB kept; {} chunks sent to the graphics card and {} found still on it, where {} MB are parked", gone / 100.0, worst * 1000.0, stood as f32 / frames as f32, too_coarse as f32 / frames as f32, bytes >> 20, game.streamer.sent - sent, game.streamer.found - found, game.streamer.parked() >> 20);
         }
     }
     if let Some(done) = arg(args, "--loading") {

@@ -1133,6 +1133,21 @@ impl Streamer {
         draws
     }
 
+    /// Of each chunk drawn where finer ones should be, which have not all
+    /// arrived (`mark`): by how many rings it is too coarse for the nearest
+    /// point of it.
+    pub fn too_coarse(&self) -> Vec<usize> {
+        let stands_in = self.draws().into_iter().filter(|d| d.stands_in);
+        stands_in
+            .map(|d| {
+                let size = rings::chunk_size(d.ring) as f64;
+                let lo = (d.chunk.as_dvec3() * size - self.eye).as_vec3();
+                let off = lo.max(-(lo + size as f32)).max(glam::Vec3::ZERO).length();
+                d.ring - (0..d.ring).find(|&l| off < self.hand_over * rings::cell(l) as f32).unwrap_or(d.ring)
+            })
+            .collect()
+    }
+
     /// How much is loaded: columns, chunks with a mesh, their triangles,
     /// and the bytes all of it takes on the graphics card.
     pub fn loaded(&self) -> (usize, usize, usize, u64) {
