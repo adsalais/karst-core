@@ -69,7 +69,15 @@ fn leaf_gone(ring: u32, p: vec3<f32>, cover: f32) -> bool {
     // (The mass is gone when three leaves in ten are left: the last are
     // single sprays. Its last cubes hung in a bare crown as dark flat
     // scraps, each a piece of its surface.)
-    return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0 >= (cover - 0.3) / 0.7;
+    return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0 >= leaf_left(cover);
+}
+
+// The share of a crown's cubes that still have their mass (`leaf_gone`).
+// A ray toward the sun, past its first 10 m, takes a broadleaf's mass as
+// that much thinner all over, not cube by cube: far along it a cube
+// that is left casts its own shape, a cube of 32 cm with crisp edges.
+fn leaf_left(cover: f32) -> f32 {
+    return clamp((cover - 0.3) / 0.7, 0.0, 1.0);
 }
 
 // Grass through the year: straw-coloured from autumn, fresh green in spring.

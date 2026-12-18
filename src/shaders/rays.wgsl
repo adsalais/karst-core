@@ -210,8 +210,10 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
                 in_unknown = true;
             } else if (leafy != 0u) {
                 // Foliage lets the ray by, and counts for nothing where it has lost its leaves.
+                // (A broadleaf's, far off, by the share of its mass that is left, evenly: see `leaf_left`.)
+                let thin = select(1.0, leaf_left(cover), leafy == LEAVES);
                 // (Nor before `leaves_from`, in a ring that holds some because the finer ones are not loaded: `leaves_near` counts that.)
-                if (!near_to_read && !(leafy == LEAVES && cover < 1.0 && leaf_gone(hit.ring, p, cover))) {
+                if (!near_to_read && thin > 0.0) {
                     if (hit.leaves == 0.0) {
                         hit.leaf_from = t;
                         hit.needles = f32(leafy == NEEDLES);
@@ -225,7 +227,7 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
                             hit.leaves += FIR_SHELL * across * cell * (max(-coming, 0.0) + max(-going, 0.0)) / max(abs(coming) + abs(going), 1e-6);
                         }
                     } else {
-                        hit.leaves += across * cell * select(1.0, 0.5, surface != NO_CELL);
+                        hit.leaves += thin * across * cell * select(1.0, 0.5, surface != NO_CELL);
                     }
                     if (hit.leaves > LEAVES_DEEP) {
                         hit.t = -1.0;
@@ -406,11 +408,13 @@ fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32, coarser
             if (leafy == LEAVES) {
                 leaves_crown += way * share;
             }
-            if (leafy != 0u && share > 0.0 && !(leafy == LEAVES && cover < 1.0 && leaf_gone(ring, p, cover))) {
+            // (A broadleaf's mass by the share of it that is left, evenly: see `leaf_left`.)
+            let thin = select(1.0, leaf_left(cover), leafy == LEAVES);
+            if (leafy != 0u && share > 0.0 && thin > 0.0) {
                 if (found.x == 0.0) {
                     found = vec3<f32>(0.0, t, f32(leafy == NEEDLES));
                 }
-                found.x += way * share;
+                found.x += thin * way * share;
                 leaves_end = t + way;
             }
         }
