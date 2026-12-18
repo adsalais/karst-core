@@ -610,7 +610,20 @@ impl Column {
         octree::build_with(&lattice, |x, y, z| {
             // (Of the shape that is deepest at one of its corners, if any is inside one.)
             let of_a_shape = (0..8).filter(|_| shapes).map(|c| at(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))).filter(|&i| made[i].0 != 0 && lattice[i] < 0).min_by_key(|&i| lattice[i]);
-            of_a_shape.map_or_else(|| (terrain::ground_material(origin.y + (y as f32 + 0.5) * s, self.ground[x + POINTS * z].normal), 0), |i| made[i])
+            of_a_shape.map_or_else(
+                || {
+                    // How high it is: its middle, but no lower and no higher than the ground at its four corners.
+                    // A wide cell's middle is far from the ground in it, and the sand goes 40 cm up from the
+                    // water: by the middle alone the far lakes' sand was wider than the same lakes' near by,
+                    // and its border went wherever the ground went through a row of cells. From 1500 m up at
+                    // 1920 x 1080 the land is 20.79 M triangles for 21.05 M, and from the ground 57.30 M for
+                    // 57.56 M. (With a ring of 82 m cells, tried and not kept, that ring was 1.88 M for 3.94 M.)
+                    let heights = [0, 1, POINTS, POINTS + 1].map(|d| self.ground[x + POINTS * z + d].height);
+                    let (lo, hi) = heights.iter().fold((f32::MAX, f32::MIN), |(lo, hi), h| (lo.min(*h), hi.max(*h)));
+                    (terrain::ground_material((origin.y + (y as f32 + 0.5) * s).clamp(lo, hi), self.ground[x + POINTS * z].normal), 0)
+                },
+                |i| made[i],
+            )
         })
     }
 }
