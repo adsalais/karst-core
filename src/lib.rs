@@ -226,11 +226,17 @@ fn picture(start: Start, args: &[String], file: &str) {
             clicked = Some(t);
         }
     }
+    let mut longest = 0f64;
     for frame in 0..frames {
+        let began = Instant::now();
         drawn = game.draw(&mut r, 1.0 / 60.0);
+        if clicked.is_some() {
+            r.wait();
+            longest = longest.max(began.elapsed().as_secs_f64() * 1e3);
+        }
         // (How long until every chunk shown is the changed one: the frames are drawn as fast as they come.)
         if game.streamer.remaking() == 0 && let Some(t) = clicked.take() {
-            println!("all of them shown {:.0} ms after the click, in frame {}", t.elapsed().as_secs_f64() * 1e3, frame + 1);
+            println!("all of them shown {:.0} ms after the click, in frame {}; the longest frame {longest:.1} ms", t.elapsed().as_secs_f64() * 1e3, frame + 1);
         }
         let image = r.read_image();
         if frame + kept >= frames {
