@@ -23,6 +23,7 @@
 //! chunks, 4 708 of them with anything in them, in 63 s of the
 //! threads' time, for 3 601 chunks and 10 s on bare land.)
 
+use crate::edits::Edit;
 use crate::gpu::{ChunkMesh, Draw, Renderer};
 use crate::land;
 use crate::mesh::{self, Mesh};
@@ -31,7 +32,8 @@ use crate::rings::{self, RINGS};
 use glam::{DVec3, IVec3};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 /// In the grid the rays read (`Streamer::grid`), in place of where a
@@ -50,6 +52,8 @@ type Key = (usize, i32, i32);
 /// foliage in it (`land::Column::draws_foliage`), and its leaf cards
 /// (`land::Column::cards`).
 struct Made {
+    /// How many changes by hand it was written with (`Cache::changed`).
+    version: AtomicU64,
     voxels: Voxels,
     leaves: bool,
     cards: Vec<crate::trees::Card>,
@@ -58,6 +62,8 @@ struct Made {
 /// What is made of a chunk for the graphics card: its mesh, and its
 /// octree as the rays have it (`Tree::for_rays`), if it has one.
 struct Finished {
+    /// How many changes by hand the chunks it is made from were written with.
+    version: AtomicU64,
     mesh: Mesh,
     rays: Option<Vec<u32>>,
 }
@@ -106,6 +112,8 @@ impl Cube {
 /// And the land its chunks are written from, while it is kept: it is
 /// 68 KB a column, and can be made again.
 struct Column {
+    /// How many changes by hand its land was made with.
+    version: AtomicU64,
     first: i32,
     count: i32,
     land: Mutex<Option<Arc<land::Column>>>,
@@ -134,23 +142,78 @@ struct Cache {
     /// How many cubes were asked for, and how many of them had to be made.
     asked: std::sync::atomic::AtomicUsize,
     made: std::sync::atomic::AtomicUsize,
+    /// Every change made by hand since the program started, in order
+    /// (`Streamer::edited`). What the cache holds is
+    /// not gone through when a change is made: each thing says how
+    /// many changes it was made with, and is made again by the first
+    /// to want it after a later change has reached it (`changed`).
+    edits: RwLock<Vec<Edit>>,
+}
+
+/// The box a chunk's octree is written from (cm): its own, and a cell
+/// further out, as far as a distance is told. `before`: and the chunks
+/// before it along each axis, which its mesh joins.
+fn reach((l, cx, cy, cz): Place, before: bool) -> (IVec3, IVec3) {
+    let (c, size, cell) = (IVec3::new(cx, cy, cz), rings::chunk_size(l), rings::cell(l));
+    ((c - before as i32) * size - cell, (c + 1) * size + cell)
+}
+
+/// The same for a whole column.
+fn reach_of_column((l, cx, cz): Key) -> (IVec3, IVec3) {
+    let ((lo, hi), far) = (reach((l, cx, 0, cz), false), i32::MAX / 2);
+    (lo.with_y(-far), hi.with_y(far))
 }
 
 impl Cache {
     fn new(room: usize) -> Cache {
-        Cache { cubes: Mutex::default(), columns: Mutex::default(), bytes: 0.into(), room, settled: 0.into(), asked: 0.into(), made: 0.into() }
+        Cache { cubes: Mutex::default(), columns: Mutex::default(), bytes: 0.into(), room, settled: 0.into(), asked: 0.into(), made: 0.into(), edits: RwLock::default() }
+    }
+
+    /// Whether a change by hand has reached the box from `lo` to `hi`,
+    /// of level `l`, since the thing that was made with `version`
+    /// changes. If none has, the thing is as good as made now, and
+    /// says so from here on.
+    fn changed(&self, version: &AtomicU64, l: usize, (lo, hi): (IVec3, IVec3)) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let edits = self.edits.read().unwrap();
+        let reached = edits[version.load(Relaxed) as usize..].iter().filter(|edit| edit.shows(rings::cell(l))).any(|edit| {
+            let (from, to) = edit.bounds();
+            from.cmple(hi).all() && to.cmpge(lo).all()
+        });
+        if !reached {
+            version.fetch_max(edits.len() as u64, Relaxed);
+        }
+        reached
+    }
+
+    /// A column the cache has that no change by hand has reached since.
+    fn kept(&self, key: Key) -> Option<Arc<Column>> {
+        let column = self.columns.lock().unwrap().get(&key).cloned()?;
+        (!self.changed(&column.version, key.0, reach_of_column(key))).then_some(column)
     }
 
     /// The column, its chunks counted the first time it is asked for.
     fn column(&self, (l, cx, cz): Key) -> Arc<Column> {
-        if let Some(column) = self.columns.lock().unwrap().get(&(l, cx, cz)) {
-            return column.clone();
+        if let Some(column) = self.kept((l, cx, cz)) {
+            return column;
         }
+        // (Counted before the land reads the changes: it has those at least.)
+        let version = self.edits.read().unwrap().len() as u64;
         let land = Arc::new(land::Column::new(l, cx, cz));
         let range = land.chunks();
         let (first, count) = (*range.start(), range.clone().count() as i32);
-        // (Two threads may have made it: the first one's is kept.)
-        let column = self.columns.lock().unwrap().entry((l, cx, cz)).or_insert_with(|| Arc::new(Column { first, count, land: Mutex::new(Some(land.clone())) })).clone();
+        // (Two threads may have made it: the first one's is kept, unless it was made with fewer changes.)
+        let column = {
+            let mut columns = self.columns.lock().unwrap();
+            match columns.get(&(l, cx, cz)) {
+                Some(column) if column.version.load(std::sync::atomic::Ordering::Relaxed) >= version => column.clone(),
+                _ => {
+                    let column = Arc::new(Column { version: version.into(), first, count, land: Mutex::new(Some(land.clone())) });
+                    columns.insert((l, cx, cz), column.clone());
+                    column
+                }
+            }
+        };
         if count <= AT_ONCE {
             // (Most columns are land two chunks high: written at once, and the land let go.)
             range.for_each(|cy| drop(self.made(&column, (l, cx, cy, cz))));
@@ -173,14 +236,30 @@ impl Cache {
         if !(column.first..column.first + column.count).contains(&cy) {
             return None;
         }
-        let cube = self.cube((l, cx, cy, cz));
+        let mut cube = self.cube((l, cx, cy, cz));
+        // (One written before a change by hand that reaches it: forgotten, and written again.)
+        if cube.made.get().is_some_and(|made| self.changed(&made.version, l, reach((l, cx, cy, cz), false))) {
+            let mut cubes = self.cubes.lock().unwrap();
+            if cubes.get(&(l, cx, cy, cz)).is_some_and(|kept| Arc::ptr_eq(kept, &cube)) {
+                cubes.remove(&(l, cx, cy, cz));
+                self.forget(&cube);
+            }
+            cube = cubes.entry((l, cx, cy, cz)).or_default().clone();
+        }
         cube.made.get_or_init(|| {
             let land = self.land(column, (l, cx, cz));
-            let made = Made { voxels: land.voxels(cy), leaves: land.draws_foliage(), cards: land.cards(cy) };
+            let made = Made { version: column.version.load(std::sync::atomic::Ordering::Relaxed).into(), voxels: land.voxels(cy), leaves: land.draws_foliage(), cards: land.cards(cy) };
             cube.count(self, made.bytes());
             made
         });
         Some(cube)
+    }
+
+    /// No longer counts a cube that has been taken out of the cache.
+    fn forget(&self, cube: &Cube) {
+        let mut counted = cube.counted.lock().unwrap();
+        self.bytes.fetch_sub(counted.0, std::sync::atomic::Ordering::Relaxed);
+        *counted = (0, true);
     }
 
     /// Forgets the cubes furthest from `eye`, if there are more than
@@ -209,10 +288,7 @@ impl Cache {
             if self.bytes.load(Relaxed) <= self.room / 10 * 9 || far < near {
                 break;
             }
-            let cube = cubes.remove(&place).unwrap();
-            let mut counted = cube.counted.lock().unwrap();
-            self.bytes.fetch_sub(counted.0, Relaxed);
-            *counted = (0, true);
+            self.forget(&cubes.remove(&place).unwrap());
         }
         self.settled.store(self.bytes.load(Relaxed), Relaxed);
     }
@@ -253,7 +329,8 @@ fn load(cache: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Loaded {
             let cube = cache.made(&column, (l, cx, cy, cz)).unwrap();
             cache.asked.fetch_add(1, Relaxed);
             let kept = cube.finished.lock().unwrap().take();
-            let finished = kept.inspect(|finished| cube.discount(cache, finished.bytes())).unwrap_or_else(|| {
+            // (Not one made before a change by hand that reaches it.)
+            let finished = kept.inspect(|finished| cube.discount(cache, finished.bytes())).filter(|finished| !cache.changed(&finished.version, l, reach((l, cx, cy, cz), true))).unwrap_or_else(|| {
                 cache.made.fetch_add(1, Relaxed);
                 let made = cube.made.get().unwrap();
                 // (The eight chunks a mesh is made from: this one and those before it along x, y and z.)
@@ -264,7 +341,8 @@ fn load(cache: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Loaded {
                     cache.made(other, (l, cx - dx, cy - dy, cz - dz))
                 });
                 let mesh = mesh::with_cards(&made.cards, rings::cell(l) as f32, mesh::mesh(std::array::from_fn(|n| near[n].as_ref().and_then(|cube| cube.made.get().unwrap().voxels.tree())), made.leaves, l));
-                Finished { mesh, rays: made.voxels.tree().map(Tree::for_rays) }
+                let version = near.iter().flatten().map(|cube| cube.made.get().unwrap().version.load(Relaxed)).min().unwrap();
+                Finished { version: version.into(), mesh, rays: made.voxels.tree().map(Tree::for_rays) }
             });
             (cy, cube, finished)
         })
@@ -378,12 +456,17 @@ fn release(parked: &mut HashMap<Place, Chunk>, bytes: &mut u64, space: &mut Spac
         }
         let chunk = parked.remove(&place).unwrap();
         *bytes -= chunk.bytes();
-        if chunk.nodes > 0 {
-            space.give(chunk.voxels, chunk.nodes);
-        }
-        if let Some(mesh) = chunk.mesh {
-            r.free(mesh);
-        }
+        let_go(chunk, space, r);
+    }
+}
+
+/// Takes a chunk off the graphics card.
+fn let_go(chunk: Chunk, space: &mut Space, r: &mut Renderer) {
+    if chunk.nodes > 0 {
+        space.give(chunk.voxels, chunk.nodes);
+    }
+    if let Some(mesh) = chunk.mesh {
+        r.free(mesh);
     }
 }
 
@@ -424,6 +507,14 @@ pub struct Streamer {
     parked: HashMap<Place, Chunk>,
     parked_bytes: u64,
     parked_room: u64,
+    /// The chunks shown that a change by hand has reached (`edited`):
+    /// each stays as it was until the chunk made again is there to take
+    /// its place, mesh and all, so that nothing is missing meanwhile.
+    remade: HashSet<Place>,
+    /// Those made again whose surface the graphics card has still to make.
+    coming: HashMap<Place, Chunk>,
+    /// Chunks to be taken off the graphics card at the next `pump`.
+    gone: Vec<Chunk>,
     /// How many chunks were sent to the graphics card, and how many were found still on it.
     pub sent: usize,
     pub found: usize,
@@ -471,14 +562,23 @@ impl Streamer {
             std::thread::Builder::new().name("land".into()).spawn(move || work(shared, send)).expect("a thread to make the land");
         }
         // (No window yet: the first `set_camera` asks for everything.)
-        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [(DVec3::INFINITY, 0.0); RINGS], eye: DVec3::ZERO, hand_over: 0.0, columns: HashMap::new(), asked: HashSet::new(), space: Space { free: vec![(0, NODES)] }, stale: [true; RINGS], meshing: Vec::new(), grids: Default::default(), there: Default::default(), marks: Default::default(), left_out: 0, parked: HashMap::new(), parked_bytes: 0, parked_room, sent: 0, found: 0 }
+        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [(DVec3::INFINITY, 0.0); RINGS], eye: DVec3::ZERO, hand_over: 0.0, columns: HashMap::new(), asked: HashSet::new(), space: Space { free: vec![(0, NODES)] }, stale: [true; RINGS], meshing: Vec::new(), grids: Default::default(), there: Default::default(), marks: Default::default(), left_out: 0, parked: HashMap::new(), parked_bytes: 0, parked_room, remade: HashSet::new(), coming: HashMap::new(), gone: Vec::new(), sent: 0, found: 0 }
     }
 
     /// Brings what is loaded to where the camera is, for rings that hand
     /// over at `hand_over` of their cells: drops the columns no longer
     /// kept and asks for those now wanted.
     pub fn set_camera(&mut self, eye: DVec3, hand_over: f32) {
-        let Streamer { shared, width, windows, last, columns, asked, stale, rings: loaded, parked, parked_bytes, found, .. } = self;
+        let Streamer { shared, width, windows, last, columns, asked, stale, rings: loaded, parked, parked_bytes, found, remade, gone, .. } = self;
+        // (A chunk no longer shown is kept on the graphics card, but not one a change by hand has reached.)
+        let mut park = |place: Place, chunk: Chunk, parked: &mut HashMap<Place, Chunk>, parked_bytes: &mut u64| {
+            if remade.remove(&place) {
+                gone.push(chunk);
+            } else {
+                *parked_bytes += chunk.bytes();
+                parked.insert(place, chunk);
+            }
+        };
         let hand_over = hand_over.min(rings::most_in(*width));
         (self.eye, self.hand_over) = (eye, hand_over);
         let mut queue = shared.queue.lock().unwrap();
@@ -500,8 +600,7 @@ impl Streamer {
             columns.retain(|key, stored| {
                 if !stays(key) {
                     for (cy, chunk) in stored.chunks.drain() {
-                        *parked_bytes += chunk.bytes();
-                        parked.insert((l, key.1, cy, key.2), chunk);
+                        park((l, key.1, cy, key.2), chunk, parked, parked_bytes);
                     }
                     stale[l] = true;
                 }
@@ -515,8 +614,7 @@ impl Streamer {
                 let kept = rings::band(l, key.1, key.2, eye, hand_over, 2.0);
                 for cy in stored.chunks.keys().copied().filter(|cy| !(kept.0..=kept.1).contains(cy)).collect::<Vec<_>>() {
                     let chunk = stored.chunks.remove(&cy).unwrap();
-                    *parked_bytes += chunk.bytes();
-                    parked.insert((l, key.1, cy, key.2), chunk);
+                    park((l, key.1, cy, key.2), chunk, parked, parked_bytes);
                     stale[l] = true;
                 }
                 let wanted = rings::band(l, key.1, key.2, eye, hand_over, 1.0);
@@ -543,7 +641,7 @@ impl Streamer {
                     if l < *loaded && rings::wanted(l, x, z, eye, hand_over) && !columns.contains_key(&(l, x, z)) && !asked.contains(&(l, x, z)) {
                         let wanted = rings::band(l, x, z, eye, hand_over, 1.0);
                         // (A column that was here before: what is still on the graphics card of it is taken back, and it is asked for only if that is not all.)
-                        if let Some((first, count)) = shared.cache.columns.lock().unwrap().get(&(l, x, z)).map(|c| (c.first, c.count)) {
+                        if let Some((first, count)) = shared.cache.kept((l, x, z)).map(|c| (c.first, c.count)) {
                             let mut stored = Stored { first, count, chunks: HashMap::new() };
                             for cy in stored.lacks(wanted) {
                                 if let Some(chunk) = parked.remove(&(l, x, cy, z)) {
@@ -595,10 +693,20 @@ impl Streamer {
             }
             let kept = rings::band(key.0, key.1, key.2, self.eye, self.hand_over, 2.0);
             let stored = self.columns.entry(key).or_insert(Stored { first, count, chunks: HashMap::new() });
+            // (A block built over a column, or a hole dug under it: it has more chunks than it had.)
+            (stored.first, stored.count) = (first, count);
+            let mut again = Vec::new();
             for (cy, cube, mut finished) in chunks {
                 let made = cube.made.get().unwrap();
+                let place = (key.0, key.1, cy, key.2);
+                // (One made before a change by hand that reaches it: asked for again.)
+                if cache.changed(&finished.version, key.0, reach(place, true)) {
+                    again.push(cy);
+                    continue;
+                }
                 // (One that came twice.)
-                if stored.chunks.contains_key(&cy) {
+                let shown = stored.chunks.contains_key(&cy);
+                if shown && (!self.remade.contains(&place) || self.coming.contains_key(&place)) {
                     continue;
                 }
                 // (A chunk the camera has left behind since.)
@@ -637,10 +745,18 @@ impl Streamer {
                 if mesh.as_ref().is_some_and(ChunkMesh::waiting) {
                     self.meshing.push((key.0, key.1, cy, key.2));
                 }
-                stored.chunks.insert(cy, Chunk { mesh, voxels, nodes });
+                let chunk = Chunk { mesh, voxels, nodes };
+                if shown && chunk.mesh.as_ref().is_some_and(ChunkMesh::waiting) {
+                    // (In place of the one shown, once its surface is made: below.)
+                    self.coming.insert(place, chunk);
+                } else {
+                    self.remade.remove(&place);
+                    self.gone.extend(stored.chunks.insert(cy, chunk));
+                }
             }
             // (The camera moved while it was being made: the rest is asked for.)
-            let lacks = stored.lacks(rings::band(key.0, key.1, key.2, self.eye, self.hand_over, 1.0));
+            let mut lacks = stored.lacks(rings::band(key.0, key.1, key.2, self.eye, self.hand_over, 1.0));
+            lacks.extend(again);
             if !lacks.is_empty() && self.asked.insert(key) {
                 self.shared.queue.lock().unwrap().jobs.push((key, lacks));
                 self.shared.wake.notify_one();
@@ -648,9 +764,26 @@ impl Streamer {
             self.stale[key.0] = true;
         }
         // The chunks whose surface the graphics card has made since: they are there now.
-        let Streamer { meshing, columns, parked, parked_bytes, stale, .. } = self;
+        let Streamer { meshing, columns, parked, parked_bytes, stale, coming, remade, gone, space, .. } = self;
         meshing.retain(|&(l, cx, cy, cz)| {
-            if let Some(chunk) = columns.get_mut(&(l, cx, cz)).and_then(|column| column.chunks.get_mut(&cy)) {
+            if let Some(chunk) = coming.get_mut(&(l, cx, cy, cz)) {
+                // One made again after a change by hand: it takes the place of the one shown, if that is still shown.
+                let mesh = chunk.mesh.as_mut().unwrap();
+                r.surface(mesh);
+                if mesh.waiting() {
+                    return true;
+                }
+                let chunk = coming.remove(&(l, cx, cy, cz)).unwrap();
+                match columns.get_mut(&(l, cx, cz)).and_then(|column| column.chunks.get_mut(&cy)) {
+                    Some(shown) => {
+                        gone.push(std::mem::replace(shown, chunk));
+                        remade.remove(&(l, cx, cy, cz));
+                        stale[l] = true;
+                    }
+                    None => gone.push(chunk),
+                }
+                false
+            } else if let Some(chunk) = columns.get_mut(&(l, cx, cz)).and_then(|column| column.chunks.get_mut(&cy)) {
                 let Some(mesh) = chunk.mesh.as_mut().filter(|mesh| mesh.waiting()) else { return false };
                 if r.surface(mesh) {
                     stale[l] = true;
@@ -667,6 +800,9 @@ impl Streamer {
                 false
             }
         });
+        for chunk in gone.drain(..) {
+            let_go(chunk, space, r);
+        }
         if self.parked_bytes > self.parked_room {
             release(&mut self.parked, &mut self.parked_bytes, &mut self.space, r, self.eye, self.parked_room / 10 * 9);
         }
@@ -675,6 +811,49 @@ impl Streamer {
         if changed {
             self.mark();
         }
+    }
+
+    /// A change by hand has been made (`edits::add`, before this). The
+    /// chunks it reaches are asked for again, at every level, and so
+    /// are those next after them along each axis, whose meshes join
+    /// theirs: the threads that make the land write them, and each
+    /// takes the place of the one shown when it comes. Nothing is
+    /// worked out here.
+    pub fn edited(&mut self, edit: &Edit) {
+        let (lo, hi) = edit.bounds();
+        self.shared.cache.edits.write().unwrap().push(*edit);
+        let mut queue = self.shared.queue.lock().unwrap();
+        for l in (0..self.rings).filter(|&l| edit.shows(rings::cell(l))) {
+            let (size, cell) = (rings::chunk_size(l), rings::cell(l));
+            let (from, to) = ((lo - cell).div_euclid(IVec3::splat(size)), (hi + cell).div_euclid(IVec3::splat(size)) + 1);
+            for cz in from.z..=to.z {
+                for cx in from.x..=to.x {
+                    for cy in from.y..=to.y {
+                        let place = (l, cx, cy, cz);
+                        // (What is on the graphics card of it and not shown is as it was: let go.)
+                        if let Some(chunk) = self.parked.remove(&place) {
+                            self.parked_bytes -= chunk.bytes();
+                            self.gone.push(chunk);
+                        }
+                        self.gone.extend(self.coming.remove(&place));
+                        if self.columns.get(&(l, cx, cz)).is_some_and(|stored| stored.chunks.contains_key(&cy)) {
+                            self.remade.insert(place);
+                        }
+                    }
+                    if self.columns.contains_key(&(l, cx, cz)) {
+                        self.asked.insert((l, cx, cz));
+                        queue.jobs.push(((l, cx, cz), (from.y..=to.y).collect()));
+                    }
+                }
+            }
+        }
+        drop(queue);
+        self.shared.wake.notify_all();
+    }
+
+    /// How many chunks shown are still as they were before a change by hand that reached them.
+    pub fn remaking(&self) -> usize {
+        self.remade.len()
     }
 
     /// How far `p` (cm) is from the surface (cm), negative inside, by the

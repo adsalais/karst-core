@@ -9,7 +9,8 @@ use crate::terrain::{self, Boulder};
 use crate::trees::{self, Skeleton, Stick};
 use std::sync::Arc;
 
-use glam::Vec3;
+use crate::edits::Edit;
+use glam::{IVec3, Vec3};
 
 /// The ground at a lattice point.
 struct Ground {
@@ -184,6 +185,8 @@ pub struct Column {
     foliage: Vec<(Arc<Skeleton>, Vec3)>,
     /// The leaf cards whose feet are in it, as its ring draws them.
     cards: Vec<trees::Card>,
+    /// What was changed by hand in it (`edits`), in order, each with its middle from the column's corner (cm).
+    edits: Vec<(Vec3, Edit)>,
     /// The lowest and highest the surface gets in it (cm).
     low: f32,
     high: f32,
@@ -250,7 +253,17 @@ impl Column {
         for (lo, hi) in foliage.iter().filter_map(|(tree, foot)| tree.foliage.bounds().map(|(lo, hi)| (lo.y + foot.y - trees::Foliage::reach(s as f32), hi.y + foot.y + trees::Foliage::reach(s as f32)))) {
             (low, top) = (low.min(lo), top.max(hi));
         }
-        Column { l, ground, boulders, sticks, known, foliage, cards, low, high: top }
+        // What was changed by hand: a hole may go under the lowest ground, and a block stand over all the rest.
+        // (One cell further out than its shape: a distance is told that far.)
+        let reach = IVec3::new(s, 0, s);
+        let edits: Vec<(Vec3, Edit)> = crate::edits::reaching(IVec3::new(x0, i32::MIN, z0) - reach, IVec3::new(x0 + far, i32::MAX, z0 + far) + reach).into_iter().filter(|edit| edit.shows(s)).map(|edit| ((edit.at - IVec3::new(x0, 0, z0)).as_vec3(), edit)).collect();
+        for (at, edit) in &edits {
+            low = low.min(at.y - edit.size);
+            if edit.material.is_some() {
+                top = top.max(at.y + edit.size);
+            }
+        }
+        Column { l, ground, boulders, sticks, known, foliage, cards, edits, low, high: top }
     }
 
     /// The chunks of the column that the surface may pass through, bottom
@@ -326,7 +339,8 @@ impl Column {
         let wood = wood(&self.sticks, &self.known, origin, s);
         let over_the_ground = near.iter().all(|&(_, hi)| hi < 0);
         let reaches = |lo: Vec3, hi: Vec3| lo.cmple(origin + (POINTS - 1) as f32 * s).all() && hi.cmpge(origin).all();
-        if over_the_ground && !leafy && wood.iter().all(|w| w.2.iter().all(|w| w.0 >= s)) && !self.boulders.iter().any(|b| reaches(b.centre - b.radii, b.centre + b.radii)) {
+        let built = self.edits.iter().any(|(at, edit)| edit.material.is_some() && reaches(*at - edit.size - s, *at + edit.size + s));
+        if over_the_ground && !leafy && !built && wood.iter().all(|w| w.2.iter().all(|w| w.0 >= s)) && !self.boulders.iter().any(|b| reaches(b.centre - b.radii, b.centre + b.radii)) {
             return Voxels::Empty;
         }
         // (Each array is written once, and only if the chunk needs it:
@@ -342,7 +356,7 @@ impl Column {
         };
         // A shape's own material, where it is nearer than the ground, and
         // for wood its direction: none where the chunk is land alone.
-        let shapes = leafy || !wood.is_empty() || !self.boulders.is_empty();
+        let shapes = leafy || !wood.is_empty() || !self.boulders.is_empty() || !self.edits.is_empty();
         let mut made = vec![(0u8, 0u8); if shapes { lattice.len() } else { 0 }];
         for b in &self.boulders {
             let lo = ((b.centre - b.radii - origin) / s).floor().max(Vec3::ZERO);
@@ -400,6 +414,34 @@ impl Column {
             if d < from_ground(&self.ground[i % POINTS + POINTS * (i / POINTS % POINTS)], i / (POINTS * POINTS)) && kept(d) <= lattice[i] {
                 lattice[i] = kept(d);
                 made[i] = bark;
+            }
+        }
+        // What was changed by hand, last and in the order it was made:
+        // a block is one more shape, and a hole takes away whatever is
+        // there, the ground, a boulder or a tree's wood. What a hole
+        // lays bare of the ground is rock, not the grass that was on it.
+        for (middle, edit) in &self.edits {
+            let lo = ((*middle - edit.size - origin) / s - 1.0).floor().max(Vec3::ZERO);
+            let hi = ((*middle + edit.size - origin) / s + 1.0).ceil().min(Vec3::splat(POINTS as f32 - 1.0));
+            if hi.cmplt(lo).any() {
+                continue;
+            }
+            for y in lo.y as usize..=hi.y as usize {
+                for z in lo.z as usize..=hi.z as usize {
+                    for x in lo.x as usize..=hi.x as usize {
+                        let (i, d) = (at(x, y, z), edit.distance(origin + Vec3::new(x as f32, y as f32, z as f32) * s - *middle));
+                        match edit.material {
+                            Some(material) if kept(d) < lattice[i] => (lattice[i], made[i]) = (kept(d), (material, 0)),
+                            None if kept(-d) > lattice[i] => {
+                                lattice[i] = kept(-d);
+                                if made[i].0 == 0 {
+                                    made[i] = (terrain::ROCK, 0);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
             }
         }
         octree::build_with(&lattice, |x, y, z| {
@@ -520,6 +562,40 @@ mod tests {
         let both: Vec<f32> = known(a).into_iter().zip(known(b)).filter_map(|(a, b)| Some((a? - b?).abs())).collect();
         assert!(both.len() > 1000);
         (both.iter().sum::<f32>() / both.len() as f32, both.iter().fold(0.0, |m: f32, &d| m.max(d)))
+    }
+
+    /// A hole dug and a block built are in the land that is written
+    /// after: air where the ground was, rock where the air was, and
+    /// the column has the chunks the block stands in. In cells too
+    /// wide for them to count, the land is as it was.
+    #[test]
+    fn a_hole_and_a_block_are_written_into_the_land() {
+        use crate::edits::{self, Shape};
+        // (Far from where the other tests look: the list of changes is the program's one.)
+        let (x, z) = (7_300_040, -2_100_040);
+        let ground = terrain::height(x, z) as i32;
+        let at = |l: usize, y: i32| {
+            let size = rings::chunk_size(l);
+            let column = Column::new(l, x.div_euclid(size), z.div_euclid(size));
+            let cy = y.div_euclid(size);
+            if cy < *column.chunks().start() {
+                return -1.0;
+            }
+            if cy > *column.chunks().end() {
+                return 1.0;
+            }
+            column.voxels(cy).distance(Vec3::new(x.rem_euclid(size) as f32, y.rem_euclid(size) as f32, z.rem_euclid(size) as f32) / rings::cell(l) as f32)
+        };
+        assert!(at(0, ground - 30) < 0.0 && at(0, ground + 300) > 0.0 && at(2, ground - 30) < 0.0);
+        edits::add(Edit { at: IVec3::new(x, ground, z), size: 50.0, shape: Shape::Ball, material: None });
+        edits::add(Edit { at: IVec3::new(x, ground + 300, z), size: 20.0, shape: Shape::Block, material: Some(terrain::ROCK) });
+        for l in [0, 2] {
+            assert!(at(l, ground - 30) > 0.0, "cells of {} cm: no hole", rings::cell(l));
+            assert!(at(l, ground + 300) < 0.0, "cells of {} cm: no block", rings::cell(l));
+            assert!(at(l, ground - 70) < 0.0 && at(l, ground + 200) > 0.0);
+        }
+        // (Cells of 5.12 m: neither counts.)
+        assert!(at(9, ground - 30) < 0.0 && at(9, ground + 300) > 0.0);
     }
 
     /// A chunk made from the eight finer ones has its surface where the land itself would put it, and still has when those were made that way too.

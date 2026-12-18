@@ -1,5 +1,6 @@
 //! The camera and the world round it: what the window and the pictures share.
 
+use crate::edits::{self, Edit, Shape};
 use crate::gpu::{Drawn, Renderer, View};
 use crate::hud::{self, Clock, Loading, Screen, Slider};
 use crate::viewer::{Entry, MENU};
@@ -58,6 +59,8 @@ pub struct Game {
     /// The exposure follows how bright the picture is.
     pub exposure: bool,
     pub streamer: Streamer,
+    /// How large a block a click builds: half its width (cm). A hole is dug `DIG_WIDER` times as wide.
+    pub brush: f32,
     /// The world is still loading for the first time.
     loading: bool,
     /// The most columns that were waiting at once while it did.
@@ -87,6 +90,12 @@ pub struct Game {
     drawn: Drawn,
 }
 
+/// How far a click reaches (cm).
+const REACH: f64 = 6000.0;
+/// The smallest and the largest the brush gets (cm), and how much wider than it a hole is dug.
+const BRUSH: (f32, f32) = (3.0, 400.0);
+const DIG_WIDER: f32 = 2.5;
+
 /// The land's height as it is generated (cm). Only for placing the camera
 /// before anything is loaded, and for saying where it is in the same
 /// terms: what is in the way is asked of the octrees (walk.rs).
@@ -101,7 +110,59 @@ impl Game {
     #[allow(clippy::too_many_arguments)]
     pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), height: u32, pixels: f32, loaded: usize, cache: (usize, u64)) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
-        Game { eye: DVec3::new(x, ground(x, z) + above * 100.0, z), yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(ring_width(height, pixels), loaded, cache.0, cache.1), loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
+        Game { eye: DVec3::new(x, ground(x, z) + above * 100.0, z), yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(ring_width(height, pixels), loaded, cache.0, cache.1), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
+    }
+
+    /// Where the middle of the window looks at the world, no further
+    /// than `REACH`, and which way the surface faces there: asked of
+    /// the octrees, a step at a time, each as long as the surface is
+    /// far. None if nothing is within reach, or the eye is in the ground.
+    fn aimed(&self) -> Option<(DVec3, Vec3)> {
+        let ahead = self.basis().0.as_dvec3();
+        let (mut along, mut before) = (0.0, None);
+        while along < REACH {
+            let d = self.streamer.distance(self.eye + ahead * along)? as f64;
+            if d <= 0.0 {
+                // (Between the last step outside and this one: halved until it is to a 250th of the step.)
+                let (mut out, mut inside) = (before?, along);
+                for _ in 0..8 {
+                    let middle = (out + inside) / 2.0;
+                    if self.streamer.distance(self.eye + ahead * middle)? <= 0.0 { inside = middle } else { out = middle }
+                }
+                let hit = self.eye + ahead * out;
+                let slope = |axis: DVec3| Some(self.streamer.distance(hit + axis)? - self.streamer.distance(hit - axis)?);
+                return Some((hit, Vec3::new(slope(DVec3::X)?, slope(DVec3::Y)?, slope(DVec3::Z)?).normalize_or(Vec3::Y)));
+            }
+            before = Some(along);
+            along += d.max(0.5);
+        }
+        None
+    }
+
+    /// A click: digs a round hole where the middle of the window looks,
+    /// or builds a block of rock that stands on the surface there, on
+    /// the side it faces most. Returns whether anything was in reach.
+    /// (The list of changes is added to and the streamer told: the
+    /// chunks are written again by the threads that make the land.)
+    pub fn click(&mut self, build: bool) -> bool {
+        let Some((hit, facing)) = self.aimed() else { return false };
+        let edit = if build {
+            let half = self.brush.round();
+            let side = (0..3).max_by(|&a, &b| facing[a].abs().total_cmp(&facing[b].abs())).unwrap();
+            let mut at = hit.round().as_ivec3();
+            at[side] += (half * facing[side].signum()) as i32;
+            Edit { at, size: half, shape: Shape::Block, material: Some(terrain::ROCK) }
+        } else {
+            Edit { at: hit.round().as_ivec3(), size: (self.brush * DIG_WIDER).min(BRUSH.1), shape: Shape::Ball, material: None }
+        };
+        edits::add(edit);
+        self.streamer.edited(&edit);
+        true
+    }
+
+    /// The wheel: a larger brush, or a smaller.
+    pub fn resize_brush(&mut self, larger: bool) {
+        self.brush = (self.brush * if larger { 1.25 } else { 0.8 }).clamp(BRUSH.0, BRUSH.1);
     }
 
     /// The ways the camera looks, to its right and up.
@@ -267,6 +328,7 @@ impl Game {
             self.hour.map_or(format!("SUN {:.2} {:.2}", self.sun.0, self.sun.1), |hour| format!("HOUR {hour:.2} M {:.2}", self.month)),
             // How far the finest ring reaches (m), and how many chunks wide a ring's window is.
             format!("RING {:.2}M / {}", self.hand_over / 100.0, self.streamer.width),
+            format!("BRUSH {:.0}CM", self.brush),
         ];
     }
 
