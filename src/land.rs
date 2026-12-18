@@ -268,7 +268,9 @@ impl Column {
         }
         let top = boulders.iter().map(|b| b.centre.y + b.radii.y).fold(high, f32::max);
         let mut top = sticks.iter().map(|w| w.a.y.max(w.b.y) + w.ra + w.blend * 0.25).fold(top, f32::max);
-        for (lo, hi) in foliage.iter().filter_map(|(tree, foot)| tree.foliage.bounds().map(|(lo, hi)| (lo.y + foot.y - trees::Foliage::reach(s as f32), hi.y + foot.y + trees::Foliage::reach(s as f32)))) {
+        // (As far as the foliage goes in the cells the surface is made from, which may be the next ring's: `chunks`.)
+        let further = trees::Foliage::reach(crate::mesh::meshed(l) as f32);
+        for (lo, hi) in foliage.iter().filter_map(|(tree, foot)| tree.foliage.bounds().map(|(lo, hi)| (lo.y + foot.y - further, hi.y + foot.y + further))) {
             (low, top) = (low.min(lo), top.max(hi));
         }
         // (The chunks the world has a shape in are the column's too, whatever the land does there.)
@@ -417,7 +419,9 @@ impl Column {
             return far_down..=far_down - 1;
         }
         let size = rings::chunk_size(self.l) as f32;
-        let s = rings::cell(self.l) as f32;
+        // (A cell further: of those the surface is made from, which may be the next ring's and twice as
+        // wide, `mesh::from_wider`. A chunk the column had not would have none of its surface drawn.)
+        let s = crate::mesh::meshed(self.l) as f32;
         ((self.low - s) / size).floor() as i32..=((self.high + s) / size).floor() as i32
     }
 

@@ -733,6 +733,19 @@ Tried and dropped:
   triangles for 3.52 M: nothing. (It has 1.29 M with the processor's
   meshes. What held them was the blocks: see the rounds above.)
 
+- The surface of the rings finer than the foliage's cells (16 cm)
+  made from the next ring's cells, as the rings past them are
+  (`mesh::from_wider`): 31.0 M triangles from the ground at
+  1920 x 1080 for the 34.3 M of stopping at that ring, and holes in
+  the ground round every bush and low bough. Those rings leave the
+  foliage's masses out of their meshes, and a wider cell that a mass
+  shares with the ground is the mass's: from 50 m straight up, 4903
+  pixels with nothing drawn on them for 53.
+- For the same meshes, a column's top chunk taking the wider cells
+  over it too, and its bottom one those under it, drawn from a
+  little under the chunk: not needed. No wider cell was there in any
+  view tried, and a column now has the chunks they would be in.
+
 Weighed and not made:
 
 - The rays finding a cube by going down one tree of pointers, in

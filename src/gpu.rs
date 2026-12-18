@@ -163,7 +163,7 @@ pub struct ChunkMesh {
     waiting: Option<u32>,
     /// Whether any of it is a tree's foliage.
     leaves: bool,
-    /// Its surface was made from cells twice as wide as its ring's (`mesh::wider`).
+    /// Its surface was made from cells twice as wide as its ring's (`mesh::from_wider`).
     wider: bool,
 }
 
