@@ -120,6 +120,9 @@ fn leaf(kind: u32, d: vec2<f32>, dir: vec2<f32>, len: f32, blur: f32) -> f32 {
 // covered: the one that covers most is the one seen.
 var<private> shoot_leaf: u32;
 
+// The kind `shoot_soft` is asked for a cherry's spray that is its flowers still (mesh.wgsl, by the card: `cherry_flowers`).
+const CHERRY_IN_FLOWER: u32 = 6u;
+
 fn leaf_over(covered: f32, more: f32, which: u32) -> f32 {
     if (more > covered) {
         shoot_leaf = which;
@@ -164,7 +167,7 @@ fn shoot_soft(kind: u32, uv: vec2<f32>, blur: f32) -> f32 {
         let leaflets = strip(min(reach - side, half - row / 14.0), max(half, 1e-4), blur);
         return max(leaflets, strip(0.008 - side, 0.008, blur)) * f32(uv.y > 0.0 && uv.y < 1.0);
     }
-    if (kind == 4u && cherry_flowers()) {
+    if (kind == CHERRY_IN_FLOWER) {
         // A cherry in flower: flowers of five petals in twos and threes along the bare twig.
         var covered = strip(0.008 - abs(p.x), 0.008, blur) * f32(p.y < 0.9);
         for (var k = 0; k < 9; k++) {

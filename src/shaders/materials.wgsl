@@ -643,7 +643,7 @@ fn look_of(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, ey
             look.colour *= 0.85 + 0.45 * own;
             if (is_broadleaf(m)) {
                 let kind = leaf_kind(m);
-                look.colour *= season_leaf(leaf_summer(kind), kind, own) / max(season_leaf(leaf_summer(kind), kind, 0.5), vec3<f32>(1e-4));
+                look.colour *= season_leaf(leaf_summer(kind), kind, own) / max(season_leaf_mean(kind), vec3<f32>(1e-4));
             }
             look.normal = n;
         } else {
