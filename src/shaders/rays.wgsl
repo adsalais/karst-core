@@ -98,19 +98,21 @@ fn cell_at(ring: u32, p: vec3<f32>) -> u32 {
 // (cm from the camera) with a cell's width, `n` the way it faces. The
 // mesh is not quite where the octree's surface is: the cell is looked
 // for at the place, then a little under it and over it, further each
-// time. 0: none of them is a cell of ground.
-fn ground_under(at: vec4<f32>, n: vec3<f32>, ring: u32) -> u32 {
+// time. w: what it is made of, 0 where none of them is a cell of
+// ground; xyz: the way the land faces there, by the cell's own plane.
+fn ground_under(at: vec4<f32>, n: vec3<f32>, ring: u32) -> vec4<f32> {
     let p = at.xyz / at.w + globals.eye_in_window[ring].xyz;
     for (var i = 0; i < 5; i++) {
         let cell = cell_at(ring, p + n * LAND_PROBES[i]);
         if (cell != NO_CELL) {
             let material = cell_material(cell);
             if (material == 1u || material == 3u || material == 5u || material == 6u) {
-                return material;
+                let faces = normalize(plane(cell).xyz);
+                return vec4<f32>(faces * sign(dot(faces, n)), f32(material));
             }
         }
     }
-    return 0u;
+    return vec4<f32>(n, 0.0);
 }
 const LAND_PROBES: array<f32, 5> = array<f32, 5>(0.0, -0.7, 0.7, -1.4, 1.4);
 

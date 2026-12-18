@@ -287,7 +287,20 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(struck(shown(exposure() * under_clouds(hazed(sky_seen(rd), rd, 1.0e9), rd, 1.0e9, fc.xy)), rd, -1.0), 1.0);
     }
     let surface = textureLoad(facing, vec2<i32>(fc.xy), 0);
-    let n = surface.xyz;
+    // The far land, whose mesh is all one material (`LAND`: mesh.rs):
+    // what it is made of and the way it faces are the octree's own
+    // cell's at the place (`ground_under` in rays.wgsl), and the mesh
+    // gives the place only. A mesh is not made the same twice, and by
+    // the mesh's normals two pictures from one place, from two runs,
+    // were 2.23 levels apart from 4 to 16 km; by the cells' 1.76 (1.23
+    // with the materials in the mesh).
+    var n = surface.xyz;
+    var land = 0u;
+    if (u32(surface.w) == LAND) {
+        let found = ground_under(at, n, u32(log2(at.w) + 0.5));
+        n = found.xyz;
+        land = u32(found.w);
+    }
     // (No ray where no light would come: the moon under the horizon, a new moon.)
     var sunlight = max(dot(n, globals.sun.xyz), 0.0) * f32(sun_color().b > 0.0);
     if (sunlight > 0.0) {
@@ -405,21 +418,17 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let ring = u32(log2(at.w) + 0.5);
     let far = length(at.xyz);
     let base = globals.window[ring].xyz * i32(CHUNK * at.w);
-    // What it is made of: the mesh's word, but for the far land, whose
-    // mesh is all one material (`LAND`: mesh.rs). There the octree's
-    // own cell at the place says (`ground_under` in rays.wgsl). Where
-    // none is found it is grass: 6 pixels of the picture from 1500 m
-    // up at 1920 x 1080, 10 from 400 m, none from the ground. It is
-    // 3.13 to 3.15 ms of light pass for 2.95 to 3.00 from 1500 m up,
-    // where the far land is most of the picture, and nothing that
-    // could be measured from the ground. (A ray back into the ground
-    // in its place: 3.24 to 3.29 ms, and 108 pixels with no cell.)
+    // What it is made of: the mesh's word, but for the far land (see
+    // `land` above). Where no cell of ground is found it is grass: 6
+    // pixels of the picture from 1500 m up at 1920 x 1080, 10 from
+    // 400 m, none from the ground. The reading is 3.13 to 3.15 ms of
+    // light pass for 2.95 to 3.00 from 1500 m up, where the far land
+    // is most of the picture, and nothing that could be measured from
+    // the ground. (A ray back into the ground in its place: 3.24 to
+    // 3.29 ms, and 108 pixels with no cell.)
     var material = u32(surface.w);
     if (material == LAND) {
-        material = ground_under(at, n, ring);
-        if (material == 0u) {
-            material = 1u;
-        }
+        material = max(land, 1u);
     }
     let look = look_of(material, base, globals.eye_in_window[ring].xyz * at.w + at.xyz, n, far, -at.xyz / far, far * globals.up.w, axis, ring >= WOODS_FROM);
     // The sky's light: by the foliage over it.
