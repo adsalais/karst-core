@@ -754,6 +754,22 @@ Weighed and not made:
   6.88 ms for 6.74 to 6.97. Dropped: the leaves that lie there kept in
   an array of 27 for the second loop, 8.86 to 8.95 ms. What is left is
   the loops themselves; fewer leaves asked would be another carpet.
+- The woods of the land too far for trees told cell by cell by the
+  land (a material of their own, and how much of the ground the crowns
+  cover in the cell's second byte), for the shader to draw the crowns
+  from: 45.1 M triangles for 36.0 M at 1920 x 1080 from 400 m up, and
+  1225 MB on the graphics card for 1026. The mesher makes one vertex
+  of two only where both are of one material and one second byte, and
+  the forest's thickness is another value from one cell of 10 m to
+  the next. In six steps of cover, and without the noises narrower
+  than two cells, it was still 44.1 M. The ground there stays grass,
+  and the shader asks the trees' own rule (`far_wood` in
+  materials.wgsl): 36.0 M.
+- In `far_wood`, the rule's noises asked only where their answer
+  counts (the treeline's near the treeline, the species' bands near
+  their heights, a grove's where its trees could stand): 4.33 to
+  4.37 ms of light pass from 1500 m up for 4.27 to 4.29 with them all
+  asked.
 
 # What has been migrated
 
