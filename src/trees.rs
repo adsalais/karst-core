@@ -128,8 +128,8 @@ struct Form {
     /// A clump of foliage: its radius (cm), and its height of that.
     clump: f32,
     flat: f32,
-    /// How many roots show at the foot.
-    roots: u32,
+    /// The roots that show at the foot.
+    roots: Roots,
 }
 
 fn form(species: Species) -> Form {
@@ -148,7 +148,7 @@ fn form(species: Species) -> Form {
             narrowing: 0.55,
             clump: 52.0,
             flat: 0.9,
-            roots: 4,
+            roots: ROOTS_GINKGO,
         },
         Species::Bush => Form { height: (110.0, 260.0), girth: 0.03, ..form(Species::Fir) },
         Species::Juniper => Form { height: (45.0, 80.0), girth: 0.06, ..form(Species::Fir) },
@@ -169,7 +169,7 @@ fn form(species: Species) -> Form {
             narrowing: 0.35,
             clump: 62.0,
             flat: 0.8,
-            roots: 5,
+            roots: ROOTS_TALL_OAK,
         },
         Species::Fir => Form {
             height: (1500.0, 2100.0),
@@ -183,7 +183,7 @@ fn form(species: Species) -> Form {
             narrowing: 0.92,
             clump: 52.0,
             flat: 0.42,
-            roots: 4,
+            roots: ROOTS_FIR,
         },
     }
 }
@@ -206,6 +206,37 @@ pub struct Part {
 
 /// What a root's `order` is.
 pub const ROOT: u8 = 4;
+
+/// How a species' roots show at its foot (`Growing::roots`).
+#[derive(Clone, Copy)]
+struct Roots {
+    /// How many (the second number not reached).
+    count: (f32, f32),
+    /// How far one runs, and how thick it is where it leaves the trunk, in the trunk's radius at the foot.
+    reach: (f32, f32),
+    thick: f32,
+    /// How high up the trunk its ridge begins, in the same.
+    flare: f32,
+    /// How many times a great one divides.
+    forks: u32,
+    /// How far it bends aside, of its length.
+    crook: f32,
+}
+
+/// An oak: many, long and heavy, dividing twice, winding.
+const ROOTS_OAK: Roots = Roots { count: (5.0, 8.0), reach: (4.5, 7.5), thick: 0.5, flare: 1.25, forks: 2, crook: 0.45 };
+/// A tall oak: as an oak's, their ridges higher up the trunk, straighter.
+const ROOTS_TALL_OAK: Roots = Roots { count: (5.0, 7.0), reach: (4.0, 6.5), thick: 0.5, flare: 1.7, forks: 2, crook: 0.3 };
+/// A fir: a few short stout ones that do not divide, nearly straight.
+const ROOTS_FIR: Roots = Roots { count: (3.0, 5.0), reach: (2.0, 3.2), thick: 0.42, flare: 0.8, forks: 0, crook: 0.15 };
+/// A pine: a few long ones, gnarled, dividing once.
+const ROOTS_PINE: Roots = Roots { count: (3.0, 5.0), reach: (3.5, 6.0), thick: 0.45, flare: 1.0, forks: 1, crook: 0.7 };
+/// A ginkgo: a few plain ones, dividing once.
+const ROOTS_GINKGO: Roots = Roots { count: (3.0, 5.0), reach: (2.5, 4.0), thick: 0.4, flare: 0.9, forks: 1, crook: 0.2 };
+/// A maple: many thin ones that run far over the ground and wind.
+const ROOTS_MAPLE: Roots = Roots { count: (4.0, 7.0), reach: (5.0, 8.0), thick: 0.36, flare: 0.7, forks: 1, crook: 0.6 };
+/// A cherry: a few that run very far, just under the ground.
+const ROOTS_CHERRY: Roots = Roots { count: (3.0, 5.0), reach: (5.0, 9.0), thick: 0.4, flare: 0.8, forks: 1, crook: 0.35 };
 
 pub struct Skeleton {
     pub parts: Vec<Part>,
@@ -695,25 +726,57 @@ impl Growing {
         last.unwrap()
     }
 
-    /// The roots that show, as Karst grew them: each begins inside the
-    /// foot as a ridge down the trunk's flank, runs out along the ground
-    /// half buried, thinning, and sinks into the soil.
-    fn roots(&mut self, girth: f32, count: u32, on: u32) {
+    /// The roots that show: each begins inside the foot as a ridge down
+    /// the trunk's flank (Karst's), then runs out along the ground half
+    /// buried, bending as it goes, and sinks into the soil; a long one
+    /// divides on the way, in two unequal roots that part (`root`). How
+    /// many, how long, how thick and how crooked is the species' own
+    /// (`Roots`). No two of a tree are the same size, and they do not
+    /// leave it at even angles.
+    /// (They were Karst's: straight, of nearly one size, evenly round the
+    /// foot, and the same for every species: a starfish.)
+    fn roots(&mut self, girth: f32, habit: Roots, on: u32) {
+        let count = self.rng.between(habit.count) as u32;
         let turn = self.rng.next() * std::f32::consts::TAU;
         for k in 0..count {
-            let spin = turn + (k as f32 + self.rng.between((-0.3, 0.3))) * std::f32::consts::TAU / count as f32;
+            let spin = turn + (k as f32 + self.rng.between((-0.42, 0.42))) * std::f32::consts::TAU / count as f32;
             let out = Vec3::new(spin.cos(), 0.0, spin.sin());
             let side = Vec3::new(-out.z, 0.0, out.x);
-            let big = self.rng.between((0.7, 1.25));
-            let (thick, reach) = (girth * 0.5 * big, girth * self.rng.between((3.0, 4.8)) * big);
-            let start = out * girth * 0.45 + Vec3::Y * girth * self.rng.between((1.0, 1.5));
+            let big = self.rng.between((0.5, 1.3));
+            let (thick, reach) = (girth * habit.thick * (0.55 + 0.45 * big), girth * self.rng.between(habit.reach) * big);
+            let start = out * girth * 0.45 + Vec3::Y * girth * habit.flare * self.rng.between((0.8, 1.3));
             let heel = out * girth * 1.15 + Vec3::Y * thick * 0.3;
-            let run = (out + side * self.rng.between((-0.4, 0.4))).normalize();
-            let end = heel + run * reach - Vec3::Y * thick * 0.9;
             let ridge = self.bent(Some(on), start, start.lerp(heel, 0.6) - out * girth * 0.1, heel, thick, thick, 2, ROOT);
-            let bend = heel.lerp(end, 0.5) + side * reach * self.rng.between((-0.12, 0.12)) + Vec3::Y * thick * 0.5;
-            self.bent(Some(ridge), heel, bend, end, thick, thick * 0.2, 4, ROOT);
+            let run = (out + side * self.rng.between((-0.5, 0.5))).normalize();
+            // (A small root does not divide as often as a great one.)
+            let forks = if big < 0.8 { habit.forks.saturating_sub(1) } else { habit.forks };
+            self.root(ridge, heel, thick, run, reach, forks, habit.crook);
         }
+    }
+
+    /// A root from `at`, the end of part `from`, along the ground toward
+    /// `dir` for `len` cm, bending to one side by `crook` of its length;
+    /// if it has `forks` left it divides half way, into one that goes on
+    /// and a thinner, shorter one that leaves it at an angle.
+    fn root(&mut self, from: u32, at: Vec3, thick: f32, dir: Vec3, len: f32, forks: u32, crook: f32) {
+        let side = Vec3::new(-dir.z, 0.0, dir.x);
+        let swing = self.rng.between((-1.0, 1.0)) * crook;
+        // (Where it is heading once round the bend: back across its first line.)
+        let after = (dir - side * swing * self.rng.between((0.6, 1.4))).normalize();
+        let over = at + dir * len * 0.25 + side * len * swing * 0.4 + Vec3::Y * thick * 0.3;
+        if forks == 0 {
+            let end = at + dir * len * 0.5 + side * len * swing * 0.5 + after * len * 0.5 - Vec3::Y * thick * 1.2;
+            self.bent(Some(from), at, over, end, thick, (thick * 0.2).max(1.5).min(thick), 4, ROOT);
+            return;
+        }
+        let mid = at + dir * len * 0.45 + side * len * swing * 0.5;
+        let first = self.bent(Some(from), at, over, mid, thick, thick * 0.78, 3, ROOT);
+        let part = self.rng.between((0.5, 0.95)) * if self.rng.next() < 0.5 { 1.0 } else { -1.0 };
+        let turned = |d: Vec3, by: f32| Vec3::new(d.x * by.cos() - d.z * by.sin(), 0.0, d.x * by.sin() + d.z * by.cos());
+        // (Each nearly as long again as the root before them: at half that the ends of a root were a claw.)
+        let (on, off) = (self.rng.between((0.75, 1.0)), self.rng.between((0.5, 0.85)));
+        self.root(first, mid, thick * 0.78, turned(after, -part * 0.3), len * on, forks - 1, crook);
+        self.root(first, mid, thick * 0.55, turned(after, part), len * off, forks - 1, crook);
     }
 
     /// An old field oak, as Karst grew it: a short massive trunk that
@@ -741,8 +804,7 @@ impl Growing {
         let begins = Vec3::Y * girth * 1.6;
         let trunk = self.bent(Some(foot), begins, begins.lerp(first_limb, 0.5) - lean * 0.2, first_limb, girth * 1.02, girth * 0.9, 3, 0);
         if age > 0.45 {
-            let count = 6 + (self.rng.next() * 3.0) as u32;
-            self.roots(girth, count, foot);
+            self.roots(girth, ROOTS_OAK, foot);
         }
         // The places on the dome, evenly spread (a spiral), from a little over the fork up to the top; and some more over the top, where the spiral leaves few.
         let n = ((30.0 * age.powf(1.5)) as usize).clamp(5, 38);
@@ -928,8 +990,7 @@ impl Growing {
             at = to;
         }
         let (trunk, top) = (last, at);
-        let roots = 2 + (self.rng.next() * 3.0) as u32;
-        self.roots(girth, roots, foot);
+        self.roots(girth, ROOTS_PINE, foot);
         let w0 = height * 0.095;
         let pad = |g: &mut Growing, size: (f32, f32)| {
             let w = w0 * g.rng.between(size);
@@ -1035,7 +1096,7 @@ impl Growing {
         let fork = Vec3::Y * fork_h + self.around() * girth * 0.5;
         let trunk = self.bent(Some(foot), Vec3::Y * girth * 1.2, Vec3::Y * fork_h * 0.5, fork, girth, girth * 0.9, 2, 0);
         if age > 0.45 {
-            self.roots(girth, 4, foot);
+            self.roots(girth, ROOTS_CHERRY, foot);
         }
         let w0 = height * 0.085;
         let mass = |g: &mut Growing, size: (f32, f32)| {
@@ -1075,7 +1136,7 @@ impl Growing {
         let fork = Vec3::Y * fork_h + self.around() * girth;
         let trunk = self.bent(Some(foot), Vec3::Y * girth * 1.2, Vec3::Y * fork_h * 0.5 - fork.with_y(0.0) * 0.5, fork, girth, girth * 0.9, 2, 0);
         if age > 0.45 {
-            self.roots(girth, 4, foot);
+            self.roots(girth, ROOTS_MAPLE, foot);
         }
         let w0 = height * 0.15;
         let pad = |g: &mut Growing, size: (f32, f32)| {
