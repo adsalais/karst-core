@@ -166,10 +166,11 @@ struct Cache {
 }
 
 /// The box a chunk's octree is written from (cm): its own, and a cell
-/// further out, as far as a distance is told. `before`: and the chunks
-/// before it along each axis, which its mesh joins.
+/// further out, as far as a distance is told. `before`: the box its
+/// mesh is made from, which is that and the chunks before it along
+/// each axis, whose mesh it joins.
 fn reach((l, cx, cy, cz): Place, before: bool) -> (IVec3, IVec3) {
-    let (c, size, cell) = (IVec3::new(cx, cy, cz), rings::chunk_size(l), rings::cell(l));
+    let (c, size, cell) = (IVec3::new(cx, cy, cz), rings::chunk_size(l), if before { mesh::meshed(l) } else { rings::cell(l) });
     ((c - before as i32) * size - cell, (c + 1) * size + cell)
 }
 
@@ -356,10 +357,10 @@ fn load(cache: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Loaded {
                     let other = if dx + dz == 0 { &column } else { before[(dx + 2 * dz - 1) as usize].get_or_init(|| cache.column(beside)) };
                     cache.made(other, (l, cx - dx, cy - dy, cz - dz))
                 });
-                let mut surface = mesh::mesh(std::array::from_fn(|n| near[n].as_ref().and_then(|cube| cube.made.get().unwrap().voxels.tree())), made.leaves, l);
-                // A mesh of places only, the far land's, is made from the cells of the next ring (`mesh::wider`).
+                // Where the surface is made from the cells of the next ring (`mesh::from_wider`): the chunks of that
+                // ring this one's cells are in, and of each, which are the mesh's and where in it.
                 let mut wider = Vec::new();
-                if surface.place_only && l + 1 < RINGS {
+                if mesh::from_wider(l) {
                     let (whole, half) = (rings::CHUNK, rings::CHUNK / 2);
                     // (In cells of the next ring from the world's corner: the one before the mesh's first, and its last.)
                     let (lo, hi) = ([cx, cy, cz].map(|c| c * half - 1), [cx, cy, cz].map(|c| c * half + half - 1));
@@ -373,9 +374,10 @@ fn load(cache: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Loaded {
                             wider.push((cube, first, last, std::array::from_fn(|axis| corner[axis] - lo[axis])));
                         }
                     }
-                    let taken: Vec<mesh::Taken> = wider.iter().filter_map(|(cube, first, last, moved)| cube.made.get().unwrap().voxels.tree().map(|tree| (tree, *first, *last, *moved))).collect();
-                    mesh::wider(&mut surface, &taken);
                 }
+                let taken: Vec<mesh::Taken> = wider.iter().filter_map(|(cube, first, last, moved)| cube.made.get().unwrap().voxels.tree().map(|tree| (tree, *first, *last, *moved))).collect();
+                let own = std::array::from_fn(|n| near[n].as_ref().and_then(|cube| cube.made.get().unwrap().voxels.tree()));
+                let surface = mesh::mesh(own, mesh::from_wider(l).then_some(&taken[..]), made.leaves, l);
                 let mesh = mesh::with_cards(&made.cards, rings::cell(l) as f32, surface);
                 let version = near.iter().flatten().chain(wider.iter().map(|(cube, ..)| cube)).map(|cube| cube.made.get().unwrap().version.load(Relaxed)).min().unwrap();
                 Finished { version: version.into(), mesh, rays: made.voxels.tree().map(Tree::for_rays) }
@@ -902,7 +904,7 @@ impl Streamer {
         self.shared.cache.edits.write().unwrap().push(*edit);
         let mut queue = self.shared.queue.lock().unwrap();
         for l in (0..self.rings).filter(|&l| edit.shows(rings::cell(l))) {
-            let (size, cell) = (rings::chunk_size(l), rings::cell(l));
+            let (size, cell) = (rings::chunk_size(l), mesh::meshed(l));
             let (from, to) = ((lo - cell).div_euclid(IVec3::splat(size)), (hi + cell).div_euclid(IVec3::splat(size)) + 1);
             for cz in from.z..=to.z {
                 for cx in from.x..=to.x {
