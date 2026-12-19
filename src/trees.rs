@@ -386,6 +386,8 @@ pub struct Foliage {
     /// The middle of each mass and how far it reaches each way.
     masses: Vec<(Vec3, Vec3)>,
     seed: u32,
+    /// By how many quarters of a turn the masses are turned from where they grew (`Skeleton::turned`): their unevenness is turned with them.
+    turn: u8,
     /// The box all of it is in.
     bounds: Option<(Vec3, Vec3)>,
     /// The masses as the rings with wider cells than `FOLIAGE_CELL` take them (`lumps`), by the ring: made when first asked for.
@@ -438,7 +440,7 @@ impl Foliage {
             // (Whole cells of the grid.)
             (lo, lo + ((hi - lo) / FOLIAGE_CELL).ceil() * FOLIAGE_CELL)
         });
-        Foliage { masses, seed, bounds, lumps: Default::default(), grid: std::sync::OnceLock::new() }
+        Foliage { masses, seed, turn: 0, bounds, lumps: Default::default(), grid: std::sync::OnceLock::new() }
     }
 
     /// The box all the foliage is in, if there is any, for the rings with cells of `FOLIAGE_CELL` and finer. (For wider cells it is `reach(cell)` more each way.)
@@ -539,7 +541,7 @@ impl Foliage {
                     return d.clamp(-far, far);
                 }
                 let p = lo + Vec3::new((i % n[0]) as f32, (i / (n[0] * n[2])) as f32, (i / n[0] % n[2]) as f32) * step;
-                (d + uneven(self.seed, p, UNEVEN.1) * 2.0 * rough).clamp(-far, far)
+                (d + uneven(self.seed, turned(p, 4 - self.turn % 4), UNEVEN.1) * 2.0 * rough).clamp(-far, far)
             })
             .collect()
     }
@@ -1708,6 +1710,79 @@ pub fn plant(count: usize, x: f64, z: f64, spacing: f32) {
 /// once. (The land's own are of few seeds and ages each, `tree_at`.)
 static GROWN: Mutex<Option<std::collections::HashMap<(Species, u32, u32), Arc<Skeleton>>>> = Mutex::new(None);
 
+impl Skeleton {
+    /// The tree turned `turn` quarters of a turn about the upright
+    /// through its foot (`turned`): its wood, its masses of foliage
+    /// and its leaf cards, which are the same cards turned. For a
+    /// baked tree that the land makes itself, once it has been dug
+    /// into or built on (`Standing::own`): as it stood.
+    fn turned(&self, turn: u8) -> Skeleton {
+        let mass = |(middle, reach): (Vec3, Vec3)| (turned(middle, turn), turned(reach, turn).abs());
+        let parts = self.parts.iter().map(|p| Part { a: turned(p.a, turn), b: turned(p.b, turn), leaves: p.leaves.map(mass), ..*p }).collect();
+        let foliage = Foliage { turn, ..Foliage::new(self.foliage.masses.iter().copied().map(mass).collect(), self.foliage.seed) };
+        let cards: Vec<Card> = self.cards().iter().map(|c| Card { foot: turned(c.foot, turn), along: turned(c.along, turn), across: turned(c.across, turn), normal: turned(c.normal, turn), ..*c }).collect();
+        Skeleton { parts, foliage, cards: cards.into(), height: self.height, spread: self.spread, girth: self.girth, leaf: self.leaf, bark: self.bark }
+    }
+
+    /// The chunks of ring `l` that the tree is in, its foot at `foot`
+    /// (cm), with those whose meshes join theirs: where its wood is,
+    /// its leaf cards' feet, and in the rings that hold them its masses
+    /// of foliage.
+    pub fn chunks(&self, foot: DVec3, l: usize) -> Vec<[i32; 3]> {
+        let (cell, size, out) = (crate::rings::cell(l) as f32, crate::rings::chunk_size(l), crate::mesh::meshed(l) as f64);
+        let mut found = std::collections::HashSet::new();
+        let mut within = |lo: Vec3, hi: Vec3| {
+            let (from, to) = (((foot + lo.as_dvec3() - out) / size as f64).floor().as_ivec3(), ((foot + hi.as_dvec3() + out) / size as f64).floor().as_ivec3() + 1);
+            for cz in from.z..=to.z {
+                for cy in from.y..=to.y {
+                    found.extend((from.x..=to.x).map(|cx| [cx, cy, cz]));
+                }
+            }
+        };
+        for p in self.parts.iter().filter(|p| p.order != ROOT && p.ra.max(p.rb) >= cell * 0.375) {
+            within(p.a.min(p.b) - p.ra, p.a.max(p.b) + p.ra);
+        }
+        if cell <= leaf_cell() {
+            self.cards().iter().for_each(|c| within(c.foot, c.foot));
+        }
+        if cell >= leaf_cell() {
+            let further = Foliage::reach(cell);
+            self.foliage.masses.iter().for_each(|(middle, reach)| within(*middle - *reach - further, *middle + *reach + further));
+        }
+        found.into_iter().collect()
+    }
+
+    /// Whether the change `edit` reaches the tree, its foot at `foot`
+    /// (cm) and turned `turn` quarters: any of its wood above the
+    /// ground, or the box of one of its masses of foliage.
+    pub fn reached(&self, foot: DVec3, turn: u8, edit: &crate::edits::Edit) -> bool {
+        // (The edit's middle as the tree has it, not turned.)
+        let at = turned((edit.at.as_dvec3() - foot).as_vec3(), 4 - turn % 4);
+        let wood = self.parts.iter().filter(|p| p.order != ROOT).any(|p| {
+            let along = p.b - p.a;
+            let t = ((at - p.a).dot(along) / along.length_squared().max(1e-6)).clamp(0.0, 1.0);
+            edit.distance(p.a + along * t - at) <= p.ra + (p.rb - p.ra) * t
+        });
+        wood || self.foliage.masses.iter().any(|(middle, reach)| edit.distance(at.clamp(*middle - *reach, *middle + *reach) - at) <= 0.0)
+    }
+}
+
+/// The baked trees the land has made itself so far, while the program runs (`handed`).
+static HANDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A baked tree has just been reached by a change by hand, and is the land's to make from now on (`Standing::own`).
+pub fn handed() {
+    HANDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// How many times that has been: land made before the last of them may hold a tree as it was.
+pub fn handings() -> u64 {
+    HANDED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The baked trees turned, each made once (`Standing::as_it_stands`).
+static TURNED: Mutex<Option<std::collections::HashMap<(Species, u32, u32, u8), Arc<Skeleton>>>> = Mutex::new(None);
+
 fn grown(species: Species, seed: u32, age: f32) -> Arc<Skeleton> {
     let key = (species, seed, age.to_bits());
     if let Some(tree) = GROWN.lock().unwrap().get_or_insert_default().get(&key) {
@@ -2058,11 +2133,34 @@ pub struct Standing {
     pub y: f32,
     pub z: f64,
     pub turn: u8,
+    /// A change by hand reaches it (`Skeleton::reached`): the land
+    /// makes all of it, as it does where no tree is baked, and it is
+    /// not drawn from what was baked of it. A hole or a block is in
+    /// the land's octrees, and what is baked of a tree is whole.
+    pub own: bool,
 }
 
 impl Standing {
     pub fn grown(&self) -> Arc<Skeleton> {
         grown(self.species, self.seed, STAGES[self.stage])
+    }
+
+    /// The tree turned as it stands.
+    pub fn as_it_stands(&self) -> Arc<Skeleton> {
+        let (tree, key) = (self.grown(), (self.species, self.seed, STAGES[self.stage].to_bits(), self.turn % 4));
+        if key.3 == 0 {
+            return tree;
+        }
+        if let Some(turned) = TURNED.lock().unwrap().get_or_insert_default().get(&key) {
+            return turned.clone();
+        }
+        let turned = Arc::new(tree.turned(key.3));
+        TURNED.lock().unwrap().get_or_insert_default().entry(key).or_insert(turned).clone()
+    }
+
+    /// Its foot (cm): sunk a little into the ground it stands on, as it is drawn.
+    pub fn foot(&self) -> glam::DVec3 {
+        glam::DVec3::new(self.x, (self.y - self.grown().girth.min(20.0)) as f64, self.z)
     }
 }
 
@@ -2087,16 +2185,26 @@ pub fn baked_plants(wanted: &dyn Fn(u8) -> bool, s: i32, reach: bool, (x0, z0): 
     let out = if reach { TALLEST as f64 + 4.0 * s as f64 } else { 0.0 };
     let by_hand = crate::store::planted((x0 as f64 - out, z0 as f64 - out), (x1 as f64 + out, z1 as f64 + out));
     let by_hand = by_hand.into_iter().filter(|_| wanted(255)).map(|p| (p, crate::terrain::height(p.x as i32, p.z as i32))).filter(|(p, ground)| within(p.x, p.z) && left(p.x, p.z, *ground));
-    let mut all: Vec<Standing> = by_hand.map(|(p, ground)| Standing { species: p.species, seed: 1 + p.seed.wrapping_sub(1) % VARIANTS, stage: stage(p.age), x: p.x, y: ground, z: p.z, turn: 0 }).collect();
+    let mut all: Vec<Standing> = by_hand.map(|(p, ground)| Standing { species: p.species, seed: 1 + p.seed.wrapping_sub(1) % VARIANTS, stage: stage(p.age), x: p.x, y: ground, z: p.z, turn: 0, own: false }).collect();
     for (li, layer) in LAYERS.iter().enumerate().filter(|(li, _)| wanted(*li as u8)) {
         let (g, out) = (layer.cell, if reach { layer.tallest.ceil() as i32 + 4 * s } else { 0 });
         for gz in (z0 - out - g).div_euclid(g)..=(z1 + out).div_euclid(g) {
             for gx in (x0 - out - g).div_euclid(g)..=(x1 + out).div_euclid(g) {
                 let found = tree_at(li, gx, gz).filter(|plant| within(plant.3 as f64, plant.4 as f64) && crate::store::clear_of_planted(plant.3 as f64, plant.4 as f64) && left(plant.3 as f64, plant.4 as f64, plant.5));
                 if let Some((species, seed, age, x, z, ground, turn)) = found {
-                    all.push(Standing { species, seed, stage: stage(age), x: x as f64, y: ground, z: z as f64, turn });
+                    all.push(Standing { species, seed, stage: stage(age), x: x as f64, y: ground, z: z as f64, turn, own: false });
                 }
             }
+        }
+    }
+    // Those a change by hand reaches. (None, nearly everywhere: the changes anywhere near are asked for once.)
+    let far = glam::IVec3::new(TALLEST as i32, 0, TALLEST as i32);
+    let edits = crate::edits::reaching(glam::IVec3::new(x0, i32::MIN / 2, z0) - far - out as i32, glam::IVec3::new(x1, i32::MAX / 2, z1) + far + out as i32, 1);
+    if !edits.is_empty() {
+        for plant in &mut all {
+            let (tree, foot) = (plant.grown(), plant.foot());
+            let (lo, hi) = ((foot - DVec3::new(tree.spread as f64, 0.0, tree.spread as f64)).floor().as_ivec3(), (foot + DVec3::new(tree.spread as f64, (tree.height + tree.spread) as f64, tree.spread as f64)).ceil().as_ivec3());
+            plant.own = edits.iter().any(|edit| edit.reaches(lo, hi) && tree.reached(foot, plant.turn, edit));
         }
     }
     all

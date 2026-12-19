@@ -70,6 +70,8 @@ enum Mesh {
 
 pub struct Forest {
     heads: Arc<Vec<Head>>,
+    /// Where the feet are of the trees handed to the land while the program runs (`hand`).
+    handed: std::collections::HashSet<(i64, i64)>,
     /// The trees' far pictures, until the first frame gives them to the graphics card.
     pictures: Vec<Vec<u8>>,
     /// The plants by how far their layer's tallest is drawn: the level that reaches that far, for each kind. Each kind has its own squares.
@@ -110,6 +112,17 @@ fn gone_level(tall: f32) -> usize {
 }
 
 impl Forest {
+    /// The trees whose feet are at `feet` (cm) are the land's from now
+    /// on: a change by hand has reached each (`Standing::own`), and the
+    /// land has just shown them as it makes them. They are drawn from
+    /// what was baked of them no more.
+    pub fn hand(&mut self, feet: &[(f64, f64)]) {
+        self.handed.extend(feet.iter().map(|&(x, z)| (x as i64, z as i64)));
+        for tile in self.tiles.values_mut().flatten() {
+            tile.plants.retain(|p| !self.handed.contains(&(p.x as i64, p.z as i64)));
+        }
+    }
+
     /// The baked trees of `folder`. An error says what is wrong with it.
     pub fn new(folder: &std::path::Path) -> Result<Forest, String> {
         let said = std::fs::read_to_string(folder.join("baked.txt")).map_err(|e| format!("{}: {e}", folder.join("baked.txt").display()))?;
@@ -149,6 +162,8 @@ impl Forest {
                 let Ok((kind, tx, tz)) = asked.lock().unwrap().recv() else { break };
                 let plants: Vec<Placed> = trees::baked_plants(&|layer| kind_of(layer) == Some(kind), 1, false, (tx * TILE, tz * TILE), ((tx + 1) * TILE, (tz + 1) * TILE))
                     .into_iter()
+                    // (Not one a change by hand reaches: the land makes it, `Standing::own`.)
+                    .filter(|p| !p.own)
                     .map(|p| {
                         let id = bake::id(p.species, p.seed, p.stage);
                         Placed { x: p.x, y: p.y - heads[id].girth.min(20.0), z: p.z, id: id as u16, turn: p.turn, level: 0, far: false }
@@ -176,7 +191,7 @@ impl Forest {
                 }
             }
         }).expect("start a thread");
-        Ok(Forest { kinds, pictures, heads, tiles: HashMap::new(), tiles_asked, tiles_found, meshes: (0..bake::count() * LEVELS).map(|_| None).collect(), meshes_asked, meshes_read, standing: Vec::new(), far: Vec::new(), drawn: Vec::new(), frame: 0, waiting: 0, took: 0.0, bytes: 0 })
+        Ok(Forest { handed: Default::default(), kinds, pictures, heads, tiles: HashMap::new(), tiles_asked, tiles_found, meshes: (0..bake::count() * LEVELS).map(|_| None).collect(), meshes_asked, meshes_read, standing: Vec::new(), far: Vec::new(), drawn: Vec::new(), frame: 0, waiting: 0, took: 0.0, bytes: 0 })
     }
 
     /// Whether all that the last frame wanted is there.
@@ -194,7 +209,9 @@ impl Forest {
         if !self.pictures.is_empty() {
             r.far_trees(&std::mem::take(&mut self.pictures));
         }
-        for (place, tile) in self.tiles_found.try_iter() {
+        for (place, mut tile) in self.tiles_found.try_iter() {
+            // (One handed to the land while the square's plants were being found.)
+            tile.plants.retain(|p| !self.handed.contains(&(p.x as i64, p.z as i64)));
             self.tiles.insert(place, Some(tile));
         }
         for (which, bytes) in self.meshes_read.try_iter() {

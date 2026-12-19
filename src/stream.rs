@@ -89,8 +89,13 @@ struct Finished {
 #[derive(Default)]
 struct Cube {
     made: OnceLock<Made>,
-    /// Its octree as it would be with nothing in it that no surface is made from, a mass of foliage or a baked tree (`mesh::bare`): none if it has none.
-    bare: OnceLock<Option<Voxels>>,
+    /// Its octree as a surface is made from it, where that is not as the
+    /// rays have it. The first: with no mass of foliage in it, for the
+    /// meshes of finer rings (`mesh::bare`); none if it has no mass. The
+    /// second: with nothing of a baked tree in it but its roots (the
+    /// land holds baked trees for the rays alone, `land::Stands`); none
+    /// if it has nothing of one. The first is without either.
+    bare: [OnceLock<Option<Voxels>>; 2],
     /// Its mesh and its octree for the rays, while they are not on the
     /// graphics card: made and not yet sent, or come too late to be
     /// wanted. What is sent is not kept here too (`Streamer::pump`).
@@ -249,7 +254,7 @@ impl Cache {
         let version = self.edits.read().unwrap().len() as u64;
         // (One that a change by hand has reached, its land still kept: the same land with the changes as they are now.)
         let before = self.columns.lock().unwrap().get(&(l, cx, cz)).and_then(|column| column.land.lock().unwrap().clone());
-        let land = Arc::new(before.map_or_else(|| land::Column::new_as(l, cx, cz, self.wooded), |land| land.changed()));
+        let land = Arc::new(before.and_then(|land| land.changed()).unwrap_or_else(|| land::Column::new_as(l, cx, cz, self.wooded)));
         let range = land.chunks();
         let (first, count) = (*range.start(), range.clone().count() as i32);
         // (Two threads may have made it: the first one's is kept, unless it was made with fewer changes.)
@@ -270,8 +275,8 @@ impl Cache {
             // second time for it, 15 269 columns of land in a load for 8 943.)
             for cy in range {
                 let cube = self.made(&column, (l, cx, cy, cz)).unwrap();
-                if mesh::bare_own() {
-                    self.bare(&column, &cube, (l, cx, cy, cz));
+                if crate::trees::baked() {
+                    self.bare(&column, &cube, (l, cx, cy, cz), true);
                 }
             }
             *column.land.lock().unwrap() = None;
@@ -313,13 +318,22 @@ impl Cache {
     }
 
     /// Writes a chunk of `column` without what no surface is made from too, if it was not (`Cube::bare`).
-    fn bare(&self, column: &Column, cube: &Cube, (l, cx, cy, cz): Place) {
-        cube.bare.get_or_init(|| {
-            let land = self.land(column, (l, cx, cz));
-            let voxels = land.leafy(cy).then(|| land.voxels_with(cy, false));
-            cube.count(self, voxels.as_ref().and_then(Voxels::tree).map_or(0, |tree| tree.0.len() * 4));
-            voxels
-        });
+    /// (`leaves`: with its masses of foliage, and without baked trees alone.)
+    fn bare(&self, column: &Column, cube: &Cube, (l, cx, cy, cz): Place, leaves: bool) {
+        let written = |which: usize, differs: &dyn Fn(&land::Column) -> bool, leaves: bool| {
+            cube.bare[which].get_or_init(|| {
+                let land = self.land(column, (l, cx, cz));
+                let voxels = differs(&land).then(|| land.voxels_with(cy, leaves, false));
+                cube.count(self, voxels.as_ref().and_then(Voxels::tree).map_or(0, |tree| tree.0.len() * 4));
+                voxels
+            });
+        };
+        if crate::trees::baked() {
+            written(1, &|land| land.baked_in(cy), true);
+        }
+        if !leaves {
+            written(0, &|land| land.leafy(cy), false);
+        }
     }
 
     /// No longer counts a cube that has been taken out of the cache.
@@ -422,8 +436,8 @@ fn load(cache: &Cache, wooded: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Load
                         let beside = from.column((l + by, px, pz));
                         for py in lo[1].div_euclid(whole)..=hi[1].div_euclid(whole) {
                             let Some(cube) = from.made(&beside, (l + by, px, py, pz)) else { continue };
-                            if mesh::bare(l) {
-                                from.bare(&beside, &cube, (l + by, px, py, pz));
+                            if mesh::bare(l) || crate::trees::baked() {
+                                from.bare(&beside, &cube, (l + by, px, py, pz), !mesh::bare(l));
                             }
                             let corner = [px, py, pz].map(|p| p * whole);
                             let first: [usize; 3] = std::array::from_fn(|axis| (lo[axis].max(corner[axis]) - corner[axis]) as usize);
@@ -432,19 +446,20 @@ fn load(cache: &Cache, wooded: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Load
                         }
                     }
                 }
-                fn voxels_of(cube: &Cube, bare: bool) -> &Voxels {
-                    let made = cube.made.get().unwrap();
-                    if bare { cube.bare.get().and_then(Option::as_ref).unwrap_or(&made.voxels) } else { &made.voxels }
+                // (What a surface is made from of a cube: the octree written for that, if it is not as the rays have it. See `Cube::bare`.)
+                fn voxels_of(cube: &Cube, leaves: bool) -> &Voxels {
+                    let written = |which: usize| cube.bare[which].get().and_then(Option::as_ref);
+                    written(0).filter(|_| !leaves).or_else(|| written(1)).unwrap_or(&cube.made.get().unwrap().voxels)
                 }
-                let taken: Vec<mesh::Taken> = wider.iter().filter_map(|(cube, first, last, moved)| voxels_of(cube, mesh::bare(l)).tree().map(|tree| (tree, *first, *last, *moved))).collect();
-                if mesh::bare_own() {
+                let taken: Vec<mesh::Taken> = wider.iter().filter_map(|(cube, first, last, moved)| voxels_of(cube, !mesh::bare(l)).tree().map(|tree| (tree, *first, *last, *moved))).collect();
+                if crate::trees::baked() {
                     for (n, cube) in near.iter().enumerate().filter_map(|(n, cube)| Some((n, cube.as_ref()?))) {
                         let (dx, dy, dz) = ((n & 1) as i32, (n >> 1 & 1) as i32, (n >> 2) as i32);
                         let other = if dx + dz == 0 { &column } else { before[(dx + 2 * dz - 1) as usize].get().unwrap() };
-                        cache.bare(other, cube, (l, cx - dx, cy - dy, cz - dz));
+                        cache.bare(other, cube, (l, cx - dx, cy - dy, cz - dz), true);
                     }
                 }
-                let own = std::array::from_fn(|n| near[n].as_ref().and_then(|cube| voxels_of(cube, mesh::bare_own()).tree()));
+                let own = std::array::from_fn(|n| near[n].as_ref().and_then(|cube| voxels_of(cube, true).tree()));
                 let surface = mesh::mesh(own, mesh::from_wider(l).then_some(&taken[..]), made.leaves, l);
                 let mesh = mesh::with_cards(&made.cards, rings::cell(l) as f32, surface);
                 let version = near.iter().flatten().chain(wider.iter().map(|(cube, ..)| cube)).map(|cube| cube.made.get().unwrap().version.load(Relaxed)).min().unwrap();
@@ -995,36 +1010,52 @@ impl Streamer {
     /// worked out here.
     pub fn edited(&mut self, edit: &Edit) {
         let (lo, hi) = edit.bounds();
+        self.again(edit, &|l| {
+            let (size, cell) = (rings::chunk_size(l), mesh::meshed(l));
+            let (from, to) = ((lo - cell).div_euclid(IVec3::splat(size)), (hi + cell).div_euclid(IVec3::splat(size)) + 1);
+            // (Only the chunks the shape itself reaches: of the box a ball of 4 m is in, at cells of 1 cm, it reaches half.)
+            let reached = |&[cx, cy, cz]: &[i32; 3]| {
+                let (lo, hi) = reach((l, cx, cy, cz), true);
+                edit.reaches(lo, hi)
+            };
+            (from.z..=to.z).flat_map(|cz| (from.x..=to.x).flat_map(move |cx| (from.y..=to.y).map(move |cy| [cx, cy, cz]))).filter(reached).collect()
+        });
+    }
+
+    /// The land is to be made again as if `edit` had been made: all of
+    /// it that `edit` reaches is known to be out of date, and of each
+    /// level that shows it the chunks `chunks` gives are asked for
+    /// again now. (For a change by hand, those it reaches. For a baked
+    /// tree that becomes the land's own, `Game::click`: the tree's box
+    /// as the edit, and the chunks the tree is in.)
+    pub fn again(&mut self, edit: &Edit, chunks: &dyn Fn(usize) -> Vec<[i32; 3]>) {
         self.shared.cache.edits.write().unwrap().push(*edit);
         self.shared.wooded.edits.write().unwrap().push(*edit);
         let mut queue = self.shared.queue.lock().unwrap();
         for l in (0..self.rings).filter(|&l| edit.shows(rings::cell(l))) {
-            let (size, cell) = (rings::chunk_size(l), mesh::meshed(l));
-            let (from, to) = ((lo - cell).div_euclid(IVec3::splat(size)), (hi + cell).div_euclid(IVec3::splat(size)) + 1);
-            for cz in from.z..=to.z {
-                for cx in from.x..=to.x {
-                    // (Only the chunks the shape itself reaches: of the box a ball of 4 m is in, at cells of 1 cm, it reaches half.)
-                    let reached: Vec<i32> = (from.y..=to.y).filter(|&cy| {
-                        let (lo, hi) = reach((l, cx, cy, cz), true);
-                        edit.reaches(lo, hi)
-                    }).collect();
-                    for &cy in &reached {
-                        let place = (l, cx, cy, cz);
-                        // (What is on the graphics card of it and not shown is as it was: let go.)
-                        if let Some(chunk) = self.parked.remove(&place) {
-                            self.parked_bytes -= chunk.bytes();
-                            self.gone.push(chunk);
-                        }
-                        // (All of a column that is shown: a chunk it has not yet may hold the bottom of a hole.)
-                        if self.columns.contains_key(&(l, cx, cz)) {
-                            self.gone.extend(self.remade.insert(place, None).flatten());
-                        }
+            let mut columns: HashMap<(i32, i32), Vec<i32>> = HashMap::new();
+            for [cx, cy, cz] in chunks(l) {
+                columns.entry((cx, cz)).or_default().push(cy);
+            }
+            for ((cx, cz), mut reached) in columns {
+                reached.sort_unstable();
+                reached.dedup();
+                for &cy in &reached {
+                    let place = (l, cx, cy, cz);
+                    // (What is on the graphics card of it and not shown is as it was: let go.)
+                    if let Some(chunk) = self.parked.remove(&place) {
+                        self.parked_bytes -= chunk.bytes();
+                        self.gone.push(chunk);
                     }
-                    if !reached.is_empty() && self.columns.contains_key(&(l, cx, cz)) {
-                        self.ranges.remove(&(l, cx, cz));
-                        self.asked.insert((l, cx, cz));
-                        queue.jobs.push(((l, cx, cz), reached));
+                    // (All of a column that is shown: a chunk it has not yet may hold the bottom of a hole.)
+                    if self.columns.contains_key(&(l, cx, cz)) {
+                        self.gone.extend(self.remade.insert(place, None).flatten());
                     }
+                }
+                if self.columns.contains_key(&(l, cx, cz)) {
+                    self.ranges.remove(&(l, cx, cz));
+                    self.asked.insert((l, cx, cz));
+                    queue.jobs.push(((l, cx, cz), reached));
                 }
             }
         }

@@ -321,18 +321,8 @@ pub fn wooded(l: usize) -> bool {
 /// finer than the foliage's), and the ring they are from holds them.
 /// With them, the ground had a hole wherever a mass shared a cell
 /// with it.
-///
-/// And where the trees are drawn from what was baked of them
-/// (forest.rs), in every ring and without the trees: the land holds
-/// them for the rays, and no surface is made from them (`land::Stands`,
-/// `Column::roots`).
 pub fn bare(l: usize) -> bool {
-    crate::trees::baked() || (crate::rings::cell(l) as f32) < crate::trees::leaf_cell() && meshed(l) as f32 >= crate::trees::leaf_cell()
-}
-
-/// Whether the ring's own cells, which give its surface its normals, are to be without the baked trees they hold.
-pub fn bare_own() -> bool {
-    crate::trees::baked()
+    (crate::rings::cell(l) as f32) < crate::trees::leaf_cell() && meshed(l) as f32 >= crate::trees::leaf_cell()
 }
 
 /// How wide the cells are that the surface of ring `l` is made from (cm): its own, or a coarser ring's.

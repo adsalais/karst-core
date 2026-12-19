@@ -192,9 +192,12 @@ pub struct Column {
     known: Arc<Vec<f32>>,
     /// Of baked trees (forest.rs), in the rings finer than those that
     /// hold their grids: `sticks` is all their wood, for the rays, and
-    /// these are their roots alone with their `known`, which is all of
-    /// them a surface is made from (`voxels_with` without `leaves`).
+    /// this is the wood a surface is made from, with its `known`:
+    /// their roots alone, and all the wood of the trees that are the
+    /// land's own (`voxels_with` without `baked`).
     roots: Option<Arc<(Vec<Stick>, Vec<f32>)>>,
+    /// How many baked trees had been handed to the land when it was made (`trees::handings`).
+    handings: u64,
     /// The trees whose foliage reaches into it, and where their feet are.
     foliage: Arc<Vec<(Arc<Skeleton>, Vec3)>>,
     /// The leaf cards whose feet are in it, as its ring draws them.
@@ -289,10 +292,13 @@ impl Column {
         // (Where the trees are drawn from what was baked of them, forest.rs, the land holds their roots alone: each turned as its tree is.)
         let baked = trees::baked();
         let mut grids = Vec::new();
+        // (Counted before the trees are found: the land has those handings at least.)
+        let handings = trees::handings();
+        // (With which baked tree each is; none for one the land makes itself, turned as it stood: `Standing::own`.)
         let standing: Vec<(Arc<Skeleton>, glam::DVec3, u8, Option<usize>)> = if baked {
             let shown_as = trees::held_as(l, wooded) as f32;
             let found = trees::baked_plants(&|layer| layer == 255 || shown_as <= trees::layer_shown_to(layer), s, true, (x0, z0), (x0 + far, z0 + far));
-            found.iter().map(|p| { let tree = p.grown(); let sunk = tree.girth.min(20.0); (tree, glam::DVec3::new(p.x, (p.y - sunk) as f64, p.z), p.turn, Some(crate::bake::id(p.species, p.seed, p.stage))) }).collect()
+            found.iter().map(|p| if p.own { (p.as_it_stands(), p.foot(), 0, None) } else { (p.grown(), p.foot(), p.turn, Some(crate::bake::id(p.species, p.seed, p.stage))) }).collect()
         } else {
             crate::trees::standing(s, trees::held_as(l, wooded), (x0, z0), (x0 + far, z0 + far)).into_iter().map(|(tree, foot)| (tree, foot, 0, None)).collect()
         };
@@ -328,9 +334,11 @@ impl Column {
                 });
                 wood
             };
+            // (A baked tree, not one the land makes itself.)
+            let baked = id.is_some();
             sticks.extend(near(tree.wood_on(s as f32, foot, on, turn, if baked && !whole { trees::Wood::Roots } else { trees::Wood::All })));
             if whole {
-                roots.extend(near(tree.wood_on(s as f32, foot, on, turn, trees::Wood::Roots)));
+                roots.extend(near(tree.wood_on(s as f32, foot, on, turn, if baked { trees::Wood::Roots } else { trees::Wood::All })));
             }
             let further = trees::Foliage::reach(s as f32);
             if !baked && tree.foliage.bounds().is_some_and(|(lo, hi)| reaches(lo + foot - further, hi + foot + further)) {
@@ -371,14 +379,21 @@ impl Column {
                 shapes.push((shape, read, chunks));
             }
         }
-        Column { l, shapes: Arc::new(shapes), corner: (x0, z0), ground: Arc::new(ground), boulders: Arc::new(boulders), sticks: Arc::new(sticks), known: Arc::new(known), roots, foliage: Arc::new(foliage), cards: Arc::new(cards), grids: Arc::new(grids), made: (low, top), edits: Vec::new(), low, high: top }.changed()
+        Column { l, shapes: Arc::new(shapes), corner: (x0, z0), ground: Arc::new(ground), boulders: Arc::new(boulders), sticks: Arc::new(sticks), known: Arc::new(known), roots, handings, foliage: Arc::new(foliage), cards: Arc::new(cards), grids: Arc::new(grids), made: (low, top), edits: Vec::new(), low, high: top }.with_changes()
     }
 
     /// The column with the changes by hand as they are now: the land
     /// itself is as it was, and is not worked out again (3.2 ms a
     /// column among 100 trees, which was a fifth of what the threads
-    /// did for a hole of 4 m).
-    pub fn changed(&self) -> Column {
+    /// did for a hole of 4 m). None if a baked tree has been handed to
+    /// the land since it was made: it may hold that tree as it was,
+    /// and is to be made again.
+    pub fn changed(&self) -> Option<Column> {
+        (self.handings == trees::handings()).then(|| self.with_changes())
+    }
+
+    /// The column with the changes by hand as they are now.
+    fn with_changes(&self) -> Column {
         let (s, (x0, z0)) = (rings::cell(self.l), self.corner);
         let far = POINTS as i32 * s;
         let (mut low, mut top) = self.made;
@@ -528,7 +543,7 @@ impl Column {
             (low, top) = (low.min(lo), top.max(hi));
         }
         let ground = vec![Ground { height: -1.0e7, normal: Vec3::Y }; POINTS * POINTS];
-        Column { l, shapes: Arc::new(Vec::new()), corner: (x0, z0), ground: Arc::new(ground), boulders: Arc::new(Vec::new()), sticks: Arc::new(sticks), known: Arc::new(known), roots: None, foliage: Arc::new(foliage), cards: Arc::new(Vec::new()), grids: Arc::new(Vec::new()), made: (low, top), edits: Vec::new(), low, high: top }
+        Column { l, shapes: Arc::new(Vec::new()), corner: (x0, z0), ground: Arc::new(ground), boulders: Arc::new(Vec::new()), sticks: Arc::new(sticks), known: Arc::new(known), roots: None, handings: 0, foliage: Arc::new(foliage), cards: Arc::new(Vec::new()), grids: Arc::new(Vec::new()), made: (low, top), edits: Vec::new(), low, high: top }
     }
 
     /// The chunks of the column that the surface may pass through, bottom
@@ -568,16 +583,20 @@ impl Column {
 
     /// Chunk `cy` of the column.
     pub fn voxels(&self, cy: i32) -> Voxels {
-        self.voxels_with(cy, true)
+        self.voxels_with(cy, true, true)
     }
 
-    /// Whether chunk `cy` has in it something no surface is made from: a mass of foliage, or a baked tree.
+    /// Whether chunk `cy` has any mass of foliage in it.
     pub fn leafy(&self, cy: i32) -> bool {
         let s = rings::cell(self.l) as f32;
         let origin = Vec3::new(0.0, (cy * CHUNK) as f32, 0.0) * s;
-        // (A baked tree's wood, where the ring has it all: any of it at the chunk's height.)
-        let wood = self.roots.is_some() && self.sticks.iter().any(|w| w.a.y.max(w.b.y) + w.ra + w.blend >= origin.y - s && w.a.y.min(w.b.y) - w.ra - w.blend <= origin.y + POINTS as f32 * s);
-        wood || self.stands(cy).next().is_some() || s >= trees::leaf_cell() && self.foliage.iter().any(|(tree, foot)| tree.foliage.touches(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s))
+        s >= trees::leaf_cell() && self.foliage.iter().any(|(tree, foot)| tree.foliage.touches(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s))
+    }
+
+    /// Whether chunk `cy` has anything of a baked tree in it that no surface is made from: its grid, or where the ring has all its wood, any wood at the chunk's height.
+    pub fn baked_in(&self, cy: i32) -> bool {
+        let (s, low) = (rings::cell(self.l) as f32, (cy * CHUNK * rings::cell(self.l)) as f32);
+        self.stands(cy).next().is_some() || self.roots.is_some() && self.sticks.iter().any(|w| w.a.y.max(w.b.y) + w.ra + w.blend >= low - s && w.a.y.min(w.b.y) - w.ra - w.blend <= low + POINTS as f32 * s)
     }
 
     /// The baked trees that reach into chunk `cy`.
@@ -585,8 +604,10 @@ impl Column {
         self.grids.iter().filter(move |g| g.hi.y >= cy * CHUNK && g.lo.y <= (cy + 1) * CHUNK)
     }
 
-    /// Chunk `cy` of the column; without `leaves`, as it would be with no mass of foliage and no baked tree in it (`mesh::bare`).
-    pub fn voxels_with(&self, cy: i32, leaves: bool) -> Voxels {
+    /// Chunk `cy` of the column. Without `baked`, as it would be with no
+    /// baked tree in it but its roots: what a surface is made from. And
+    /// without `leaves`, with no mass of foliage either (`mesh::bare`).
+    pub fn voxels_with(&self, cy: i32, leaves: bool, baked: bool) -> Voxels {
         let s = rings::cell(self.l) as f32;
         let origin = Vec3::new(0.0, (cy * CHUNK) as f32, 0.0) * s;
         // How far every lattice point is from the surface, as the octree
@@ -629,11 +650,11 @@ impl Column {
         let leafy = leaves && s >= trees::leaf_cell() && self.foliage.iter().any(touches);
         // (The wood is known this much further out than it is written, to clear the foliage from round it: below.)
         let sleeve = 2.0 * s;
-        let wood = match self.roots.as_ref().filter(|_| !leaves) {
+        let wood = match self.roots.as_ref().filter(|_| !baked) {
             Some(roots) => wood(&roots.0, &roots.1, origin, s),
             None => wood(&self.sticks, &self.known, origin, s),
         };
-        let grids: Vec<&Stands> = self.stands(cy).filter(|_| leaves).collect();
+        let grids: Vec<&Stands> = self.stands(cy).filter(|_| baked).collect();
         let over_the_ground = near.iter().all(|&(_, hi)| hi < 0);
         let reaches = |lo: Vec3, hi: Vec3| lo.cmple(origin + (POINTS - 1) as f32 * s).all() && hi.cmpge(origin).all();
         let stored = self.stored(cy);

@@ -1,5 +1,6 @@
 //! The camera and the world round it: what the window and the pictures share.
 
+use crate::trees;
 use crate::edits::{self, Edit, Shape};
 use crate::ground;
 use crate::gpu::{Drawn, Renderer, View};
@@ -101,6 +102,8 @@ pub struct Game {
     frames: u32,
     /// A frame's time, smoothed (ms).
     frame_ms: f32,
+    /// The feet of the baked trees the land is making for the first time, each reached by a change by hand: drawn from what was baked of them until the land shows its own (`Forest::hand`).
+    handing: Vec<(f64, f64)>,
     drawn: Drawn,
 }
 
@@ -125,7 +128,7 @@ impl Game {
     pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), height: u32, pixels: f32, loaded: usize, cache: (usize, u64)) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
         let eye = DVec3::new(x, ground(x, z) + above * 100.0, z);
-        Game { forest: None, saved: false, erasing: false, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(ring_width(height, pixels), loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels(ring_width(height, pixels)))), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
+        Game { handing: Vec::new(), forest: None, saved: false, erasing: false, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(ring_width(height, pixels), loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels(ring_width(height, pixels)))), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
     }
 
     /// Where the middle of the window looks at the world, no further
@@ -170,8 +173,25 @@ impl Game {
         } else {
             Edit { at: hit.round().as_ivec3(), size: (self.brush * DIG_WIDER).min(edits::LARGEST), shape: Shape::Ball, material: None }
         };
+        // The baked trees it reaches, that nothing had reached before: the land makes each of them from now on
+        // (`Standing::own`), all of it, so all the land it is in is asked for again, as if a change had reached that.
+        let (lo, hi) = edit.bounds();
+        let reached: Vec<trees::Standing> = if self.forest.is_some() {
+            let near = trees::baked_plants(&|_| true, 1, true, (lo.x, lo.z), (hi.x, hi.z));
+            near.into_iter().filter(|p| !p.own && p.grown().reached(p.foot(), p.turn, &edit)).collect()
+        } else {
+            Vec::new()
+        };
         edits::add(edit);
         self.streamer.edited(&edit);
+        for plant in reached {
+            let (tree, foot) = (plant.as_it_stands(), plant.foot());
+            let half = tree.spread.max(0.5 * tree.height) + trees::CARD_OUT;
+            trees::handed();
+            let all = Edit { at: (foot + glam::DVec3::Y * 0.5 * tree.height as f64).round().as_ivec3(), size: half, shape: Shape::Block, material: None };
+            self.streamer.again(&all, &|l| tree.chunks(foot, l));
+            self.handing.push((plant.x, plant.z));
+        }
         true
     }
 
@@ -422,6 +442,10 @@ impl Game {
         let playing = loading.is_none() && self.held_at.is_none();
         let screen = Screen { crosshair: playing && self.crosshair, clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp - weather::LAPSE * above_lake, word: wx[6][1] as u32 }), sliders: if playing && self.clock && self.sliders { self.sliders().into_iter().map(|s| (s, self.along(s))).collect() } else { Vec::new() }, menu: self.viewer.filter(|_| playing).map(|line| (line, self.menu_scroll)), loading, readout: self.readout.then_some(&self.lines[..]) };
         if let Some(forest) = &mut self.forest {
+            // (The land shows all it made again for a change at once: its trees with it.)
+            if !self.handing.is_empty() && self.streamer.remaking() == 0 {
+                forest.hand(&std::mem::take(&mut self.handing));
+            }
             let half = (FOV_Y * 0.5).tan();
             let aspect = r.width as f32 / r.height as f32;
             forest.frame(r, self.eye, forward, (half * (1.0 + aspect * aspect).sqrt()).atan(), self.hand_over);

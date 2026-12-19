@@ -314,9 +314,17 @@ it as the land's own trees do:
 - No surface is made from either: a chunk has a second octree without
   them where it holds any (`mesh::bare`, `Cube::bare`).
 
-Not done yet, with `--baked`: a tree cannot be cut or dug into (the hole
-is in the land's octree and the tree's mesh is drawn whole). Without
-`--baked` nothing is changed.
+A hole or a block is in the land's octrees, and what is baked of a tree
+is whole. So a baked tree that a change by hand reaches is the land's
+from then on (`Standing::own`, `Skeleton::reached`): the land makes all
+of it as it does where nothing is baked, turned as it stood, and it is
+drawn from what was baked no more. Which trees those are is worked out
+from the changes themselves, with nothing more kept in the save. The
+first change to reach a tree asks again for every chunk the tree is in
+(`Game::click`, `Streamer::again`); the tree is drawn as it was baked
+until the land shows them all, in the same frame (`Forest::hand`).
+
+Without `--baked` nothing is changed.
 
 # Tried and dropped
 
@@ -324,6 +332,12 @@ Read this before trying to make something faster; add to it whenever an
 attempt is measured and dropped. (Karst's own list is in its `AGENTS.md`.)
 
 Measurements that misled:
+
+- The longest frame after a click (`--dig`), with baked trees: 119 to
+  178 ms for 41 to 55 with the land's own trees. The click is made 50
+  frames after the load, and those frames do not wait for the graphics
+  card: the trees' meshes were still being read and sent in the frames
+  that were timed. After 600 frames that do wait, 24 to 37 ms for both.
 
 - Flicker under a standing camera counted between two runs of the
   program, one a frame longer than the other: see "Flickering and
