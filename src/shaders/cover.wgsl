@@ -26,9 +26,22 @@
 // again from wherever it is: streaks of bare ground under the limbs,
 // coming and going.)
 
+//
+// And how high the underside of that topmost thing is, z: under a roof
+// there is air, and the ground of a slope has none under it. The
+// column is asked under its top, two of the rays' cells down and each
+// time half as far again (`UNDERS` times: 9 m, and four times that in
+// the wide columns), until a place is in the air; a ray upward from
+// there finds the underside. Where none is, the underside is taken to
+// be as far down as was asked. (`sheltered` took any top higher than
+// the ground was expected to be for a roof: see there. Asked each time
+// twice as far, from 50 cm: the low slabs of the scene of pillars and
+// slabs were missed, 482 250 pixels under a roof for 551 759.)
+
 const COVER_UP: f32 = 3000.0;
 const BOUGH: f32 = 50.0;
 const BOUGHS: i32 = 8;
+const UNDERS: i32 = 11;
 
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -74,6 +87,22 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         wood = true;
         gone += BOUGH;
     }
+    var under = top;
+    if (top > -1.0e5) {
+        let cell = f32(1u << ring);
+        var deep = 2.0 * cell;
+        for (var k = 0; k < UNDERS; k++) {
+            let probe = start + down * (gone + deep);
+            // (In the air: a ray upward from there goes some way before it meets anything.)
+            let above = trace(probe, -down, ring, 1024.0, 0.001, false, 0u, 0.0);
+            if (above.t > 0.5 * cell) {
+                under = top - deep + min(above.t, deep);
+                break;
+            }
+            under = top - deep;
+            deep *= 1.5;
+        }
+    }
     let leaves = leaves_near(start, down, select(2.0 * up, start.y - (top - cam_alt()), top > -1.0e5), 0u, SKY_COARSER).x;
-    return vec4<f32>(top, 1.0 - through_leaves(leaves), 0.0, 0.0);
+    return vec4<f32>(top, 1.0 - through_leaves(leaves), under, 0.0);
 }

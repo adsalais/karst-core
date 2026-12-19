@@ -69,6 +69,16 @@ fn under_clouds(c_in: vec3<f32>, rd: vec3<f32>, seen_to: f32, px: vec2<f32>) -> 
 // valley 426 for 180, from 60 m over a mountain 85 for 13. Under the
 // slabs of the scene of pillars and slabs, 551 895 and 551 759: what
 // is under a roof stays so.
+//
+// And a top is a roof only if the place is under its underside too
+// (z, cover.wgsl): the ground of a slope has no underside, however
+// much higher than expected the next column's is. By the top alone,
+// a steeper stretch of a mountain's side was a roof to the ground
+// just below it, in blots and dashes bare of snow that moved as the
+// camera did: 50 m over such a side 6 531 pixels of 1280 x 720, none
+// with this, and the 216, 180 and 13 above none either. Under the
+// slabs 520 661: what is no longer under a roof is the ground at the
+// foot of a pillar, and the edges of the slabs' own tops.
 fn cover_from(level: i32, where_cm: vec2<i32>, part: vec2<f32>, h: f32, n: vec3<f32>, drawn_to: f32) -> vec2<f32> {
     let shift = COVER_SHIFT + 2u * u32(level);
     let col = f32(1u << shift);
@@ -81,13 +91,13 @@ fn cover_from(level: i32, where_cm: vec2<i32>, part: vec2<f32>, h: f32, n: vec3<
     var found = vec2<f32>(0.0);
     for (var k = 0; k < 4; k++) {
         let d = vec2<i32>(k % 2, k / 2);
-        let over = textureLoad(cover, ((first + d) & vec2<i32>(COVER_N - 1)) + vec2<i32>(level * COVER_N, 0), 0).xy;
+        let over = textureLoad(cover, ((first + d) & vec2<i32>(COVER_N - 1)) + vec2<i32>(level * COVER_N, 0), 0).xyz;
         // Where the ground would be at that column's middle.
         let off = (vec2<f32>(d) - f) * col + ahead;
         let ground = h - dot(n.xz, off) * min(1.0 / max(n.y, 0.7), 1.0 / max(length(n.xz), 1e-3)) * smoothstep(0.3, 0.7, n.y);
         let w = mix(1.0 - f.x, f.x, f32(d.x)) * mix(1.0 - f.y, f.y, f32(d.y));
         let least = max(0.3 * col, drawn_to);
-        found += vec2<f32>(smoothstep(least, least + 0.3 * col, over.x - ground), over.y) * w;
+        found += vec2<f32>(smoothstep(least, least + 0.3 * col, over.x - ground) * smoothstep(0.0, 0.3 * col, over.z - ground), over.y) * w;
     }
     return vec2<f32>(smoothstep(0.15, 0.85, found.x), found.y);
 }
