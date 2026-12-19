@@ -93,17 +93,15 @@ fn cell_at(ring: u32, p: vec3<f32>) -> u32 {
     return NO_CELL;
 }
 
-// The land's own ground at a place the mesh pass drew as `LAND`
-// (mesh.rs): the octree's own cell there says what it is made of and
-// which way it faces. `at`: where (cm from the camera) with a cell's
-// width, `n` the way the mesh faces. The mesh is not quite where the
-// octree's surface is, and less so where it was made from wider cells
+// The land's own ground at a place the mesh pass drew as `FAR_LAND`
+// (mesh.rs): the octree's own cell there says which way it faces.
+// `at`: where (cm from the camera) with a cell's width, `n` the way
+// the mesh faces. The mesh is not quite where the octree's surface
+// is, and less so where it was made from wider cells
 // (`mesh::from_wider`): the cell is looked for at the place, then a little
 // under it and over it, further each time.
 struct Ground {
-    // What it is made of: 0 where none of the places is in a cell of ground.
-    material: u32,
-    // The way the land faces there, by the cell's own plane.
+    // The way the land faces there, by the cell's own plane: the mesh's way where none of the places is in a cell of ground.
     faces: vec3<f32>,
     // How far along `n` the cell was found (cells).
     off: f32,
@@ -114,15 +112,12 @@ fn ground_under(at: vec4<f32>, n: vec3<f32>, ring: u32) -> Ground {
     for (var i = 0; i < LAND_PROBES; i++) {
         let off = f32((i + 1) / 2) * select(LAND_PROBE, -LAND_PROBE, (i & 1) == 1);
         let cell = cell_at(ring, p + n * off);
-        if (cell != NO_CELL) {
-            let material = cell_material(cell);
-            if (material == 1u || material == 3u || material == 5u || material == 6u) {
-                let faces = normalize(plane(cell).xyz);
-                return Ground(material, faces * sign(dot(faces, n)), off);
-            }
+        if (cell != NO_CELL && cell_material(cell) == LAND) {
+            let faces = normalize(plane(cell).xyz);
+            return Ground(faces * sign(dot(faces, n)), off);
         }
     }
-    return Ground(0u, n, 0.0);
+    return Ground(n, 0.0);
 }
 const LAND_PROBES: i32 = 11;
 const LAND_PROBE: f32 = 0.7;

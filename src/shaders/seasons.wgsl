@@ -205,7 +205,8 @@ const CHERRY_OLD: f32 = 0.2;
 
 fn albedo(material: u32) -> vec3<f32> {
     switch material {
-        case 1u: { return season_grass(vec3<f32>(0.095, 0.235, 0.05)); }   // grass
+        // (The land's own ground too, where which it is of the four is not worked out: the voxel view.)
+        case 1u, LAND: { return season_grass(vec3<f32>(0.095, 0.235, 0.05)); }   // grass
         case 3u: { return vec3<f32>(0.42, 0.40, 0.37); }     // rock
         case 5u: { return vec3<f32>(0.62, 0.55, 0.40); }     // sand
         case 6u: { return vec3<f32>(0.90, 0.93, 0.98); }     // snow

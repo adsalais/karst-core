@@ -33,8 +33,8 @@ pub struct Mesh {
     pub cells: Vec<u32>,
     /// How far the surface made from `cells` may be from the whole one (`TOLERANCE`).
     pub tolerance: f32,
-    /// Its surface is all the far land's one material (`terrain::LAND`):
-    /// the light pass asks the octree what it is and which way it faces,
+    /// Its surface is all the land's own ground (`terrain::LAND`), in a
+    /// ring too far for trees: the light pass asks the octree which way it faces,
     /// and of the mesh only where it is. Its vertices are a place and
     /// nothing else, 12 bytes for 20, and its indices 16 bits for 32
     /// (mesher.rs, `vs_place` in mesh.wgsl). At 1920 x 1080 that is
@@ -147,22 +147,26 @@ pub fn with_cards(cards: &[crate::trees::Card], cell: f32, mut mesh: Mesh) -> Me
 /// as the camera (mesh.wgsl). Their octrees hold it all the same, for
 /// the rays. The second value: whether any of it is foliage.
 ///
-/// `far`: the land's grounds are all told as one, `terrain::LAND`.
-/// The mesher makes one vertex of two only where both are of one
-/// material, and every border of rock, sand or grass kept its
-/// vertices. From 1500 m up at 1920 x 1080, with this from the first
-/// ring too far for trees: 17.89 M triangles for 20.79 M, 510 MB on
-/// the graphics card for 573, a mesh pass of 1.24 to 1.25 ms for
-/// 1.36 to 1.37. From the ground, 54.4 M for 57.3 M and 2.68 to
-/// 2.69 ms for 2.74 to 2.76.
+/// The third value: all of it is the land's own ground, in a ring too
+/// far for trees (`far`), and the mesh is to be places only
+/// (`Mesh::place_only`).
 ///
-/// Tried from nearer rings, one run each: from the ring with cells of
-/// 2.56 m, 16.38 M triangles from 1500 m up and 52.56 M from the
-/// ground, but 10 651 pixels from 1500 m up find no cell of ground
-/// at their place, among the trees. From the finest ring, 49.65 M
-/// from the ground, a mesh pass 0.09 ms shorter and a light pass
-/// 0.27 ms longer than from the ring too far for trees, and lines of
-/// pixels with no cell across the sand near by.
+/// The land's own ground is one material (`terrain::LAND`). The mesher
+/// makes one vertex of two only where both are of one material, and
+/// while the cells said rock, sand or grass every border of them kept
+/// its vertices. With one material from the first ring too far for
+/// trees, from 1500 m up at 1920 x 1080: 17.89 M triangles for
+/// 20.79 M, 510 MB on the graphics card for 573, a mesh pass of 1.24
+/// to 1.25 ms for 1.36 to 1.37. From the ground, 54.4 M for 57.3 M and
+/// 2.68 to 2.69 ms for 2.74 to 2.76.
+///
+/// Meshes of places only were tried from nearer rings, one run each:
+/// from the ring with cells of 2.56 m, 16.38 M triangles from 1500 m
+/// up and 52.56 M from the ground, but 10 651 pixels from 1500 m up
+/// find no cell of ground at their place, among the trees. From the
+/// finest ring, 49.65 M from the ground, a mesh pass 0.09 ms shorter
+/// and a light pass 0.27 ms longer than from the ring too far for
+/// trees, and lines of pixels with no cell across the sand near by.
 pub fn cells(near: [Option<&Tree>; 8], leaves: bool, far: bool) -> (Vec<u32>, bool, bool) {
     let last = CHUNK as usize - 1;
     let from: Vec<Taken> = (0..8)
@@ -196,12 +200,11 @@ fn gather(from: &[Taken], last: u32, leaves: bool, far: bool) -> (Vec<u32>, bool
             let (own, edge) = (at.iter().all(|&c| c > 0), (0..3).any(|axis| at[axis] == 0 || at[axis] == last));
             out.push(at[0] | at[1] << 7 | at[2] << 14 | inside << 21 | (own as u32) << 25 | (edge as u32) << 26);
             out.push(p.x as u32 | (p.y as u32) << 8 | (p.z as u32) << 16 | (cell.axis as u32) << 24);
-            let material = shown(cell.material, far);
-            land &= material == crate::terrain::LAND;
-            out.push(bytemuck::cast([n8.x as i8, n8.y as i8, n8.z as i8, material as i8]));
+            land &= cell.material == crate::terrain::LAND;
+            out.push(bytemuck::cast([n8.x as i8, n8.y as i8, n8.z as i8, cell.material as i8]));
         });
     }
-    // (The third: all of it is the far land's one material, in few enough cells for a vertex's number to be 16 bits.)
+    // (The third: all of it is the far land's own ground, in few enough cells for a vertex's number to be 16 bits.)
     let land = land && out.len() / 3 < 1 << 16;
     (out, foliage, land)
 }
@@ -313,7 +316,7 @@ pub fn meshed(l: usize) -> i32 {
 
 /// Gives each of `cells`, cells of the next ring (`gather`), the mean
 /// of the normals of the ring's own cells in it, those of what it is
-/// made of itself: `near` and `far` as `cells` takes them.
+/// made of itself: `near` as `cells` takes it.
 /// A cell where they cancel one another, a twig's, keeps its own.
 ///
 /// A small thing: against the picture with each ring's own cells, the
@@ -322,7 +325,7 @@ pub fn meshed(l: usize) -> i32 {
 /// 6.26 and 3.45; from the ground the two are the same (1.76 and
 /// 1.81, 1.50 and 1.50, 1.03 and 1.04 on three views). Two runs of
 /// one build differ by 0.6 to 2.2.
-fn own_normals(cells: &mut [u32], near: [Option<&Tree>; 8], far: bool, by: usize) {
+fn own_normals(cells: &mut [u32], near: [Option<&Tree>; 8], by: usize) {
     let (wide, last) = ((CHUNK as usize >> by) + 1, CHUNK as usize - 1);
     let place = |at: [u32; 3]| at[0] as usize + wide * (at[1] as usize + wide * at[2] as usize);
     let mut which = vec![0u32; wide * wide * wide];
@@ -335,7 +338,7 @@ fn own_normals(cells: &mut [u32], near: [Option<&Tree>; 8], far: bool, by: usize
         let before = |axis: usize| n >> axis & 1 == 1;
         tree.cells(std::array::from_fn(|axis| if before(axis) { last + 1 - (1 << by) } else { 0 }), [last; 3], &mut |at, cell| {
             let i = which[place(std::array::from_fn(|axis| if before(axis) { 0 } else { (at[axis] as u32 >> by) + 1 }))] as usize;
-            if i > 0 && cells[i * 3 - 1] >> 24 == shown(cell.material, far) as u32 {
+            if i > 0 && cells[i * 3 - 1] >> 24 == cell.material as u32 {
                 sums[i - 1] += vertex(&cell).1;
             }
         });
@@ -344,11 +347,6 @@ fn own_normals(cells: &mut [u32], near: [Option<&Tree>; 8], far: bool, by: usize
         let n8 = (sum.normalize() * 127.0).round();
         cell[2] = cell[2] & 0xFF00_0000 | bytemuck::cast::<_, u32>([n8.x as i8, n8.y as i8, n8.z as i8, 0]);
     }
-}
-
-/// What a cell of `material` is drawn as: the far land's ground is all one (`terrain::LAND`).
-fn shown(material: u8, far: bool) -> u8 {
-    if far && crate::terrain::ground(material) { crate::terrain::LAND } else { material }
 }
 
 /// A chunk's mesh before the graphics card has made it: its cells, and
@@ -368,7 +366,7 @@ pub fn mesh(near: [Option<&Tree>; 8], wider: Option<&[Taken]>, leaves: bool, l: 
     let (mut cells, leaves, place_only) = gather(wider, CHUNK as u32 >> by, leaves, far);
     // (Of a mesh of places only, no normal is read.)
     if !place_only {
-        own_normals(&mut cells, near, far, by);
+        own_normals(&mut cells, near, by);
     }
     Mesh { cells, leaves, tolerance: tolerance / (1 << by) as f32, place_only, wider: 1 << by, ..Default::default() }
 }

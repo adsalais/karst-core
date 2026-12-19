@@ -172,6 +172,15 @@ the foliage over the ground for the sky's light) and
 they gave is told with each under "What has been migrated". Not for
 what moves with the sun or the camera: the sun's shadows stay rays.
 
+One more is not filled by rays: how level the land's own ground is
+(`ground.rs`), which says where it shows rock. That ground is one
+material in the octrees, and what it shows is a look, by where it is,
+as its textures are. Its maps are made from the land's heights, on a
+thread, a cell when it comes into a map, and what is dug or built is
+not in them: it has its own material in the octrees. Several maps,
+each of cells twice as wide as the one before, and the reader goes
+from one to the next with the distance.
+
 ## Keep it simple
 
 - The simplest thing that does the job, first. No option, layer, cache or
@@ -791,6 +800,24 @@ Weighed and not made:
   than two cells, it was still 44.1 M. The ground there stays grass,
   and the shader asks the trees' own rule (`far_wood` in
   materials.wgsl): 36.0 M.
+- What the land's own ground is made of (grass, rock, sand, snow) said
+  by each cell, from the slope across the cell: the border of rock and
+  grass came in blocks of a ring's cells, and was elsewhere in the
+  next ring, so that it jumped where a ring handed over. Read by every
+  ring from one grid of 5.12 m it still did: on three mountains from
+  200 m up at 1280 x 720 with no plants, 321, 627 and 997 pixels more
+  than 24 levels off between two pictures whose rings hand over 10 %
+  apart. It is one material now (`terrain::LAND`), and what it shows
+  is worked out for the pixel (`ground_kind` in materials.wgsl).
+- For that, the land's heights worked out in the light pass for every
+  pixel of ground, three times, to have its slope (the formula written
+  a second time, in the shader): 3 to 4.6 ms more of light pass at
+  1920 x 1080. The slope is kept in maps (`ground.rs`).
+- The maps read between their four nearest cells: the border of rock
+  and grass had a corner wherever it left a cell. They are read as a
+  smooth surface through sixteen.
+- The border of the rock three pixels wide, the rock going over into
+  the grass: see `ground_kind`.
 - In `far_wood`, the rule's noises asked only where their answer
   counts (the treeline's near the treeline, the species' bands near
   their heights, a grove's where its trees could stand): 4.33 to
@@ -1412,6 +1439,12 @@ Update this list with each piece.
   low sun. Not yet: the blades of grass and the flowers,
   the wet shore, the sun's highlight and how polished a ground is, the
   third texture (fibre: bark and planks, with the trees).
+- What the land's own ground shows, rock where it is steep, snow
+  high up, sand by the water and grass elsewhere: `ground.rs` and
+  `ground_kind` in `shaders/materials.wgsl`. One material in the
+  octrees, and worked out for each pixel from maps of how level the
+  land is. The four grounds as materials of their own are what is
+  built, what a hole lays bare, and the viewer's textures.
 - Walking, with gravity, jumping and collision against the octrees:
   `walk.rs`. Not yet: swimming, the ice.
 
