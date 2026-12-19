@@ -432,9 +432,13 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     if (material == LAND) {
         material = max(land, 1u);
     }
-    let look = look_of(material, base, globals.eye_in_window[ring].xyz * at.w + at.xyz, n, far, -at.xyz / far, far * globals.up.w, axis, ring >= WOODS_FROM);
-    // The sky's light: by the foliage over it.
     let here = globals.eye_in_window[ring].xyz * at.w + at.xyz;
+    // TRIAL. The land's own ground: what it is made of is worked out for the pixel (`ground_kind`), not the cell's word.
+    if (GROUND_PER_PIXEL && (material == 1u || material == 3u || material == 5u || material == 6u)) {
+        material = ground_kind(base, here, far * globals.up.w);
+    }
+    let look = look_of(material, base, here, n, far, -at.xyz / far, far * globals.up.w, axis, ring >= WOODS_FROM);
+    // The sky's light: by the foliage over it.
     let here_whole = vec3<i32>(floor(here));
     let open = sky_light(at.xyz, base.xz + here_whole.xz, here.xz - vec2<f32>(here_whole.xz), cam_alt() + at.y);
     // What the weather has left on it (not on the land's own snow): the
