@@ -19,16 +19,16 @@ pub const GRASS: u8 = 1;
 pub const ROCK: u8 = 3;
 pub const SAND: u8 = 5;
 pub const SNOW: u8 = 6;
-/// The land's own ground in the meshes of the rings too far for trees
-/// (`mesh::cells`): one material for its grass, rock, sand and snow,
-/// and the shader reads which it is from the octree's cell under the
-/// pixel (light.wgsl). Never in an octree. (Not one of Karst's.)
+/// The land's own ground, in the octrees and in the meshes: one
+/// material for its grass, rock, sand and snow. Which of them a pixel
+/// of it shows is worked out for the pixel, from where it is
+/// (`ground_kind` in materials.wgsl, and ground.rs): the four above are
+/// what is built, and what a hole lays bare. (Not one of Karst's.)
 pub const LAND: u8 = 40;
-
-/// Is it one of the land's own grounds?
-pub fn ground(material: u8) -> bool {
-    matches!(material, GRASS | ROCK | SAND | SNOW)
-}
+/// The same, as the far land's meshes tell it, which give a place and
+/// nothing else (`Mesh::place_only`): the light pass asks the octree
+/// which way the ground faces there. Never in an octree.
+pub const FAR_LAND: u8 = 41;
 pub const BARK: u8 = 13;
 /// A birch's white bark, and a pine's plates.
 pub const BIRCH: u8 = 24;
@@ -166,19 +166,25 @@ pub fn height(x: i32, z: i32) -> f32 {
         // (No land: far under the viewer's floor, which is a slab. land.rs leaves it out.)
         return FLOOR - 1.0e5;
     }
-    let hills = 7000.0 + fbm(x, z, 32768, 5, SEED) * 7500.0 + fbm(x, z, 8192, 3, SEED ^ 77) * 650.0;
-    let mountains = smoothstep(-0.12, 0.28, fbm(x.wrapping_add(131_072), z.wrapping_sub(65_536), 65536, 3, SEED ^ 0xAB));
     // Rocky outcrops: sharp ridges a few metres high, in patches, stepped
     // into ledges about 1.3 m high, like layered rock.
     let patch = smoothstep(0.05, 0.40, fbm(x.wrapping_add(16_384), z.wrapping_sub(16_384), 16384, 2, SEED ^ 0x0C));
     let step = (ridged(x, z, 4096, 3, SEED ^ 0x0D) - 0.45).max(0.0) * 900.0 * patch / 130.0;
     let outcrop = (step.floor() + smoothstep(0.30, 0.70, step - step.floor())) * 130.0;
     let bumps = noise(x, z, 1024, SEED ^ 0x801) * 60.0 + noise(x, z, 512, SEED ^ 0x802) * 24.0;
+    wide_height(x, z) + outcrop + bumps
+}
+
+/// The height without its outcrops and its bumps of 5 and 10 m: the
+/// lie of the land, which says where it is rock (ground.rs).
+pub fn wide_height(x: i32, z: i32) -> f32 {
+    let hills = 7000.0 + fbm(x, z, 32768, 5, SEED) * 7500.0 + fbm(x, z, 8192, 3, SEED ^ 77) * 650.0;
+    let mountains = smoothstep(-0.12, 0.28, fbm(x.wrapping_add(131_072), z.wrapping_sub(65_536), 65536, 3, SEED ^ 0xAB));
     // Above 125 m the land climbs faster and faster: the hills round the
     // lakes stay hills, and the ranges behind them are mountains.
     let low = hills + mountains * ridged(x, z, 32768, 5, SEED ^ 0x77) * 13000.0;
     let high = (low - 12500.0).max(0.0);
-    (low + high * high / 9000.0).clamp(400.0, 42000.0) + outcrop + bumps
+    (low + high * high / 9000.0).clamp(400.0, 42000.0)
 }
 
 /// The forest's numbers (`forest`): its two noises, each how wide (cm)
@@ -204,21 +210,10 @@ pub fn treeline(x: i32, z: i32) -> f32 {
     TREELINE.0 + noise(x, z, TREELINE_NOISE.0, TREELINE_NOISE.1) * TREELINE.1
 }
 
-/// What the ground is made of where it is `y` high and its surface faces `normal`.
-pub fn ground_material(y: f32, normal: Vec3) -> u8 {
-    if normal.y < ROCK_LEVEL {
-        ROCK
-    } else if y > SNOW_LINE {
-        SNOW
-    } else if y < WATER + SAND_OVER {
-        SAND
-    } else {
-        GRASS
-    }
-}
-/// Ground less level than this (a normal's y) is rock, and ground less
-/// than this far over the lake is sand. (The shaders have them too:
-/// `ground_kind` in materials.wgsl.)
+/// What the land's own ground shows (`ground_kind` in materials.wgsl,
+/// which these are sent to): rock where it is less level than this (a
+/// normal's y), snow above `SNOW_LINE`, sand less than this far over
+/// the lake, and grass elsewhere.
 pub const ROCK_LEVEL: f32 = 0.72;
 pub const SAND_OVER: f32 = 40.0;
 

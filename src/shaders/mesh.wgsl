@@ -123,7 +123,7 @@ fn vs_place(v: VPlace) -> VPlaced {
 fn fs_place(v: VPlaced) -> Drawn {
     let across = cross(dpdx(v.rel), dpdy(v.rel));
     let faces = normalize(across) * -sign(dot(across, v.rel));
-    return Drawn(vec4<f32>(v.rel, v.cell), vec4<f32>(faces, f32(LAND)));
+    return Drawn(vec4<f32>(v.rel, v.cell), vec4<f32>(faces, f32(FAR_LAND)));
 }
 
 // (The leaves and their sprays, `shoot` and `fir_spray_seen`, are in

@@ -670,63 +670,61 @@ fn land_noise(base: vec2<i32>, local: vec2<f32>, period: i32, seed: u32) -> f32 
     return mix(low, up, u.y) * 0.7;
 }
 
-// TRIAL. What the land's own ground is made of at a place, worked out
-// from the land's heights there and not read from a cell: rock where it
-// is steep, snow high up, sand by the water, grass elsewhere
-// (`terrain::ground_material`). A ring's cells each said it for
-// themselves, from the slope across the cell: the border of rock and
-// grass came in blocks of the ring's cells, and was elsewhere in the
-// next ring. `base` and `local`: the place, in whole cm and from there;
-// `pixel`: a pixel's width there, cm.
+// How level the land is at a place (a normal's y), from one of the
+// maps of it (ground.rs: a map to a layer of `ground_map`, each of
+// cells twice as wide as the one before). `whole` and `part`: the
+// place, in whole cm and from there. A cell is at its own place in
+// the world, less the whole maps before it, and the map comes round.
 //
-// The heights are `terrain::height`'s without its outcrops and its
-// bumps of 5 and 10 m, written a second time here (the widths and the
-// strengths with them: not as it should stay).
-fn land_layers(base: vec2<i32>, local: vec2<f32>, period: i32, count: u32, seed: u32) -> f32 {
-    var sum = 0.0;
-    var amp = 1.0;
-    var norm = 0.0;
-    var p = period;
-    for (var i = 0u; i < count; i++) {
-        sum += land_noise(base, local, p, seed + i * 101u) * amp;
-        norm += amp;
-        amp *= 0.5;
-        p /= 2;
-    }
-    return sum / norm;
+// Read as a smooth surface through the sixteen cells round the place
+// (a cubic B-spline, by four readings between cells): read between
+// the four nearest alone, the border of rock and grass had a corner
+// wherever it left a cell, and a map's cells are 10 to 20 pixels wide
+// from 200 m straight up.
+fn ground_level_in(layer: u32, whole: vec2<i32>, part: vec2<f32>) -> f32 {
+    let span = GROUND_SPAN << layer;
+    let at = (vec2<f32>(whole & vec2<i32>(span - 1)) + part) / f32(span) * GROUND_N - 0.5;
+    let cell = floor(at);
+    let f = at - cell;
+    // (How much the first two cells of the four count along each axis, and the last two; and where between the two of each pair to read.)
+    let first = (f * f * (3.0 * f - 6.0) + 4.0) / 6.0;
+    let last = f * f * f / 6.0;
+    let low = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0 + first;
+    let high = 1.0 - low;
+    let a = (cell - 0.5 + first / low) / GROUND_N;
+    let b = (cell + 1.5 + last / high) / GROUND_N;
+    return low.x * low.y * textureSampleLevel(ground_map, detail_sampler, a, layer, 0.0).r
+        + high.x * low.y * textureSampleLevel(ground_map, detail_sampler, vec2<f32>(b.x, a.y), layer, 0.0).r
+        + low.x * high.y * textureSampleLevel(ground_map, detail_sampler, vec2<f32>(a.x, b.y), layer, 0.0).r
+        + high.x * high.y * textureSampleLevel(ground_map, detail_sampler, b, layer, 0.0).r;
 }
 
-fn land_ridges(base: vec2<i32>, local: vec2<f32>) -> f32 {
-    var sum = 0.0;
-    var amp = 1.0;
-    var norm = 0.0;
-    var p = 32768;
-    for (var i = 0u; i < 5u; i++) {
-        let v = land_noise(base, local, p, (LAND_SEED ^ 0x77u) + i * 977u);
-        let a = sqrt(v * v + 0.09) - 0.3;
-        sum += (1.0 - a) * (1.0 - a) * amp;
-        norm += amp;
-        amp *= 0.25;
-        p /= 2;
-    }
-    return sum / norm;
-}
-
-fn land_wide_height(base: vec2<i32>, local: vec2<f32>) -> f32 {
-    let hills = 7000.0 + land_layers(base, local, 32768, 5u, LAND_SEED) * 7500.0 + land_layers(base, local, 8192, 3u, LAND_SEED ^ 77u) * 650.0;
-    let mountains = smoothstep(-0.12, 0.28, land_layers(base + vec2<i32>(131072, -65536), local, 65536, 3u, LAND_SEED ^ 0xABu));
-    let low = hills + mountains * land_ridges(base, local) * 13000.0;
-    let high = max(low - 12500.0, 0.0);
-    return clamp(low + high * high / 9000.0, 400.0, 42000.0);
-}
-
-// (The slope is taken over this far, cm, or over two pixels where that is more: a border finer than the pixels would glitter.)
-const GROUND_SLOPE_OVER: f32 = 512.0;
-fn ground_kind(base: vec3<i32>, local: vec3<f32>, pixel: f32) -> u32 {
-    let over = max(GROUND_SLOPE_OVER, 2.0 * pixel);
-    let h = land_wide_height(base.xz, local.xz);
-    let d = vec2<f32>(land_wide_height(base.xz, local.xz + vec2<f32>(over, 0.0)), land_wide_height(base.xz, local.xz + vec2<f32>(0.0, over))) - h;
-    if (over / sqrt(dot(d, d) + over * over) < ROCK_LEVEL) {
+// What the land's own ground shows at a place: rock where it is steep,
+// snow high up, sand by the water, grass elsewhere. `base` and
+// `local`: the place, in whole cm and from there; `off`: from the
+// camera, along x and z (cm); `pixel`: a pixel's width there, cm.
+//
+// How steep is read from the maps, between two of them: a map is
+// read to `GROUND_REACH` of its own cells from the camera and counts
+// for less and less to there, the next for more and more. And no map
+// with cells finer than two pixels: a border finer than the pixels
+// would glitter.
+//
+// The border is where the mesh has the ground, and a mesh is not made
+// the same twice: between two runs it is a pixel off here and there,
+// and so it is where a ring hands over (ground.rs has the count).
+// Tried, a border three pixels wide, the rock going over into the
+// grass across it: 155, 375 and 241 pixels more than 24 levels off
+// for 210, 532 and 404, and 0.25 to 0.6 ms more of light pass at
+// 1920 x 1080 (6.09 for 5.84 from 200 m over a mountain, 8.50 for
+// 7.89 from 1500 m), the second look of each pixel of the border.
+fn ground_kind(base: vec3<i32>, local: vec3<f32>, off: vec2<f32>, pixel: f32) -> u32 {
+    let out = max(abs(off.x), abs(off.y));
+    let which = clamp(max(log2(out / GROUND_REACH) + 1.0, log2(2.0 * pixel / GROUND_CELL)), 0.0, f32(GROUND_LEVELS - 1u));
+    let whole = base.xz + vec2<i32>(floor(local.xz));
+    let part = fract(local.xz);
+    let level = mix(ground_level_in(u32(which), whole, part), ground_level_in(min(u32(which) + 1u, GROUND_LEVELS - 1u), whole, part), fract(which));
+    if (level < ROCK_LEVEL) {
         return 3u;
     }
     let y = f32(base.y) + local.y;

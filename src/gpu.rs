@@ -53,6 +53,11 @@ const CROWNS_N: u32 = 1024;
 const CROWNS_SHIFT: u32 = 7;
 const CROWNS_ROWS: u32 = 16;
 
+/// The maps of the ground (ground.rs) as the light pass reads them: layers, were there only one.
+fn layers(ground: &wgpu::Texture) -> wgpu::TextureView {
+    ground.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() })
+}
+
 /// The exposure and when it was set: one pixel (meter.wgsl).
 const METER: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 
@@ -291,6 +296,8 @@ pub struct Renderer {
     crowns_pipeline: wgpu::RenderPipeline,
     crowns: wgpu::TextureView,
     sky: wgpu::TextureView,
+    /// How level the land is round the camera (ground.rs): a map to a layer.
+    ground: wgpu::Texture,
     /// Which of the two pictures of the exposure the last frame wrote.
     metered: usize,
     light: wgpu::RenderPipeline,
@@ -389,7 +396,7 @@ struct Targets {
 
 impl Targets {
     #[allow(clippy::too_many_arguments)]
-    fn new(device: &wgpu::Device, first_rays: &wgpu::RenderPipeline, light: &wgpu::RenderPipeline, blit: &wgpu::RenderPipeline, hud: &wgpu::Buffer, taa: &wgpu::RenderPipeline, taa_told: &wgpu::Buffer, meter_pipeline: &wgpu::RenderPipeline, fall: &wgpu::RenderPipeline, cover: &wgpu::TextureView, crowns: &wgpu::TextureView, sky: &wgpu::TextureView, detail: &Detail, width: u32, height: u32) -> Targets {
+    fn new(device: &wgpu::Device, first_rays: &wgpu::RenderPipeline, light: &wgpu::RenderPipeline, blit: &wgpu::RenderPipeline, hud: &wgpu::Buffer, taa: &wgpu::RenderPipeline, taa_told: &wgpu::Buffer, meter_pipeline: &wgpu::RenderPipeline, fall: &wgpu::RenderPipeline, cover: &wgpu::TextureView, crowns: &wgpu::TextureView, sky: &wgpu::TextureView, ground: &wgpu::TextureView, detail: &Detail, width: u32, height: u32) -> Targets {
         let drawn_and_read = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let target = |label, format, usage| texture(device, label, format, usage, width, height).create_view(&Default::default());
         let (place, facing, scene) = (target("place", PLACE, drawn_and_read), target("facing", FACING, drawn_and_read), target("scene", SCENE, drawn_and_read));
@@ -422,6 +429,7 @@ impl Targets {
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&meter[k]) },
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(crowns) },
                 wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(cover) },
+                wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(ground) },
             ],
         }));
         let kept = [target("kept", KEPT, drawn_and_read), target("kept", KEPT, drawn_and_read)];
@@ -624,9 +632,13 @@ impl Renderer {
             ("RING_OUT: f32", format!("{:?}", crate::trees::RING_OUT)),
             ("RING_IN: f32", format!("{:?}", crate::trees::RING_IN)),
             ("LAND: u32", format!("{}u", crate::terrain::LAND)),
-            // TRIAL. (What the land's own ground is made of, worked out for each pixel: `ground_kind` in materials.wgsl. TEMP_GROUND=0: by the cells, as it was.)
-            ("GROUND_PER_PIXEL: bool", format!("{}", std::env::var("TEMP_GROUND").map_or(true, |v| v != "0"))),
-            ("LAND_SEED: u32", format!("{}u", crate::terrain::SEED)),
+            ("FAR_LAND: u32", format!("{}u", crate::terrain::FAR_LAND)),
+            // (What the land's own ground shows, and the maps of how level it is: `ground_kind` in materials.wgsl, ground.rs.)
+            ("GROUND_SPAN: i32", format!("{}", crate::ground::N * crate::ground::CELL)),
+            ("GROUND_N: f32", format!("{:?}", crate::ground::N as f32)),
+            ("GROUND_CELL: f32", format!("{:?}", crate::ground::CELL as f32)),
+            ("GROUND_REACH: f32", format!("{:?}", crate::ground::REACH as f32)),
+            ("GROUND_LEVELS: u32", format!("{}u", crate::ground::levels(ring_width))),
             ("ROCK_LEVEL: f32", format!("{:?}", crate::terrain::ROCK_LEVEL)),
             ("SNOW_LINE: f32", format!("{:?}", crate::terrain::SNOW_LINE)),
             ("SAND_UNDER: f32", format!("{:?}", crate::terrain::WATER + crate::terrain::SAND_OVER)),
@@ -674,7 +686,7 @@ impl Renderer {
         let voxels_module = shader("voxels", include_str!("shaders/voxels.wgsl"));
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("world"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         // The two that draw the picture, a ray a pixel: the same but for their shader and what they read.
-        let drawn = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("drawn"), entries: &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None }, read_texture(5), detail_texture(6), detail_texture(7), read_texture(8), read_texture(9), wgpu::BindGroupLayoutEntry { binding: 10, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None }, read_texture(11)] });
+        let drawn = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("drawn"), entries: &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None }, read_texture(5), detail_texture(6), detail_texture(7), read_texture(8), read_texture(9), wgpu::BindGroupLayoutEntry { binding: 10, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None }, read_texture(11), wgpu::BindGroupLayoutEntry { binding: 12, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None }] });
         let seen = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("seen"), entries: &[read_texture(0), read_texture(1)] });
         let first_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("first"), bind_group_layouts: &[Some(&layout), Some(&seen)], immediate_size: 0 });
         let light_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("light"), bind_group_layouts: &[Some(&layout), Some(&drawn)], immediate_size: 0 });
@@ -795,7 +807,19 @@ impl Renderer {
         });
         let taa_told = buffer(&device, "taa", size_of::<Taa>() as u64, wgpu::BufferUsages::UNIFORM);
         let detail = Detail::new(&device, &queue);
-        let targets = Targets::new(&device, &first_rays, &light, &blit, &hud, &taa, &taa_told, &meter, &fall, &cover, &crowns, &sky, &detail, width, height);
+        // How level the land is round the camera: a map to a layer, written by the program (ground.rs).
+        let ground = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ground"),
+            size: wgpu::Extent3d { width: crate::ground::N as u32, height: crate::ground::N as u32, depth_or_array_layers: crate::ground::levels(ring_width) },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let targets = Targets::new(&device, &first_rays, &light, &blit, &hud, &taa, &taa_told, &meter, &fall, &cover, &crowns, &sky, &layers(&ground), &detail, width, height);
         let timer = device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| Timer {
             set: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("pass timers"), ty: wgpu::QueryType::Timestamp, count: 6 }),
             resolve: buffer(&device, "timer resolve", 48, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
@@ -805,7 +829,7 @@ impl Renderer {
             ms: [0.0; 3],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, metered: 0, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), width, height }
     }
 
     /// The window has changed size.
@@ -817,7 +841,7 @@ impl Renderer {
         (config.width, config.height) = (width, height);
         surface.configure(&self.device, config);
         (self.width, self.height) = (width, height);
-        self.targets = Targets::new(&self.device, &self.first_rays, &self.light, &self.blit, &self.hud, &self.taa, &self.taa_told, &self.meter, &self.fall, &self.cover, &self.crowns, &self.sky, &self.detail, width, height);
+        self.targets = Targets::new(&self.device, &self.first_rays, &self.light, &self.blit, &self.hud, &self.taa, &self.taa_told, &self.meter, &self.fall, &self.cover, &self.crowns, &self.sky, &layers(&self.ground), &self.detail, width, height);
         (self.reduce, self.occluders) = (crate::occlusion::DepthReduce::new(&self.device, &self.targets.place, width, height), None);
         self.before = None;
     }
@@ -928,6 +952,16 @@ impl Renderer {
     /// Writes ring `l`'s part of the grid (`Streamer::grid`).
     pub fn write_grid(&self, l: usize, grid: &[u32]) {
         self.queue.write_buffer(&self.grid, (l * grid.len()) as u64 * 4, bytemuck::cast_slice(grid));
+    }
+
+    /// Writes some cells of a map of the ground (ground.rs).
+    pub fn write_ground(&self, patch: &crate::ground::Patch) {
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &self.ground, mip_level: 0, origin: wgpu::Origin3d { x: patch.at[0], y: patch.at[1], z: patch.level }, aspect: wgpu::TextureAspect::All },
+            &patch.cells,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(patch.size[0]), rows_per_image: Some(patch.size[1]) },
+            wgpu::Extent3d { width: patch.size[0], height: patch.size[1], depth_or_array_layers: 1 },
+        );
     }
 
     /// How long the graphics card spent in the mesh pass, the light pass
