@@ -105,12 +105,11 @@ pub fn noise(x: i32, z: i32, period: i32, seed: u32) -> f32 {
     lerp(lerp(g(0, 0), g(1, 0), u), lerp(g(0, 1), g(1, 1), u), v) * 0.7
 }
 
-/// `octaves` noises added up, each half as wide and half as strong as the
-/// one before. `shape` is applied to each before it is added.
-fn octaves(x: i32, z: i32, period: i32, octaves: u32, seed: u32, step: u32, shape: fn(f32) -> f32) -> f32 {
+/// Rolling noise: `n` noises added up, each half as wide and half as strong as the one before.
+fn fbm(x: i32, z: i32, period: i32, n: u32, seed: u32) -> f32 {
     let (mut sum, mut amp, mut norm, mut p) = (0.0, 1.0, 0.0, period);
-    for i in 0..octaves {
-        sum += shape(noise(x, z, p, seed.wrapping_add(i * step))) * amp;
+    for i in 0..n {
+        sum += noise(x, z, p, seed.wrapping_add(i * 101)) * amp;
         norm += amp;
         amp *= 0.5;
         p /= 2;
@@ -118,39 +117,36 @@ fn octaves(x: i32, z: i32, period: i32, octaves: u32, seed: u32, step: u32, shap
     sum / norm
 }
 
-/// Rolling noise.
-fn fbm(x: i32, z: i32, period: i32, n: u32, seed: u32) -> f32 {
-    octaves(x, z, period, n, seed, 101, |v| v)
-}
-
-/// Noise with sharp crests, for mountain ridges.
+/// Noise in ridges, for the mountains and the outcrops: `n` noises, each
+/// highest along the lines where it changes sign, half as wide as the
+/// one before and `RIDGE_GAIN` as strong.
+///
+/// A ridge's top is round (`RIDGE_ROUND`), and the finer noises count
+/// for little. With a crease along each ridge ((1 - |v|) squared) and
+/// each noise half as strong as the one before, a ring's cells did not
+/// have the ground where the next ring's had it, and flying over the
+/// mountains the land changed shape where a ring handed over. Counted
+/// on three mountains from 200 m up at 1280 x 720, with no plants: the
+/// pixels more than 24 levels off between two pictures whose rings hand
+/// over 10 % apart. Creased, 3982, 6317 and 7221 (two pictures of one
+/// setting: 753 to 1600). The creases rounded over 0.1 and nothing
+/// else, 1653, 3277 and 4445 (290 to 340). These, 599, 1033 and 1817
+/// (157 to 198): with rock or grass told from one grid of 5.12 m by
+/// every ring, and the boulders the land then had.
 fn ridged(x: i32, z: i32, period: i32, n: u32, seed: u32) -> f32 {
-    // TRIAL. TEMP_MODE: 0, the ridges with a crease along each, as they were; 1, the creases rounded;
-    // 2, plain noise (no mountains to speak of); 3 and 4 (if nothing is said), wide rounded ridges
-    // with each finer layer 0.35 or 0.25 as strong as the one before.
-    static MODE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    match *MODE.get_or_init(|| std::env::var("TEMP_MODE").ok().and_then(|v| v.parse().ok()).unwrap_or(4)) {
-        0 => octaves(x, z, period, n, seed, 977, |v| (1.0 - v.abs()) * (1.0 - v.abs())),
-        1 => octaves(x, z, period, n, seed, 977, |v| {
-            let a = (v * v + 0.01).sqrt() - 0.1;
-            (1.0 - a) * (1.0 - a)
-        }),
-        2 => octaves(x, z, period, n, seed, 977, |v| 0.5 + 0.7 * v),
-        // (Wide rounded ridges, and each finer layer a third as strong as the one before, not half.)
-        mode => {
-            let (e, gain) = if mode == 3 { (0.2, 0.35) } else { (0.3, 0.25) };
-            let (mut sum, mut amp, mut norm, mut p) = (0.0, 1.0, 0.0, period);
-            for i in 0..n {
-                let v = noise(x, z, p, seed.wrapping_add(i * 977));
-                let a = (v * v + e * e).sqrt() - e;
-                sum += (1.0 - a) * (1.0 - a) * amp;
-                norm += amp;
-                amp *= gain;
-                p /= 2;
-            }
-            sum / norm
-        }
+    const RIDGE_ROUND: f32 = 0.3;
+    const RIDGE_GAIN: f32 = 0.25;
+    let (mut sum, mut amp, mut norm, mut p) = (0.0, 1.0, 0.0, period);
+    for i in 0..n {
+        let v = noise(x, z, p, seed.wrapping_add(i * 977));
+        // (|v|, with its corner at nothing rounded.)
+        let a = (v * v + RIDGE_ROUND * RIDGE_ROUND).sqrt() - RIDGE_ROUND;
+        sum += (1.0 - a) * (1.0 - a) * amp;
+        norm += amp;
+        amp *= RIDGE_GAIN;
+        p /= 2;
     }
+    sum / norm
 }
 
 /// The height of the ground at (x, z).
@@ -257,9 +253,8 @@ impl Boulder {
 }
 
 /// The boulders that can reach into the box from (x0, z0) to (x1, z1), and
-/// are no smaller than `least` (a shape smaller than a cell is left out).
-/// TRIAL: the land has none of its own any more (there was one to a
-/// square of 16 m, in some of the squares); the viewer's scene has its.
+/// are no smaller than `least` (a shape smaller than a cell is left out):
+/// the viewer's scene. The land has none of its own.
 ///
 /// Their places are from `(x0, z0)`, not from the world's origin: see `land::Column`.
 pub fn boulders((x0, z0): (i32, i32), (x1, z1): (i32, i32), least: f32) -> Vec<Boulder> {
