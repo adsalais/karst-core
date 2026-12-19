@@ -92,12 +92,33 @@ struct Taa {
     up: [f32; 4],
 }
 
-/// What the shader is told of a chunk (`VIn` in mesh.wgsl).
+/// What the shader is told of a chunk, or of a baked tree where it stands (`VIn` and `VWood` in mesh.wgsl).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct Instance {
-    chunk: [f32; 4],
-    ring: [f32; 4],
+pub struct Instance {
+    pub chunk: [f32; 4],
+    pub ring: [f32; 4],
+}
+
+/// A level of a baked tree on the graphics card (bake.rs): its wood, its leaf cards and its masses of foliage, each if it has any.
+pub struct TreeMesh {
+    parts: [Option<Part>; 3],
+}
+
+impl TreeMesh {
+    pub fn bytes(&self) -> u64 {
+        self.parts.iter().flatten().map(Part::bytes).sum()
+    }
+
+    pub fn indices(&self) -> u32 {
+        self.parts.iter().flatten().map(|part| part.indices).sum()
+    }
+}
+
+/// The trees to draw: one level of a baked tree, and which of the frame's trees stand as it (their numbers among `Renderer::render`'s `standing`).
+pub struct TreeDraw<'a> {
+    pub mesh: &'a TreeMesh,
+    pub standing: std::ops::Range<u32>,
 }
 
 /// Bytes on their way to a buffer, gathered so that what follows on in
@@ -251,6 +272,8 @@ pub struct Drawn {
     pub triangles: usize,
     /// Chunks left out for being hidden behind nearer ones (occlusion.rs).
     pub hidden: usize,
+    /// Baked trees drawn.
+    pub trees: usize,
 }
 
 /// Measures how long the graphics card spends in each pass, where it can.
@@ -279,6 +302,7 @@ pub struct Renderer {
     /// The same for the leaf cards, which are seen from both sides.
     cards_pipeline: wgpu::RenderPipeline,
     place_pipeline: wgpu::RenderPipeline,
+    wood_pipeline: wgpu::RenderPipeline,
     first_rays: wgpu::RenderPipeline,
     meter: wgpu::RenderPipeline,
     /// What is overhead (cover.wgsl, and the picture its two maps are
@@ -594,6 +618,8 @@ impl Renderer {
         let numbers = [
             ("RINGS: u32", format!("{RINGS}u")),
             ("MESH_WIDER: f32", format!("{:?}", (1 << crate::mesh::COARSER) as f32)),
+            ("WOOD_LEAST: f32", format!("{:?}", crate::bake::WOOD_LEAST)),
+            ("WOOD_GONE: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::bake::WOOD_GONE.0, crate::bake::WOOD_GONE.1)),
             ("CROWNS_N: i32", format!("{CROWNS_N}")),
             ("CROWNS_SHIFT: u32", format!("{CROWNS_SHIFT}u")),
             ("CROWNS_COL: i32", format!("{}", 1 << CROWNS_SHIFT)),
@@ -758,6 +784,26 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        // (A baked tree's wood: bake.rs, `vs_wood`.)
+        let wood_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mesh: baked wood"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_wood"),
+                compilation_options: Default::default(),
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout { array_stride: size_of::<crate::bake::WoodVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 4 => Uint8x4, 5 => Float32x2] }),
+                    Some(wgpu::VertexBufferLayout { array_stride: size_of::<Instance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4] }),
+                ],
+            },
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(PLACE.into()), Some(FACING.into())] }),
+            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let pipeline = mesh_pipeline("mesh", Some(wgpu::Face::Back), false);
         let place_pipeline = mesh_pipeline("mesh: places only", Some(wgpu::Face::Back), true);
         // A leaf card is seen from both its sides: drawn whichever way it is turned. (Each was two triangles more, turned over.)
@@ -826,7 +872,7 @@ impl Renderer {
             ms: [0.0; 3],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), width, height }
     }
 
     /// The window has changed size.
@@ -873,6 +919,30 @@ impl Renderer {
             made.waiting = Some(self.mesher.ask(std::mem::take(&mut mesh.cells), mesh.tolerance, mesh.place_only));
         }
         Some(made)
+    }
+
+    /// Puts a level of a baked tree on the graphics card: its wood, its leaf cards and its masses, each its vertices and its indices as bake.rs wrote them.
+    pub fn upload_tree(&mut self, parts: [(&[u8], &[u8]); 3]) -> TreeMesh {
+        let mut made = TreeMesh { parts: [None; 3] };
+        for (part, (verts, idx)) in made.parts.iter_mut().zip(parts) {
+            if idx.is_empty() {
+                continue;
+            }
+            let (slab, at) = self.room((verts.len() + idx.len()) as u32);
+            if slab != self.slab_to_send {
+                self.meshes_to_send.send(&self.queue, &self.slabs[self.slab_to_send].0);
+                self.slab_to_send = slab;
+            }
+            self.meshes_to_send.add(&self.queue, &self.slabs[slab].0, at as u64, &[verts, idx]);
+            *part = Some(Part { slab, at, vertex_bytes: verts.len() as u32, indices: idx.len() as u32 / 4, place_only: false });
+        }
+        made
+    }
+
+    pub fn free_tree(&mut self, mesh: TreeMesh) {
+        for part in mesh.parts.iter().flatten() {
+            self.slabs[part.slab].1.give(part.at, part.bytes() as u32);
+        }
     }
 
     /// Room for `bytes` in a slab: which, and from which byte.
@@ -985,7 +1055,9 @@ impl Renderer {
 
     /// Draws those of the chunks that are in view, and `screen` over them.
     /// `windows` is each ring's window, as the grid was written for it.
-    pub fn render(&mut self, view: &View, windows: &[IVec3; RINGS], draws: &[Draw], screen: &Screen) -> Drawn {
+    ///
+    /// And the baked trees: `standing`, each tree where it stands, and `trees`, which of them each mesh is drawn for.
+    pub fn render(&mut self, view: &View, windows: &[IVec3; RINGS], draws: &[Draw], standing: &[Instance], trees: &[TreeDraw], screen: &Screen) -> Drawn {
         self.send();
         self.collect_times();
         self.mesh_step();
@@ -1105,7 +1177,14 @@ impl Renderer {
         // mesh.wgsl). In no order, with 100 trees round the start, the
         // mesh pass was 6.8 ms; it is 3.85.
         seen.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-        let (instances, seen): (Vec<Instance>, Vec<&ChunkMesh>) = seen.into_iter().map(|(_, instance, mesh)| (instance, mesh)).unzip();
+        let (mut instances, seen): (Vec<Instance>, Vec<&ChunkMesh>) = seen.into_iter().map(|(_, instance, mesh)| (instance, mesh)).unzip();
+        // (The trees after the chunks.)
+        let chunks = instances.len() as u32;
+        if !view.voxels {
+            instances.extend_from_slice(standing);
+            drawn.triangles += trees.iter().map(|tree| tree.mesh.indices() as usize / 3 * tree.standing.len()).sum::<usize>();
+            drawn.trees = standing.len();
+        }
         let bytes: &[u8] = bytemuck::cast_slice(&instances);
         if self.instances.size() < bytes.len() as u64 {
             self.instances = buffer(&self.device, "instances", bytes.len().next_power_of_two() as u64, wgpu::BufferUsages::VERTEX);
@@ -1149,6 +1228,16 @@ impl Renderer {
                     pass.set_vertex_buffer(0, slab.slice(from..indices));
                     pass.set_index_buffer(slab.slice(indices..indices + part.indices as u64 * part.index_bytes()), if part.place_only { wgpu::IndexFormat::Uint16 } else { wgpu::IndexFormat::Uint32 });
                     pass.draw_indexed(0..part.indices, 0, i as u32..i as u32 + 1);
+                }
+            }
+            // The baked trees: of each mesh its wood, its leaf cards and its masses, as many times as it stands.
+            for tree in trees.iter().filter(|_| !view.voxels) {
+                for (which, part) in tree.mesh.parts.iter().enumerate().filter_map(|(which, part)| Some((which, part.as_ref()?))) {
+                    pass.set_pipeline([&self.wood_pipeline, &self.cards_pipeline, &self.pipeline][which]);
+                    let (slab, from, indices) = (&self.slabs[part.slab].0, part.at as u64, (part.at + part.vertex_bytes) as u64);
+                    pass.set_vertex_buffer(0, slab.slice(from..indices));
+                    pass.set_index_buffer(slab.slice(indices..indices + part.indices as u64 * 4), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..part.indices, 0, chunks + tree.standing.start..chunks + tree.standing.end);
                 }
             }
         }

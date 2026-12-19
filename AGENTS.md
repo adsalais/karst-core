@@ -279,6 +279,22 @@ is to depend on them.
 A headless run says how full the octrees' store is and how many octrees
 were left out. Left out must be 0 for a picture or a timing to count.
 
+# Baked trees (a trial)
+
+`--bake FOLDER` writes the land's trees once: each species, five seeds,
+four ages (`trees::VARIANTS`, `STAGES`), each at eight levels, and its
+wood's octree at 2 cm (`bake.rs`). `--baked FOLDER` draws the land's trees
+from that folder, each tree a mesh drawn where it stands, any of eight
+ways round (`forest.rs`); the land then holds the trees' roots alone, and
+makes no chunk for a crown. The folder must have been baked at the same
+`--pixels-per-cell`.
+
+Not done yet, with `--baked`: the trees cast no shadow, give no shelter
+from the snow and no leaves to the ground under them (the rays and the
+maps read the land's octrees, which no longer hold them); the octrees
+written are not read; a tree cannot be cut. Without `--baked` nothing is
+changed.
+
 # Tried and dropped
 
 Read this before trying to make something faster; add to it whenever an

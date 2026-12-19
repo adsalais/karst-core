@@ -61,6 +61,8 @@ pub struct Game {
     /// The exposure follows how bright the picture is.
     pub exposure: bool,
     pub streamer: Streamer,
+    /// The land's trees drawn from what was baked of them, if asked for (forest.rs, `--baked`).
+    pub forest: Option<crate::forest::Forest>,
     /// How level the land is round the camera, for the light pass (ground.rs): none in the viewer, which has no land.
     ground: Option<ground::Map>,
     /// How large a block a click builds: half its width (cm). A hole is dug `DIG_WIDER` times as wide.
@@ -123,7 +125,7 @@ impl Game {
     pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), height: u32, pixels: f32, loaded: usize, cache: (usize, u64)) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
         let eye = DVec3::new(x, ground(x, z) + above * 100.0, z);
-        Game { saved: false, erasing: false, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(ring_width(height, pixels), loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels(ring_width(height, pixels)))), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
+        Game { forest: None, saved: false, erasing: false, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(ring_width(height, pixels), loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels(ring_width(height, pixels)))), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
     }
 
     /// Where the middle of the window looks at the world, no further
@@ -341,7 +343,7 @@ impl Game {
     fn loading_screen(&mut self, dt: f32) -> Option<Loading> {
         let waiting = self.streamer.outstanding();
         self.most_waiting = self.most_waiting.max(waiting);
-        if self.loading && waiting == 0 && self.frames > 2 && self.ground.as_ref().is_none_or(|ground| ground.whole()) {
+        if self.loading && waiting == 0 && self.frames > 2 && self.ground.as_ref().is_none_or(|ground| ground.whole()) && self.forest.as_ref().is_none_or(|forest| forest.whole()) {
             self.loading = false;
         }
         if self.entered {
@@ -419,7 +421,16 @@ impl Game {
         let draws = if self.loading && self.viewer.is_none() { Vec::new() } else { self.streamer.draws() };
         let playing = loading.is_none() && self.held_at.is_none();
         let screen = Screen { crosshair: playing && self.crosshair, clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp - weather::LAPSE * above_lake, word: wx[6][1] as u32 }), sliders: if playing && self.clock && self.sliders { self.sliders().into_iter().map(|s| (s, self.along(s))).collect() } else { Vec::new() }, menu: self.viewer.filter(|_| playing).map(|line| (line, self.menu_scroll)), loading, readout: self.readout.then_some(&self.lines[..]) };
-        self.drawn = r.render(&view, &self.streamer.windows, &draws, &screen);
+        if let Some(forest) = &mut self.forest {
+            let half = (FOV_Y * 0.5).tan();
+            let aspect = r.width as f32 / r.height as f32;
+            forest.frame(r, self.eye, forward, (half * (1.0 + aspect * aspect).sqrt()).atan(), self.hand_over);
+        }
+        let (standing, trees) = match &self.forest {
+            Some(forest) if !(self.loading && self.viewer.is_none()) => forest.draws(),
+            _ => (&[][..], Vec::new()),
+        };
+        self.drawn = r.render(&view, &self.streamer.windows, &draws, standing, &trees, &screen);
         self.drawn
     }
 }

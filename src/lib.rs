@@ -75,10 +75,12 @@
 //!                              foot, in real time, and say how the loading kept up
 //!   --back                     with --run: and back again the same way
 
+mod bake;
 mod clouds;
 mod compact;
 mod detail;
 mod edits;
+mod forest;
 mod game;
 mod gpu;
 mod ground;
@@ -106,10 +108,10 @@ use std::time::{Duration, Instant};
 
 /// The value after `name` among the arguments.
 /// The options there are: those that are followed by a value, and those that are not.
-const VALUED: [&str; 37] = [
+const VALUED: [&str; 39] = [
     "--cam", "--sun", "--hour", "--month", "--weather", "--temp", "--mist", "--fog", "--rays", "--scene", "--pixels-per-cell", "--forest", "--spacing", "--cache", "--parked",
     "--screenshot", "--width", "--height", "--frames", "--kept", "--loading", "--run", "--metres", "--brush", "--save", "--world", "--arch", "--plant",
-    "--texture", "--tree", "--orbit", "--look", "--moved", "--age", "--seed", "--snow", "--scroll",
+    "--texture", "--tree", "--bake", "--baked", "--orbit", "--look", "--moved", "--age", "--seed", "--snow", "--scroll",
 ];
 const PLAIN: [&str; 13] = ["--voxels", "--steps", "--every-pixel", "--no-taa", "--fixed-exposure", "--no-occlusion", "--overlay", "--ui", "--back", "--fly", "--dig", "--build", "--edit-world"];
 
@@ -168,6 +170,8 @@ pub struct Start {
     temp: Option<f32>,
     haze: [Option<f32>; 3],
     pixels: f32,
+    /// The folder of baked trees the land's are drawn from, if asked for (`--baked`).
+    baked: Option<std::path::PathBuf>,
     /// How many bytes the streamer's cache may hold (`--cache`, MB), and the chunks it keeps on the graphics card when no ring shows them (`--parked`, MB).
     cache: (usize, u64),
     /// The viewer, not the game (viewer.rs).
@@ -182,6 +186,9 @@ impl Start {
         let (cam, sun) = (&self.cam, &self.sun);
         rings::set_pixels(self.pixels);
         let mut game = Game::new(cam[0], cam[1], cam[2], cam[3] as f32, cam[4] as f32, (sun[0] as f32, sun[1] as f32), height, self.pixels, if self.viewer.is_some() { viewer::RINGS } else { rings::RINGS }, self.cache);
+        if let Some(folder) = self.baked.as_ref().filter(|_| trees::baked()) {
+            game.forest = Some(forest::Forest::new(folder).unwrap_or_else(|said| refuse(said)));
+        }
         (game.hour, game.month) = (self.hour, self.month);
         game.weather = weather::Weather::new(self.month, self.hour, self.weather, self.temp);
         game.weather.held = self.haze;
@@ -314,6 +321,10 @@ fn picture(start: Start, args: &[String], file: &str) {
         drawn = game.draw(&mut r, 1.0 / 60.0);
     }
     println!("drew {} chunks, {:.2} M triangles; {} chunks hidden behind nearer ones", drawn.chunks, drawn.triangles as f64 / 1e6, drawn.hidden);
+    if let Some(forest) = &game.forest {
+        println!("baked trees: {} drawn, {:.0} MB of their meshes on the graphics card, {:.2} ms a frame to sort them", drawn.trees, forest.bytes as f64 / 1e6, forest.took);
+        println!("by level, trees and thousands of triangles: {}", forest.by_level().iter().map(|(trees, triangles)| format!("{trees}/{}", triangles / 1000)).collect::<Vec<_>>().join(" "));
+    }
     if let Some([mesh, light, display]) = r.pass_ms() {
         println!("the graphics card's time: mesh pass {mesh:.2} ms, light pass {light:.2} ms, display pass {display:.2} ms");
     }
@@ -348,10 +359,18 @@ pub fn run(viewer: bool) {
     // (From 1 to 4, which is what it is used at. Nothing, less than nothing or no number failed in the shaders, with
     // nothing said of why; and under 1 at 1920 x 1080 the rays' octrees are more than the graphics card binds at once.)
     let pixels = arg::<f32>(&args, "--pixels-per-cell").unwrap_or(rings::PIXELS);
+    // (TRIAL, baked trees: `--bake FOLDER` bakes them all and ends; `--baked FOLDER` draws the land's trees from them.)
+    if let Some(folder) = arg::<String>(&args, "--bake") {
+        rings::set_pixels(pixels);
+        bake::bake_all(std::path::Path::new(&folder));
+        return;
+    }
+    let baked = arg::<String>(&args, "--baked").map(std::path::PathBuf::from);
+    trees::BAKED.store(baked.is_some(), std::sync::atomic::Ordering::Relaxed);
     if !(1.0..=4.0).contains(&pixels) {
         refuse(format!("--pixels-per-cell {pixels}: it takes a number from 1 to 4"));
     }
-    let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], pixels, cache: (arg::<usize>(&args, "--cache").unwrap_or(CACHE_MB) << 20, arg::<u64>(&args, "--parked").unwrap_or(PARKED_MB) << 20), viewer: None, resume: false };
+    let mut start = Start { baked, cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], pixels, cache: (arg::<usize>(&args, "--cache").unwrap_or(CACHE_MB) << 20, arg::<u64>(&args, "--parked").unwrap_or(PARKED_MB) << 20), viewer: None, resume: false };
     if viewer {
         // (Its scene in place of the land; a clock that runs, at ten in
         // the morning, and a clear sky, if nothing else is asked.)

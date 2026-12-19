@@ -41,12 +41,75 @@ fn fewer_at(far: f32) -> f32 {
     return clamp(2.0 * far * far, 1.0, 8.0);
 }
 
+// A baked tree stands any of eight ways (`trees::turned`, the same):
+// `turn` eighths of a turn about the upright through its foot. (A
+// chunk of the land is not turned: 0.)
+fn turned(p: vec3<f32>, turn: f32) -> vec3<f32> {
+    if (turn == 0.0) {
+        return p;
+    }
+    let c = cos(turn * 0.78539816);
+    let s = sin(turn * 0.78539816);
+    return vec3<f32>(p.x * c - p.z * s, p.y, p.x * s + p.z * c);
+}
+
+// The way a tree's wood runs (`trees::axis_code`), turned with the tree.
+fn axis_turned(code: u32, turn: f32) -> u32 {
+    if (turn == 0.0 || code == 0u) {
+        return code;
+    }
+    let uv = vec2<f32>(f32((code - 1u) % 16u), f32(code / 16u)) / AXIS_STEPS * 2.0 - 1.0;
+    let xz = vec2<f32>(uv.x + uv.y, uv.x - uv.y) * 0.5;
+    var d = turned(vec3<f32>(xz.x, max(1.0 - abs(xz.x) - abs(xz.y), 0.0), xz.y), turn);
+    d = d / (abs(d.x) + abs(d.y) + abs(d.z));
+    let to = round((vec2<f32>(d.x + d.z, d.x - d.z) * 0.5 + 0.5) * AXIS_STEPS);
+    return 1u + u32(to.x) + 16u * u32(to.y);
+}
+
+// The wood of a baked tree (bake.rs): a vertex of the tube round a
+// part of its skeleton, told as the place on the part's axis, the way
+// out from it, and how thick the part is there and at its start. The
+// tube is as thick as the part, and no thinner than WOOD_LEAST pixels;
+// a part whose start is under WOOD_GONE.y pixels thins away, to nothing
+// at WOOD_GONE.x: by how far it is, whatever level of the tree is
+// drawn, so that the wood is the same on both sides of where one level
+// hands over to the next. (What the rings' own wood does by the cell,
+// `Skeleton::sticks`: a part under three eighths of a cell left out,
+// the others no thinner than three quarters of one, in steps.)
+struct VWood {
+    @location(0) pos: vec3<f32>,     // on the part's axis, from the tree's foot (cm)
+    @location(1) normal: vec4<f32>,  // the way out from the axis; w: the material / 127
+    @location(2) chunk: vec4<f32>,   // xyz: the tree's foot from the camera (cm), w: a cell's width in its level (cm)
+    @location(3) ring: vec4<f32>,    // x: the level's ring, w: how the tree is turned
+    @location(4) extra: vec4<u32>,   // x: the way the wood runs
+    @location(5) radii: vec2<f32>,   // the part's radius there, and at its start (cm)
+};
+
+@vertex
+fn vs_wood(v: VWood) -> VOut {
+    var o: VOut;
+    let on_axis = v.chunk.xyz + turned(v.pos, v.ring.w);
+    let out = normalize(turned(v.normal.xyz, v.ring.w));
+    let pixel = length(on_axis) * globals.up.w;
+    let thick = max(v.radii.x, WOOD_LEAST * pixel) * smoothstep(WOOD_GONE.x, WOOD_GONE.y, v.radii.y / pixel);
+    o.rel = on_axis + out * thick;
+    o.clip = globals.view_proj * vec4<f32>(o.rel, 1.0);
+    o.normal = out;
+    o.material = select(u32(round(v.normal.w * 127.0)), u32(globals.clock.w), globals.clock.w > 0.0);
+    o.ring = vec3<f32>(v.ring.x, v.chunk.w, 0.0);
+    o.axis = axis_turned(v.extra.x, v.ring.w);
+    o.card = 0u;
+    o.uv = vec2<f32>(0.0);
+    return o;
+}
+
 @vertex
 fn vs(v: VIn) -> VOut {
     var o: VOut;
     let corner = v.extra.y & 7u;
     // (The surface's cells may be a coarser ring's, up to four times as wide: `mesh::coarser`. A leaf card is always of its own ring's.)
-    o.rel = v.chunk.xyz + v.pos * v.chunk.w * select(v.ring.z, 1.0, corner > 0u);
+    // (And a baked tree's masses and leaf cards are turned as the tree is: `turned`.)
+    o.rel = v.chunk.xyz + turned(v.pos, v.ring.w) * v.chunk.w * select(v.ring.z, 1.0, corner > 0u);
     if (corner > 0u) {
         // A leaf card. With distance fewer are drawn, each larger
         // (`Card::in_ring` and `Card::fewer` in trees.rs): one in
@@ -62,7 +125,7 @@ fn vs(v: VIn) -> VOut {
         let under = max(-way.y, 0.0);
         way.x += select(under, -under, way.x >= 0.0);
         way.z += select(under, -under, way.z >= 0.0);
-        way = normalize(way);
+        way = turned(normalize(way), v.ring.w);
         let reach = (f32(v.extra.y >> 3u) + 0.5) / 32.0 * CARD_OUT;
         let middle = o.rel + way * reach;
         let most = fewer_at(RING_OUT * v.chunk.w / (4.0 * LEAF_SCALE));
@@ -73,7 +136,7 @@ fn vs(v: VIn) -> VOut {
     // (A cube drawn behind the eight in its place, `Streamer::mark`: two of its cells further along the line of sight, so that it shows only where they leave a gap.)
     o.rel += normalize(o.rel) * v.chunk.w * 2.0 * v.ring.y;
     o.clip = globals.view_proj * vec4<f32>(o.rel, 1.0);
-    o.normal = v.normal.xyz;
+    o.normal = turned(v.normal.xyz, v.ring.w);
     o.material = select(u32(round(v.normal.w * 127.0)), u32(globals.clock.w), globals.clock.w > 0.0);
     o.ring = vec3<f32>(v.ring.x, v.chunk.w, v.ring.y);
     o.axis = select(v.extra.x, 0u, corner > 0u);
