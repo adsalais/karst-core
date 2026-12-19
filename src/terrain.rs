@@ -1,8 +1,9 @@
 //! The land: how high it stands, what lies on it, and what it is made of.
 //!
-//! The heights are Karst's (`natural_height` in its terrain.rs), noise for
-//! noise, so that a view here can be set beside the same view there. All
-//! lengths are in centimetres.
+//! The heights are made as Karst's are (`natural_height` in its
+//! terrain.rs), noise for noise, but with noises of other widths
+//! (`height`): the land is not Karst's, place for place. All lengths are
+//! in centimetres.
 
 use glam::Vec3;
 
@@ -124,26 +125,62 @@ fn fbm(x: i32, z: i32, period: i32, n: u32, seed: u32) -> f32 {
 
 /// Noise with sharp crests, for mountain ridges.
 fn ridged(x: i32, z: i32, period: i32, n: u32, seed: u32) -> f32 {
-    octaves(x, z, period, n, seed, 977, |v| (1.0 - v.abs()) * (1.0 - v.abs()))
+    // TRIAL. TEMP_MODE: 0, the ridges with a crease along each, as they were; 1, the creases rounded;
+    // 2, plain noise (no mountains to speak of); 3 and 4 (if nothing is said), wide rounded ridges
+    // with each finer layer 0.35 or 0.25 as strong as the one before.
+    static MODE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    match *MODE.get_or_init(|| std::env::var("TEMP_MODE").ok().and_then(|v| v.parse().ok()).unwrap_or(4)) {
+        0 => octaves(x, z, period, n, seed, 977, |v| (1.0 - v.abs()) * (1.0 - v.abs())),
+        1 => octaves(x, z, period, n, seed, 977, |v| {
+            let a = (v * v + 0.01).sqrt() - 0.1;
+            (1.0 - a) * (1.0 - a)
+        }),
+        2 => octaves(x, z, period, n, seed, 977, |v| 0.5 + 0.7 * v),
+        // (Wide rounded ridges, and each finer layer a third as strong as the one before, not half.)
+        mode => {
+            let (e, gain) = if mode == 3 { (0.2, 0.35) } else { (0.3, 0.25) };
+            let (mut sum, mut amp, mut norm, mut p) = (0.0, 1.0, 0.0, period);
+            for i in 0..n {
+                let v = noise(x, z, p, seed.wrapping_add(i * 977));
+                let a = (v * v + e * e).sqrt() - e;
+                sum += (1.0 - a) * (1.0 - a) * amp;
+                norm += amp;
+                amp *= gain;
+                p /= 2;
+            }
+            sum / norm
+        }
+    }
 }
 
 /// The height of the ground at (x, z).
+///
+/// Every noise here is a power of two wide (cm), as the rings' cells
+/// are, and one that is shifted is shifted by whole widths. A noise is
+/// nothing at the corners of its own grid, so a ring whose cells are as
+/// wide as a noise, or wider, reads nothing of it; with Karst's widths
+/// (256 m for the mountains' ridges, where there is 327.68 m, and so on)
+/// it read the noise wherever its points fell. On the formula alone, in
+/// the mountains, 1 cell in 100 of 5.12 m has the ground at its middle
+/// 0.38 of a cell from where its corners have it, for 0.63 with Karst's
+/// widths, and the worst is 1.19 for 1.89 (of 1.28 m: 0.26 for 0.39,
+/// and 0.80 for 1.86). In the picture it has not shown: see the commit.
 pub fn height(x: i32, z: i32) -> f32 {
     if VIEWER.load(std::sync::atomic::Ordering::Relaxed) {
         // (No land: far under the viewer's floor, which is a slab. land.rs leaves it out.)
         return FLOOR - 1.0e5;
     }
-    let hills = 7000.0 + fbm(x, z, 40960, 5, SEED) * 7500.0 + fbm(x, z, 6400, 3, SEED ^ 77) * 650.0;
-    let mountains = smoothstep(-0.12, 0.28, fbm(x.wrapping_add(137_000), z.wrapping_sub(42_000), 81920, 3, SEED ^ 0xAB));
+    let hills = 7000.0 + fbm(x, z, 32768, 5, SEED) * 7500.0 + fbm(x, z, 8192, 3, SEED ^ 77) * 650.0;
+    let mountains = smoothstep(-0.12, 0.28, fbm(x.wrapping_add(131_072), z.wrapping_sub(65_536), 65536, 3, SEED ^ 0xAB));
     // Rocky outcrops: sharp ridges a few metres high, in patches, stepped
     // into ledges about 1.3 m high, like layered rock.
-    let patch = smoothstep(0.05, 0.40, fbm(x.wrapping_add(9_000), z.wrapping_sub(7_000), 12800, 2, SEED ^ 0x0C));
-    let step = (ridged(x, z, 3200, 3, SEED ^ 0x0D) - 0.45).max(0.0) * 900.0 * patch / 130.0;
+    let patch = smoothstep(0.05, 0.40, fbm(x.wrapping_add(16_384), z.wrapping_sub(16_384), 16384, 2, SEED ^ 0x0C));
+    let step = (ridged(x, z, 4096, 3, SEED ^ 0x0D) - 0.45).max(0.0) * 900.0 * patch / 130.0;
     let outcrop = (step.floor() + smoothstep(0.30, 0.70, step - step.floor())) * 130.0;
-    let bumps = noise(x, z, 800, SEED ^ 0x801) * 60.0 + noise(x, z, 400, SEED ^ 0x802) * 24.0;
+    let bumps = noise(x, z, 1024, SEED ^ 0x801) * 60.0 + noise(x, z, 512, SEED ^ 0x802) * 24.0;
     // Above 125 m the land climbs faster and faster: the hills round the
     // lakes stay hills, and the ranges behind them are mountains.
-    let low = hills + mountains * ridged(x, z, 25600, 5, SEED ^ 0x77) * 13000.0;
+    let low = hills + mountains * ridged(x, z, 32768, 5, SEED ^ 0x77) * 13000.0;
     let high = (low - 12500.0).max(0.0);
     (low + high * high / 9000.0).clamp(400.0, 42000.0) + outcrop + bumps
 }
@@ -173,16 +210,21 @@ pub fn treeline(x: i32, z: i32) -> f32 {
 
 /// What the ground is made of where it is `y` high and its surface faces `normal`.
 pub fn ground_material(y: f32, normal: Vec3) -> u8 {
-    if normal.y < 0.72 {
+    if normal.y < ROCK_LEVEL {
         ROCK
     } else if y > SNOW_LINE {
         SNOW
-    } else if y < WATER + 40.0 {
+    } else if y < WATER + SAND_OVER {
         SAND
     } else {
         GRASS
     }
 }
+/// Ground less level than this (a normal's y) is rock, and ground less
+/// than this far over the lake is sand. (The shaders have them too:
+/// `ground_kind` in materials.wgsl.)
+pub const ROCK_LEVEL: f32 = 0.72;
+pub const SAND_OVER: f32 = 40.0;
 
 /// `p` with its x and z brought to the nearest 64th of a cm. Added to a
 /// place that is one too, and no further than 2.6 km, the sum is exact:
@@ -216,34 +258,17 @@ impl Boulder {
 
 /// The boulders that can reach into the box from (x0, z0) to (x1, z1), and
 /// are no smaller than `least` (a shape smaller than a cell is left out).
-/// They lie one to a square of 16 m, in some of the squares.
+/// TRIAL: the land has none of its own any more (there was one to a
+/// square of 16 m, in some of the squares); the viewer's scene has its.
 ///
 /// Their places are from `(x0, z0)`, not from the world's origin: see `land::Column`.
 pub fn boulders((x0, z0): (i32, i32), (x1, z1): (i32, i32), least: f32) -> Vec<Boulder> {
-    const SQUARE: i32 = 1600;
-    const LARGEST: i32 = 200;
     if VIEWER.load(std::sync::atomic::Ordering::Relaxed) {
         let from = |b: Boulder| Boulder { centre: b.centre - Vec3::new(x0 as f32, 0.0, z0 as f32), ..b };
         let reaches = |b: &Boulder| b.radii.min_element() >= least && b.centre.x + b.radii.x >= x0 as f32 && b.centre.x - b.radii.x <= x1 as f32 && b.centre.z + b.radii.z >= z0 as f32 && b.centre.z - b.radii.z <= z1 as f32;
         return viewer_scene().into_iter().filter(reaches).map(from).collect();
     }
-    let mut out = Vec::new();
-    for gz in (z0 - LARGEST).div_euclid(SQUARE)..=(z1 + LARGEST).div_euclid(SQUARE) {
-        for gx in (x0 - LARGEST).div_euclid(SQUARE)..=(x1 + LARGEST).div_euclid(SQUARE) {
-            let h = hash3(gx, 0, gz, SEED ^ 0xB0);
-            let part = |shift: u32| ((h >> shift) & 255) as f32 / 255.0;
-            let r = 50.0 + 150.0 * part(0) * part(0);
-            if h >> 30 != 0 || r < least {
-                continue;
-            }
-            let x = gx * SQUARE + (part(8) * SQUARE as f32) as i32;
-            let z = gz * SQUARE + (part(16) * SQUARE as f32) as i32;
-            let radii = Vec3::new(r * (0.8 + 0.5 * part(24)), r * 0.65, r);
-            // Sunk into the ground by a third of its height.
-            out.push(Boulder { centre: Vec3::new((x - x0) as f32, height(x, z) + radii.y * 0.35, (z - z0) as f32), radii, boxed: false, material: ROCK });
-        }
-    }
-    out
+    Vec::new()
 }
 
 /// Whether the world is the viewer's scene (viewer.rs): no land,

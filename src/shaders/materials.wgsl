@@ -670,6 +670,75 @@ fn land_noise(base: vec2<i32>, local: vec2<f32>, period: i32, seed: u32) -> f32 
     return mix(low, up, u.y) * 0.7;
 }
 
+// TRIAL. What the land's own ground is made of at a place, worked out
+// from the land's heights there and not read from a cell: rock where it
+// is steep, snow high up, sand by the water, grass elsewhere
+// (`terrain::ground_material`). A ring's cells each said it for
+// themselves, from the slope across the cell: the border of rock and
+// grass came in blocks of the ring's cells, and was elsewhere in the
+// next ring. `base` and `local`: the place, in whole cm and from there;
+// `pixel`: a pixel's width there, cm.
+//
+// The heights are `terrain::height`'s without its outcrops and its
+// bumps of 5 and 10 m, written a second time here (the widths and the
+// strengths with them: not as it should stay).
+fn land_layers(base: vec2<i32>, local: vec2<f32>, period: i32, count: u32, seed: u32) -> f32 {
+    var sum = 0.0;
+    var amp = 1.0;
+    var norm = 0.0;
+    var p = period;
+    for (var i = 0u; i < count; i++) {
+        sum += land_noise(base, local, p, seed + i * 101u) * amp;
+        norm += amp;
+        amp *= 0.5;
+        p /= 2;
+    }
+    return sum / norm;
+}
+
+fn land_ridges(base: vec2<i32>, local: vec2<f32>) -> f32 {
+    var sum = 0.0;
+    var amp = 1.0;
+    var norm = 0.0;
+    var p = 32768;
+    for (var i = 0u; i < 5u; i++) {
+        let v = land_noise(base, local, p, (LAND_SEED ^ 0x77u) + i * 977u);
+        let a = sqrt(v * v + 0.09) - 0.3;
+        sum += (1.0 - a) * (1.0 - a) * amp;
+        norm += amp;
+        amp *= 0.25;
+        p /= 2;
+    }
+    return sum / norm;
+}
+
+fn land_wide_height(base: vec2<i32>, local: vec2<f32>) -> f32 {
+    let hills = 7000.0 + land_layers(base, local, 32768, 5u, LAND_SEED) * 7500.0 + land_layers(base, local, 8192, 3u, LAND_SEED ^ 77u) * 650.0;
+    let mountains = smoothstep(-0.12, 0.28, land_layers(base + vec2<i32>(131072, -65536), local, 65536, 3u, LAND_SEED ^ 0xABu));
+    let low = hills + mountains * land_ridges(base, local) * 13000.0;
+    let high = max(low - 12500.0, 0.0);
+    return clamp(low + high * high / 9000.0, 400.0, 42000.0);
+}
+
+// (The slope is taken over this far, cm, or over two pixels where that is more: a border finer than the pixels would glitter.)
+const GROUND_SLOPE_OVER: f32 = 512.0;
+fn ground_kind(base: vec3<i32>, local: vec3<f32>, pixel: f32) -> u32 {
+    let over = max(GROUND_SLOPE_OVER, 2.0 * pixel);
+    let h = land_wide_height(base.xz, local.xz);
+    let d = vec2<f32>(land_wide_height(base.xz, local.xz + vec2<f32>(over, 0.0)), land_wide_height(base.xz, local.xz + vec2<f32>(0.0, over))) - h;
+    if (over / sqrt(dot(d, d) + over * over) < ROCK_LEVEL) {
+        return 3u;
+    }
+    let y = f32(base.y) + local.y;
+    if (y > SNOW_LINE) {
+        return 6u;
+    }
+    if (y < SAND_UNDER) {
+        return 5u;
+    }
+    return 1u;
+}
+
 // The crowns' lumps (`far_wood`): a smooth noise over the ground, 0 to
 // 1, with lumps `size` cm wide, and how it slopes along x and z (for a
 // cm). (As `vnoise`, flat: a wood stands on no cliff. And with its

@@ -18,6 +18,8 @@ struct Ground {
     height: f32,
     /// Which way its surface faces.
     normal: Vec3,
+    /// TRIAL. How level it is (a normal's y), for what it is made of: see `new_as`.
+    level: f32,
 }
 
 /// How far out of a stick its distance counts where it joins another, in
@@ -217,9 +219,35 @@ impl Column {
         let ground: Vec<Ground> = (0..POINTS * POINTS)
             .map(|i| {
                 let h = |dx: usize, dz: usize| heights[i % POINTS + dx + wide * (i / POINTS + dz)];
-                Ground { height: h(1, 1), normal: Vec3::new(h(0, 1) - h(2, 1), 2.0 * s as f32, h(1, 0) - h(1, 2)).normalize() }
+                let normal = Vec3::new(h(0, 1) - h(2, 1), 2.0 * s as f32, h(1, 0) - h(1, 2)).normalize();
+                Ground { height: h(1, 1), normal, level: normal.y }
             })
             .collect();
+        // TRIAL. How level the ground is, for rock or grass, from a grid of TEMP_G cm (512 if nothing is said,
+        // 0 for none) that every ring of finer cells reads alike: taken across a ring's own cells, the same
+        // place was rock in one ring and grass in the next.
+        static GRID: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+        let g = *GRID.get_or_init(|| std::env::var("TEMP_G").ok().and_then(|v| v.parse().ok()).unwrap_or(512));
+        let mut ground = ground;
+        if g > s {
+            let (gx0, gz0) = (x0.div_euclid(g), z0.div_euclid(g));
+            let n = (CHUNK * s / g + 3) as usize;
+            let wide = n + 2;
+            let hs: Vec<f32> = (0..wide * wide).map(|i| terrain::height((gx0 - 1 + (i % wide) as i32) * g, (gz0 - 1 + (i / wide) as i32) * g)).collect();
+            let levels: Vec<f32> = (0..n * n)
+                .map(|k| {
+                    let h = |dx: usize, dz: usize| hs[k % n + dx + wide * (k / n + dz)];
+                    Vec3::new(h(0, 1) - h(2, 1), 2.0 * g as f32, h(1, 0) - h(1, 2)).normalize().y
+                })
+                .collect();
+            for (i, point) in ground.iter_mut().enumerate() {
+                let (fx, fz) = ((x0 + (i % POINTS) as i32 * s - gx0 * g) as f32 / g as f32, (z0 + (i / POINTS) as i32 * s - gz0 * g) as f32 / g as f32);
+                let (ix, iz) = ((fx as usize).min(n - 2), (fz as usize).min(n - 2));
+                let (tx, tz) = (fx - ix as f32, fz - iz as f32);
+                let row = |iz: usize| levels[ix + n * iz] + (levels[ix + 1 + n * iz] - levels[ix + n * iz]) * tx;
+                point.level = row(iz) + (row(iz + 1) - row(iz)) * tz;
+            }
+        }
         let far = POINTS as i32 * s;
         let mut boulders = terrain::boulders((x0, z0), (x0 + far, z0 + far), s as f32);
         if terrain::CLUTTER.load(std::sync::atomic::Ordering::Relaxed) {
@@ -627,7 +655,7 @@ impl Column {
                     // 57.56 M. (With a ring of 82 m cells, tried and not kept, that ring was 1.88 M for 3.94 M.)
                     let heights = [0, 1, POINTS, POINTS + 1].map(|d| self.ground[x + POINTS * z + d].height);
                     let (lo, hi) = heights.iter().fold((f32::MAX, f32::MIN), |(lo, hi), h| (lo.min(*h), hi.max(*h)));
-                    (terrain::ground_material((origin.y + (y as f32 + 0.5) * s).clamp(lo, hi), self.ground[x + POINTS * z].normal), 0)
+                    (terrain::ground_material((origin.y + (y as f32 + 0.5) * s).clamp(lo, hi), Vec3::Y * self.ground[x + POINTS * z].level), 0)
                 },
                 |i| made[i],
             )
