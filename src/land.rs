@@ -213,10 +213,10 @@ impl Column {
         Column::new_as(l, cx, cz, false)
     }
 
-    /// `wooded`: with the trees the last ring with trees has, in
-    /// a ring too far for trees. The last rings with trees make their
-    /// surface from such land (`mesh::coarser`); the ring itself is
-    /// drawn and lit from the land without them.
+    /// `wooded`: with the plants of a finer ring, which this one does
+    /// not draw (`trees::held_as`). That ring makes its surface from
+    /// such land (`mesh::wooded`); this one is drawn and lit from its
+    /// land without them.
     pub fn new_as(l: usize, cx: i32, cz: i32, wooded: bool) -> Column {
         let s = rings::cell(l);
         let (x0, z0) = (cx * CHUNK * s, cz * CHUNK * s);
@@ -237,7 +237,7 @@ impl Column {
         // The trees (`trees::standing`): the land's own, those planted by hand, or the viewer's. Each ring writes what its cells can show of them.
         let (mut sticks, mut foliage, mut cards) = (Vec::new(), Vec::new(), Vec::new());
         let reaches = |lo: Vec3, hi: Vec3| hi.x >= 0.0 && lo.x <= far as f32 && hi.z >= 0.0 && lo.z <= far as f32;
-        for (tree, foot) in crate::trees::standing(s, if wooded { s.min(rings::cell(trees::woods_from().saturating_sub(1))) } else { s }, (x0, z0), (x0 + far, z0 + far)) {
+        for (tree, foot) in crate::trees::standing(s, trees::held_as(l, wooded), (x0, z0), (x0 + far, z0 + far)) {
             let foot = Vec3::new((foot.x - x0 as f64) as f32, foot.y as f32, (foot.z - z0 as f64) as f32);
             // Not a tree that is nowhere near: none of it is further from its foot than `spread`, and its
             // wood and foliage are written a little past themselves (`out` and `further` below). By its

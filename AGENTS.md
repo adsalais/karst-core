@@ -826,6 +826,22 @@ Weighed and not made:
   4.37 ms of light pass from 1500 m up for 4.27 to 4.29 with them all
   asked.
 
+- For the plants that were in no mesh in the last two rings that
+  drew them (a ring's surface is made from cells two rings coarser,
+  whose own ring no longer draws the ferns, the bushes or the young
+  trees), two ways before the one kept (`mesh::wooded`), at 1.5
+  pixels a cell and 1920 x 1080:
+  - Those rings' surface from cells with the plants in them, the
+    next ring's or their own: 40.71 M triangles from the ground for
+    23.36 M, 2218 MB on the graphics card for 1812, and a mesh pass
+    of 2.71 ms for 2.37.
+  - Every ring's own land holding its plants two rings further than
+    it draws them: 23.61 M triangles and 1836 MB, but 228.9 M numbers
+    in the rays' octrees for 224.7 M, and the rays went through
+    plants that nothing drew: from 120 m up, the shadow of every bush
+    between 82 and 329 m lay on the meadow as a dark smear with no
+    bush.
+
 # What has been migrated
 
 Update this list with each piece.

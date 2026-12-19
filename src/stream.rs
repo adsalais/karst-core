@@ -165,7 +165,7 @@ struct Cache {
     /// many changes it was made with, and is made again by the first
     /// to want it after a later change has reached it (`changed`).
     edits: RwLock<Vec<Edit>>,
-    /// Its land is written with trees where a ring is too far for them (`land::Column::new_as`).
+    /// Its land is written with a finer ring's plants, for that ring's surface (`land::Column::new_as`).
     wooded: bool,
 }
 
@@ -445,7 +445,7 @@ struct Shared {
     queue: Mutex<Queue>,
     wake: Condvar,
     cache: Cache,
-    /// The first two rings too far for trees, with trees: what the last two rings with trees make their surface from (`mesh::wooded`).
+    /// Land with the plants of the ring that makes its surface from it, where its own ring does not draw them all (`mesh::wooded`).
     wooded: Cache,
 }
 

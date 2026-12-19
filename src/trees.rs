@@ -1838,10 +1838,29 @@ fn species_at(x: i32, z: i32, ground: f32, h: u32) -> Species {
 /// materials.wgsl), by the rule the trees stand by, whose numbers
 /// they are sent. No ring, where the land's trees are not asked for.
 pub fn woods_from() -> usize {
-    if crate::terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed) || PLANTED.lock().unwrap().is_some() {
+    if !of_the_land() {
         return crate::rings::RINGS;
     }
     (0..crate::rings::RINGS).find(|&l| LAYERS.iter().all(|layer| crate::rings::cell(l) as f32 > shown_to(layer))).unwrap_or(crate::rings::RINGS)
+}
+
+/// Whether the land has its own plants: not the viewer's scene, nor the land with a trial wood planted on it.
+fn of_the_land() -> bool {
+    !crate::terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed) && PLANTED.lock().unwrap().is_none()
+}
+
+/// Whether ring `l` draws all of the land's own plants that ring
+/// `finer` draws: the cells of the one can then be the surface of the
+/// other as they are (`mesh::wooded`).
+pub fn drawn_alike(finer: usize, l: usize) -> bool {
+    !of_the_land() || LAYERS.iter().all(|layer| crate::rings::cell(finer) as f32 > shown_to(layer) || crate::rings::cell(l) as f32 <= shown_to(layer))
+}
+
+/// The cells (cm) whose plants the land of ring `l` is written with
+/// (`standing`): its own, or if it is `wooded`, written for the
+/// surface of the ring `mesh::COARSER` rings finer, that ring's.
+pub fn held_as(l: usize, wooded: bool) -> i32 {
+    crate::rings::cell(if wooded { l.saturating_sub(crate::mesh::COARSER) } else { l })
 }
 
 /// The widest cells of the land (cm) that show a layer, as the
@@ -1981,7 +2000,8 @@ thread_local! {
 /// one whose foot is in a hole or under something built
 /// (`edits::left_standing`), nor one of the land's own where a shape of
 /// the world's stands. `shown_as`: the land's own as cells that
-/// wide show them, which is `s` but for `land::Column::new_as`.
+/// wide show them, which is `s` but for `land::Column::new_as`
+/// (`held_as`).
 pub fn standing(s: i32, shown_as: i32, (x0, z0): (i32, i32), (x1, z1): (i32, i32)) -> Vec<(Arc<Skeleton>, DVec3)> {
     if crate::terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed) {
         return shown().into_iter().map(|tree| (tree, DVec3::new(0.0, crate::terrain::FLOOR as f64, 0.0))).collect();
@@ -2044,6 +2064,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_rings_plants_are_in_the_land_its_surface_is_made_from() {
+        // The land's own plants with their feet in a square of 100 m of wood: those ring `l` draws, and those of the
+        // land that ring's surface is made from. The same ones, for every ring with plants.
+        let (x0, z0, wide) = (-30_000, 30_000, 10_000);
+        let feet = |l: usize, wooded: bool| -> Vec<(u64, u64)> {
+            let found = standing(crate::rings::cell(l), held_as(l, wooded), (x0, z0), (x0 + wide, z0 + wide));
+            let inside = |foot: &DVec3| foot.x >= x0 as f64 && foot.x < (x0 + wide) as f64 && foot.z >= z0 as f64 && foot.z < (z0 + wide) as f64;
+            let mut feet: Vec<_> = found.iter().filter(|(_, foot)| inside(foot)).map(|(_, foot)| (foot.x.to_bits(), foot.z.to_bits())).collect();
+            feet.sort_unstable();
+            feet
+        };
+        let woods = woods_from();
+        assert!(woods > 4 && woods + 1 < crate::rings::RINGS, "the land's trees end in ring {woods}");
+        let (mut counts, mut written) = (Vec::new(), 0);
+        for l in 0..woods {
+            let from = l + crate::mesh::coarser(l);
+            assert_eq!(feet(l, false), feet(from, crate::mesh::wooded(l)), "ring {l}, made from ring {from}");
+            // (Written for it only where that ring's own land would not do.)
+            assert_eq!(crate::mesh::wooded(l), feet(l, false) != feet(from, false), "ring {l}, made from ring {from}");
+            counts.push(feet(l, false).len());
+            written += crate::mesh::wooded(l) as usize;
+        }
+        // (The finest ring draws every layer and the last one only the tall trees: fewer, and some. No ring past them draws any.)
+        assert!(counts[0] > 4 * counts[woods - 1] && counts[woods - 1] > 20 && written >= 2, "{counts:?}, {written} written for another");
+        assert!((woods..crate::rings::RINGS).all(|l| feet(l, false).is_empty() && !crate::mesh::wooded(l)));
     }
 
     #[test]
