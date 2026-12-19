@@ -151,6 +151,8 @@ type Place = (usize, i32, i32, i32);
 struct Cache {
     cubes: Mutex<HashMap<Place, Arc<Cube>>>,
     columns: Mutex<HashMap<Key, Arc<Column>>>,
+    /// The columns being made, each held by the thread that makes it (`column`).
+    making: Mutex<HashMap<Key, Arc<Mutex<()>>>>,
     /// The bytes its cubes take, and how many it may hold.
     bytes: std::sync::atomic::AtomicUsize,
     room: usize,
@@ -186,7 +188,7 @@ fn reach_of_column((l, cx, cz): Key) -> (IVec3, IVec3) {
 
 impl Cache {
     fn new(room: usize, wooded: bool) -> Cache {
-        Cache { cubes: Mutex::default(), columns: Mutex::default(), bytes: 0.into(), room, settled: 0.into(), asked: 0.into(), made: 0.into(), edits: RwLock::default(), wooded }
+        Cache { cubes: Mutex::default(), columns: Mutex::default(), making: Mutex::default(), bytes: 0.into(), room, settled: 0.into(), asked: 0.into(), made: 0.into(), edits: RwLock::default(), wooded }
     }
 
     /// Whether a change by hand has reached the box from `lo` to `hi`,
@@ -209,11 +211,40 @@ impl Cache {
         (!self.changed(&column.version, key.0, reach_of_column(key))).then_some(column)
     }
 
-    /// The column, its chunks counted the first time it is asked for.
-    fn column(&self, (l, cx, cz): Key) -> Arc<Column> {
-        if let Some(column) = self.kept((l, cx, cz)) {
+    /// The column, made the first time it is asked for. By one thread:
+    /// any other that wants it meanwhile waits for that one's.
+    ///
+    /// (Each made its own, and all but the first were thrown away. The
+    /// meshes of many chunks are made from the cells of one column of a
+    /// coarser ring, and their threads all want it as the load begins.
+    /// From 200 m over a mountain at 1920 x 1080 and 2 pixels a cell,
+    /// of the land written with trees for the last two rings with
+    /// trees, 201 columns of the ring of 20.48 m cells were made, in
+    /// 48.4 s of the threads' time, and 188 of the ring before in
+    /// 11.3 s; made once each they are 56 in 9.6 s and 54 in 2.6 s.
+    /// The load at 1.5 pixels a cell, four runs each, alternating:
+    /// 11.92 to 12.13 s for 12.46 to 12.96 there, 23.78 to 25.17 s for
+    /// 24.21 to 26.47 from the ground, 16.94 to 17.37 s for 17.79 to
+    /// 18.68 from 120 m over a wood.)
+    fn column(&self, key: Key) -> Arc<Column> {
+        if let Some(column) = self.kept(key) {
             return column;
         }
+        let mine = self.making.lock().unwrap().entry(key).or_default().clone();
+        let column = {
+            let _held = mine.lock().unwrap();
+            self.kept(key).unwrap_or_else(|| self.make(key))
+        };
+        // (No longer being made. Unless another thread has begun it again since, for a change by hand.)
+        let mut making = self.making.lock().unwrap();
+        if making.get(&key).is_some_and(|theirs| Arc::ptr_eq(theirs, &mine)) {
+            making.remove(&key);
+        }
+        column
+    }
+
+    /// Makes a column, its chunks counted.
+    fn make(&self, (l, cx, cz): Key) -> Arc<Column> {
         // (Counted before the land reads the changes: it has those at least.)
         let version = self.edits.read().unwrap().len() as u64;
         // (One that a change by hand has reached, its land still kept: the same land with the changes as they are now.)
