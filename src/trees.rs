@@ -321,7 +321,7 @@ impl Card {
     /// off, when the window let it go.)
     pub fn in_ring(&self, cell: f32) -> Option<Card> {
         // (In units of where the ring of 4 cm hands over: this ring's near side and its far side.)
-        // (TRIAL: and where a ring hands over at fewer pixels a cell, each ring is that much further off: `leaf_scale`.)
+        // (And where a ring hands over at fewer pixels a cell, each ring is that much further off: `leaf_scale`.)
         let (near, far) = (RING_IN * cell / (8.0 * leaf_scale()), RING_OUT * cell / (4.0 * leaf_scale()));
         if cell > leaf_cell() || self.hash as f32 > 255.0 / Self::fewer(near) {
             return None;
@@ -348,11 +348,11 @@ impl Card {
 /// How wide the cells of a tree's foliage are (cm): finer than this, the voxels say nothing of it.
 pub const FOLIAGE_CELL: f32 = 16.0;
 
-/// TRIAL. How wide a pixel is (cm) where the mass of foliage is whole
+/// How wide a pixel is (cm) where the mass of foliage is whole
 /// behind the leaf cards (mesh.wgsl: twice `LEAVES_GO.y` less 1.5).
 const MASS_WHOLE: f32 = 12.0;
 
-/// TRIAL. The cells (cm) of the ring where the leaf cards end and the
+/// The cells (cm) of the ring where the leaf cards end and the
 /// masses of foliage begin: the last with cards, the first whose
 /// octree holds the masses. The ring in which the mass comes to be
 /// whole, so that there are cards until it is: a ring with cells of
@@ -364,7 +364,7 @@ pub fn leaf_cell() -> f32 {
     2f32.powf((MASS_WHOLE * crate::rings::pixels()).log2().floor()).min(FOLIAGE_CELL)
 }
 
-/// TRIAL. By how much each ring is nearer than where a ring hands over
+/// By how much each ring is nearer than where a ring hands over
 /// at two pixels a cell, which is what the leaf cards' distances were
 /// written for (`Card::in_ring`, and `LEAF_SCALE` in mesh.wgsl).
 pub fn leaf_scale() -> f32 {
@@ -1844,7 +1844,7 @@ pub fn woods_from() -> usize {
     (0..crate::rings::RINGS).find(|&l| LAYERS.iter().all(|layer| crate::rings::cell(l) as f32 > shown_to(layer))).unwrap_or(crate::rings::RINGS)
 }
 
-/// TRIAL. The widest cells of the land (cm) that show a layer, as the
+/// The widest cells of the land (cm) that show a layer, as the
 /// program runs: `Layer::shown_to` is for rings that hand over where
 /// the next one's cell is two pixels wide, and where it is fewer each
 /// ring reaches further, so a layer ends in a finer ring, no further
@@ -1980,7 +1980,7 @@ thread_local! {
 /// with either, those planted by hand in the world (`Planted`). Not
 /// one whose foot is in a hole or under something built
 /// (`edits::left_standing`), nor one of the land's own where a shape of
-/// the world's stands. TRIAL, `shown_as`: the land's own as cells that
+/// the world's stands. `shown_as`: the land's own as cells that
 /// wide show them, which is `s` but for `land::Column::new_as`.
 pub fn standing(s: i32, shown_as: i32, (x0, z0): (i32, i32), (x1, z1): (i32, i32)) -> Vec<(Arc<Skeleton>, DVec3)> {
     if crate::terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed) {

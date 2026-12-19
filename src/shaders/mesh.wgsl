@@ -45,7 +45,7 @@ fn fewer_at(far: f32) -> f32 {
 fn vs(v: VIn) -> VOut {
     var o: VOut;
     let corner = v.extra.y & 7u;
-    // (The surface's cells may be the next ring's, twice as wide: `mesh::from_wider`. A leaf card is always of its own ring's.)
+    // (The surface's cells may be a coarser ring's, up to four times as wide: `mesh::coarser`. A leaf card is always of its own ring's.)
     o.rel = v.chunk.xyz + v.pos * v.chunk.w * select(v.ring.z, 1.0, corner > 0u);
     if (corner > 0u) {
         // A leaf card. With distance fewer are drawn, each larger
@@ -110,7 +110,7 @@ struct VPlaced {
 @vertex
 fn vs_place(v: VPlace) -> VPlaced {
     var o: VPlaced;
-    // (Its cells may be the next ring's, twice as wide: `mesh::from_wider`.)
+    // (Its cells may be a coarser ring's: `mesh::coarser`.)
     o.rel = v.chunk.xyz + v.pos * v.chunk.w * v.ring.z;
     // (A cube drawn behind the eight in its place: as in `vs`.)
     o.rel += normalize(o.rel) * v.chunk.w * 2.0 * v.ring.y;

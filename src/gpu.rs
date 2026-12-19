@@ -168,17 +168,13 @@ pub struct ChunkMesh {
     waiting: Option<u32>,
     /// Whether any of it is a tree's foliage.
     leaves: bool,
-    /// Its surface was made from cells twice as wide as its ring's (`mesh::from_wider`).
+    /// How many times as wide as its ring's the cells are that its surface was made from (`mesh::coarser`).
     wider: u8,
 }
 
 impl ChunkMesh {
     pub fn bytes(&self) -> u64 {
         self.parts.iter().flatten().map(Part::bytes).sum()
-    }
-
-    pub fn split(&self) -> [u32; 2] { // TEMPSPLIT
-        [0, 1].map(|i| self.parts[i].as_ref().map_or(0, |part| part.indices))
     }
 
     pub fn indices(&self) -> u32 {
@@ -624,7 +620,7 @@ impl Renderer {
             ("BAND_CM: f32", format!("{:?}", crate::weather::BAND_CM)),
             ("AXIS_STEPS: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::AXIS_STEPS.0, crate::trees::AXIS_STEPS.1)),
             ("AXIS_IN_PLACE: f32", "512.0".to_string()),
-            // (TRIAL: to the shaders it is the ring the masses begin in and the cards end in, `trees::leaf_cell`.)
+            // (To the shaders it is the ring the masses begin in and the cards end in, `trees::leaf_cell`.)
             ("FOLIAGE_CELL: f32", format!("{:?}", crate::trees::leaf_cell())),
             ("LEAF_SCALE: f32", format!("{:?}", crate::trees::leaf_scale())),
             ("LEAF_CARD: f32", format!("{:?}", crate::trees::CARD)),

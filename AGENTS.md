@@ -743,13 +743,15 @@ Tried and dropped:
   meshes. What held them was the blocks: see the rounds above.)
 
 - The surface of the rings finer than the foliage's cells (16 cm)
-  made from the next ring's cells, as the rings past them are
-  (`mesh::from_wider`): 31.0 M triangles from the ground at
-  1920 x 1080 for the 34.3 M of stopping at that ring, and holes in
-  the ground round every bush and low bough. Those rings leave the
-  foliage's masses out of their meshes, and a wider cell that a mass
-  shares with the ground is the mass's: from 50 m straight up, 4903
-  pixels with nothing drawn on them for 53.
+  made from the next ring's cells as those cells are, masses of
+  foliage and all: 31.0 M triangles from the ground at 1920 x 1080
+  for the 34.3 M of stopping at that ring, and holes in the ground
+  round every bush and low bough. Those rings leave the foliage's
+  masses out of their meshes, and a wider cell that a mass shares
+  with the ground is the mass's: from 50 m straight up, 4903 pixels
+  with nothing drawn on them for 53. (They are made from a coarser
+  ring's cells since, written without the masses for them:
+  `mesh::bare`.)
 - For the same meshes, a column's top chunk taking the wider cells
   over it too, and its bottom one those under it, drawn from a
   little under the chunk: not needed. No wider cell was there in any
@@ -831,7 +833,7 @@ Update this list with each piece.
 - The land's height (Karst's `natural_height`): `terrain.rs`. Not yet: the
   house's plot, the rivers, the fine relief, the lakes' water.
 - Rings, chunks and their hand-over: `rings.rs`. A ring hands over where
-  the next one's cells are `PIXELS` wide on the screen (`--pixels-per-cell N` to
+  the next one's cells are `PIXELS` wide on the screen, 1.5 (`--pixels-per-cell N` to
   try another), a distance in a straight line worked out from the
   picture's height and angle; only the columns a ring reaches into are
   loaded. A ring's width in chunks follows from that: it is no round
