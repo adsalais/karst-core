@@ -303,7 +303,7 @@ pub fn wooded(l: usize) -> bool {
 /// With them, the ground had a hole wherever a mass shared a cell
 /// with it.
 pub fn bare(l: usize) -> bool {
-    (crate::rings::cell(l) as f32) < crate::trees::FOLIAGE_CELL && meshed(l) as f32 >= crate::trees::FOLIAGE_CELL
+    (crate::rings::cell(l) as f32) < crate::trees::leaf_cell() && meshed(l) as f32 >= crate::trees::leaf_cell()
 }
 
 /// How wide the cells are that the surface of ring `l` is made from (cm): its own, or a coarser ring's.

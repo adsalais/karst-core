@@ -321,8 +321,9 @@ impl Card {
     /// off, when the window let it go.)
     pub fn in_ring(&self, cell: f32) -> Option<Card> {
         // (In units of where the ring of 4 cm hands over: this ring's near side and its far side.)
-        let (near, far) = (RING_IN * cell / 8.0, RING_OUT * cell / 4.0);
-        if cell > FOLIAGE_CELL || self.hash as f32 > 255.0 / Self::fewer(near) {
+        // (TRIAL: and where a ring hands over at fewer pixels a cell, each ring is that much further off: `leaf_scale`.)
+        let (near, far) = (RING_IN * cell / (8.0 * leaf_scale()), RING_OUT * cell / (4.0 * leaf_scale()));
+        if cell > leaf_cell() || self.hash as f32 > 255.0 / Self::fewer(near) {
             return None;
         }
         let larger = Self::fewer(far).sqrt();
@@ -346,6 +347,29 @@ impl Card {
 
 /// How wide the cells of a tree's foliage are (cm): finer than this, the voxels say nothing of it.
 pub const FOLIAGE_CELL: f32 = 16.0;
+
+/// TRIAL. How wide a pixel is (cm) where the mass of foliage is whole
+/// behind the leaf cards (mesh.wgsl: twice `LEAVES_GO.y` less 1.5).
+const MASS_WHOLE: f32 = 12.0;
+
+/// TRIAL. The cells (cm) of the ring where the leaf cards end and the
+/// masses of foliage begin: the last with cards, the first whose
+/// octree holds the masses. The ring in which the mass comes to be
+/// whole, so that there are cards until it is: a ring with cells of
+/// `c` cm is seen where a pixel is `c / pixels` to twice that wide.
+/// That is the foliage's own cells where a ring hands over at two
+/// pixels a cell, as it was, and at 1.5; at one pixel, the ring
+/// before. Never wider than the foliage's own.
+pub fn leaf_cell() -> f32 {
+    2f32.powf((MASS_WHOLE * crate::rings::pixels()).log2().floor()).min(FOLIAGE_CELL)
+}
+
+/// TRIAL. By how much each ring is nearer than where a ring hands over
+/// at two pixels a cell, which is what the leaf cards' distances were
+/// written for (`Card::in_ring`, and `LEAF_SCALE` in mesh.wgsl).
+pub fn leaf_scale() -> f32 {
+    crate::rings::pixels() / 2.0
+}
 /// How far out of a mass, in its radii, what it adds is still counted.
 const REACH: f32 = 2.0;
 /// How uneven the foliage's surface is made (cm each way), and how wide its unevenness (cm).

@@ -616,7 +616,9 @@ impl Renderer {
             ("BAND_CM: f32", format!("{:?}", crate::weather::BAND_CM)),
             ("AXIS_STEPS: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::AXIS_STEPS.0, crate::trees::AXIS_STEPS.1)),
             ("AXIS_IN_PLACE: f32", "512.0".to_string()),
-            ("FOLIAGE_CELL: f32", format!("{:?}", crate::trees::FOLIAGE_CELL)),
+            // (TRIAL: to the shaders it is the ring the masses begin in and the cards end in, `trees::leaf_cell`.)
+            ("FOLIAGE_CELL: f32", format!("{:?}", crate::trees::leaf_cell())),
+            ("LEAF_SCALE: f32", format!("{:?}", crate::trees::leaf_scale())),
             ("LEAF_CARD: f32", format!("{:?}", crate::trees::CARD)),
             ("CARD_OUT: f32", format!("{:?}", crate::trees::CARD_OUT)),
             ("RING_OUT: f32", format!("{:?}", crate::trees::RING_OUT)),
