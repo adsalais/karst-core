@@ -38,7 +38,7 @@ pub const CHUNK_BITS: u32 = 6;
 pub const CHUNK: i32 = 1 << CHUNK_BITS;
 /// How wide on the screen (pixels) a cell of the next ring is where a ring
 /// hands over to it, if nothing else is asked.
-pub const PIXELS: f32 = 1.0; // TRIAL: it was 2.0
+pub const PIXELS: f32 = 1.5; // TRIAL: it was 2.0
 
 /// TRIAL. How wide that is in the program as it runs (`--pixels-per-cell`), said once at its start: the
 /// land's trees are drawn as far as it says (`trees::woods_from`).
