@@ -1,8 +1,9 @@
 //! The land: how high it stands, what lies on it, and what it is made of.
 //!
-//! The heights are Karst's (`natural_height` in its terrain.rs), noise for
-//! noise, so that a view here can be set beside the same view there. All
-//! lengths are in centimetres.
+//! The heights are made as Karst's are (`natural_height` in its
+//! terrain.rs), noise for noise, but with noises of other widths
+//! (`height`): the land is not Karst's, place for place. All lengths are
+//! in centimetres.
 
 use glam::Vec3;
 
@@ -128,22 +129,33 @@ fn ridged(x: i32, z: i32, period: i32, n: u32, seed: u32) -> f32 {
 }
 
 /// The height of the ground at (x, z).
+///
+/// Every noise here is a power of two wide (cm), as the rings' cells
+/// are, and one that is shifted is shifted by whole widths. A noise is
+/// nothing at the corners of its own grid, so a ring whose cells are as
+/// wide as a noise, or wider, reads nothing of it; with Karst's widths
+/// (256 m for the mountains' ridges, where there is 327.68 m, and so on)
+/// it read the noise wherever its points fell. On the formula alone, in
+/// the mountains, 1 cell in 100 of 5.12 m has the ground at its middle
+/// 0.38 of a cell from where its corners have it, for 0.63 with Karst's
+/// widths, and the worst is 1.19 for 1.89 (of 1.28 m: 0.26 for 0.39,
+/// and 0.80 for 1.86). In the picture it has not shown: see the commit.
 pub fn height(x: i32, z: i32) -> f32 {
     if VIEWER.load(std::sync::atomic::Ordering::Relaxed) {
         // (No land: far under the viewer's floor, which is a slab. land.rs leaves it out.)
         return FLOOR - 1.0e5;
     }
-    let hills = 7000.0 + fbm(x, z, 40960, 5, SEED) * 7500.0 + fbm(x, z, 6400, 3, SEED ^ 77) * 650.0;
-    let mountains = smoothstep(-0.12, 0.28, fbm(x.wrapping_add(137_000), z.wrapping_sub(42_000), 81920, 3, SEED ^ 0xAB));
+    let hills = 7000.0 + fbm(x, z, 32768, 5, SEED) * 7500.0 + fbm(x, z, 8192, 3, SEED ^ 77) * 650.0;
+    let mountains = smoothstep(-0.12, 0.28, fbm(x.wrapping_add(131_072), z.wrapping_sub(65_536), 65536, 3, SEED ^ 0xAB));
     // Rocky outcrops: sharp ridges a few metres high, in patches, stepped
     // into ledges about 1.3 m high, like layered rock.
-    let patch = smoothstep(0.05, 0.40, fbm(x.wrapping_add(9_000), z.wrapping_sub(7_000), 12800, 2, SEED ^ 0x0C));
-    let step = (ridged(x, z, 3200, 3, SEED ^ 0x0D) - 0.45).max(0.0) * 900.0 * patch / 130.0;
+    let patch = smoothstep(0.05, 0.40, fbm(x.wrapping_add(16_384), z.wrapping_sub(16_384), 16384, 2, SEED ^ 0x0C));
+    let step = (ridged(x, z, 4096, 3, SEED ^ 0x0D) - 0.45).max(0.0) * 900.0 * patch / 130.0;
     let outcrop = (step.floor() + smoothstep(0.30, 0.70, step - step.floor())) * 130.0;
-    let bumps = noise(x, z, 800, SEED ^ 0x801) * 60.0 + noise(x, z, 400, SEED ^ 0x802) * 24.0;
+    let bumps = noise(x, z, 1024, SEED ^ 0x801) * 60.0 + noise(x, z, 512, SEED ^ 0x802) * 24.0;
     // Above 125 m the land climbs faster and faster: the hills round the
     // lakes stay hills, and the ranges behind them are mountains.
-    let low = hills + mountains * ridged(x, z, 25600, 5, SEED ^ 0x77) * 13000.0;
+    let low = hills + mountains * ridged(x, z, 32768, 5, SEED ^ 0x77) * 13000.0;
     let high = (low - 12500.0).max(0.0);
     (low + high * high / 9000.0).clamp(400.0, 42000.0) + outcrop + bumps
 }
