@@ -32,7 +32,7 @@ const KEPT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The sun's light for one pixel in four (first.wgsl).
 const FIRST: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// What is overhead, seen from above (cover.wgsl): how high the cover stands, and how much foliage is over it.
-const COVER: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
+const COVER: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// The columns each way of each of its two maps, how wide one of the
 /// near map's is (cm, 2 to the `COVER_SHIFT`th), and how many rows of
 /// both are made again each frame.
