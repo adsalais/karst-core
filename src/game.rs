@@ -426,11 +426,11 @@ impl Game {
             let aspect = r.width as f32 / r.height as f32;
             forest.frame(r, self.eye, forward, (half * (1.0 + aspect * aspect).sqrt()).atan(), self.hand_over);
         }
-        let (standing, trees) = match &self.forest {
+        let (standing, trees, far) = match &self.forest {
             Some(forest) if !(self.loading && self.viewer.is_none()) => forest.draws(),
-            _ => (&[][..], Vec::new()),
+            _ => (&[][..], Vec::new(), 0..0),
         };
-        self.drawn = r.render(&view, &self.streamer.windows, &draws, standing, &trees, &screen);
+        self.drawn = r.render(&view, &self.streamer.windows, &draws, standing, &trees, far, &screen);
         self.drawn
     }
 }

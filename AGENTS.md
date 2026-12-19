@@ -282,8 +282,10 @@ were left out. Left out must be 0 for a picture or a timing to count.
 # Baked trees (a trial)
 
 `--bake FOLDER` writes the land's trees once: each species, five seeds,
-four ages (`trees::VARIANTS`, `STAGES`), each at eight levels, and its
-wood's octree at 2 cm (`bake.rs`). `--baked FOLDER` draws the land's trees
+four ages (`trees::VARIANTS`, `STAGES`), each as meshes for the six
+nearest levels and as pictures of itself from 24 sides for what is
+further (`bake::far`: a tree from level 7, a bush or a fern from where
+its meshes end), and its wood's octree at 2 cm (`bake.rs`). `--baked FOLDER` draws the land's trees
 from that folder, each tree a mesh drawn where it stands, any of eight
 ways round (`forest.rs`); the land then holds the trees' roots alone, and
 makes no chunk for a crown. The folder must have been baked at the same

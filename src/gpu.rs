@@ -303,6 +303,10 @@ pub struct Renderer {
     cards_pipeline: wgpu::RenderPipeline,
     place_pipeline: wgpu::RenderPipeline,
     wood_pipeline: wgpu::RenderPipeline,
+    far_pipeline: wgpu::RenderPipeline,
+    far_bind_layout: wgpu::BindGroupLayout,
+    /// The baked trees' far pictures, once they are given (`far_trees`).
+    far_bind: Option<wgpu::BindGroup>,
     first_rays: wgpu::RenderPipeline,
     meter: wgpu::RenderPipeline,
     /// What is overhead (cover.wgsl, and the picture its two maps are
@@ -618,6 +622,9 @@ impl Renderer {
         let numbers = [
             ("RINGS: u32", format!("{RINGS}u")),
             ("MESH_WIDER: f32", format!("{:?}", (1 << crate::mesh::COARSER) as f32)),
+            ("FAR_VIEWS: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::bake::FAR_VIEWS.0 as f32, crate::bake::FAR_VIEWS.1 as f32)),
+            ("FAR_TEXELS: f32", format!("{:?}", crate::bake::FAR_TEXELS as f32)),
+            ("FAR_MIPS: f32", format!("{:?}", crate::bake::FAR_MIPS as f32)),
             ("WOOD_LEAST: f32", format!("{:?}", crate::bake::WOOD_LEAST)),
             ("WOOD_GONE: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::bake::WOOD_GONE.0, crate::bake::WOOD_GONE.1)),
             ("CROWNS_N: i32", format!("{CROWNS_N}")),
@@ -793,12 +800,34 @@ impl Renderer {
                 entry_point: Some("vs_wood"),
                 compilation_options: Default::default(),
                 buffers: &[
-                    Some(wgpu::VertexBufferLayout { array_stride: size_of::<crate::bake::WoodVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 4 => Uint8x4, 5 => Float32x2] }),
+                    Some(wgpu::VertexBufferLayout { array_stride: size_of::<crate::bake::WoodVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 4 => Uint8x4, 5 => Float32] }),
                     Some(wgpu::VertexBufferLayout { array_stride: size_of::<Instance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4] }),
                 ],
             },
             fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(PLACE.into()), Some(FACING.into())] }),
             primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        // (A baked tree far off, a picture of it on a square: `vs_far`. The squares are made of the trees' places alone.)
+        let far_bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("far trees"),
+            entries: &[wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None }],
+        });
+        let far_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("far trees"), bind_group_layouts: &[Some(&layout), Some(&far_bind_layout)], immediate_size: 0 });
+        let far_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mesh: far trees"),
+            layout: Some(&far_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_far"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: size_of::<Instance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4] })],
+            },
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_far"), compilation_options: Default::default(), targets: &[Some(PLACE.into()), Some(FACING.into())] }),
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
             multisample: Default::default(),
             multiview_mask: None,
@@ -872,7 +901,7 @@ impl Renderer {
             ms: [0.0; 3],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), width, height }
     }
 
     /// The window has changed size.
@@ -937,6 +966,38 @@ impl Renderer {
             *part = Some(Part { slab, at, vertex_bytes: verts.len() as u32, indices: idx.len() as u32 / 4, place_only: false });
         }
         made
+    }
+
+    /// Takes the baked trees' far pictures (bake.rs, `far`): each tree's, at every size, in the order of `bake::id`.
+    pub fn far_trees(&mut self, pictures: &[Vec<u8>]) {
+        use crate::bake::{FAR_MIPS, FAR_TEXELS, FAR_VIEWS};
+        let (wide, high) = ((FAR_VIEWS.0 * FAR_TEXELS) as u32, (FAR_VIEWS.1 * FAR_TEXELS) as u32);
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("far trees"),
+            size: wgpu::Extent3d { width: wide, height: high, depth_or_array_layers: pictures.len() as u32 },
+            mip_level_count: FAR_MIPS as u32,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        for (tree, picture) in pictures.iter().enumerate() {
+            let mut from = 0;
+            for size in 0..FAR_MIPS as u32 {
+                let (w, h) = (wide >> size, high >> size);
+                self.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: size, origin: wgpu::Origin3d { x: 0, y: 0, z: tree as u32 }, aspect: wgpu::TextureAspect::All },
+                    &picture[from..from + (w * h * 4) as usize],
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+                    wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                );
+                from += (w * h * 4) as usize;
+            }
+        }
+        let view = texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+        self.far_bind = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("far trees"), layout: &self.far_bind_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }] }));
     }
 
     pub fn free_tree(&mut self, mesh: TreeMesh) {
@@ -1056,8 +1117,8 @@ impl Renderer {
     /// Draws those of the chunks that are in view, and `screen` over them.
     /// `windows` is each ring's window, as the grid was written for it.
     ///
-    /// And the baked trees: `standing`, each tree where it stands, and `trees`, which of them each mesh is drawn for.
-    pub fn render(&mut self, view: &View, windows: &[IVec3; RINGS], draws: &[Draw], standing: &[Instance], trees: &[TreeDraw], screen: &Screen) -> Drawn {
+    /// And the baked trees: `standing`, each tree where it stands, `trees`, which of them each mesh is drawn for, and `far`, which are drawn as their far pictures.
+    pub fn render(&mut self, view: &View, windows: &[IVec3; RINGS], draws: &[Draw], standing: &[Instance], trees: &[TreeDraw], far: std::ops::Range<u32>, screen: &Screen) -> Drawn {
         self.send();
         self.collect_times();
         self.mesh_step();
@@ -1182,7 +1243,7 @@ impl Renderer {
         let chunks = instances.len() as u32;
         if !view.voxels {
             instances.extend_from_slice(standing);
-            drawn.triangles += trees.iter().map(|tree| tree.mesh.indices() as usize / 3 * tree.standing.len()).sum::<usize>();
+            drawn.triangles += trees.iter().map(|tree| tree.mesh.indices() as usize / 3 * tree.standing.len()).sum::<usize>() + 2 * far.len();
             drawn.trees = standing.len();
         }
         let bytes: &[u8] = bytemuck::cast_slice(&instances);
@@ -1239,6 +1300,13 @@ impl Renderer {
                     pass.set_index_buffer(slab.slice(indices..indices + part.indices as u64 * 4), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..part.indices, 0, chunks + tree.standing.start..chunks + tree.standing.end);
                 }
+            }
+            // And those far off, each a square with its picture.
+            if let Some(pictures) = self.far_bind.as_ref().filter(|_| !view.voxels && !far.is_empty()) {
+                pass.set_pipeline(&self.far_pipeline);
+                pass.set_bind_group(1, pictures, &[]);
+                pass.set_vertex_buffer(0, self.instances.slice(..));
+                pass.draw(0..4, chunks + far.start..chunks + far.end);
             }
         }
         if view.occlusion && !view.voxels {

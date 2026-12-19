@@ -241,7 +241,8 @@ impl Column {
         // (Where the trees are drawn from what was baked of them, forest.rs, the land holds their roots alone: each turned as its tree is.)
         let baked = trees::baked();
         let standing: Vec<(Arc<Skeleton>, glam::DVec3, u8)> = if baked {
-            let found = trees::baked_plants(trees::held_as(l, wooded), s, true, (x0, z0), (x0 + far, z0 + far));
+            let shown_as = trees::held_as(l, wooded) as f32;
+            let found = trees::baked_plants(&|layer| layer == 255 || shown_as <= trees::layer_shown_to(layer), s, true, (x0, z0), (x0 + far, z0 + far));
             found.iter().map(|p| { let tree = p.grown(); let sunk = tree.girth.min(20.0); (tree, glam::DVec3::new(p.x, (p.y - sunk) as f64, p.z), p.turn) }).collect()
         } else {
             crate::trees::standing(s, trees::held_as(l, wooded), (x0, z0), (x0 + far, z0 + far)).into_iter().map(|(tree, foot)| (tree, foot, 0)).collect()
