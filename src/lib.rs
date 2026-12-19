@@ -179,6 +179,7 @@ impl Start {
     /// The game, for pictures up to `height` pixels high.
     pub fn game(&self, height: u32) -> Game {
         let (cam, sun) = (&self.cam, &self.sun);
+        rings::set_pixels(self.pixels);
         let mut game = Game::new(cam[0], cam[1], cam[2], cam[3] as f32, cam[4] as f32, (sun[0] as f32, sun[1] as f32), height, self.pixels, if self.viewer.is_some() { viewer::RINGS } else { rings::RINGS }, self.cache);
         (game.hour, game.month) = (self.hour, self.month);
         game.weather = weather::Weather::new(self.month, self.hour, self.weather, self.temp);
@@ -265,6 +266,11 @@ fn picture(start: Start, args: &[String], file: &str) {
     let (columns, chunks, triangles, bytes) = game.streamer.loaded();
     println!("a ring hands over at {:.0} of its cells ({:.2} m for the finest), in windows {} chunks wide", game.hand_over, game.hand_over / 100.0, game.streamer.width);
     println!("octrees: {:.1} M numbers of the {} M there is room for, {} left out", game.streamer.octree_numbers() as f64 / (1 << 20) as f64, stream::nodes(game.streamer.width) >> 20, game.streamer.left_out);
+    if std::env::var("TEMP_SPLIT").is_ok() { // TEMPSPLIT
+        for (l, tris, mesh, nodes) in game.streamer.split() {
+            println!("ring {l:2} ({:5} cm): {:6.2} M + {:6.2} M triangles, meshes {:5} MB, octrees {:5} MB", rings::cell(l), tris[0] as f64 / 1e6, tris[1] as f64 / 1e6, mesh >> 20, nodes >> 20);
+        }
+    }
     println!("loaded in {:.2} s: {columns} columns, {chunks} chunks, {:.2} M triangles, {:.0} MB on the graphics card", loading, triangles as f64 / 1e6, bytes as f64 / 1e6);
 
     if let (Some(speed), Some(metres)) = (arg::<f32>(args, "--run"), arg::<f32>(args, "--metres")) {

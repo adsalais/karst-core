@@ -210,7 +210,16 @@ pub struct Column {
 }
 
 impl Column {
+    #[cfg(test)]
     pub fn new(l: usize, cx: i32, cz: i32) -> Column {
+        Column::new_as(l, cx, cz, false)
+    }
+
+    /// TRIAL. `wooded`: with the trees the last ring with trees has, in
+    /// a ring too far for trees. The last rings with trees make their
+    /// surface from such land (`mesh::coarser`); the ring itself is
+    /// drawn and lit from the land without them.
+    pub fn new_as(l: usize, cx: i32, cz: i32, wooded: bool) -> Column {
         let s = rings::cell(l);
         let (x0, z0) = (cx * CHUNK * s, cz * CHUNK * s);
         // (The heights one point further out all round, for the slopes at the edge.)
@@ -256,7 +265,7 @@ impl Column {
         // The trees (`trees::standing`): the land's own, those planted by hand, or the viewer's. Each ring writes what its cells can show of them.
         let (mut sticks, mut foliage, mut cards) = (Vec::new(), Vec::new(), Vec::new());
         let reaches = |lo: Vec3, hi: Vec3| hi.x >= 0.0 && lo.x <= far as f32 && hi.z >= 0.0 && lo.z <= far as f32;
-        for (tree, foot) in crate::trees::standing(s, (x0, z0), (x0 + far, z0 + far)) {
+        for (tree, foot) in crate::trees::standing(s, if wooded { s.min(rings::cell(trees::woods_from().saturating_sub(1))) } else { s }, (x0, z0), (x0 + far, z0 + far)) {
             let foot = Vec3::new((foot.x - x0 as f64) as f32, foot.y as f32, (foot.z - z0 as f64) as f32);
             // Not a tree that is nowhere near: none of it is further from its foot than `spread`, and its
             // wood and foliage are written a little past themselves (`out` and `further` below). By its
@@ -280,7 +289,7 @@ impl Column {
             let further = trees::Foliage::reach(s as f32);
             if tree.foliage.bounds().is_some_and(|(lo, hi)| reaches(lo + foot - further, hi + foot + further)) {
                 let inside = |p: Vec3| p.x >= 0.0 && p.x < far as f32 && p.z >= 0.0 && p.z < far as f32;
-                if (s as f32) <= trees::FOLIAGE_CELL && tree.foliage.bounds().is_some_and(|(lo, hi)| reaches(lo + foot, hi + foot)) {
+                if (s as f32) <= trees::leaf_cell() && tree.foliage.bounds().is_some_and(|(lo, hi)| reaches(lo + foot, hi + foot)) {
                     cards.extend(tree.cards().iter().filter(|c| inside(terrain::exact(c.foot) + foot)).filter_map(|c| c.in_ring(s as f32)).map(|c| trees::Card { foot: terrain::exact(c.foot) + foot, ..c }));
                 }
                 foliage.push((tree, foot));
@@ -462,7 +471,7 @@ impl Column {
     /// of it (`mesh::cells`). (In a picture under some 400 pixels high the
     /// cards would dissolve nearer than that ring, with nothing behind.)
     pub fn draws_foliage(&self) -> bool {
-        rings::cell(self.l) as f32 >= trees::FOLIAGE_CELL
+        rings::cell(self.l) as f32 >= trees::leaf_cell()
     }
 
     /// The leaf cards of one of its chunks (that their feet are in), in the chunk's cells from its corner.
@@ -475,6 +484,18 @@ impl Column {
 
     /// Chunk `cy` of the column.
     pub fn voxels(&self, cy: i32) -> Voxels {
+        self.voxels_with(cy, true)
+    }
+
+    /// TRIAL. Whether chunk `cy` has any mass of foliage in it.
+    pub fn leafy(&self, cy: i32) -> bool {
+        let s = rings::cell(self.l) as f32;
+        let origin = Vec3::new(0.0, (cy * CHUNK) as f32, 0.0) * s;
+        s >= trees::leaf_cell() && self.foliage.iter().any(|(tree, foot)| tree.foliage.touches(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s))
+    }
+
+    /// Chunk `cy` of the column; without `leaves`, as it would be with no mass of foliage in it (TRIAL: `mesh::bare`).
+    pub fn voxels_with(&self, cy: i32, leaves: bool) -> Voxels {
         let s = rings::cell(self.l) as f32;
         let origin = Vec3::new(0.0, (cy * CHUNK) as f32, 0.0) * s;
         // How far every lattice point is from the surface, as the octree
@@ -514,7 +535,7 @@ impl Column {
         // (And only in the rings whose cells are as wide as the foliage's own
         // or wider: the rays read it from there, `leaves_near` in rays.wgsl.)
         let touches = |(tree, foot): &(Arc<Skeleton>, Vec3)| tree.foliage.touches(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s);
-        let leafy = s >= trees::FOLIAGE_CELL && self.foliage.iter().any(touches);
+        let leafy = leaves && s >= trees::leaf_cell() && self.foliage.iter().any(touches);
         // (The wood is known this much further out than it is written, to clear the foliage from round it: below.)
         let sleeve = 2.0 * s;
         let wood = wood(&self.sticks, &self.known, origin, s);

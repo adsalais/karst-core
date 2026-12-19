@@ -65,8 +65,8 @@ fn vs(v: VIn) -> VOut {
         way = normalize(way);
         let reach = (f32(v.extra.y >> 3u) + 0.5) / 32.0 * CARD_OUT;
         let middle = o.rel + way * reach;
-        let most = fewer_at(RING_OUT * v.chunk.w / 4.0);
-        let fewer = clamp(fewer_at(length(middle) / (globals.rings.x * 4.0)), fewer_at(RING_IN * v.chunk.w / 8.0), most);
+        let most = fewer_at(RING_OUT * v.chunk.w / (4.0 * LEAF_SCALE));
+        let fewer = clamp(fewer_at(length(middle) / (globals.rings.x * 4.0 * LEAF_SCALE)), fewer_at(RING_IN * v.chunk.w / (8.0 * LEAF_SCALE)), most);
         let left = 1.0 - smoothstep(0.93, 1.0, f32(v.extra.z) * fewer / 255.0);
         o.rel = middle - way * reach * sqrt(fewer / most) * left;
     }
@@ -168,7 +168,7 @@ fn fs(v: VOut) -> Drawn {
         // then only the leaves drawn on it are kept. (The card's number
         // goes where wood has its way: light.wgsl tints it by it.)
         // (As many times later as it is larger: see `vs`.)
-        let fewer = clamp(fewer_at(far / (globals.rings.x * 4.0)), fewer_at(RING_IN * v.ring.y / 8.0), fewer_at(RING_OUT * v.ring.y / 4.0));
+        let fewer = clamp(fewer_at(far / (globals.rings.x * 4.0 * LEAF_SCALE)), fewer_at(RING_IN * v.ring.y / (8.0 * LEAF_SCALE)), fewer_at(RING_OUT * v.ring.y / (4.0 * LEAF_SCALE)));
         if (pattern < smoothstep(LEAVES_GO.x, LEAVES_GO.y, px_cm / sqrt(fewer))) {
             discard;
         }
