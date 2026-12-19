@@ -618,6 +618,12 @@ impl Renderer {
             ("RING_OUT: f32", format!("{:?}", crate::trees::RING_OUT)),
             ("RING_IN: f32", format!("{:?}", crate::trees::RING_IN)),
             ("LAND: u32", format!("{}u", crate::terrain::LAND)),
+            // TRIAL. (What the land's own ground is made of, worked out for each pixel: `ground_kind` in materials.wgsl. TEMP_GROUND=0: by the cells, as it was.)
+            ("GROUND_PER_PIXEL: bool", format!("{}", std::env::var("TEMP_GROUND").map_or(true, |v| v != "0"))),
+            ("LAND_SEED: u32", format!("{}u", crate::terrain::SEED)),
+            ("ROCK_LEVEL: f32", format!("{:?}", crate::terrain::ROCK_LEVEL)),
+            ("SNOW_LINE: f32", format!("{:?}", crate::terrain::SNOW_LINE)),
+            ("SAND_UNDER: f32", format!("{:?}", crate::terrain::WATER + crate::terrain::SAND_OVER)),
             // (The trees' rule, for the woods drawn on the grass from too far for trees: `far_wood` in materials.wgsl.)
             ("WOODS_FROM: u32", format!("{}u", crate::trees::woods_from())),
             ("FOREST_PERIODS: vec2<i32>", format!("vec2<i32>({}, {})", crate::terrain::FOREST_NOISES[0].0, crate::terrain::FOREST_NOISES[1].0)),

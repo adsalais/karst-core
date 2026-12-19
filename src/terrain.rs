@@ -210,16 +210,21 @@ pub fn treeline(x: i32, z: i32) -> f32 {
 
 /// What the ground is made of where it is `y` high and its surface faces `normal`.
 pub fn ground_material(y: f32, normal: Vec3) -> u8 {
-    if normal.y < 0.72 {
+    if normal.y < ROCK_LEVEL {
         ROCK
     } else if y > SNOW_LINE {
         SNOW
-    } else if y < WATER + 40.0 {
+    } else if y < WATER + SAND_OVER {
         SAND
     } else {
         GRASS
     }
 }
+/// Ground less level than this (a normal's y) is rock, and ground less
+/// than this far over the lake is sand. (The shaders have them too:
+/// `ground_kind` in materials.wgsl.)
+pub const ROCK_LEVEL: f32 = 0.72;
+pub const SAND_OVER: f32 = 40.0;
 
 /// `p` with its x and z brought to the nearest 64th of a cm. Added to a
 /// place that is one too, and no further than 2.6 km, the sum is exact:
@@ -253,34 +258,17 @@ impl Boulder {
 
 /// The boulders that can reach into the box from (x0, z0) to (x1, z1), and
 /// are no smaller than `least` (a shape smaller than a cell is left out).
-/// They lie one to a square of 16 m, in some of the squares.
+/// TRIAL: the land has none of its own any more (there was one to a
+/// square of 16 m, in some of the squares); the viewer's scene has its.
 ///
 /// Their places are from `(x0, z0)`, not from the world's origin: see `land::Column`.
 pub fn boulders((x0, z0): (i32, i32), (x1, z1): (i32, i32), least: f32) -> Vec<Boulder> {
-    const SQUARE: i32 = 1600;
-    const LARGEST: i32 = 200;
     if VIEWER.load(std::sync::atomic::Ordering::Relaxed) {
         let from = |b: Boulder| Boulder { centre: b.centre - Vec3::new(x0 as f32, 0.0, z0 as f32), ..b };
         let reaches = |b: &Boulder| b.radii.min_element() >= least && b.centre.x + b.radii.x >= x0 as f32 && b.centre.x - b.radii.x <= x1 as f32 && b.centre.z + b.radii.z >= z0 as f32 && b.centre.z - b.radii.z <= z1 as f32;
         return viewer_scene().into_iter().filter(reaches).map(from).collect();
     }
-    let mut out = Vec::new();
-    for gz in (z0 - LARGEST).div_euclid(SQUARE)..=(z1 + LARGEST).div_euclid(SQUARE) {
-        for gx in (x0 - LARGEST).div_euclid(SQUARE)..=(x1 + LARGEST).div_euclid(SQUARE) {
-            let h = hash3(gx, 0, gz, SEED ^ 0xB0);
-            let part = |shift: u32| ((h >> shift) & 255) as f32 / 255.0;
-            let r = 50.0 + 150.0 * part(0) * part(0);
-            if h >> 30 != 0 || r < least {
-                continue;
-            }
-            let x = gx * SQUARE + (part(8) * SQUARE as f32) as i32;
-            let z = gz * SQUARE + (part(16) * SQUARE as f32) as i32;
-            let radii = Vec3::new(r * (0.8 + 0.5 * part(24)), r * 0.65, r);
-            // Sunk into the ground by a third of its height.
-            out.push(Boulder { centre: Vec3::new((x - x0) as f32, height(x, z) + radii.y * 0.35, (z - z0) as f32), radii, boxed: false, material: ROCK });
-        }
-    }
-    out
+    Vec::new()
 }
 
 /// Whether the world is the viewer's scene (viewer.rs): no land,
