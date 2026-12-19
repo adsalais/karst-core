@@ -239,9 +239,12 @@ fn gather(from: &[Taken], last: u32, leaves: bool, far: bool) -> (Vec<u32>, bool
 /// pixels wide, not 2 (`rings::PIXELS`): what a ring shows is as
 /// coarse on the screen as what the rule before showed at 3 pixels.
 ///
-/// No more than two: a ring with trees needs cells with its trees in
-/// them, and of the rings too far for trees only the first two are
-/// written with trees as well, for this (`wooded`).
+/// A ring's plants must be in the cells its surface is made from, and
+/// two rings on the small ones are no longer drawn, nor, past the
+/// last rings with trees, any at all. There the land is written a
+/// second time for it, with its plants (`wooded`). Each ring's own
+/// land, which the rays go through, has what the ring draws and no
+/// more.
 ///
 /// The rings with cells finer than the foliage's leave the masses of
 /// foliage out of their meshes (`Column::draws_foliage`), and a wider
@@ -296,13 +299,21 @@ pub fn from_wider(l: usize) -> bool {
     coarser(l) > 0
 }
 
-/// Whether the cells ring `l`'s surface is made from are those of a
-/// ring too far for trees, written with trees all the same
-/// (`land::Column::new_as`): the ring itself is drawn and lit from
-/// its land without them.
+/// Whether the cells ring `l`'s surface is made from are those of
+/// land written for it (`land::Column::new_as`), with its plants: the
+/// ring they are of does not draw them all, the ferns, bushes and
+/// young trees ending rings before the tall ones, and those two
+/// rings before the land's last.
+///
+/// (Only the last two rings with trees were given such land at first.
+/// The others took the ring's own, and a layer of plants was in no
+/// mesh for the last two rings that drew it: at 1.5 pixels a cell and
+/// 1920 x 1080 the young trees were leaf cards with nothing behind
+/// them from 82 to 164 m, discs of dots seen from above, and only
+/// shadows from there to 329 m; the bushes were without wood past
+/// 21 m.)
 pub fn wooded(l: usize) -> bool {
-    let woods = crate::trees::woods_from();
-    l < woods && l + coarser(l) >= woods
+    !crate::trees::drawn_alike(l, l + coarser(l))
 }
 
 /// Whether the cells ring `l`'s surface is made from are to be
