@@ -322,7 +322,7 @@ fn picture(start: Start, args: &[String], file: &str) {
     }
     println!("drew {} chunks, {:.2} M triangles; {} chunks hidden behind nearer ones", drawn.chunks, drawn.triangles as f64 / 1e6, drawn.hidden);
     if let Some(forest) = &game.forest {
-        println!("baked trees: {} drawn, {} of them as far pictures, {:.0} MB of their meshes on the graphics card and {:.0} MB of pictures, {:.2} ms a frame to sort them", drawn.trees, forest.far(), forest.bytes as f64 / 1e6, (bake::count() * bake::FAR_BYTES) as f64 / 1e6, forest.took);
+        println!("baked trees: {} drawn, {} of them as far pictures, {:.0} MB of their meshes on the graphics card and {:.0} MB of pictures, {:.2} ms a frame to sort them; {:.0} MB of their grids unpacked for the land's octrees", drawn.trees, forest.far(), forest.bytes as f64 / 1e6, (bake::count() * bake::FAR_BYTES) as f64 / 1e6, forest.took, bake::grids_unpacked() as f64 / 1e6);
         println!("by level, trees and thousands of triangles: {}", forest.by_level().iter().map(|(trees, triangles)| format!("{trees}/{}", triangles / 1000)).collect::<Vec<_>>().join(" "));
     }
     if let Some([mesh, light, display]) = r.pass_ms() {
@@ -367,6 +367,10 @@ pub fn run(viewer: bool) {
     }
     let baked = arg::<String>(&args, "--baked").map(std::path::PathBuf::from);
     trees::BAKED.store(baked.is_some(), std::sync::atomic::Ordering::Relaxed);
+    if let Some(folder) = &baked {
+        rings::set_pixels(pixels);
+        bake::open_grids(folder).unwrap_or_else(|said| refuse(said));
+    }
     if !(1.0..=4.0).contains(&pixels) {
         refuse(format!("--pixels-per-cell {pixels}: it takes a number from 1 to 4"));
     }

@@ -292,16 +292,31 @@ shows, its leaf cards, masses and wood, and each texel is drawn as
 what it came from. Do not give a species or a layer a rule of its own:
 change the one rule, or what the plant is baked from.
 `--baked FOLDER` draws the land's trees
-from that folder, each tree a mesh drawn where it stands, any of eight
-ways round (`forest.rs`); the land then holds the trees' roots alone, and
-makes no chunk for a crown. The folder must have been baked at the same
-`--pixels-per-cell`.
+from that folder, each tree a mesh drawn where it stands, any of four
+ways round (`forest.rs`). The land makes no surface from a tree but its
+roots, which it lays on its own ground. The folder must have been baked at
+the same `--pixels-per-cell`.
 
-Not done yet, with `--baked`: the trees cast no shadow, give no shelter
-from the snow and no leaves to the ground under them (the rays and the
-maps read the land's octrees, which no longer hold them); the octrees
-written are not read; a tree cannot be cut. Without `--baked` nothing is
-changed.
+The rays go through the land's octrees and never through a mesh, so the
+land holds the baked trees in its octrees all the same, and they cast
+their shadows, shelter the ground from the snow and drop their leaves on
+it as the land's own trees do:
+
+- In the rings that hold foliage (cells of 16 cm and wider) the tree is
+  not worked out again: what was baked of it in the ring's cells, its
+  distances on the ring's lattice, is copied point for point
+  (`bake::Grid`, `land::Stands`). For that a tree stands on the ring's
+  lattice, half a cell from where it is drawn at the most, and is turned
+  by quarter turns only.
+- In the finer rings its wood is written from its skeleton, as the
+  land's own trees are (`Column::roots`). A ray goes 10 m in those rings
+  before it comes to the others.
+- No surface is made from either: a chunk has a second octree without
+  them where it holds any (`mesh::bare`, `Cube::bare`).
+
+Not done yet, with `--baked`: a tree cannot be cut or dug into (the hole
+is in the land's octree and the tree's mesh is drawn whole). Without
+`--baked` nothing is changed.
 
 # Tried and dropped
 
@@ -793,6 +808,17 @@ Tried and dropped:
   at the worst of a frame, for 5.4 with the coarsest ring first and
   7.6 with the nearest column first; at 30 m/s 425 chunks a frame
   stood in for finer ones, for 102 to 112 and 354 to 364.
+
+- A baked tree's grid unpacked chunk by chunk when a chunk of land wants
+  it, the last twelve chunks kept by each thread: the start loaded in
+  262 s for 6.5. A chunk of land with cells of 2.56 m has hundreds of
+  trees in it, each a few cells of a chunk of 275 000 lattice points.
+  Each grid is unpacked once, into the rows of points that are not air
+  (`bake::Rows`): 8.1 s.
+- The land of a column made again for the octree no surface is made
+  from, after it was let go: 15 269 columns of land in a load for 8 943,
+  and 10.0 s for 8.1. That octree is written with the chunk
+  (`Cache::make`).
 
 Weighed and not made:
 

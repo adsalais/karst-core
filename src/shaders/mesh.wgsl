@@ -41,15 +41,15 @@ fn fewer_at(far: f32) -> f32 {
     return clamp(2.0 * far * far, 1.0, 8.0);
 }
 
-// A baked tree stands any of eight ways (`trees::turned`, the same):
-// `turn` eighths of a turn about the upright through its foot. (A
+// A baked tree stands any of four ways (`trees::turned`, the same):
+// `turn` quarters of a turn about the upright through its foot. (A
 // chunk of the land is not turned: 0.)
 fn turned(p: vec3<f32>, turn: f32) -> vec3<f32> {
     if (turn == 0.0) {
         return p;
     }
-    let c = cos(turn * 0.78539816);
-    let s = sin(turn * 0.78539816);
+    let c = cos(turn * 1.5707963);
+    let s = sin(turn * 1.5707963);
     return vec3<f32>(p.x * c - p.z * s, p.y, p.x * s + p.z * c);
 }
 

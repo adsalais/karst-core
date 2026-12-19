@@ -1571,7 +1571,7 @@ impl Skeleton {
     /// other. It takes to the ground from where it comes out of the
     /// trunk to its heel, and climbs no more than two trunks' thickness.
     ///
-    /// `turn`: turned so many eighths of a turn about its foot
+    /// `turn`: turned so many quarters of a turn about its foot
     /// (`turned`); `which`: all of its wood, or its roots alone, or
     /// all but its roots (`Wood`).
     pub fn wood_on(&self, cell: f32, foot: Vec3, ground: impl Fn(f32, f32) -> f32, turn: u8, which: Wood) -> Vec<Stick> {
@@ -1983,7 +1983,7 @@ fn tree_at(li: usize, gx: i32, gz: i32) -> Option<Plant> {
 static FOUND: std::sync::RwLock<Option<std::collections::HashMap<(u8, i32, i32), Option<Plant>>>> = std::sync::RwLock::new(None);
 
 /// A plant of the land's own: its species, seed and age, and where it stands (x, z, cm) on ground how high.
-/// And by how many eighths of a turn it is turned (`turned`): none, but for a baked tree.
+/// And by how many quarters of a turn it is turned (`turned`): none, but for a baked tree.
 type Plant = (Species, u32, f32, i32, i32, f32, u8);
 
 /// What grows in a cell of layer `li` at (x, z), where the ground is `ground` high and the treeline at `line`.
@@ -2004,7 +2004,7 @@ fn plant_of(li: usize, x: i32, z: i32, ground: f32, line: f32, h: u32, h2: u32) 
     let age = age * (1.0 - 0.45 * t::smoothstep(line - 3500.0, line, ground));
     if baked() {
         // (One of the trees that were baked: bake.rs.)
-        return (species, 1 + (h >> 20) % VARIANTS, STAGES[stage(age)], x, z, ground, (h2 >> 13 & 7) as u8);
+        return (species, 1 + (h >> 20) % VARIANTS, STAGES[stage(age)], x, z, ground, (h2 >> 13 & 3) as u8);
     }
     (species, 1 + (h >> 20) % 3, (age * 16.0).round() / 16.0, x, z, ground, 0)
 }
@@ -2028,17 +2028,14 @@ pub fn stage(age: f32) -> usize {
     (0..STAGES.len()).min_by(|&a, &b| (STAGES[a] - age).abs().total_cmp(&(STAGES[b] - age).abs())).unwrap()
 }
 
-/// `p` turned `turn` eighths of a turn about the upright through the
-/// origin: a baked tree stands any of eight ways (the same in mesh.wgsl).
+/// `p` turned `turn` quarters of a turn about the upright through the
+/// origin: a baked tree stands any of four ways (the same in
+/// mesh.wgsl). Quarters, and no less: a point of a ring's lattice
+/// turned so is a point of it again, and what is baked of a tree in
+/// a ring's cells goes into the land's as it is (`Column::grids`).
 pub fn turned(p: Vec3, turn: u8) -> Vec3 {
-    let (sin, cos) = turn_of(turn);
+    let (sin, cos) = [(0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)][turn as usize % 4];
     Vec3::new(p.x * cos - p.z * sin, p.y, p.x * sin + p.z * cos)
-}
-
-/// The sine and cosine of `turn` eighths of a turn, exact where they are 0 or 1.
-pub fn turn_of(turn: u8) -> (f32, f32) {
-    let h = std::f32::consts::FRAC_1_SQRT_2;
-    [(0.0, 1.0), (h, h), (1.0, 0.0), (h, -h), (0.0, -1.0), (-h, -h), (-1.0, 0.0), (-h, h)][turn as usize % 8]
 }
 
 /// Which of a tree's wood: see `Skeleton::wood_on`.

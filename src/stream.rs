@@ -89,7 +89,7 @@ struct Finished {
 #[derive(Default)]
 struct Cube {
     made: OnceLock<Made>,
-    /// Its octree as it would be with no mass of foliage in it, for the meshes of finer rings (`mesh::bare`): none if it has none.
+    /// Its octree as it would be with nothing in it that no surface is made from, a mass of foliage or a baked tree (`mesh::bare`): none if it has none.
     bare: OnceLock<Option<Voxels>>,
     /// Its mesh and its octree for the rays, while they are not on the
     /// graphics card: made and not yet sent, or come too late to be
@@ -266,7 +266,14 @@ impl Cache {
         };
         if count <= AT_ONCE {
             // (Most columns are land two chunks high: written at once, and the land let go.)
-            range.for_each(|cy| drop(self.made(&column, (l, cx, cy, cz))));
+            // (With each chunk as its own surface is made from it, where that is not as it is: the land was made a
+            // second time for it, 15 269 columns of land in a load for 8 943.)
+            for cy in range {
+                let cube = self.made(&column, (l, cx, cy, cz)).unwrap();
+                if mesh::bare_own() {
+                    self.bare(&column, &cube, (l, cx, cy, cz));
+                }
+            }
             *column.land.lock().unwrap() = None;
         }
         column
@@ -305,7 +312,7 @@ impl Cache {
         Some(cube)
     }
 
-    /// Writes a chunk of `column` without its foliage too, if it was not (`Cube::bare`).
+    /// Writes a chunk of `column` without what no surface is made from too, if it was not (`Cube::bare`).
     fn bare(&self, column: &Column, cube: &Cube, (l, cx, cy, cz): Place) {
         cube.bare.get_or_init(|| {
             let land = self.land(column, (l, cx, cz));
@@ -430,7 +437,14 @@ fn load(cache: &Cache, wooded: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Load
                     if bare { cube.bare.get().and_then(Option::as_ref).unwrap_or(&made.voxels) } else { &made.voxels }
                 }
                 let taken: Vec<mesh::Taken> = wider.iter().filter_map(|(cube, first, last, moved)| voxels_of(cube, mesh::bare(l)).tree().map(|tree| (tree, *first, *last, *moved))).collect();
-                let own = std::array::from_fn(|n| near[n].as_ref().and_then(|cube| cube.made.get().unwrap().voxels.tree()));
+                if mesh::bare_own() {
+                    for (n, cube) in near.iter().enumerate().filter_map(|(n, cube)| Some((n, cube.as_ref()?))) {
+                        let (dx, dy, dz) = ((n & 1) as i32, (n >> 1 & 1) as i32, (n >> 2) as i32);
+                        let other = if dx + dz == 0 { &column } else { before[(dx + 2 * dz - 1) as usize].get().unwrap() };
+                        cache.bare(other, cube, (l, cx - dx, cy - dy, cz - dz));
+                    }
+                }
+                let own = std::array::from_fn(|n| near[n].as_ref().and_then(|cube| voxels_of(cube, mesh::bare_own()).tree()));
                 let surface = mesh::mesh(own, mesh::from_wider(l).then_some(&taken[..]), made.leaves, l);
                 let mesh = mesh::with_cards(&made.cards, rings::cell(l) as f32, surface);
                 let version = near.iter().flatten().chain(wider.iter().map(|(cube, ..)| cube)).map(|cube| cube.made.get().unwrap().version.load(Relaxed)).min().unwrap();
