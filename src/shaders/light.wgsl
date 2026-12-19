@@ -41,7 +41,8 @@ fn under_clouds(c_in: vec3<f32>, rd: vec3<f32>, seen_to: f32, px: vec2<f32>) -> 
 // 0: the near one): x, how far it is under something rain and snow do not
 // fall through (0 to 1); y, how much foliage is over it (0 to 1).
 // `where_cm` + `part`: the place in the world, on the ground plane;
-// `h`: its height above the lake; `n`: which way it faces.
+// `h`: its height above the lake; `n`: which way it faces; `drawn_to`:
+// how far the surface drawn there may be from the land's own (cm).
 //
 // Each of the four columns round the place says whether its top is over
 // the place, and they are weighed by how near they are: the edge of a
@@ -56,7 +57,19 @@ fn under_clouds(c_in: vec3<f32>, rd: vec3<f32>, seen_to: f32, px: vec2<f32>) -> 
 // rock on a hillside has the hill at its foot, not a drop. (Taken to go
 // on, the ledges 100 m off read as under the ground before them: less
 // wet and less snowed on than the grass between.)
-fn cover_from(level: i32, where_cm: vec2<i32>, part: vec2<f32>, h: f32, n: vec3<f32>) -> vec2<f32> {
+//
+// A top counts as over the place from `drawn_to` above it, a wide cell
+// of the mesh (`mesh::COARSER`): the map is traced through the octrees,
+// and the mesh the place is on is made from cells four times as wide
+// as its ring's, up to one of them off the octree's surface. With the
+// map's own 0.3 of a column alone, open slopes under snow read as
+// roofed in rings along the levels and in dashes along the chunks'
+// edges, bare of snow there: 60 m off, looking down a slope of 45
+// degrees, 33 256 pixels of 1280 x 720 for 216 with this; over a
+// valley 426 for 180, from 60 m over a mountain 85 for 13. Under the
+// slabs of the scene of pillars and slabs, 551 895 and 551 759: what
+// is under a roof stays so.
+fn cover_from(level: i32, where_cm: vec2<i32>, part: vec2<f32>, h: f32, n: vec3<f32>, drawn_to: f32) -> vec2<f32> {
     let shift = COVER_SHIFT + 2u * u32(level);
     let col = f32(1u << shift);
     let ahead = n.xz * col;
@@ -73,7 +86,8 @@ fn cover_from(level: i32, where_cm: vec2<i32>, part: vec2<f32>, h: f32, n: vec3<
         let off = (vec2<f32>(d) - f) * col + ahead;
         let ground = h - dot(n.xz, off) * min(1.0 / max(n.y, 0.7), 1.0 / max(length(n.xz), 1e-3)) * smoothstep(0.3, 0.7, n.y);
         let w = mix(1.0 - f.x, f.x, f32(d.x)) * mix(1.0 - f.y, f.y, f32(d.y));
-        found += vec2<f32>(smoothstep(0.3 * col, 0.6 * col, over.x - ground), over.y) * w;
+        let least = max(0.3 * col, drawn_to);
+        found += vec2<f32>(smoothstep(least, least + 0.3 * col, over.x - ground), over.y) * w;
     }
     return vec2<f32>(smoothstep(0.15, 0.85, found.x), found.y);
 }
@@ -81,16 +95,16 @@ fn cover_from(level: i32, where_cm: vec2<i32>, part: vec2<f32>, h: f32, n: vec3<
 // The same from both maps: the near one as far as it goes, then the far
 // one, then nothing; each less and less toward its edge, so that none
 // ends on a line. `at`: the place from the camera.
-fn sheltered(at: vec3<f32>, where_cm: vec2<i32>, part: vec2<f32>, h: f32, n: vec3<f32>) -> vec2<f32> {
+fn sheltered(at: vec3<f32>, where_cm: vec2<i32>, part: vec2<f32>, h: f32, n: vec3<f32>, drawn_to: f32) -> vec2<f32> {
     let out = max(abs(at.x), abs(at.z)) / f32((COVER_N / 2) << COVER_SHIFT);
     let near = 1.0 - smoothstep(0.7, 0.9, out);
     let further = 1.0 - smoothstep(0.7, 0.9, out * 0.25);
     var found = vec2<f32>(0.0);
     if (near < 1.0 && further > 0.0) {
-        found = cover_from(1, where_cm, part, h, n) * further;
+        found = cover_from(1, where_cm, part, h, n, drawn_to) * further;
     }
     if (near > 0.0) {
-        found = mix(found, cover_from(0, where_cm, part, h, n), near);
+        found = mix(found, cover_from(0, where_cm, part, h, n, drawn_to), near);
     }
     return found;
 }
@@ -450,7 +464,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         let fallen = snow_depth(above);   // cm at this height, in the open
         if ((fallen > 0.0 || globals.wx[1].y > 0.0) && !is_foliage(material)) {
             let whole = vec3<i32>(floor(local));
-            over = sheltered(at.xyz, base.xz + whole.xz, local.xz - vec2<f32>(whole.xz), above, n);
+            over = sheltered(at.xyz, base.xz + whole.xz, local.xz - vec2<f32>(whole.xz), above, n, at.w * MESH_WIDER);
         }
         var snowy = 0.0;
         // Under foliage as little as a fifth of it.

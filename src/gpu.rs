@@ -593,6 +593,7 @@ impl Renderer {
         // The numbers the shaders share with the program, written before every shader: each is in one place.
         let numbers = [
             ("RINGS: u32", format!("{RINGS}u")),
+            ("MESH_WIDER: f32", format!("{:?}", (1 << crate::mesh::COARSER) as f32)),
             ("CROWNS_N: i32", format!("{CROWNS_N}")),
             ("CROWNS_SHIFT: u32", format!("{CROWNS_SHIFT}u")),
             ("CROWNS_COL: i32", format!("{}", 1 << CROWNS_SHIFT)),
