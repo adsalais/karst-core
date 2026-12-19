@@ -209,16 +209,15 @@ fn gather(from: &[Taken], last: u32, leaves: bool, far: bool) -> (Vec<u32>, bool
     (out, foliage, land)
 }
 
-/// Whether the surface of ring `l` is made from the cells of the next
-/// ring, twice as wide, and not from its own (`mesh`): where there is
-/// a next ring with the same things in it. Not the last ring with
-/// trees, the next having none, nor the last ring of all; nor a ring
-/// with cells finer than the foliage's (see below).
+/// How many rings coarser than its own the cells are that a ring's
+/// surface is made from (`mesh`), with the ring's own normals
+/// (`own_normals`): cells four times as wide as the ring's. The last
+/// rings of all have no such ring and take the last (`coarser`).
 ///
-/// The rings with trees past the leaf cards held most of the
-/// triangles: of 56.2 M from the ground at 1920 x 1080, 38.8 M were
-/// the surface of the five rings with cells of 32 cm to 5.12 m. Made
-/// so, in the order A B B A: 34.25 M triangles for 56.19 M, 1415 MB
+/// It was the next ring's cells first, for the rings past the leaf
+/// cards. Those held most of the triangles: of 56.2 M from the ground
+/// at 1920 x 1080, 38.8 M were the surface of the five rings with
+/// cells of 32 cm to 5.12 m. Made so, in the order A B B A: 34.25 M triangles for 56.19 M, 1415 MB
 /// in use on the graphics card for 1908 and a mesh pass of 3.05 ms
 /// for 3.83 from the ground; 18.42 M for 32.21 M, 622 MB for 926 and
 /// 1.03 to 1.04 ms for 1.73 to 1.74 from 400 m up; 13.13 M for
@@ -228,20 +227,31 @@ fn gather(from: &[Taken], last: u32, leaves: bool, far: bool) -> (Vec<u32>, bool
 /// camera (0.175 levels a pixel for 0.176 from the ground). The rays'
 /// octrees are each ring's own, as before.
 ///
-/// What it costs is what the next ring showed already, a ring
-/// sooner: from 61 m, not 123 m, the masses of the crowns are rounder,
-/// thin trunks and a bare crown's thin branches are thickened or left
-/// out as the next ring's are (`Skeleton::sticks`), and the edge
-/// between sand and grass is in steps of 32 cm.
+/// What it cost was what the next ring showed already, a ring
+/// sooner: from 61 m, not 123 m, the masses of the crowns were
+/// rounder, and thin trunks and a bare crown's thin branches were
+/// thickened or left out as the next ring's are (`Skeleton::sticks`).
 ///
-/// Not the rings with cells finer than the foliage's: those leave the
-/// masses of foliage out of their meshes (`Column::draws_foliage`),
-/// and a wider cell that a mass shares with the ground is the mass's,
-/// so that the ground had holes round every bush and low bough, twice
-/// as wide as its own cells leave. Tried from the finest ring: from
-/// 50 m straight up, 4903 pixels with nothing drawn on them for 53;
-/// from 12 m looking down at 0.9, 696 for 2; from 3 m, 279 for none.
-/// From the ring with the foliage's cells: 1, 2 and none.
+/// Then two rings coarser, and every ring: from the ground at
+/// 1920 x 1080, one run each, 23.94 M triangles for 35.31 M, 1229 MB
+/// on the graphics card for 1487 and a mesh pass of 2.64 ms for
+/// 3.00. With that a ring hands over where the next one's cell is 1.5
+/// pixels wide, not 2 (`rings::PIXELS`): what a ring shows is as
+/// coarse on the screen as what the rule before showed at 3 pixels.
+///
+/// No more than two: a ring with trees needs cells with its trees in
+/// them, and of the rings too far for trees only the first two are
+/// written with trees as well, for this (`wooded`).
+///
+/// The rings with cells finer than the foliage's leave the masses of
+/// foliage out of their meshes (`Column::draws_foliage`), and a wider
+/// cell that a mass shares with the ground is the mass's, so that the
+/// ground had holes round every bush and low bough, twice as wide as
+/// its own cells leave. With the next ring's cells from the finest
+/// ring on: from 50 m straight up, 4903 pixels with nothing drawn on
+/// them for 53; from 12 m looking down at 0.9, 696 for 2; from 3 m,
+/// 279 for none. So those rings take their cells from chunks written
+/// without the masses (`bare`).
 ///
 /// A column has the chunks its surface is in a cell of these further
 /// out (`Column::chunks`). (Before that, with a column's range a cell
@@ -273,34 +283,29 @@ fn gather(from: &[Taken], last: u32, leaves: bool, far: bool) -> (Vec<u32>, bool
 /// and `gather` has the mesher leave their vertices where they are:
 /// without that the land had holes, in bands along the levels where
 /// one chunk ends and the one over it begins.
+pub const COARSER: usize = 2;
+
+/// How many rings coarser than ring `l` the cells are that its surface
+/// is made from: `COARSER`, or as many as there are rings after it.
+pub fn coarser(l: usize) -> usize {
+    COARSER.min(crate::rings::RINGS - 1 - l)
+}
+
+/// Whether the surface of ring `l` is made from a coarser ring's cells, not from its own.
 pub fn from_wider(l: usize) -> bool {
     coarser(l) > 0
 }
 
-/// TRIAL. How many rings coarser than ring `l` the cells are that its
-/// surface is made from. Asked in TEMP_COARSER: one number for every
-/// ring, or one a ring from the finest, the last for the rest (2 if
-/// nothing is said; "0,0,0,0,1" is what there was). As many as asked
-/// where there is such a ring with the same things in it: a ring with
-/// trees is made from one with trees, or from one of the first two
-/// without, written with trees for it (`wooded`): no further.
-pub fn coarser(l: usize) -> usize {
-    static ASKED: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
-    let asked = ASKED.get_or_init(|| std::env::var("TEMP_COARSER").unwrap_or("2".into()).split(',').filter_map(|v| v.trim().parse().ok()).collect());
-    let asked = asked.get(l).or(asked.last()).copied().unwrap_or(0);
-    let woods = crate::trees::woods_from();
-    (0..=asked).rev().find(|&n| l + n < crate::rings::RINGS && (l >= woods || l + n <= woods + 1)).unwrap()
-}
-
-/// TRIAL. Whether the cells ring `l`'s surface is made from are those
-/// of a ring too far for trees, written with trees all the
-/// same (`land::Column::new_as`).
+/// Whether the cells ring `l`'s surface is made from are those of a
+/// ring too far for trees, written with trees all the same
+/// (`land::Column::new_as`): the ring itself is drawn and lit from
+/// its land without them.
 pub fn wooded(l: usize) -> bool {
     let woods = crate::trees::woods_from();
     l < woods && l + coarser(l) >= woods
 }
 
-/// TRIAL. Whether the cells ring `l`'s surface is made from are to be
+/// Whether the cells ring `l`'s surface is made from are to be
 /// without the masses of foliage: the ring draws none (its cells are
 /// finer than the foliage's), and the ring they are from holds them.
 /// With them, the ground had a hole wherever a mass shared a cell
@@ -351,10 +356,10 @@ fn own_normals(cells: &mut [u32], near: [Option<&Tree>; 8], by: usize) {
 
 /// A chunk's mesh before the graphics card has made it: its cells, and
 /// how far its surface may be from the whole one, by its ring `l`. See
-/// `cells` for `near` and `leaves`. `wider`: the cells of the next
+/// `cells` for `near` and `leaves`. `wider`: the cells of a coarser
 /// ring that are the mesh's, in the chunks of that ring they are in,
-/// where the surface is made from those (`from_wider`): half as many
-/// each way, twice as wide, with the ring's own normals.
+/// where the surface is made from those (`coarser`): fewer each way
+/// and as much wider, with the ring's own normals.
 pub fn mesh(near: [Option<&Tree>; 8], wider: Option<&[Taken]>, leaves: bool, l: usize) -> Mesh {
     let far = l >= crate::trees::woods_from();
     let tolerance = if l == 0 { TOLERANCE } else if l >= FAR_FROM { TOLERANCE_FAR } else { TOLERANCE_COARSER };

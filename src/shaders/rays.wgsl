@@ -98,7 +98,7 @@ fn cell_at(ring: u32, p: vec3<f32>) -> u32 {
 // `at`: where (cm from the camera) with a cell's width, `n` the way
 // the mesh faces. The mesh is not quite where the octree's surface
 // is, and less so where it was made from wider cells
-// (`mesh::from_wider`): the cell is looked for at the place, then a little
+// (`mesh::coarser`): the cell is looked for at the place, then a little
 // under it and over it, further each time.
 struct Ground {
     // The way the land faces there, by the cell's own plane: the mesh's way where none of the places is in a cell of ground.

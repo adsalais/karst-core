@@ -213,7 +213,7 @@ impl Column {
         Column::new_as(l, cx, cz, false)
     }
 
-    /// TRIAL. `wooded`: with the trees the last ring with trees has, in
+    /// `wooded`: with the trees the last ring with trees has, in
     /// a ring too far for trees. The last rings with trees make their
     /// surface from such land (`mesh::coarser`); the ring itself is
     /// drawn and lit from the land without them.
@@ -277,7 +277,7 @@ impl Column {
         }
         let top = boulders.iter().map(|b| b.centre.y + b.radii.y).fold(high, f32::max);
         let mut top = sticks.iter().map(|w| w.a.y.max(w.b.y) + w.ra + w.blend * 0.25).fold(top, f32::max);
-        // (As far as the foliage goes in the cells the surface is made from, which may be the next ring's: `chunks`.)
+        // (As far as the foliage goes in the cells the surface is made from, which may be a coarser ring's: `chunks`.)
         let further = trees::Foliage::reach(crate::mesh::meshed(l) as f32);
         for (lo, hi) in foliage.iter().filter_map(|(tree, foot)| tree.foliage.bounds().map(|(lo, hi)| (lo.y + foot.y - further, hi.y + foot.y + further))) {
             (low, top) = (low.min(lo), top.max(hi));
@@ -428,8 +428,8 @@ impl Column {
             return far_down..=far_down - 1;
         }
         let size = rings::chunk_size(self.l) as f32;
-        // (A cell further: of those the surface is made from, which may be the next ring's and twice as
-        // wide, `mesh::from_wider`. A chunk the column had not would have none of its surface drawn.)
+        // (A cell further: of those the surface is made from, which may be a coarser ring's and four
+        // times as wide, `mesh::coarser`. A chunk the column had not would have none of its surface drawn.)
         let s = crate::mesh::meshed(self.l) as f32;
         ((self.low - s) / size).floor() as i32..=((self.high + s) / size).floor() as i32
     }
@@ -459,14 +459,14 @@ impl Column {
         self.voxels_with(cy, true)
     }
 
-    /// TRIAL. Whether chunk `cy` has any mass of foliage in it.
+    /// Whether chunk `cy` has any mass of foliage in it.
     pub fn leafy(&self, cy: i32) -> bool {
         let s = rings::cell(self.l) as f32;
         let origin = Vec3::new(0.0, (cy * CHUNK) as f32, 0.0) * s;
         s >= trees::leaf_cell() && self.foliage.iter().any(|(tree, foot)| tree.foliage.touches(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s))
     }
 
-    /// Chunk `cy` of the column; without `leaves`, as it would be with no mass of foliage in it (TRIAL: `mesh::bare`).
+    /// Chunk `cy` of the column; without `leaves`, as it would be with no mass of foliage in it (`mesh::bare`).
     pub fn voxels_with(&self, cy: i32, leaves: bool) -> Voxels {
         let s = rings::cell(self.l) as f32;
         let origin = Vec3::new(0.0, (cy * CHUNK) as f32, 0.0) * s;

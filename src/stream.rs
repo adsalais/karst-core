@@ -89,7 +89,7 @@ struct Finished {
 #[derive(Default)]
 struct Cube {
     made: OnceLock<Made>,
-    /// TRIAL. Its octree as it would be with no mass of foliage in it, for the meshes of finer rings (`mesh::bare`): none if it has none.
+    /// Its octree as it would be with no mass of foliage in it, for the meshes of finer rings (`mesh::bare`): none if it has none.
     bare: OnceLock<Option<Voxels>>,
     /// Its mesh and its octree for the rays, while they are not on the
     /// graphics card: made and not yet sent, or come too late to be
@@ -165,7 +165,7 @@ struct Cache {
     /// many changes it was made with, and is made again by the first
     /// to want it after a later change has reached it (`changed`).
     edits: RwLock<Vec<Edit>>,
-    /// TRIAL. Its land is written with trees where a ring is too far for them (`land::Column::new_as`).
+    /// Its land is written with trees where a ring is too far for them (`land::Column::new_as`).
     wooded: bool,
 }
 
@@ -274,7 +274,7 @@ impl Cache {
         Some(cube)
     }
 
-    /// TRIAL. Writes a chunk of `column` without its foliage too, if it was not (`Cube::bare`).
+    /// Writes a chunk of `column` without its foliage too, if it was not (`Cube::bare`).
     fn bare(&self, column: &Column, cube: &Cube, (l, cx, cy, cz): Place) {
         cube.bare.get_or_init(|| {
             let land = self.land(column, (l, cx, cz));
@@ -371,7 +371,7 @@ fn load(cache: &Cache, wooded: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Load
                     let other = if dx + dz == 0 { &column } else { before[(dx + 2 * dz - 1) as usize].get_or_init(|| cache.column(beside)) };
                     cache.made(other, (l, cx - dx, cy - dy, cz - dz))
                 });
-                // Where the surface is made from the cells of the next ring (`mesh::from_wider`): the chunks of that
+                // Where the surface is made from the cells of a coarser ring (`mesh::coarser`): the chunks of that
                 // ring this one's cells are in, and of each, which are the mesh's and where in it.
                 let mut wider = Vec::new();
                 let by = mesh::coarser(l);
@@ -445,7 +445,7 @@ struct Shared {
     queue: Mutex<Queue>,
     wake: Condvar,
     cache: Cache,
-    /// TRIAL. The first ring too far for trees, with trees: what the last rings with trees make their surface from (`mesh::wooded`).
+    /// The first two rings too far for trees, with trees: what the last two rings with trees make their surface from (`mesh::wooded`).
     wooded: Cache,
 }
 
@@ -1200,24 +1200,6 @@ impl Streamer {
 
     /// How much is loaded: columns, chunks with a mesh, their triangles,
     /// and the bytes all of it takes on the graphics card.
-    pub fn split(&self) -> Vec<(usize, [u64; 2], u64, u64)> { // TEMPSPLIT
-        let mut rings = vec![(0usize, [0u64; 2], 0u64, 0u64); RINGS];
-        for (key, stored) in &self.columns {
-            for chunk in stored.chunks.values() {
-                let ring = &mut rings[key.0];
-                ring.0 = key.0;
-                if let Some(mesh) = &chunk.mesh {
-                    let split = mesh.split();
-                    ring.1[0] += split[0] as u64 / 3;
-                    ring.1[1] += split[1] as u64 / 3;
-                    ring.2 += mesh.bytes();
-                }
-                ring.3 += chunk.nodes as u64 * 4;
-            }
-        }
-        rings
-    }
-
     pub fn loaded(&self) -> (usize, usize, usize, u64) {
         let meshes = || self.columns.values().flat_map(|s| s.chunks.values()).filter_map(|c| c.mesh.as_ref());
         let nodes: u64 = self.columns.values().flat_map(|s| s.chunks.values()).map(|c| c.nodes as u64).sum();

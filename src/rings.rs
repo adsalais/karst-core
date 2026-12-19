@@ -38,10 +38,19 @@ pub const CHUNK_BITS: u32 = 6;
 pub const CHUNK: i32 = 1 << CHUNK_BITS;
 /// How wide on the screen (pixels) a cell of the next ring is where a ring
 /// hands over to it, if nothing else is asked.
-pub const PIXELS: f32 = 1.5; // TRIAL: it was 2.0
+///
+/// It was 2, with each ring's surface made from its own cells or the
+/// next ring's. With cells two rings coarser (`mesh::COARSER`), 1.5:
+/// from the ground at 1920 x 1080, one run each, 23.17 M triangles,
+/// 1646 MB on the graphics card, a mesh pass of 2.93 ms and a load of
+/// 18.2 s, where 2 gives 14.13 M, 1015 MB, 2.41 ms and 13.4 s, and 1
+/// gives 48.67 M, 3459 MB, 4.63 ms and 40.2 s.
+pub const PIXELS: f32 = 1.5;
 
-/// TRIAL. How wide that is in the program as it runs (`--pixels-per-cell`), said once at its start: the
-/// land's trees are drawn as far as it says (`trees::woods_from`).
+/// How wide that is in the program as it runs (`--pixels-per-cell`),
+/// said once at its start, before anything is made: the land's plants
+/// and their leaf cards are drawn as far as it says
+/// (`trees::woods_from`, `trees::leaf_cell`).
 static ASKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 pub fn set_pixels(pixels: f32) {
