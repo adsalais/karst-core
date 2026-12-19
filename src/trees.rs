@@ -1868,8 +1868,17 @@ pub fn held_as(l: usize, wooded: bool) -> i32 {
 /// the next one's cell is two pixels wide, and where it is fewer each
 /// ring reaches further, so a layer ends in a finer ring, no further
 /// off than it did.
+///
+/// Not in a wider ring where it is more: cells wider than these do
+/// not show a tree, however near they are. (It went by the pixels
+/// both ways at first. At 4 pixels a cell the tall trees were then
+/// written into cells of 10 m, and for the last rings with them into
+/// columns 1.3 and 2.6 km wide: at 1920 x 1080 a load of 11.84 to
+/// 12.98 s from the ground for 7.13 to 7.61 s, and of 8.43 to 8.94 s
+/// from 200 m over a mountain for 3.66 to 3.75 s, four runs each,
+/// alternating.)
 fn shown_to(layer: &Layer) -> f32 {
-    layer.shown_to as f32 * crate::rings::pixels() / 2.0
+    layer.shown_to as f32 * (crate::rings::pixels() / 2.0).min(1.0)
 }
 
 /// For the woods drawn on the grass: the chance of a tree in a cell of

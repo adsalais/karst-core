@@ -32,7 +32,7 @@
 //!   --scene clutter            a scene to test on: the land with pillars, lumps in the air and slabs all over it
 //!   --pixels-per-cell N        how fine the picture is: a cell of the land is never seen wider than
 //!                              N pixels (1.5 if not said), for nearer than that a ring of finer cells
-//!                              takes over. Smaller is finer and costs more; 4 is coarse and cheap
+//!                              takes over. From 1 to 4: smaller is finer and costs more
 //!   --plant "kind,x,z,seed,age,clear"  first plants a tree in the world (--world), kept there: of
 //!                              that kind (oak, fir, tall-oak, ginkgo, maple, cherry, birch, pine,
 //!                              bush, juniper, fern), its foot at x, z (metres), the one of its
@@ -345,7 +345,13 @@ pub fn run(viewer: bool) {
     if let Some(count) = arg::<usize>(&args, "--forest") {
         trees::plant(count, cam[0] * 100.0, cam[2] * 100.0, arg::<f32>(&args, "--spacing").unwrap_or(8.0) * 100.0);
     }
-    let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], pixels: arg(&args, "--pixels-per-cell").unwrap_or(rings::PIXELS), cache: (arg::<usize>(&args, "--cache").unwrap_or(CACHE_MB) << 20, arg::<u64>(&args, "--parked").unwrap_or(PARKED_MB) << 20), viewer: None, resume: false };
+    // (From 1 to 4, which is what it is used at. Nothing, less than nothing or no number failed in the shaders, with
+    // nothing said of why; and under 1 at 1920 x 1080 the rays' octrees are more than the graphics card binds at once.)
+    let pixels = arg::<f32>(&args, "--pixels-per-cell").unwrap_or(rings::PIXELS);
+    if !(1.0..=4.0).contains(&pixels) {
+        refuse(format!("--pixels-per-cell {pixels}: it takes a number from 1 to 4"));
+    }
+    let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], pixels, cache: (arg::<usize>(&args, "--cache").unwrap_or(CACHE_MB) << 20, arg::<u64>(&args, "--parked").unwrap_or(PARKED_MB) << 20), viewer: None, resume: false };
     if viewer {
         // (Its scene in place of the land; a clock that runs, at ten in
         // the morning, and a clear sky, if nothing else is asked.)
