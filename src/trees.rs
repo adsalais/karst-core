@@ -2061,7 +2061,6 @@ pub struct Standing {
     pub y: f32,
     pub z: f64,
     pub turn: u8,
-    pub layer: u8,
 }
 
 impl Standing {
@@ -2070,13 +2069,18 @@ impl Standing {
     }
 }
 
-/// The widest cells (cm) that show a plant of `layer` (`Standing::layer`).
+/// How tall the plants of `layer` grow at the most (cm); one planted by hand, as any tree. None: there is no such layer.
+pub fn layer_tallest(layer: u8) -> Option<f32> {
+    if layer == 255 { Some(TALLEST) } else { LAYERS.get(layer as usize).map(|layer| layer.tallest) }
+}
+
+/// The widest cells (cm) that show a plant of `layer`.
 pub fn layer_shown_to(layer: u8) -> f32 {
     LAYERS.get(layer as usize).map_or(512.0 * (crate::rings::pixels() / 2.0).min(1.0), shown_to)
 }
 
 /// The baked trees of the box from (x0, z0) to (x1, z1) (cm), of
-/// the layers `wanted` (`Standing::layer`): those whose feet are in it
+/// the layers `wanted` (their places in `LAYERS`; 255: planted by hand): those whose feet are in it
 /// or, with `reach`, any that can reach into it in land with cells
 /// `s` cm wide. As `standing` finds them, each the baked tree nearest
 /// to what would stand there.
@@ -2086,14 +2090,14 @@ pub fn baked_plants(wanted: &dyn Fn(u8) -> bool, s: i32, reach: bool, (x0, z0): 
     let out = if reach { TALLEST as f64 + 4.0 * s as f64 } else { 0.0 };
     let by_hand = crate::store::planted((x0 as f64 - out, z0 as f64 - out), (x1 as f64 + out, z1 as f64 + out));
     let by_hand = by_hand.into_iter().filter(|_| wanted(255)).map(|p| (p, crate::terrain::height(p.x as i32, p.z as i32))).filter(|(p, ground)| within(p.x, p.z) && left(p.x, p.z, *ground));
-    let mut all: Vec<Standing> = by_hand.map(|(p, ground)| Standing { species: p.species, seed: 1 + p.seed.wrapping_sub(1) % VARIANTS, stage: stage(p.age), x: p.x, y: ground, z: p.z, turn: 0, layer: 255 }).collect();
+    let mut all: Vec<Standing> = by_hand.map(|(p, ground)| Standing { species: p.species, seed: 1 + p.seed.wrapping_sub(1) % VARIANTS, stage: stage(p.age), x: p.x, y: ground, z: p.z, turn: 0 }).collect();
     for (li, layer) in LAYERS.iter().enumerate().filter(|(li, _)| wanted(*li as u8)) {
         let (g, out) = (layer.cell, if reach { layer.tallest.ceil() as i32 + 4 * s } else { 0 });
         for gz in (z0 - out - g).div_euclid(g)..=(z1 + out).div_euclid(g) {
             for gx in (x0 - out - g).div_euclid(g)..=(x1 + out).div_euclid(g) {
                 let found = tree_at(li, gx, gz).filter(|plant| within(plant.3 as f64, plant.4 as f64) && crate::store::clear_of_planted(plant.3 as f64, plant.4 as f64) && left(plant.3 as f64, plant.4 as f64, plant.5));
                 if let Some((species, seed, age, x, z, ground, turn)) = found {
-                    all.push(Standing { species, seed, stage: stage(age), x: x as f64, y: ground, z: z as f64, turn, layer: li as u8 });
+                    all.push(Standing { species, seed, stage: stage(age), x: x as f64, y: ground, z: z as f64, turn });
                 }
             }
         }

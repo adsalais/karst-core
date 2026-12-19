@@ -814,7 +814,7 @@ impl Renderer {
         // (A baked tree far off, a picture of it on a square: `vs_far`. The squares are made of the trees' places alone.)
         let far_bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("far trees"),
-            entries: &[wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None }],
+            entries: &[wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Uint, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None }],
         });
         let far_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("far trees"), bind_group_layouts: &[Some(&layout), Some(&far_bind_layout)], immediate_size: 0 });
         let far_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -978,7 +978,7 @@ impl Renderer {
             mip_level_count: FAR_MIPS as u32,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            format: wgpu::TextureFormat::Rgba8Uint,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
             texture_binding_view_dimension: None,

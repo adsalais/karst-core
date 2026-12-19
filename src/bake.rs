@@ -24,9 +24,10 @@
 //!   the level's cell (`Simpler`). Every level's surface is the same
 //!   one, more or less of it.
 //!
-//! Past the levels that have meshes (`FAR_FROM`) a tree is drawn as a
-//! picture of itself on a square that faces the camera (`far`): what
-//! is seen of it from `FAR_VIEWS` sides, at four sizes.
+//! Where a plant is small on the screen (`FAR_PIXELS`) it is drawn as
+//! a picture of itself on a square that faces the camera (`far`): what
+//! its last level of meshes shows, from `FAR_VIEWS` sides, at four
+//! sizes. The levels past that one are not baked.
 //!
 //! And its wood's octrees with cells of 2 cm, for what is to come
 //! (rays, cutting): written and measured, not read yet.
@@ -66,10 +67,28 @@ pub const WOOD_GONE: (f32, f32) = (0.3, 0.45);
 /// How far from a limb's own line the tubes drawn for it may be, in pixels where their level is nearest.
 const WOOD_OFF: f32 = 0.35;
 
-/// From this level on a tree is drawn as a picture of itself that
-/// faces the camera (`far`, `vs_far` in mesh.wgsl): no mesh is baked
-/// for those levels. (A smaller plant from sooner: forest.rs.)
-pub const FAR_FROM: usize = 7;
+/// One rule for every plant, by how large it is on the screen (its
+/// `size`): where it is under `FAR_PIXELS` high it is drawn as a
+/// picture of itself that faces the camera (`far`, `vs_far` in
+/// mesh.wgsl), and where it is under `GONE_PIXELS` it is not drawn. So
+/// an oak is meshes to some 400 m and a fern to some 20 m, and no
+/// plant has meshes baked for levels past where it becomes its picture
+/// (`mesh_last`). (By the layer it grows in, with a table of levels
+/// for each: a fern's picture was made as a tree's is, of a mass of
+/// foliage it hardly has, and showed its stems alone.)
+pub const FAR_PIXELS: f32 = 24.0;
+pub const GONE_PIXELS: f32 = 4.0;
+
+/// How large a plant is taken to be (cm), from how far it reaches from its axis and how high (`Head::far`): its height, or its reach if that is more.
+pub fn size(far: [f32; 2]) -> f32 {
+    far[0].max(far[1])
+}
+
+/// The last level a plant of that size is a mesh at: the one in which it becomes its picture. (A pixel is 2 cells / `rings::pixels` wide where a level ends.)
+pub fn mesh_last(size: f32) -> usize {
+    (1..=LEVELS).find(|&l| 2.0 * rings::cell(l) as f32 / rings::pixels() >= size / FAR_PIXELS).unwrap_or(LEVELS)
+}
+
 /// The pictures of a tree: from how many sides round it and from how
 /// many heights (level, then every 30 degrees up), how many texels
 /// each is across, and at how many sizes, each half the one before.
@@ -77,8 +96,8 @@ pub const FAR_FROM: usize = 7;
 pub const FAR_VIEWS: (usize, usize) = (8, 3);
 pub const FAR_TEXELS: usize = 32;
 pub const FAR_MIPS: usize = 4;
-/// How much of a texel of a picture the wood has to fill to be seen in it.
-const FAR_WOOD: f32 = 0.6;
+/// How much of a texel of a picture the wood, or the leaf cards, have to fill to be seen in it.
+const FAR_FILL: f32 = 0.5;
 /// How many bytes the pictures of one tree are.
 pub const FAR_BYTES: usize = FAR_VIEWS.0 * FAR_VIEWS.1 * 4 * (FAR_TEXELS * FAR_TEXELS + FAR_TEXELS * FAR_TEXELS / 4 + FAR_TEXELS * FAR_TEXELS / 16 + FAR_TEXELS * FAR_TEXELS / 64);
 
@@ -439,32 +458,45 @@ impl Simpler {
     }
 }
 
-/// The pictures of a tree that stand for it far off: what is seen of
-/// it from `FAR_VIEWS` sides, each `FAR_TEXELS` texels across and
-/// again at each smaller size, one after the other as the graphics
-/// card keeps them; and how far the tree reaches from its axis and
-/// how high (cm), which the pictures are fitted to.
-///
-/// A texel says what is nearest the eye there: its material (0:
-/// nothing), which way it faces (in two numbers, as an octahedron
-/// unfolds), and the bark of any wood there is behind it, which is
-/// what shows when the leaves are down. The masses of foliage are
-/// those of the level whose cells are the foliage's. The wood is
-/// there where it fills `FAR_WOOD` of a texel, all its parts through
-/// that texel taken together: a limb by itself, and twigs each too
-/// thin to see where they are many. (Each part by itself, no thinner
-/// than a texel and left out under 0.3 of one, as the tubes are by the
-/// pixel: a bush without its leaves had no picture at all, its stems
-/// being 2 cm through and a texel 10, and was there or not where its
-/// mesh took over, 55 m off.)
-fn far(tree: &Skeleton, pos: &[Vec3], normal: &[Vec3], idx: &[u32]) -> (Vec<u8>, [f32; 2]) {
-    let sticks = tree.wood_on(0.0, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk);
-    let mut reach = pos.iter().fold([1.0f32, 1.0], |r, p| [r[0].max(p.x.hypot(p.z)), r[1].max(p.y)]);
-    for w in &sticks {
-        for (p, r) in [(w.a, w.ra), (w.b, w.rb)] {
-            reach = [reach[0].max(p.x.hypot(p.z) + r), reach[1].max(p.y + r)];
+/// How far a tree reaches from its axis and how high (cm): its wood, its masses of foliage and its leaf cards.
+fn reach(tree: &Skeleton) -> [f32; 2] {
+    let mut reach = [1.0f32, 1.0];
+    let mut add = |p: Vec3, r: f32| reach = [reach[0].max(p.x.hypot(p.z) + r), reach[1].max(p.y + r)];
+    for w in tree.wood_on(0.0, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk) {
+        add(w.a, w.ra);
+        add(w.b, w.rb);
+    }
+    if let Some((lo, hi)) = tree.foliage.bounds() {
+        add(Vec3::new(lo.x.abs().max(hi.x.abs()), hi.y, lo.z.abs().max(hi.z.abs())), 0.0);
+    }
+    for c in tree.cards() {
+        for p in [c.foot - c.across * 0.5, c.foot + c.across * 0.5, c.foot + c.along - c.across * 0.5, c.foot + c.along + c.across * 0.5] {
+            add(p, 0.0);
         }
     }
+    reach
+}
+
+/// The pictures of a tree that stand for it far off: what its last
+/// level of meshes shows, seen from `FAR_VIEWS` sides, each
+/// `FAR_TEXELS` texels across and again at each smaller size, one
+/// after the other as the graphics card keeps them. They are fitted
+/// to `reach`.
+///
+/// A texel says what is nearest the eye there (`far_texel`): its material
+/// (0: nothing), the number of the leaf card it is of if it is of
+/// one, which way it faces, and whether there is wood behind it, which
+/// is what shows when the leaves are down. A leaf card is there where
+/// the cards through a texel fill `FAR_FILL` of it together, each
+/// taken to be half leaves; and so is the wood, all its parts through
+/// the texel together: a limb by itself, and twigs each too thin to
+/// see where they are many. (Each part of the wood by itself, no
+/// thinner than a texel and left out under 0.3 of one, as the tubes
+/// are by the pixel: a bush without its leaves had no picture at all,
+/// its stems being 2 cm through and a texel 10.)
+fn far(tree: &Skeleton, reach: [f32; 2], cards: &[trees::Card], pos: &[Vec3], normal: &[Vec3], idx: &[u32]) -> Vec<u8> {
+    let sticks = tree.wood_on(0.0, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk);
+    let bark = sticks.first().map_or(0, |w| w.bark);
     let centre = Vec3::new(0.0, reach[1] * 0.5, 0.0);
     let mut bytes = Vec::with_capacity(FAR_BYTES);
     for mip in 0..FAR_MIPS {
@@ -486,10 +518,37 @@ fn far(tree: &Skeleton, pos: &[Vec3], normal: &[Vec3], idx: &[u32]) -> (Vec<u8>,
                     Vec3::new((q.dot(right) / half[0] * 0.5 + 0.5) * n as f32, (0.5 - q.dot(up) / half[1] * 0.5) * n as f32, q.dot(to_eye))
                 };
                 let mut near = vec![f32::MIN; n * n];
+                // (What is nearest: its material, the way it faces, and its card's number.)
                 let mut top = vec![(0u8, Vec3::ZERO, 0u8); n * n];
+                // (How much of each texel the leaf cards fill, and the nearest of them there.)
+                let mut leaves = vec![0.0f32; n * n];
+                let mut card = vec![(f32::MIN, 0u8, Vec3::ZERO, 0u8); n * n];
+                for c in cards {
+                    let corners = [c.foot - c.across * 0.5, c.foot + c.across * 0.5, c.foot + c.along + c.across * 0.5, c.foot + c.along - c.across * 0.5].map(seen);
+                    let (lo, hi) = (corners[0].min(corners[1]).min(corners[2]).min(corners[3]), corners[0].max(corners[1]).max(corners[2]).max(corners[3]));
+                    let within = |x: f32, y: f32| {
+                        let side = |k: usize| (corners[(k + 1) % 4].x - corners[k].x) * (y - corners[k].y) - (corners[(k + 1) % 4].y - corners[k].y) * (x - corners[k].x);
+                        let sides = [side(0), side(1), side(2), side(3)];
+                        sides.iter().all(|&s| s >= 0.0) || sides.iter().all(|&s| s <= 0.0)
+                    };
+                    let depth = (corners[0].z + corners[2].z) * 0.5;
+                    for j in (lo.y.floor().max(0.0) as usize)..(hi.y.ceil().clamp(0.0, n as f32) as usize) {
+                        for i in (lo.x.floor().max(0.0) as usize)..(hi.x.ceil().clamp(0.0, n as f32) as usize) {
+                            // (Nine places in the texel.)
+                            let inside = (0..9).filter(|k| within(i as f32 + (k % 3) as f32 / 3.0 + 1.0 / 6.0, j as f32 + (k / 3) as f32 / 3.0 + 1.0 / 6.0)).count();
+                            if inside == 0 {
+                                continue;
+                            }
+                            leaves[j * n + i] += inside as f32 / 9.0 * 0.5;
+                            if depth > card[j * n + i].0 {
+                                card[j * n + i] = (depth, c.material, c.normal, c.hash);
+                            }
+                        }
+                    }
+                }
                 // (How much of each texel the wood fills, and the nearest of it that fills half a texel by itself.)
                 let mut wood = vec![0.0f32; n * n];
-                let mut limb = vec![(f32::MIN, Vec3::ZERO); n * n];
+                let mut limb = vec![(f32::MIN, Vec3::ZERO, 0u8); n * n];
                 for t in idx.chunks_exact(3) {
                     let [p0, p1, p2] = [seen(pos[t[0] as usize]), seen(pos[t[1] as usize]), seen(pos[t[2] as usize])];
                     let area = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
@@ -509,7 +568,7 @@ fn far(tree: &Skeleton, pos: &[Vec3], normal: &[Vec3], idx: &[u32]) -> (Vec<u8>,
                             }
                             near[j * n + i] = depth;
                             let faces = normal[t[0] as usize] * w0 + normal[t[1] as usize] * w1 + normal[t[2] as usize] * w2;
-                            (top[j * n + i].0, top[j * n + i].1) = (tree.leaf, faces);
+                            top[j * n + i] = (tree.leaf, faces, 0);
                         }
                     }
                 }
@@ -535,41 +594,50 @@ fn far(tree: &Skeleton, pos: &[Vec3], normal: &[Vec3], idx: &[u32]) -> (Vec<u8>,
                                 continue;
                             }
                             wood[j * n + i] += across * (((b2 - a2).length() + 2.0 * thick) / long).min(1.0);
-                            top[j * n + i].2 = w.bark;
                             let depth = a.z + (b.z - a.z) * along + thick;
                             if across >= 0.5 && depth > limb[j * n + i].0 {
                                 let aside = (right * off.x - up * off.y) / thick.max(off.length());
-                                limb[j * n + i] = (depth, aside + to_eye * (1.0 - aside.length_squared()).max(0.0).sqrt());
+                                limb[j * n + i] = (depth, aside + to_eye * (1.0 - aside.length_squared()).max(0.0).sqrt(), w.bark);
                             }
                         }
                     }
                 }
                 for j in 0..n {
                     for i in 0..n {
-                        let (mut material, mut faces, mut bark) = top[j * n + i];
-                        if wood[j * n + i] < FAR_WOOD {
-                            bark = 0;
-                        } else if limb[j * n + i].0 > near[j * n + i] {
-                            (material, faces) = (bark, limb[j * n + i].1);
-                        } else if material == 0 {
+                        let at = j * n + i;
+                        let (mut material, mut faces, mut number) = top[at];
+                        let mut nearest = near[at];
+                        if leaves[at] >= FAR_FILL && card[at].0 > nearest {
+                            (nearest, material, faces, number) = (card[at].0, card[at].1, card[at].2, card[at].3);
+                        }
+                        let behind = wood[at] >= FAR_FILL;
+                        if behind && limb[at].0 > nearest {
+                            (material, faces, number) = (limb[at].2, limb[at].1, 0);
+                        } else if behind && material == 0 {
                             (material, faces) = (bark, Vec3::new(to_eye.x, 0.0, to_eye.z));
                         }
-                        // (The way it faces: as an octahedron unfolds, `far_facing` in mesh.wgsl.)
-                        let f = faces.normalize_or(to_eye);
-                        let f = f / (f.x.abs() + f.y.abs() + f.z.abs());
-                        let mut flat = glam::Vec2::new(f.x, f.y);
-                        if f.z < 0.0 {
-                            flat = glam::Vec2::new((1.0 - f.y.abs()) * f.x.signum(), (1.0 - f.x.abs()) * f.y.signum());
-                        }
-                        let at = ((e * n + j) * wide + a * n + i) * 4;
-                        picture[at..at + 4].copy_from_slice(&[material, ((flat.x * 0.5 + 0.5) * 255.0).round() as u8, ((flat.y * 0.5 + 0.5) * 255.0).round() as u8, bark]);
+                        let to = ((e * n + j) * wide + a * n + i) * 4;
+                        picture[to..to + 4].copy_from_slice(&far_texel(material, number, faces.normalize_or(to_eye), behind));
                     }
                 }
             }
         }
         bytes.extend(picture);
     }
-    (bytes, reach)
+    bytes
+}
+
+/// A texel of a far picture, as `fs_far` reads it: the material, the
+/// leaf card's number (0: not of a card), and the way it faces in two
+/// numbers (as an octahedron unfolds), the first in seven bits with
+/// whether there is wood behind in the eighth.
+fn far_texel(material: u8, card: u8, faces: Vec3, wood_behind: bool) -> [u8; 4] {
+    let f = faces / (faces.x.abs() + faces.y.abs() + faces.z.abs());
+    let mut flat = glam::Vec2::new(f.x, f.y);
+    if f.z < 0.0 {
+        flat = glam::Vec2::new((1.0 - f.y.abs()) * f.x.signum(), (1.0 - f.x.abs()) * f.y.signum());
+    }
+    [material, card, ((flat.x * 0.5 + 0.5) * 127.0).round() as u8 | (wood_behind as u8) << 7, ((flat.y * 0.5 + 0.5) * 255.0).round() as u8]
 }
 
 /// One tree baked: what is written of it, and what there is to say of it.
@@ -594,20 +662,25 @@ pub struct Head {
     pub height: f32,
     pub spread: f32,
     pub far: [f32; 2],
+    /// Its bark (a material): what its far pictures show where its leaves are down.
+    pub bark: u32,
     pub counts: [[u32; 6]; LEVELS],
 }
 
-pub const MAGIC: u32 = 0x3252_544B;
+pub const MAGIC: u32 = 0x3352_544B;
 
 pub fn bake(species: Species, seed: u32, stage: usize) -> Baked {
     let tree = Arc::new(trees::grow(species, seed, trees::STAGES[stage]));
-    let mut head = Head { magic: MAGIC, girth: tree.girth, height: tree.height, spread: tree.spread, far: [0.0; 2], counts: [[0; 6]; LEVELS] };
+    let bark = tree.wood_on(0.0, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk).first().map_or(0, |w| w.bark as u32);
+    let mut head = Head { magic: MAGIC, girth: tree.girth, height: tree.height, spread: tree.spread, far: reach(&tree), bark, counts: [[0; 6]; LEVELS] };
+    let last = mesh_last(size(head.far));
     let mut pictures = Vec::new();
+    let mut far_mass: (Vec<Vec3>, Vec<Vec3>) = Default::default();
     let mut body: Vec<u8> = Vec::new();
     let mut triangles = [[0; 3]; LEVELS];
     // (The masses' surface a level is made from, the level whose cells it is of, and what is left of it.)
     let mut from: Option<(usize, Surface, Simpler)> = None;
-    for l in 1..FAR_FROM {
+    for l in 1..=last {
         let (wood, wood_idx) = tubes(&tree, l);
         let (cards, cards_idx) = if l <= MASS_FROM { cards(&tree, l) } else { Default::default() };
         let (mut mass, mut mass_idx) = (Vec::new(), Vec::new());
@@ -626,10 +699,14 @@ pub fn bake(species: Species, seed: u32, stage: usize) -> Baked {
                 Vertex { pos: (surface.pos[v as usize] / s).to_array(), normal: [n.x as i8, n.y as i8, n.z as i8, tree.leaf as i8], extra: [0; 4] }
             }).collect();
             mass_idx = idx;
-            if l == MASS_FROM {
-                let (pos, normal): (Vec<Vec3>, Vec<Vec3>) = kept.iter().map(|&v| (surface.pos[v as usize], surface.normal[v as usize])).unzip();
-                (pictures, head.far) = far(&tree, &pos, &normal, &mass_idx);
+            if l == last {
+                far_mass = kept.iter().map(|&v| (surface.pos[v as usize], surface.normal[v as usize])).unzip();
             }
+        }
+        // Its pictures: of what this last level draws, its leaf cards, its masses and its wood.
+        if l == last {
+            let shown: Vec<trees::Card> = if l <= MASS_FROM { tree.cards().iter().filter_map(|c| c.in_ring(rings::cell(l) as f32)).collect() } else { Vec::new() };
+            pictures = far(&tree, head.far, &shown, &far_mass.0, &far_mass.1, &mass_idx);
         }
         head.counts[l - 1] = [wood.len() as u32, wood_idx.len() as u32, cards.len() as u32, cards_idx.len() as u32, mass.len() as u32, mass_idx.len() as u32];
         triangles[l - 1] = [wood_idx.len() as u32 / 3, cards_idx.len() as u32 / 3, mass_idx.len() as u32 / 3];

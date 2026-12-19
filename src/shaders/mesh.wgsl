@@ -103,30 +103,28 @@ fn vs_wood(v: VWood) -> VOut {
     return o;
 }
 
-// A baked tree far off (bake.rs, `far`): a picture of it on a square
+// A baked plant far off (bake.rs, `far`): a picture of it on a square
 // that faces the camera, the one taken from nearest the side and the
 // height the camera sees it from. Its texels are those of the size
 // that makes one about a pixel: nothing of it is smaller than a pixel
-// to come and go. Each says what is there, which way it faces, and
-// the bark behind it: where a broadleaf's leaves are down the wood
-// shows, or nothing. They are down as its mass's are (`leaf_gone`),
-// or for a plant whose meshes are all of leaf cards, as its cards go:
-// one eighth of the picture each way at a time, as many of them as
-// there are leaves left. (A bush as its mass goes was bare twigs
-// from 55 m and a quarter in leaf nearer, in November.)
-@group(1) @binding(0) var far_trees: texture_2d_array<f32>;
+// to come and go. Each says what is there, of which leaf card if of
+// one, which way it faces, and whether there is wood behind. It is
+// drawn as that would be by `fs`: a card lit as a card and gone with
+// its leaves as a card goes, a mass as a mass; and where the leaves
+// are down the wood behind shows, or nothing.
+@group(1) @binding(0) var far_trees: texture_2d_array<u32>;
 
 struct VFar {
     @builtin(position) clip: vec4<f32>,
     @location(0) rel: vec3<f32>,
     @location(1) uv: vec2<f32>,
-    // Which tree's pictures (and 256 if its leaves go as cards do), the one from which side and from which height, and the tree's level.
+    // Which tree's pictures, the one from which side and from which height, and the tree's level.
     @location(2) @interpolate(flat) which: vec4<u32>,
-    // How the tree is turned, and how far it reaches from its axis (cm).
-    @location(3) @interpolate(flat) stands: vec2<f32>,
+    // How the tree is turned, how far it reaches from its axis (cm), and its bark.
+    @location(3) @interpolate(flat) stands: vec3<f32>,
 };
 
-// chunk: xyz, the tree's foot from the camera (cm), w: which baked tree (and 256: see `VFar`). ring: x, its level; y, z: how far it reaches from its axis and how high (cm); w: how it is turned.
+// chunk: xyz, the tree's foot from the camera (cm), w: which baked tree, and 256 times its bark. ring: x, its level; y, z: how far it reaches from its axis and how high (cm); w: how it is turned.
 @vertex
 fn vs_far(@builtin(vertex_index) i: u32, @location(2) chunk: vec4<f32>, @location(3) ring: vec4<f32>) -> VFar {
     var o: VFar;
@@ -142,8 +140,9 @@ fn vs_far(@builtin(vertex_index) i: u32, @location(2) chunk: vec4<f32>, @locatio
     o.rel = middle + right * (at.x * 2.0 - 1.0) * half.x + up * (at.y * 2.0 - 1.0) * half.y;
     o.clip = globals.view_proj * vec4<f32>(o.rel, 1.0);
     o.uv = vec2<f32>(at.x, 1.0 - at.y);
-    o.which = vec4<u32>(u32(chunk.w), u32(side), u32(height), u32(ring.x));
-    o.stands = vec2<f32>(ring.w, ring.y);
+    let tree = u32(chunk.w);
+    o.which = vec4<u32>(tree & 255u, u32(side), u32(height), u32(ring.x));
+    o.stands = vec3<f32>(ring.w, ring.y, f32(tree >> 8u));
     return o;
 }
 
@@ -163,30 +162,36 @@ fn fs_far(v: VFar) -> Drawn {
     let cell = f32(1u << level);
     let size = u32(clamp(round(log2(length(v.rel) * globals.up.w * FAR_TEXELS / (2.0 * v.stands.y))), 0.0, FAR_MIPS - 1.0));
     let n = i32(u32(FAR_TEXELS) >> size);
-    let texel = textureLoad(far_trees, clamp(vec2<i32>(v.uv * f32(n)), vec2<i32>(0), vec2<i32>(n - 1)) + vec2<i32>(v.which.yz) * n, i32(v.which.x & 255u), i32(size));
-    var material = u32(round(texel.r * 255.0));
+    let texel = textureLoad(far_trees, clamp(vec2<i32>(v.uv * f32(n)), vec2<i32>(0), vec2<i32>(n - 1)) + vec2<i32>(v.which.yz) * n, i32(v.which.x), i32(size));
+    var material = texel.r;
     if (material == 0u) {
         discard;
     }
-    var faces = turned(far_facing(texel.gb), v.stands.x);
+    var card = texel.g;
+    var faces = turned(far_facing(vec2<f32>(f32(texel.b & 127u) / 127.0, f32(texel.a) / 255.0)), v.stands.x);
     let cover = leaf_cover_of(leaf_kind(material));
-    var bare = false;
     if (is_broadleaf(material) && cover < 1.0) {
-        if (v.which.x >= 256u) {
-            let piece = vec2<u32>(v.uv * 8.0);
-            bare = fract(f32(1u + piece.x + 8u * piece.y + 64u * v.which.y + 7u * v.which.x) * 0.754877) >= cover;
+        var bare = false;
+        if (card != 0u) {
+            bare = fract(f32(card) * 0.754877) >= cover;
         } else {
             bare = leaf_gone(level, v.rel / cell + globals.eye_in_window[level].xyz, cover);
         }
-    }
-    if (bare) {
-        material = u32(round(texel.a * 255.0));
-        if (material == 0u) {
-            discard;
+        if (bare) {
+            if ((texel.b & 128u) == 0u) {
+                discard;
+            }
+            material = u32(v.stands.z);
+            card = 0u;
+            faces = normalize(vec3<f32>(-v.rel.x, 0.0, -v.rel.z));
         }
-        faces = normalize(vec3<f32>(-v.rel.x, 0.0, -v.rel.z));
     }
-    // (Lit as the leaves it stands for: `fs`.)
+    if (card != 0u) {
+        // (A leaf card: given as facing the sun, and its number for its colour and its dates, in another order. See `fs`.)
+        let lit = faces * select(-1.0, 1.0, dot(faces, globals.sun.xyz) >= 0.0);
+        return Drawn(vec4<f32>(v.rel, cell + f32(1u + (card * 97u) % 255u) / AXIS_IN_PLACE), vec4<f32>(lit, f32(material)));
+    }
+    // (A mass of foliage: lit as the leaves it stands for. See `fs`.)
     if (is_foliage(material)) {
         faces = normalize(faces + vec3<f32>(0.0, 0.6, 0.0));
     }

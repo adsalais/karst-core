@@ -5,21 +5,20 @@
 //!
 //! The land is cut into squares, `TILE` wide. The trees of a square
 //! (`trees::baked_plants`) are found once, by threads of its own, when
-//! the square comes within reach of the last level that draws them,
-//! and kept until it is well out of it: the tall trees, the young ones
-//! and bushes, and the ferns apart (`KINDS`), each as far as it is
-//! drawn. (All of a square's plants together, as far as the tall
-//! trees are drawn: 249 000 plants gone through each frame for 27 000
-//! drawn, 2.6 to 3.3 ms of it.)
+//! the square comes within reach of where its plants are drawn, and
+//! kept until it is well out of it: the layers that grow tall apart
+//! from those that stay small (`Forest::kinds`), each as far as its
+//! tallest plant is drawn. (All of a square's plants together, as far
+//! as the tall trees are drawn: 249 000 plants gone through each frame
+//! for 27 000 drawn, 2.6 to 3.3 ms of it.)
 //!
-//! Near, a plant is the mesh of its level; further, its far picture
-//! (`bake::far`), which is always there: while a mesh is being read
-//! the plant is drawn as the next coarser one that is, or as its
-//! picture, never left out. Where it is drawn no further it does not
-//! go at once: it sinks into the ground over the last of the way
-//! (`GOES`). (A bush was there or not, at 55 m.) Every frame each tree in view is given its
-//! level by how far it is, and the trees are sent to the graphics
-//! card sorted by mesh: one draw for all that stand as one mesh.
+//! Every plant is drawn by one rule, by how large it is on the screen
+//! (`bake::FAR_PIXELS`, `GONE_PIXELS`): near, the mesh of its level;
+//! where it is small, its far picture (`bake::far`), which is always
+//! there; and no further than where it is a few pixels high, sinking
+//! into the ground over the last of the way (`GOES`). While a mesh is
+//! being read the plant is drawn as the next coarser one that is
+//! there, or as its picture, never left out.
 
 use crate::bake::{self, Head, LEVELS};
 use crate::gpu::{Instance, Renderer, TreeDraw, TreeMesh};
@@ -33,17 +32,6 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 /// How wide a square of trees is (cm).
 const TILE: i32 = 8192;
-/// The last level each of the land's layers is drawn at
-/// (`trees::LAYERS`: the old trees, the canopy, the young trees, the
-/// bushes, the birches, the ferns), about where its tallest is four
-/// pixels high; a tree planted by hand, as the tall ones. Up to the
-/// level whose cells show the layer in the land
-/// (`trees::layer_shown_to`), and no further than `bake::FAR_FROM`,
-/// its plants are meshes; from there to this, their far pictures.
-const LAST: [usize; 6] = [LEVELS, LEVELS, 6, 6, LEVELS, 4];
-/// The plants by the last level that draws them: each kind has its
-/// own squares, as far as that level reaches.
-const KINDS: [usize; 3] = [LEVELS, 6, 4];
 /// Where a plant is drawn no further it sinks into the ground: from
 /// this share of that distance, and gone at 1 + `KEPT` of it.
 const GOES: f64 = 0.85;
@@ -60,13 +48,12 @@ struct Placed {
     x: f64,
     y: f32,
     z: f64,
-    /// Which baked tree, how it is turned, the coarsest level it is drawn as a mesh at, and the coarsest at all.
+    /// Which baked tree, and how it is turned.
     id: u16,
     turn: u8,
-    mesh_last: u8,
-    last: u8,
-    /// The level it was last drawn at (0: not yet).
+    /// The level it was last drawn at (0: not yet), and whether as its far picture.
     level: u8,
+    far: bool,
 }
 
 struct Tile {
@@ -85,6 +72,8 @@ pub struct Forest {
     heads: Arc<Vec<Head>>,
     /// The trees' far pictures, until the first frame gives them to the graphics card.
     pictures: Vec<Vec<u8>>,
+    /// The plants by how far their layer's tallest is drawn: the level that reaches that far, for each kind. Each kind has its own squares.
+    kinds: Vec<usize>,
     /// By kind (`KINDS`) and square: none while it is being found.
     tiles: HashMap<(usize, i32, i32), Option<Tile>>,
     tiles_asked: Sender<(usize, i32, i32)>,
@@ -115,6 +104,11 @@ fn parts(head: &Head, l: usize) -> [(u64, u64); 6] {
     })
 }
 
+/// The level that reaches as far as a plant `tall` cm high is drawn (`bake::GONE_PIXELS`; a pixel is 2 cells / `rings::pixels` wide where a level ends).
+fn gone_level(tall: f32) -> usize {
+    (1..=LEVELS).find(|&l| 2.0 * rings::cell(l) as f32 / rings::pixels() >= tall / bake::GONE_PIXELS).unwrap_or(LEVELS)
+}
+
 impl Forest {
     /// The baked trees of `folder`. An error says what is wrong with it.
     pub fn new(folder: &std::path::Path) -> Result<Forest, String> {
@@ -124,7 +118,7 @@ impl Forest {
         }
         let (mut heads, mut pictures) = (Vec::new(), Vec::new());
         for id in 0..bake::count() {
-            let mut head = Head { magic: 0, girth: 0.0, height: 0.0, spread: 0.0, far: [0.0; 2], counts: [[0; 6]; LEVELS] };
+            let mut head = Head { magic: 0, girth: 0.0, height: 0.0, spread: 0.0, far: [0.0; 2], bark: 0, counts: [[0; 6]; LEVELS] };
             let file = bake::file(folder, id);
             let mut from = std::fs::File::open(&file).map_err(|e| format!("{}: {e}", file.display()))?;
             from.read_exact(bytemuck::bytes_of_mut(&mut head)).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -139,21 +133,25 @@ impl Forest {
             heads.push(head);
         }
         let heads = Arc::new(heads);
+        // The kinds: the levels as far as which the layers' tallest plants are drawn, each once.
+        let mut kinds: Vec<usize> = (0..=255u8).filter_map(trees::layer_tallest).map(gone_level).collect();
+        kinds.sort();
+        kinds.dedup();
         // The threads that find a square's trees: two, the nearest square asked for first.
         let (tiles_asked, asked) = channel::<(usize, i32, i32)>();
         let (found, tiles_found) = channel();
         let asked = Arc::new(std::sync::Mutex::new(asked));
         for _ in 0..2 {
-            let (asked, found, heads) = (asked.clone(), found.clone(), heads.clone());
+            let (asked, found, heads, kinds) = (asked.clone(), found.clone(), heads.clone(), kinds.clone());
+            // (The kind a layer's plants are of: the first whose level reaches as far as the layer's tallest is drawn.)
+            let kind_of = move |layer: u8| trees::layer_tallest(layer).map(|tallest| kinds.iter().position(|&l| l >= gone_level(tallest)).unwrap_or(kinds.len() - 1));
             std::thread::Builder::new().name("forest".into()).spawn(move || loop {
                 let Ok((kind, tx, tz)) = asked.lock().unwrap().recv() else { break };
-                let last = |layer: u8| LAST.get(layer as usize).copied().unwrap_or(LEVELS);
-                let plants: Vec<Placed> = trees::baked_plants(&|layer| last(layer) == KINDS[kind], 1, false, (tx * TILE, tz * TILE), ((tx + 1) * TILE, (tz + 1) * TILE))
+                let plants: Vec<Placed> = trees::baked_plants(&|layer| kind_of(layer) == Some(kind), 1, false, (tx * TILE, tz * TILE), ((tx + 1) * TILE, (tz + 1) * TILE))
                     .into_iter()
                     .map(|p| {
                         let id = bake::id(p.species, p.seed, p.stage);
-                        let shown = (1..=LEVELS).rev().find(|&l| rings::cell(l) as f32 <= trees::layer_shown_to(p.layer)).unwrap_or(1);
-                        Placed { x: p.x, y: p.y - heads[id].girth.min(20.0), z: p.z, id: id as u16, turn: p.turn, mesh_last: shown.min(bake::FAR_FROM - 1).min(last(p.layer)) as u8, last: last(p.layer) as u8, level: 0 }
+                        Placed { x: p.x, y: p.y - heads[id].girth.min(20.0), z: p.z, id: id as u16, turn: p.turn, level: 0, far: false }
                     })
                     .collect();
                 let (low, high) = plants.iter().fold((f32::MAX, f32::MIN), |(low, high), p| (low.min(p.y), high.max(p.y)));
@@ -178,7 +176,7 @@ impl Forest {
                 }
             }
         }).expect("start a thread");
-        Ok(Forest { pictures, heads, tiles: HashMap::new(), tiles_asked, tiles_found, meshes: (0..bake::count() * LEVELS).map(|_| None).collect(), meshes_asked, meshes_read, standing: Vec::new(), far: Vec::new(), drawn: Vec::new(), frame: 0, waiting: 0, took: 0.0, bytes: 0 })
+        Ok(Forest { kinds, pictures, heads, tiles: HashMap::new(), tiles_asked, tiles_found, meshes: (0..bake::count() * LEVELS).map(|_| None).collect(), meshes_asked, meshes_read, standing: Vec::new(), far: Vec::new(), drawn: Vec::new(), frame: 0, waiting: 0, took: 0.0, bytes: 0 })
     }
 
     /// Whether all that the last frame wanted is there.
@@ -208,11 +206,12 @@ impl Forest {
             self.meshes[which as usize] = Some(Mesh::Here(mesh, self.frame));
         }
         // The squares of each kind within reach of its last level, the nearest asked for first; those two squares past it are let go.
-        let reach = |kind: usize| (hand_over * rings::cell(KINDS[kind]) as f32) as f64;
+        let kinds = self.kinds.clone();
+        let reach = |kind: usize| (hand_over * rings::cell(kinds[kind]) as f32) as f64;
         let tile_of = |v: f64| (v / TILE as f64).floor() as i32;
         let off = |(_, tx, tz): (usize, i32, i32)| ((tx as f64 + 0.5) * TILE as f64 - eye.x).hypot((tz as f64 + 0.5) * TILE as f64 - eye.z);
         let mut wanted = Vec::new();
-        for kind in 0..KINDS.len() {
+        for kind in 0..kinds.len() {
             let reach = reach(kind);
             let (x0, x1, z0, z1) = (tile_of(eye.x - reach), tile_of(eye.x + reach), tile_of(eye.z - reach), tile_of(eye.z + reach));
             wanted.extend((x0..=x1).flat_map(|tx| (z0..=z1).map(move |tz| (kind, tx, tz))).filter(|&place| off(place) < reach + TILE as f64 && !self.tiles.contains_key(&place)));
@@ -236,7 +235,9 @@ impl Forest {
             let along = middle.dot(forward);
             (middle.length_squared() - along * along).max(0.0).sqrt() * cos - along * sin > radius
         };
-        for (&(_, tx, tz), tile) in self.tiles.iter_mut().filter_map(|(place, tile)| Some((place, tile.as_mut()?))) {
+        // (How far off a pixel is 1 cm wide.)
+        let pixel = hand_over as f64 * rings::pixels() as f64 / 2.0;
+        for (&(kind, tx, tz), tile) in self.tiles.iter_mut().filter_map(|(place, tile)| Some((place, tile.as_mut()?))) {
             if tile.plants.is_empty() {
                 continue;
             }
@@ -250,27 +251,34 @@ impl Forest {
                 let rel = DVec3::new(p.x - eye.x, p.y as f64 - eye.y, p.z - eye.z);
                 let up = (-rel.y).clamp(0.0, head.height as f64);
                 let far = (rel + DVec3::Y * up).length();
+                // By its size: no further than where it is a few pixels high, and its picture from where it is small.
+                let size = bake::size(head.far) as f64;
+                let gone_at = (size / bake::GONE_PIXELS as f64 * pixel).min(reach(kind));
+                if far > gone_at * (1.0 + KEPT) {
+                    p.level = 0;
+                    continue;
+                }
+                let far_at = size / bake::FAR_PIXELS as f64 * pixel;
+                p.far = far > far_at * if p.level == 0 { 1.0 } else if p.far { 1.0 - KEPT } else { 1.0 + KEPT };
                 let mut level = p.level as usize;
                 if level == 0 {
-                    level = (1..=LEVELS).find(|&l| far <= ends[l]).unwrap_or(LEVELS + 1);
+                    level = (1..=LEVELS).find(|&l| far <= ends[l]).unwrap_or(LEVELS);
                 }
-                while level <= LEVELS && far > ends[level] * (1.0 + KEPT) {
+                while level < LEVELS && far > ends[level] * (1.0 + KEPT) {
                     level += 1;
                 }
                 while level > 1 && far < ends[level - 1] * (1.0 - KEPT) {
                     level -= 1;
                 }
-                p.level = level.min(LEVELS + 1) as u8;
-                if level > p.last as usize {
+                p.level = level as u8;
+                if unseen((rel + DVec3::Y * head.far[1] as f64 * 0.5).as_vec3(), head.far[1].max(head.far[0]) + trees::CARD_OUT) {
                     continue;
                 }
-                if unseen((rel + DVec3::Y * head.height as f64 * 0.5).as_vec3(), head.height.max(head.spread) + trees::CARD_OUT) {
-                    continue;
-                }
-                // (Its level, or while that is being read the next coarser one that is there; or its far picture.)
-                let wanted = p.id as u32 * LEVELS as u32 + level as u32 - 1;
+                // Its level's mesh, or while that is being read the next coarser one that is there; or its far picture.
+                let last = bake::mesh_last(size as f32);
+                let wanted = p.id as u32 * LEVELS as u32 + level.min(last) as u32 - 1;
                 let mut which = None;
-                for l in level..=p.mesh_last as usize {
+                for l in level.min(last)..=if p.far { 0 } else { last } {
                     let mesh = p.id as u32 * LEVELS as u32 + l as u32 - 1;
                     match &mut self.meshes[mesh as usize] {
                         Some(Mesh::Here(_, used)) => {
@@ -287,10 +295,8 @@ impl Forest {
                     }
                 }
                 let Some((mesh, l)) = which else {
-                    let left = 1.0 - crate::terrain::smoothstep(GOES as f32, 1.0 + KEPT as f32, (far / ends[p.last as usize]) as f32);
-                    // (And whether its leaves go as cards do: `VFar` in mesh.wgsl.)
-                    let as_cards = if (p.mesh_last as usize) < bake::MASS_FROM { 256.0 } else { 0.0 };
-                    self.far.push(Instance { chunk: [rel.x as f32, rel.y as f32, rel.z as f32, p.id as f32 + as_cards], ring: [level as f32, head.far[0] * left, head.far[1] * left, p.turn as f32] });
+                    let left = 1.0 - crate::terrain::smoothstep(GOES as f32, 1.0 + KEPT as f32, (far / gone_at) as f32);
+                    self.far.push(Instance { chunk: [rel.x as f32, rel.y as f32, rel.z as f32, (p.id as u32 + 256 * head.bark) as f32], ring: [level as f32, head.far[0] * left, head.far[1] * left, p.turn as f32] });
                     continue;
                 };
                 counts[mesh as usize] += 1;
