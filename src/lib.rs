@@ -179,6 +179,7 @@ impl Start {
     /// The game, for pictures up to `height` pixels high.
     pub fn game(&self, height: u32) -> Game {
         let (cam, sun) = (&self.cam, &self.sun);
+        rings::set_pixels(self.pixels);
         let mut game = Game::new(cam[0], cam[1], cam[2], cam[3] as f32, cam[4] as f32, (sun[0] as f32, sun[1] as f32), height, self.pixels, if self.viewer.is_some() { viewer::RINGS } else { rings::RINGS }, self.cache);
         (game.hour, game.month) = (self.hour, self.month);
         game.weather = weather::Weather::new(self.month, self.hour, self.weather, self.temp);

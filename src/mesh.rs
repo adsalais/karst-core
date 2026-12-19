@@ -279,13 +279,22 @@ pub fn from_wider(l: usize) -> bool {
 /// ring, or one a ring from the finest, the last for the rest (2 if
 /// nothing is said; "0,0,0,0,1" is what there was). As many as asked
 /// where there is such a ring with the same things in it: a ring with
-/// trees is not made from one without.
+/// trees is made from one with trees, or from the first without, written
+/// with trees for it (`wooded`): no further.
 pub fn coarser(l: usize) -> usize {
     static ASKED: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
     let asked = ASKED.get_or_init(|| std::env::var("TEMP_COARSER").unwrap_or("2".into()).split(',').filter_map(|v| v.trim().parse().ok()).collect());
     let asked = asked.get(l).or(asked.last()).copied().unwrap_or(0);
     let woods = crate::trees::woods_from();
-    (0..=asked).rev().find(|&n| l + n < crate::rings::RINGS && (l < woods) == (l + n < woods)).unwrap()
+    (0..=asked).rev().find(|&n| l + n < crate::rings::RINGS && (l >= woods || l + n <= woods)).unwrap()
+}
+
+/// TRIAL. Whether the cells ring `l`'s surface is made from are those
+/// of the first ring too far for trees, written with trees all the
+/// same (`land::Column::new_as`).
+pub fn wooded(l: usize) -> bool {
+    let woods = crate::trees::woods_from();
+    l < woods && l + coarser(l) >= woods
 }
 
 /// TRIAL. Whether the cells ring `l`'s surface is made from are to be

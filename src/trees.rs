@@ -1817,7 +1817,16 @@ pub fn woods_from() -> usize {
     if crate::terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed) || PLANTED.lock().unwrap().is_some() {
         return crate::rings::RINGS;
     }
-    (0..crate::rings::RINGS).find(|&l| LAYERS.iter().all(|layer| crate::rings::cell(l) > layer.shown_to)).unwrap_or(crate::rings::RINGS)
+    (0..crate::rings::RINGS).find(|&l| LAYERS.iter().all(|layer| crate::rings::cell(l) as f32 > shown_to(layer))).unwrap_or(crate::rings::RINGS)
+}
+
+/// TRIAL. The widest cells of the land (cm) that show a layer, as the
+/// program runs: `Layer::shown_to` is for rings that hand over where
+/// the next one's cell is two pixels wide, and where it is fewer each
+/// ring reaches further, so a layer ends in a finer ring, no further
+/// off than it did.
+fn shown_to(layer: &Layer) -> f32 {
+    layer.shown_to as f32 * crate::rings::pixels() / 2.0
 }
 
 /// For the woods drawn on the grass: the chance of a tree in a cell of
@@ -1947,8 +1956,9 @@ thread_local! {
 /// with either, those planted by hand in the world (`Planted`). Not
 /// one whose foot is in a hole or under something built
 /// (`edits::left_standing`), nor one of the land's own where a shape of
-/// the world's stands.
-pub fn standing(s: i32, (x0, z0): (i32, i32), (x1, z1): (i32, i32)) -> Vec<(Arc<Skeleton>, DVec3)> {
+/// the world's stands. TRIAL, `shown_as`: the land's own as cells that
+/// wide show them, which is `s` but for `land::Column::new_as`.
+pub fn standing(s: i32, shown_as: i32, (x0, z0): (i32, i32), (x1, z1): (i32, i32)) -> Vec<(Arc<Skeleton>, DVec3)> {
     if crate::terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed) {
         return shown().into_iter().map(|tree| (tree, DVec3::new(0.0, crate::terrain::FLOOR as f64, 0.0))).collect();
     }
@@ -1971,7 +1981,7 @@ pub fn standing(s: i32, (x0, z0): (i32, i32), (x1, z1): (i32, i32)) -> Vec<(Arc<
     if BARE.get() {
         return all;
     }
-    for (li, layer) in LAYERS.iter().enumerate().filter(|(_, layer)| s <= layer.shown_to) {
+    for (li, layer) in LAYERS.iter().enumerate().filter(|(_, layer)| shown_as as f32 <= shown_to(layer)) {
         let (g, out) = (layer.cell, layer.tallest.ceil() as i32 + 4 * s);
         // (A plant is up to three quarters of a cell from its cell's corner.)
         for gz in (z0 - out - g).div_euclid(g)..=(z1 + out).div_euclid(g) {
@@ -2018,7 +2028,7 @@ mod tests {
         let (x0, z0, wide) = (-30_000, 30_000, 30_000);
         let inside = |foot: &DVec3, (x, z): (i32, i32), wide: i32| foot.x >= x as f64 && foot.x < (x + wide) as f64 && foot.z >= z as f64 && foot.z < (z + wide) as f64;
         let feet = |s: i32, (x, z): (i32, i32), wide: i32| -> Vec<(u64, u64, usize)> {
-            let mut feet: Vec<_> = standing(s, (x, z), (x + wide, z + wide)).iter().filter(|(_, foot)| inside(foot, (x, z), wide)).map(|(tree, foot)| (foot.x.to_bits(), foot.z.to_bits(), tree.parts.len())).collect();
+            let mut feet: Vec<_> = standing(s, s, (x, z), (x + wide, z + wide)).iter().filter(|(_, foot)| inside(foot, (x, z), wide)).map(|(tree, foot)| (foot.x.to_bits(), foot.z.to_bits(), tree.parts.len())).collect();
             feet.sort_unstable();
             feet
         };
@@ -2027,7 +2037,7 @@ mod tests {
         // The same ones when asked again, and when asked a column of 64 cm, of 10 m or of 41 m at a time: none is left out by a column it stands in.
         assert_eq!(all, feet(1, (x0, z0), wide));
         for (s, size, step) in [(1, 64, 5_000), (16, 1024, 5_120), (64, 4096, 8_192)] {
-            let shown = |tree: &(u64, u64, usize)| s == 1 || standing(s, (x0, z0), (x0 + wide, z0 + wide)).iter().any(|(_, foot)| (foot.x.to_bits(), foot.z.to_bits()) == (tree.0, tree.1));
+            let shown = |tree: &(u64, u64, usize)| s == 1 || standing(s, s, (x0, z0), (x0 + wide, z0 + wide)).iter().any(|(_, foot)| (foot.x.to_bits(), foot.z.to_bits()) == (tree.0, tree.1));
             for (cx, cz) in (0..wide / step).flat_map(|i| (0..wide / step).map(move |k| (x0 + i * step, z0 + k * step))) {
                 let (cx, cz) = (cx.div_euclid(size) * size, cz.div_euclid(size) * size);
                 let here = feet(s, (cx, cz), size);

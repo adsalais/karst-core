@@ -165,6 +165,8 @@ struct Cache {
     /// many changes it was made with, and is made again by the first
     /// to want it after a later change has reached it (`changed`).
     edits: RwLock<Vec<Edit>>,
+    /// TRIAL. Its land is written with trees where a ring is too far for them (`land::Column::new_as`).
+    wooded: bool,
 }
 
 /// The box a chunk's octree is written from (cm): its own, and a cell
@@ -183,8 +185,8 @@ fn reach_of_column((l, cx, cz): Key) -> (IVec3, IVec3) {
 }
 
 impl Cache {
-    fn new(room: usize) -> Cache {
-        Cache { cubes: Mutex::default(), columns: Mutex::default(), bytes: 0.into(), room, settled: 0.into(), asked: 0.into(), made: 0.into(), edits: RwLock::default() }
+    fn new(room: usize, wooded: bool) -> Cache {
+        Cache { cubes: Mutex::default(), columns: Mutex::default(), bytes: 0.into(), room, settled: 0.into(), asked: 0.into(), made: 0.into(), edits: RwLock::default(), wooded }
     }
 
     /// Whether a change by hand has reached the box from `lo` to `hi`,
@@ -216,7 +218,7 @@ impl Cache {
         let version = self.edits.read().unwrap().len() as u64;
         // (One that a change by hand has reached, its land still kept: the same land with the changes as they are now.)
         let before = self.columns.lock().unwrap().get(&(l, cx, cz)).and_then(|column| column.land.lock().unwrap().clone());
-        let land = Arc::new(before.map_or_else(|| land::Column::new(l, cx, cz), |land| land.changed()));
+        let land = Arc::new(before.map_or_else(|| land::Column::new_as(l, cx, cz, self.wooded), |land| land.changed()));
         let range = land.chunks();
         let (first, count) = (*range.start(), range.clone().count() as i32);
         // (Two threads may have made it: the first one's is kept, unless it was made with fewer changes.)
@@ -241,7 +243,7 @@ impl Cache {
 
     /// The land of a column, made again if it was let go.
     fn land(&self, column: &Column, (l, cx, cz): Key) -> Arc<land::Column> {
-        column.land.lock().unwrap().get_or_insert_with(|| Arc::new(land::Column::new(l, cx, cz))).clone()
+        column.land.lock().unwrap().get_or_insert_with(|| Arc::new(land::Column::new_as(l, cx, cz, self.wooded))).clone()
     }
 
     fn cube(&self, place: Place) -> Arc<Cube> {
@@ -346,7 +348,7 @@ struct Loaded {
 }
 
 /// The chunks `wanted` of the column, those of them that it has.
-fn load(cache: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Loaded {
+fn load(cache: &Cache, wooded: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Loaded {
     use std::sync::atomic::Ordering::Relaxed;
     let column = cache.column((l, cx, cz));
     // (The columns before it along x, along z and along both: a chunk's mesh joins theirs. Not asked for unless a mesh is to be made.)
@@ -378,11 +380,12 @@ fn load(cache: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Loaded {
                     // (In cells of that ring from the world's corner: the one before the mesh's first, and its last.)
                     let (lo, hi) = ([cx, cy, cz].map(|c| c * part - 1), [cx, cy, cz].map(|c| c * part + part - 1));
                     for (px, pz) in (lo[0].div_euclid(whole)..=hi[0].div_euclid(whole)).flat_map(|px| (lo[2].div_euclid(whole)..=hi[2].div_euclid(whole)).map(move |pz| (px, pz))) {
-                        let beside = cache.column((l + by, px, pz));
+                        let from = if mesh::wooded(l) { wooded } else { cache };
+                        let beside = from.column((l + by, px, pz));
                         for py in lo[1].div_euclid(whole)..=hi[1].div_euclid(whole) {
-                            let Some(cube) = cache.made(&beside, (l + by, px, py, pz)) else { continue };
+                            let Some(cube) = from.made(&beside, (l + by, px, py, pz)) else { continue };
                             if mesh::bare(l) {
-                                cache.bare(&beside, &cube, (l + by, px, py, pz));
+                                from.bare(&beside, &cube, (l + by, px, py, pz));
                             }
                             let corner = [px, py, pz].map(|p| p * whole);
                             let first: [usize; 3] = std::array::from_fn(|axis| (lo[axis].max(corner[axis]) - corner[axis]) as usize);
@@ -442,6 +445,8 @@ struct Shared {
     queue: Mutex<Queue>,
     wake: Condvar,
     cache: Cache,
+    /// TRIAL. The first ring too far for trees, with trees: what the last rings with trees make their surface from (`mesh::wooded`).
+    wooded: Cache,
 }
 
 /// A thread's work: of the waiting columns, one of the coarsest ring
@@ -485,7 +490,7 @@ fn work(shared: Arc<Shared>, done: Sender<Loaded>) {
             let first = (0..queue.jobs.len()).min_by(|&a, &b| before(&queue.jobs[a], &queue.jobs[b])).unwrap();
             queue.jobs.swap_remove(first)
         };
-        if done.send(load(&shared.cache, key, &wanted)).is_err() {
+        if done.send(load(&shared.cache, &shared.wooded, key, &wanted)).is_err() {
             return;
         }
     }
@@ -638,7 +643,7 @@ impl Streamer {
     /// the first `rings` rings loaded.
     /// The cache may hold `room` bytes, and the chunks kept on the graphics card when no ring shows them `parked_room`.
     pub fn new(width: i32, rings: usize, room: usize, parked_room: u64) -> Streamer {
-        let shared = Arc::new(Shared { queue: Mutex::new(Queue { jobs: Vec::new(), eye: DVec3::ZERO, quit: false }), wake: Condvar::new(), cache: Cache::new(room) });
+        let shared = Arc::new(Shared { queue: Mutex::new(Queue { jobs: Vec::new(), eye: DVec3::ZERO, quit: false }), wake: Condvar::new(), cache: Cache::new(room, false), wooded: Cache::new(room / 8, true) });
         let (send, done) = channel();
         // (One thread is left for drawing.)
         for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get() - 1).max(1) {
@@ -756,6 +761,7 @@ impl Streamer {
         drop(queue);
         shared.wake.notify_all();
         shared.cache.trim(eye, hand_over);
+        shared.wooded.trim(eye, hand_over);
     }
 
     /// Takes in the columns the threads have made, for at most `budget`,
@@ -945,6 +951,7 @@ impl Streamer {
     pub fn edited(&mut self, edit: &Edit) {
         let (lo, hi) = edit.bounds();
         self.shared.cache.edits.write().unwrap().push(*edit);
+        self.shared.wooded.edits.write().unwrap().push(*edit);
         let mut queue = self.shared.queue.lock().unwrap();
         for l in (0..self.rings).filter(|&l| edit.shows(rings::cell(l))) {
             let (size, cell) = (rings::chunk_size(l), mesh::meshed(l));

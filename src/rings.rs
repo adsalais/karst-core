@@ -40,6 +40,21 @@ pub const CHUNK: i32 = 1 << CHUNK_BITS;
 /// hands over to it, if nothing else is asked.
 pub const PIXELS: f32 = 1.0; // TRIAL: it was 2.0
 
+/// TRIAL. How wide that is in the program as it runs (`--pixels-per-cell`), said once at its start: the
+/// land's trees are drawn as far as it says (`trees::woods_from`).
+static ASKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn set_pixels(pixels: f32) {
+    ASKED.store(pixels.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn pixels() -> f32 {
+    match ASKED.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => PIXELS,
+        bits => f32::from_bits(bits),
+    }
+}
+
 /// How far from the camera (in its cells) a ring hands over to the next,
 /// in a picture `height` pixels high that shows an angle of `fov_y`: where
 /// a cell of the next ring, twice as wide, is `pixels` wide on the screen.
