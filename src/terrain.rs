@@ -125,7 +125,32 @@ fn fbm(x: i32, z: i32, period: i32, n: u32, seed: u32) -> f32 {
 
 /// Noise with sharp crests, for mountain ridges.
 fn ridged(x: i32, z: i32, period: i32, n: u32, seed: u32) -> f32 {
-    octaves(x, z, period, n, seed, 977, |v| (1.0 - v.abs()) * (1.0 - v.abs()))
+    // TRIAL. TEMP_MODE: 0, the ridges with a crease along each, as they were; 1, the creases rounded;
+    // 2, plain noise (no mountains to speak of); 3 and 4 (if nothing is said), wide rounded ridges
+    // with each finer layer 0.35 or 0.25 as strong as the one before.
+    static MODE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    match *MODE.get_or_init(|| std::env::var("TEMP_MODE").ok().and_then(|v| v.parse().ok()).unwrap_or(4)) {
+        0 => octaves(x, z, period, n, seed, 977, |v| (1.0 - v.abs()) * (1.0 - v.abs())),
+        1 => octaves(x, z, period, n, seed, 977, |v| {
+            let a = (v * v + 0.01).sqrt() - 0.1;
+            (1.0 - a) * (1.0 - a)
+        }),
+        2 => octaves(x, z, period, n, seed, 977, |v| 0.5 + 0.7 * v),
+        // (Wide rounded ridges, and each finer layer a third as strong as the one before, not half.)
+        mode => {
+            let (e, gain) = if mode == 3 { (0.2, 0.35) } else { (0.3, 0.25) };
+            let (mut sum, mut amp, mut norm, mut p) = (0.0, 1.0, 0.0, period);
+            for i in 0..n {
+                let v = noise(x, z, p, seed.wrapping_add(i * 977));
+                let a = (v * v + e * e).sqrt() - e;
+                sum += (1.0 - a) * (1.0 - a) * amp;
+                norm += amp;
+                amp *= gain;
+                p /= 2;
+            }
+            sum / norm
+        }
+    }
 }
 
 /// The height of the ground at (x, z).
