@@ -37,7 +37,7 @@ const GOES: f64 = 0.85;
 
 /// A tree keeps its level this far past where the next would take it over, either way (of the distance): one that stands where two levels meet is not drawn as one, then the other, as the camera sways.
 const KEPT: f64 = 0.04;
-/// A level's mesh is let go when no tree has been drawn as it for this many frames.
+/// A level's mesh is let go when no tree round the camera, in view or not, has been near enough for it for this many frames.
 const UNUSED: u64 = 600;
 
 /// A tree where it stands.
@@ -215,12 +215,18 @@ impl Forest {
         };
         // (How far off a pixel is 1 cm wide.)
         let pixel = hand_over as f64 * rings::pixels() as f64 / 2.0;
+        // (How far off a tree may be and still be a mesh: the largest there is.)
+        let meshes_to = heads.iter().map(|head| bake::size(head.far)).fold(0.0, f32::max) as f64 / bake::FAR_PIXELS as f64 * pixel * (1.0 + KEPT);
         for (&(kind, tx, tz), tile) in self.tiles.iter_mut().filter_map(|(place, tile)| Some((place, tile.as_mut()?))) {
             if tile.plants.is_empty() {
                 continue;
             }
             let centre = (DVec3::new((tx as f64 + 0.5) * TILE as f64, ((tile.low + tile.high) * 0.5 + trees::TALLEST * 0.5) as f64, (tz as f64 + 0.5) * TILE as f64) - eye).as_vec3();
-            if unseen(centre, far_corner.hypot((tile.high - tile.low + trees::TALLEST) * 0.5) + trees::TALLEST) {
+            // Out of view, a tree near enough to be a mesh has it ready all the same. Those behind the camera were let go
+            // after `UNUSED` frames, and those it had never looked at not asked for: on turning half round, 68 to 409 trees
+            // were drawn as their pictures for one or two frames (25 to 56 ms), until their meshes had come.
+            let behind = unseen(centre, far_corner.hypot((tile.high - tile.low + trees::TALLEST) * 0.5) + trees::TALLEST);
+            if behind && off((kind, tx, tz)) > meshes_to.min(reach(kind)) + far_corner as f64 {
                 continue;
             }
             for p in tile.plants.iter_mut() {
@@ -249,7 +255,8 @@ impl Forest {
                     level -= 1;
                 }
                 p.level = level as u8;
-                if unseen((rel + DVec3::Y * head.far[1] as f64 * 0.5).as_vec3(), head.far[1].max(head.far[0]) + trees::CARD_OUT) {
+                let behind = behind || unseen((rel + DVec3::Y * head.far[1] as f64 * 0.5).as_vec3(), head.far[1].max(head.far[0]) + trees::CARD_OUT);
+                if behind && p.far {
                     continue;
                 }
                 // Its level's mesh, or while that is being read the next coarser one that is there; or its far picture.
@@ -271,6 +278,9 @@ impl Forest {
                         }
                         None => {}
                     }
+                }
+                if behind {
+                    continue;
                 }
                 let Some((mesh, l)) = which else {
                     let left = 1.0 - crate::terrain::smoothstep(GOES as f32, 1.0 + KEPT as f32, (far / gone_at) as f32);
