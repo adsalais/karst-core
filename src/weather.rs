@@ -53,10 +53,17 @@ pub const CLOUD_TILE: f64 = 3.2e5;
 
 pub const NAMES: [&str; 11] = ["CLEAR", "FAIR", "CLOUDY", "GREY", "SHOWER", "RAIN", "STORM", "SNOW", "FLURRY", "FOG", "BLIZZARD"];
 
+/// From what value of the weather number on it has each word, under a dry sky and then a wet one (`Weather::precip`, above 0.02).
+pub const FAIR: f32 = 0.07;
+pub const CLOUDY: f32 = 0.28;
+pub const GREY: f32 = 0.55;
+pub const RAIN: f32 = 0.607;
+pub const STORM: f32 = 0.93;
+
 /// What a value of the weather number means, as the readout and the clock show it.
 pub fn name(w: f32, precip: f32, snowing: bool, fog: f32) -> &'static str {
     if precip > 0.02 {
-        return match (snowing, w > 0.93, precip > 0.55) {
+        return match (snowing, w > STORM, precip > 0.55) {
             (true, true, _) => "BLIZZARD",
             (true, _, true) => "SNOW",
             (true, _, false) => "FLURRY",
@@ -69,9 +76,9 @@ pub fn name(w: f32, precip: f32, snowing: bool, fog: f32) -> &'static str {
         return "FOG";
     }
     match w {
-        w if w < 0.07 => "CLEAR",
-        w if w < 0.28 => "FAIR",
-        w if w < 0.55 => "CLOUDY",
+        w if w < FAIR => "CLEAR",
+        w if w < CLOUDY => "FAIR",
+        w if w < GREY => "CLOUDY",
         _ => "GREY",
     }
 }

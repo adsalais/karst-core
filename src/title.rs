@@ -4,10 +4,12 @@
 //!
 //! What is on it, and where, is worked out here as a list of marks
 //! (`Mark`), that blit.wgsl draws one over the other. The mouse is asked
-//! of the same places (`Title::at`, `detail_at`).
+//! of the same places (`Title::at`, `Title::track`). The game's sliders
+//! are such marks too (sliders.rs).
 
 use crate::hud::glyph;
 use crate::rings;
+use crate::sliders::{self, Slider, Track};
 use bytemuck::{Pod, Zeroable};
 
 const NAME: &str = "KARST8";
@@ -59,8 +61,10 @@ impl Button {
 /// Where one is on the title screen.
 pub struct Title {
     pub page: Page,
-    /// Which of the page's buttons the mouse or the arrows are on.
+    /// Which of the page's sliders and buttons, from the top down, the mouse or the arrows are on.
     pub chosen: usize,
+    /// Which of the page's sliders the mouse holds.
+    pub held: Option<usize>,
     /// There is a game to go on with: a save with the player in it.
     pub saved: bool,
     /// A button that goes into the game has been pressed: as soon as the world is there.
@@ -84,28 +88,28 @@ pub struct Loading {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct Mark {
-    at: [i32; 4],
+    pub at: [i32; 4],
     /// What (`SHADE` and on), how many pixels a dot of it is, how bright (0 to 255), and for lettering its first glyph.
-    kind: u32,
+    pub kind: u32,
     dot: u32,
     bright: u32,
     first: u32,
 }
 
 /// The picture is darker there; it is lighter there; only its edge is; and lettering. (The same numbers in blit.wgsl.)
-const SHADE: u32 = 0;
-const FILL: u32 = 1;
+pub const SHADE: u32 = 0;
+pub const FILL: u32 = 1;
 const FRAME: u32 = 2;
-const LETTERS: u32 = 3;
+pub const LETTERS: u32 = 3;
 
 /// The most marks and glyphs there are at once.
-pub const MARKS_MOST: usize = 48;
+pub const MARKS_MOST: usize = 128;
 pub const GLYPHS_MOST: usize = 1024;
 
 /// Everything here is placed in dots, from the top of the window and
 /// from its middle line: as many pixels each as a 360th of its height, or
 /// a 640th of its width if that is less, and one at the least.
-fn dot((w, h): (u32, u32)) -> i32 {
+pub fn dot((w, h): (u32, u32)) -> i32 {
     (h / 360).min(w / 640).max(1) as i32
 }
 
@@ -114,18 +118,24 @@ fn top(size: (u32, u32)) -> i32 {
     size.1 as i32 / dot(size) / 5
 }
 
-/// The settings' panel: how far each way from the middle line, and from where to where under `top`.
-const PANEL: (i32, i32, i32) = (150, 40, 226);
-/// The slider in it: how far each way its ends are from the middle line, and how far under `top`.
-const SLIDER: (i32, i32) = (110, 94);
+/// The settings' panel: how far each way from the middle line, and how far under `top` it begins.
+const PANEL: (i32, i32) = (150, 36);
+/// The sliders in it: how far under its top the first is, how far apart
+/// they are, and in each how far each way its track goes and how far
+/// under its title that is.
+const FIRST: i32 = 10;
+const APART: i32 = 42;
+const TRACK: (i32, i32) = (110, 13);
+/// And how far under the last of them the keys begin, the button, and the panel's end.
+const UNDER: (i32, i32, i32) = (6, 66, 96);
 
 impl Title {
     pub fn new() -> Title {
-        Title { page: Page::Start, chosen: 0, saved: false, going_in: false }
+        Title { page: Page::Start, chosen: 0, held: None, saved: false, going_in: false }
     }
 
     pub fn open(&mut self, page: Page) {
-        (self.page, self.chosen) = (page, 0);
+        (self.page, self.chosen, self.held) = (page, 0, None);
     }
 
     /// The page's buttons, from the top down: none once one that goes into the game has been pressed.
@@ -139,57 +149,67 @@ impl Title {
         }
     }
 
+    /// And its sliders, over the buttons.
+    pub fn sliders(&self) -> &'static [Slider] {
+        if self.page == Page::Settings { &[Slider::Detail] } else { &[] }
+    }
+
+    /// Where the title of slider `k` is, under `top`: the one after the last is where what is under them begins.
+    fn title_of(k: usize) -> i32 {
+        PANEL.1 + FIRST + APART * k as i32
+    }
+
+    /// Where the track of slider `k` is.
+    pub fn track(&self, size: (u32, u32), k: usize) -> Track {
+        Track { half: TRACK.0, y: top(size) + Title::title_of(k) + TRACK.1 }
+    }
+
     /// Where button `k` is, in dots: how far each way from the middle line, and from where to where.
     fn place(&self, size: (u32, u32), k: usize) -> (i32, i32, i32) {
         let (half, under) = match self.page {
             Page::Start => (60, 54),
             Page::Erase => (100, 84),
-            Page::Settings => (60, 196),
+            Page::Settings => (60, Title::title_of(self.sliders().len()) + UNDER.1),
         };
         let y = top(size) + under + 28 * k as i32;
         (half, y, y + 22)
     }
 
-    /// Which of the buttons is at (x, y) of a window of `size`.
-    pub fn at(&self, size: (u32, u32), (x, y): (f64, f64)) -> Option<usize> {
-        let (x, y) = in_dots(size, (x, y));
-        (0..self.buttons().len()).find(|&k| {
-            let (half, from, to) = self.place(size, k);
-            x.abs() < half as f64 && (from as f64..to as f64).contains(&y)
+    /// Which of the sliders and buttons (counted after them) is at `at` in a window of `size`.
+    pub fn at(&self, size: (u32, u32), at: (f64, f64)) -> Option<usize> {
+        let (x, y) = in_dots(size, at);
+        let sliders = self.sliders().len();
+        (0..sliders).find(|&k| self.track(size, k).at(size, at, false).is_some()).or_else(|| {
+            (0..self.buttons().len()).find(|&k| {
+                let (half, from, to) = self.place(size, k);
+                x.abs() < half as f64 && (from as f64..to as f64).contains(&y)
+            }).map(|k| sliders + k)
         })
     }
 }
 
 /// A place in a window of `size` in dots, from its middle line and its top.
-fn in_dots(size: (u32, u32), (x, y): (f64, f64)) -> (f64, f64) {
+pub fn in_dots(size: (u32, u32), (x, y): (f64, f64)) -> (f64, f64) {
     let dot = dot(size) as f64;
     ((x - (size.0 / 2) as f64) / dot, y / dot)
-}
-
-/// Which of `rings::NAMED` the settings' slider says with the mouse at (x, y), if it is on it or has been `held` since it was.
-pub fn detail_at(size: (u32, u32), at: (f64, f64), held: bool) -> Option<usize> {
-    let ((x, y), half) = (in_dots(size, at), SLIDER.0 as f64);
-    let on = x.abs() <= half + 8.0 && (y - (top(size) + SLIDER.1) as f64).abs() <= 8.0;
-    let last = (rings::NAMED.len() - 1) as f64;
-    (held || on).then(|| ((x + half) / (2.0 * half) * last).round().clamp(0.0, last) as usize)
 }
 
 /// What is drawn: the marks, and the lettering they have.
 pub type Marks = (Vec<Mark>, Vec<u32>);
 
 /// The marks made so far.
-struct Sheet {
+pub struct Sheet {
     /// How much of them shows (0 to 1).
     veil: f32,
     dot: i32,
     /// The middle line, in pixels.
     middle: i32,
-    marks: Vec<Mark>,
-    glyphs: Vec<u32>,
+    pub marks: Vec<Mark>,
+    pub glyphs: Vec<u32>,
 }
 
 impl Sheet {
-    fn new(size: (u32, u32), veil: f32) -> Sheet {
+    pub fn new(size: (u32, u32), veil: f32) -> Sheet {
         Sheet { veil, dot: dot(size), middle: size.0 as i32 / 2, marks: Vec::new(), glyphs: Vec::new() }
     }
 
@@ -200,31 +220,31 @@ impl Sheet {
     }
 
     /// A rectangle: from (x, y) to (x, y), in dots.
-    fn put(&mut self, kind: u32, bright: f32, from: (i32, i32), to: (i32, i32)) {
+    pub fn put(&mut self, kind: u32, bright: f32, from: (i32, i32), to: (i32, i32)) {
         let (d, m) = (self.dot, self.middle);
         self.marks.push(Mark { at: [m + from.0 * d, from.1 * d, m + to.0 * d, to.1 * d], kind, dot: d as u32, bright: (bright * self.veil * 255.0) as u32, first: self.glyphs.len() as u32 });
     }
 
     /// Lettering with its top left corner at (x, y), so many dots to the font's own.
-    fn text(&mut self, size: i32, bright: f32, (x, y): (i32, i32), says: &str) {
+    pub fn text(&mut self, size: i32, bright: f32, (x, y): (i32, i32), says: &str) {
         self.put(LETTERS, bright, (x, y), (x + wide(size, says) + size, y + 5 * size));
         self.marks.last_mut().unwrap().dot *= size as u32;
         self.glyphs.extend(says.chars().map(glyph));
     }
 
-    fn centred(&mut self, size: i32, bright: f32, (x, y): (i32, i32), says: &str) {
+    pub fn centred(&mut self, size: i32, bright: f32, (x, y): (i32, i32), says: &str) {
         self.text(size, bright, (x - wide(size, says) / 2, y), says);
     }
 }
 
 /// How many dots wide lettering is.
-fn wide(size: i32, says: &str) -> i32 {
+pub fn wide(size: i32, says: &str) -> i32 {
     (says.len() as i32 * 4 - 1) * size
 }
 
 /// All that is on the title screen in a window of `size`. (Once it has been left its name alone, which fades with the rest.)
-/// `detail`: which of `rings::NAMED` the settings' slider is at, and whether the rings are as that says.
-pub fn marks(size: (u32, u32), title: &Title, loading: &Loading, detail: (usize, bool)) -> Marks {
+/// `along`: how far along the knob of each of its sliders is.
+pub fn marks(size: (u32, u32), title: &Title, loading: &Loading, along: &dyn Fn(Slider) -> f32) -> Marks {
     let top = top(size);
     let mut on = Sheet::new(size, loading.veil);
     on.centred(6, 1.0, (0, top), NAME);
@@ -236,11 +256,11 @@ pub fn marks(size: (u32, u32), title: &Title, loading: &Loading, detail: (usize,
             on.centred(1, 1.0, (0, top + 56), "A NEW GAME TAKES THE PLACE OF THE ONE YOU HAVE:");
             on.centred(1, 1.0, (0, top + 66), "WHAT YOU DUG AND BUILT WILL BE GONE");
         }
-        Page::Settings => settings(&mut on, top, detail),
+        Page::Settings => settings(&mut on, size, title, along),
     }
     for (k, button) in title.buttons().iter().enumerate() {
         let (half, from, to) = title.place(size, k);
-        let chosen = k == title.chosen;
+        let chosen = title.sliders().len() + k == title.chosen;
         on.put(SHADE, 0.45, (-half, from), (half, to));
         if chosen {
             on.put(FILL, 0.22, (-half, from), (half, to));
@@ -260,39 +280,48 @@ pub fn marks(size: (u32, u32), title: &Title, loading: &Loading, detail: (usize,
 }
 
 /// In the game, while more detail comes that has been asked for (`Game::set_detail`): that it does, and how much of it is there.
-pub fn coming(size: (u32, u32), done: f32) -> Marks {
-    let mut on = Sheet::new(size, 1.0);
+pub fn coming(on: &mut Sheet, done: f32) {
     on.put(SHADE, 0.45, (-40, 6), (40, 24));
     on.centred(1, 0.9, (0, 10), "LOADING DETAIL");
     on.bar(32, 18, done);
-    (on.marks, on.glyphs)
 }
 
-/// The settings: a panel with the slider of how far the detail goes, and the keys.
-fn settings(on: &mut Sheet, top: i32, (step, named): (usize, bool)) {
-    let (half, from, to) = PANEL;
+/// The settings: a panel with the sliders, what each is, and what it costs where it is, and the keys.
+fn settings(on: &mut Sheet, size: (u32, u32), title: &Title, along: &dyn Fn(Slider) -> f32) {
+    let (top, (half, from)) = (top(size), PANEL);
     let left = 14 - half;
-    on.put(SHADE, 0.6, (-half, top + from), (half, top + to));
-    on.put(FRAME, 0.3, (-half, top + from), (half, top + to));
-    on.text(2, 1.0, (left, top + from + 8), "SETTINGS");
-    on.text(1, 1.0, (left, top + from + 28), "DETAIL DISTANCE");
-    if !named {
-        let says = format!("RINGS {}", rings::told(" "));
-        on.text(1, 0.6, (-left - wide(1, &says), top + from + 28), &says);
+    let under = top + Title::title_of(title.sliders().len());
+    on.put(SHADE, 0.6, (-half, top + from), (half, under + UNDER.2));
+    on.put(FRAME, 0.3, (-half, top + from), (half, under + UNDER.2));
+    for (k, &slider) in title.sliders().iter().enumerate() {
+        let (y, at) = (top + Title::title_of(k), along(slider));
+        if k == title.chosen {
+            on.put(FILL, 0.03, (left - 6, y - 5), (6 - left, y + APART - 6));
+        }
+        let (name, what, cost) = about(slider, at);
+        on.text(1, 1.0, (left, y), name);
+        on.text(1, 0.6, (left + wide(1, name) + 9, y), &what);
+        title.track(size, k).draw(on, slider, at, Default::default());
+        on.centred(1, 0.6, (0, y + TRACK.1 + sliders::WORDS + 10), cost);
     }
-    on.text(1, 0.6, (left, top + from + 37), "HOW FAR AROUND YOU THINGS KEEP THEIR FINE DETAIL");
-    let (reach, y) = (SLIDER.0, top + SLIDER.1);
-    let at = |step: usize| 2 * reach * step as i32 / (rings::NAMED.len() as i32 - 1) - reach;
-    on.put(FILL, 0.5, (-reach, y), (reach + 1, y + 1));
-    for (k, named) in rings::NAMED.iter().enumerate() {
-        on.put(FILL, 0.5, (at(k), y - 2), (at(k) + 1, y + 3));
-        on.centred(1, if k == step { 1.0 } else { 0.5 }, (at(k), y + 9), named.0);
-    }
-    on.put(FILL, 1.0, (at(step) - 1, y - 5), (at(step) + 2, y + 6));
-    on.centred(1, 0.6, (0, y + 21), COSTS[step]);
-    on.put(FILL, 0.3, (left, y + 32), (-left, y + 33));
+    on.put(FILL, 0.3, (left, under - 1), (-left, under));
     for (k, keys) in KEYS.iter().enumerate() {
-        on.text(1, 0.8, (left, y + 40 + 8 * k as i32), keys);
+        on.text(1, 0.8, (left, under + UNDER.0 + 8 * k as i32), keys);
+    }
+}
+
+/// What a slider of the settings is called there, what that means, and what it asks of the machine `along` its track.
+fn about(slider: Slider, along: f32) -> (&'static str, String, &'static str) {
+    let step = |most: usize| (along * (most - 1) as f32).round() as usize;
+    match slider {
+        Slider::Detail => {
+            let (nearest, named) = rings::named();
+            let at = step(COSTS.len());
+            // (Rings that `--rings` has made, and the knob still there: they are told as they are.)
+            let what = if named || at != nearest { "HOW FAR AROUND YOU THINGS KEEP THEIR FINE DETAIL".into() } else { format!("RINGS {}", rings::told(" ")) };
+            ("DETAIL DISTANCE", what, COSTS[at])
+        }
+        _ => unreachable!("not in the settings"),
     }
 }
 
@@ -307,12 +336,12 @@ mod tests {
 
     fn shown(size: (u32, u32), title: &Title, step: usize) -> Marks {
         let loading = Loading { done: 0.5, says: "GROWING THE TREES: TALL OAK 3 OF 5, HALF GROWN".into(), once: true, ready: false, veil: 1.0 };
-        marks(size, title, &loading, (step, false))
+        marks(size, title, &loading, &|_| step as f32 / (rings::NAMED.len() - 1) as f32)
     }
 
     /// Every page there is, with a game to go on with and without.
     fn pages() -> impl Iterator<Item = Title> {
-        [Page::Start, Page::Erase, Page::Settings].into_iter().flat_map(|page| [false, true].map(|saved| Title { page, chosen: 0, saved, going_in: false }))
+        [Page::Start, Page::Erase, Page::Settings].into_iter().flat_map(|page| [false, true].map(|saved| Title { page, saved, ..Title::new() }))
     }
 
     /// All of a page is sent to the shader, and all of it is in the window, nothing written over anything else.
@@ -353,17 +382,22 @@ mod tests {
                 let frames: Vec<[i32; 4]> = marks.iter().filter(|mark| mark.kind == FRAME).map(|mark| mark.at).skip((title.page == Page::Settings) as usize).collect();
                 assert_eq!(frames.len(), title.buttons().len());
                 for (k, frame) in frames.into_iter().enumerate() {
-                    assert_eq!(title.at(size, middle(frame)), Some(k));
+                    assert_eq!(title.at(size, middle(frame)), Some(title.sliders().len() + k));
                     assert_eq!(title.at(size, (frame[0] as f64 - 2.0, middle(frame).1)), None);
                 }
             }
             let title = Title { page: Page::Settings, ..Title::new() };
             for step in 0..rings::NAMED.len() {
-                let knob = shown(size, &title, step).0.into_iter().find(|mark| mark.kind == FILL && mark.at[2] - mark.at[0] == 3 * dot(size)).expect("a knob").at;
-                assert_eq!(detail_at(size, middle(knob), false), Some(step));
-                assert_eq!(title.at(size, middle(knob)), None);
-                assert_eq!(detail_at(size, (middle(knob).0, 0.0), true), Some(step));
-                assert_eq!(detail_at(size, (middle(knob).0, 0.0), false), None);
+                let knobs: Vec<[i32; 4]> = shown(size, &title, step).0.into_iter().filter(|mark| mark.kind == FILL && mark.at[2] - mark.at[0] == 3 * dot(size)).map(|mark| mark.at).collect();
+                assert_eq!(knobs.len(), title.sliders().len());
+                for (k, knob) in knobs.into_iter().enumerate() {
+                    let track = title.track(size, k);
+                    let says = |at, held| track.at(size, at, held).map(|along| (along * (rings::NAMED.len() - 1) as f32).round() as usize);
+                    assert_eq!(title.at(size, middle(knob)), Some(k));
+                    assert_eq!(says(middle(knob), false), Some(step));
+                    assert_eq!(says((middle(knob).0, 0.0), true), Some(step));
+                    assert_eq!(says((middle(knob).0, 0.0), false), None);
+                }
             }
         }
     }

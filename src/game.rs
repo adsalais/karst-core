@@ -6,7 +6,8 @@ use crate::trees;
 use crate::edits::{self, Edit, Shape};
 use crate::ground;
 use crate::gpu::{Drawn, Renderer, View};
-use crate::hud::{self, Clock, Screen, Slider};
+use crate::hud::{Clock, Screen};
+use crate::sliders::{self, Slider};
 use crate::viewer::{Entry, MENU};
 use crate::rings;
 use crate::store::{self, Player};
@@ -267,14 +268,15 @@ impl Game {
 
     /// The mouse has let go of a slider.
     pub fn let_go(&mut self, r: &mut Renderer) {
+        self.title.held = None;
         if let Some(step) = self.wished.take() {
             self.set_detail(step, r);
         }
     }
 
-    /// Which of `rings::NAMED` the slider of the detail is at, and whether the rings are as that says.
-    fn detail(&self) -> (usize, bool) {
-        self.wished.map_or_else(rings::named, |step| (step, true))
+    /// Which of `rings::NAMED` the slider of the detail is at.
+    fn detail(&self) -> usize {
+        self.wished.unwrap_or_else(|| rings::named().0)
     }
 
     /// A button of the title screen is pressed.
@@ -293,37 +295,52 @@ impl Game {
         }
     }
 
-    /// The mouse has moved to `at` over the title screen, in a window of `size`: the button it is on is the one chosen.
+    /// The mouse has moved to `at` over the title screen, in a window of `size`: the slider or button it is on is the one chosen, and a slider it holds follows it.
     pub fn title_point(&mut self, size: (u32, u32), at: (f64, f64)) {
         self.title.chosen = self.title.at(size, at).unwrap_or(self.title.chosen);
-        if self.wished.is_some() {
-            self.wished = title::detail_at(size, at, true);
+        if let Some(k) = self.title.held {
+            self.title_slide(size, k, at);
         }
     }
 
-    /// And is pressed there: on a button, or on the settings' slider.
+    /// And is pressed there: on a button, or on one of the settings' sliders.
     pub fn title_click(&mut self, size: (u32, u32), at: (f64, f64), r: &mut Renderer) {
-        if let Some(k) = self.title.at(size, at) {
-            self.press(self.title.buttons()[k], r);
-        } else if self.title.page == Page::Settings {
-            self.wished = title::detail_at(size, at, false);
+        let Some(k) = self.title.at(size, at) else { return };
+        match k.checked_sub(self.title.sliders().len()) {
+            Some(button) => self.press(self.title.buttons()[button], r),
+            None => {
+                self.title.held = Some(k);
+                self.title_slide(size, k, at);
+            }
         }
     }
 
-    /// A key on the title screen: the arrows choose, Space or Enter presses, Esc goes back.
+    /// Slider `k` of the title screen is put where the mouse is.
+    fn title_slide(&mut self, size: (u32, u32), k: usize, at: (f64, f64)) {
+        if let Some(along) = self.title.track(size, k).at(size, at, true) {
+            self.slide(self.title.sliders()[k], along);
+        }
+    }
+
+    /// A key on the title screen: the arrows up and down choose, those to the sides move a slider by a step, Space or Enter presses, Esc goes back.
     pub fn title_key(&mut self, key: KeyCode, r: &mut Renderer) {
-        let (buttons, step) = (self.title.buttons(), rings::named().0);
+        let (sliders, buttons, chosen) = (self.title.sliders(), self.title.buttons(), self.title.chosen);
+        let rows = sliders.len() + buttons.len();
         match key {
             KeyCode::Escape => {
                 self.title.going_in = false;
                 self.title.open(Page::Start);
             }
-            KeyCode::ArrowLeft if self.title.page == Page::Settings => self.set_detail(step.saturating_sub(1), r),
-            KeyCode::ArrowRight if self.title.page == Page::Settings => self.set_detail((step + 1).min(rings::NAMED.len() - 1), r),
             _ if buttons.is_empty() => {}
-            KeyCode::ArrowUp => self.title.chosen = (self.title.chosen + buttons.len() - 1) % buttons.len(),
-            KeyCode::ArrowDown => self.title.chosen = (self.title.chosen + 1) % buttons.len(),
-            KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter => self.press(buttons[self.title.chosen], r),
+            KeyCode::ArrowLeft | KeyCode::ArrowRight if chosen < sliders.len() => {
+                let step = 1.0 / (sliders[chosen].words(Default::default()).len() - 1) as f32;
+                let along = self.along(sliders[chosen]) + if key == KeyCode::ArrowLeft { -step } else { step };
+                self.slide(sliders[chosen], along.clamp(0.0, 1.0));
+                self.let_go(r);
+            }
+            KeyCode::ArrowUp => self.title.chosen = (chosen + rows - 1) % rows,
+            KeyCode::ArrowDown => self.title.chosen = (chosen + 1) % rows,
+            KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter if chosen >= sliders.len() => self.press(buttons[chosen - sliders.len()], r),
             _ => {}
         }
     }
@@ -394,11 +411,11 @@ impl Game {
             Slider::Date => self.month.rem_euclid(12.0) / 12.0,
             // (The knob follows the sky to where it was put, it does not jump there.)
             Slider::Weather => self.weather.now,
-            Slider::Temp => (self.weather.temp - hud::TEMP_LOW) / (hud::TEMP_HIGH - hud::TEMP_LOW),
-            Slider::Detail => self.detail().0 as f32 / (rings::NAMED.len() - 1) as f32,
-            Slider::Snow => self.weather.snow[0] / hud::SNOW_MOST,
-            Slider::Seed => self.tree.0 as f32 / hud::SEEDS as f32,
-            Slider::Age => (self.tree.1 - hud::AGE_LEAST) / (1.0 - hud::AGE_LEAST),
+            Slider::Temp => (self.weather.temp - sliders::TEMP_LOW) / (sliders::TEMP_HIGH - sliders::TEMP_LOW),
+            Slider::Detail => self.detail() as f32 / (rings::NAMED.len() - 1) as f32,
+            Slider::Snow => self.weather.snow[0] / sliders::SNOW_MOST,
+            Slider::Seed => self.tree.0 as f32 / sliders::SEEDS as f32,
+            Slider::Age => (self.tree.1 - sliders::AGE_LEAST) / (1.0 - sliders::AGE_LEAST),
         }
     }
 
@@ -407,28 +424,31 @@ impl Game {
     /// just gone down. Whether it was on one.
     pub fn slide_at(&mut self, size: (u32, u32), cursor: Option<(f64, f64)>, drag: &mut Option<usize>, press: bool) -> bool {
         let Some((x, y)) = cursor else { return false };
-        let Some((slider, along)) = crate::hud::slider_at(size.0, size.1, x, y, if press { None } else { *drag }, self.sliders().len()) else { return false };
-        self.slide(slider, along);
-        *drag = Some(slider);
+        let sliders = self.sliders();
+        let held = if press { None } else { *drag };
+        let found = sliders::tracks(size, sliders.len()).iter().enumerate().find_map(|(k, track)| Some((k, track.at(size, (x, y), held == Some(k))?)).filter(|_| held.is_none_or(|held| held == k)));
+        let Some((k, along)) = found else { return false };
+        self.slide(sliders[k], along);
+        *drag = Some(k);
         true
     }
 
-    /// Slider `slider` of `sliders` has been put at `along` (0 to 1): the
+    /// A slider has been put at `along` (0 to 1): the
     /// time of day, by minutes, the date, by days, the weather, which is
     /// then held there, the temperature at the lake, by degrees, how far
     /// the detail goes, once the mouse lets go of it, how much snow lies, by half centimetres, the tree's seed, or its age, by
     /// twentieths.
-    fn slide(&mut self, slider: usize, along: f32) {
+    fn slide(&mut self, slider: Slider, along: f32) {
         let before = self.tree;
-        match self.sliders()[slider] {
+        match slider {
             Slider::Time => self.hour = Some((along * 1440.0).round().min(1439.0) / 60.0),
             Slider::Date => self.month = (along * 360.0).round().min(359.0) / 30.0,
             Slider::Weather => self.weather.manual = Some(along),
-            Slider::Temp => self.weather.set_temp((hud::TEMP_LOW + along * (hud::TEMP_HIGH - hud::TEMP_LOW)).round()),
+            Slider::Temp => self.weather.set_temp((sliders::TEMP_LOW + along * (sliders::TEMP_HIGH - sliders::TEMP_LOW)).round()),
             Slider::Detail => self.wished = Some((along * (rings::NAMED.len() - 1) as f32).round() as usize),
-            Slider::Snow => self.weather.snow_held = Some((along * hud::SNOW_MOST * 2.0).round() / 2.0),
-            Slider::Seed => self.tree.0 = (along * hud::SEEDS as f32).round() as u32,
-            Slider::Age => self.tree.1 = ((hud::AGE_LEAST + along * (1.0 - hud::AGE_LEAST)) * 20.0).round() / 20.0,
+            Slider::Snow => self.weather.snow_held = Some((along * sliders::SNOW_MOST * 2.0).round() / 2.0),
+            Slider::Seed => self.tree.0 = (along * sliders::SEEDS as f32).round() as u32,
+            Slider::Age => self.tree.1 = ((sliders::AGE_LEAST + along * (1.0 - sliders::AGE_LEAST)) * 20.0).round() / 20.0,
         }
         if self.tree != before {
             self.rescene();
@@ -566,12 +586,20 @@ impl Game {
         let draws: &[_] = if self.bare && self.viewer.is_none() { &[] } else { &self.streamer.drawn };
         let playing = loading.is_none() && self.held_at.is_none();
         let size = (r.width, r.height);
-        let marks = match (&loading, self.coming) {
-            (Some(loading), _) => title::marks(size, &self.title, loading, self.detail()),
-            (None, Some(done)) => title::coming(size, done),
-            (None, None) => Default::default(),
+        let marks = if let Some(loading) = &loading {
+            title::marks(size, &self.title, loading, &|slider| self.along(slider))
+        } else {
+            let mut on = title::Sheet::new(size, 1.0);
+            if let Some(done) = self.coming {
+                title::coming(&mut on, done);
+            }
+            if playing && self.clock && self.sliders {
+                let shown: Vec<_> = self.sliders().into_iter().map(|slider| (slider, self.along(slider))).collect();
+                sliders::draw(&mut on, size, &shown, sliders::Now { month: self.month.rem_euclid(12.0), snowing: self.weather.snowing_at(above_lake) });
+            }
+            (on.marks, on.glyphs)
         };
-        let screen = Screen { crosshair: playing && self.crosshair, clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp - weather::LAPSE * above_lake, word: wx[6][1] as u32 }), sliders: if playing && self.clock && self.sliders { self.sliders().into_iter().map(|s| (s, self.along(s))).collect() } else { Vec::new() }, menu: self.viewer.filter(|_| playing).map(|line| (line, self.menu_scroll)), marks, loading, readout: self.readout.then_some(&self.lines[..]) };
+        let screen = Screen { crosshair: playing && self.crosshair, clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp - weather::LAPSE * above_lake, word: wx[6][1] as u32 }), menu: self.viewer.filter(|_| playing).map(|line| (line, self.menu_scroll)), marks, loading, readout: self.readout.then_some(&self.lines[..]) };
         if let Some(forest) = &mut self.forest {
             // (The land shows all it made again for a change at once: its trees with it.)
             if !self.handing.is_empty() && self.streamer.remaking() == 0 {

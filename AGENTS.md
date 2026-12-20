@@ -1119,8 +1119,8 @@ Update this list with each piece.
   `shaders/sky.wgsl`, with the noise of `clouds.rs`); the plain sky and
   the main light's colour are in `shaders/air.wgsl`, and light the
   ground. The clock in the top right corner, and while the mouse is free
-  sliders at the bottom, the time of day and the date first (`hud.rs`
-  says where they are, `shaders/blit.wgsl` draws them); `--hour`,
+  sliders at the bottom, the time of day and the date first
+  (`sliders.rs`); `--hour`,
   `--month`, and `--ui` for a picture with them. Until a slider or
   `--hour` sets the hour the sun is where it was placed by hand, as
   before. Rays go to the sun or the moon only, and none where there is
@@ -1613,7 +1613,16 @@ Update this list with each piece.
   places. Something new on it is a mark or a button there, and nothing in
   the shader. How far the detail goes is kept in the save, through a new
   game too (`store::detail`); `--rings` goes over it.
-- The readout, the clock and the sliders: their texts in `hud.rs`, drawn
+- The sliders, the game's, the viewer's and the settings': `sliders.rs`,
+  marks like the title screen's. A slider says in words what it goes
+  between, and its ticks are where those words change and not the same
+  way apart: sunrise and sunset of the day, the first days of the
+  seasons, where the sky has another word for itself. They are worked
+  out from what the world itself goes by (`sky::day`, `weather::FAIR` and
+  on): never written a second time. At 1920 x 1080 the display pass is
+  0.32 ms with them for 0.25 when the shader drew them, while the mouse
+  is free.
+- The readout and the clock: their texts in `hud.rs`, drawn
   by `shaders/blit.wgsl` too. `--overlay` and `--ui` put them in a
   picture, `--page` and `--loading F` the title screen.
 - The camera, walking and flying: `game.rs`. The window, the keys and the

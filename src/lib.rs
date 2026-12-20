@@ -106,6 +106,7 @@ mod octree;
 mod rings;
 mod shapes;
 mod sky;
+mod sliders;
 mod store;
 mod stream;
 mod walk;
