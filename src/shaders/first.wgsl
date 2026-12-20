@@ -1,7 +1,7 @@
-// The sun's light for one pixel in four: the first of each two by two
-// (the pixel at twice this one's place), in a picture half as wide and
-// half as high. light.wgsl gives the pixels between them what these
-// say. (rays.wgsl comes before this file.)
+// The sun's light for one pixel in so many across and down (`SHADOWS`
+// in gpu.rs), the first of each two by two or three by two, in a picture
+// as many times less wide and less high. light.wgsl gives the
+// pixels between them what these say. (rays.wgsl comes before this file.)
 
 @group(1) @binding(0) var place: texture_2d<f32>;    // what mesh.wgsl drew: see `Drawn` there
 @group(1) @binding(1) var facing: texture_2d<f32>;
@@ -19,9 +19,10 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 @fragment
 fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // (After the point of the width is the way the wood runs: see mesh.wgsl.)
-    let drawn = textureLoad(place, vec2<i32>(fc.xy) * 2, 0);
+    let px = vec2<i32>(fc.xy) * rays_apart();
+    let drawn = textureLoad(place, px, 0);
     let at = vec4<f32>(drawn.xyz, floor(drawn.w));
-    let faces = textureLoad(facing, vec2<i32>(fc.xy) * 2, 0);
+    let faces = textureLoad(facing, px, 0);
     let n = faces.xyz;
     if (at.w == 0.0) {
         return vec4<f32>(-1.0);

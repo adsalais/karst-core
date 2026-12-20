@@ -84,7 +84,8 @@ enum Write {
     Edit(Square, u64, Option<Edit>),
     Made(u64),
     Player(Player),
-    Detail(&'static str),
+    /// How one of the settings is set: which, and the name of what it is at.
+    Setting(&'static str, &'static str),
     Shape([u8; 17], Vec<u8>),
     Listed(Stored),
     Planted(u64, Planted),
@@ -216,7 +217,7 @@ fn write(db: Database, edits: Keyspace, shapes: Keyspace, list: Keyspace, trees:
         Write::Edit(square, number, None) => edits.remove(key(square, number)),
         Write::Made(count) => state.insert("edits made", count.to_le_bytes()),
         Write::Player(player) => state.insert("player", player_bytes(&player)),
-        Write::Detail(name) => state.insert("detail", name),
+        Write::Setting(which, name) => state.insert(which, name),
         Write::Shape(key, bytes) => shapes.insert(key, bytes),
         Write::Listed(shape) => list.insert(shape.id.to_be_bytes(), stored_bytes(&shape)),
         Write::Planted(number, tree) => trees.insert(number.to_be_bytes(), planted_bytes(&tree)),
@@ -442,13 +443,15 @@ pub fn keep_player(player: Player) {
     send(true, Write::Player(player));
 }
 
-/// How far the detail goes, as last set: one of the names in `rings::NAMED`.
-pub fn detail() -> Option<String> {
-    String::from_utf8(SAVE.get()?.state.get("detail").ok()??.to_vec()).ok()
+/// How a setting was last set: one of the names there are for it. `DETAIL`, how far the detail goes (`rings::NAMED`); `SHADOWS`, how many rays the sun's shadows are made of (`gpu::SHADOWS`).
+pub fn setting(which: &str) -> Option<String> {
+    String::from_utf8(SAVE.get()?.state.get(which).ok()??.to_vec()).ok()
 }
+pub const DETAIL: &str = "detail";
+pub const SHADOWS: &str = "shadows";
 
-pub fn keep_detail(name: &'static str) {
-    send(true, Write::Detail(name));
+pub fn keep_setting(which: &'static str, name: &'static str) {
+    send(true, Write::Setting(which, name));
 }
 
 /// The game in the save is taken out, for a new one. (Waits until it is: what is read after must not be what was there.)
