@@ -1026,6 +1026,19 @@ Weighed and not made:
     one that has fewer than three: 1.4 to 4.6 ms;
   - with that, the rays of the two frames before rather than of one (which
     is what was taken: 3 and 7): 2 and 6, for up to 0.8 ms more.
+- For the patches of leaves that went brighter and darker at few rays
+  toward the sun (what was taken: the rays by how near their leaves are;
+  an oak at one in nine, standing, 1280 x 720: how far squares of 8 pixels
+  go up and down, on average and the worst, 0.23 and 5.3 levels before,
+  0.17 and 1.9 with it, 0.17 and 1.8 with a ray for every pixel):
+  - the rays of the leaves begun from fixed points in the crown, 32 cm
+    apart: 0.24 and 7.6, and with the rays by nearness too nothing more;
+  - every pixel of a square having the ray in its turn, frame by frame
+    (merged, and taken out with this): 0.23 and 5.3 for 0.20 and 2.6 with the same pixel
+    each time, nothing either way with the rays by nearness, and no fewer
+    holes in thin shadows;
+  - near as 20 or 60 cm rather than 10: as calm standing; moving, 0.72 and
+    0.88 levels from a frame to the next for 0.60.
 
 # What has been migrated
 
@@ -1083,10 +1096,16 @@ Update this list with each piece.
   place was in its picture: what sun a place gets is the same in both, so
   they are read as this frame's are, by where they lie and which way they
   face, and nothing older is kept: no trail, no denoiser. Which pixel of
-  a square has the ray goes by the square's place and by the frame
-  (`ray_pixel` in `globals.wgsl`), so that every row and column has its
+  a square has the ray goes by the square's place (`ray_pixel` in
+  `globals.wgsl`), so that every row and column has its
   share: with the first pixel of each the rays were on every second row,
   and the shadow of a thin stem came and went as the camera moved.
+  Leaves take the light of the rays' leaves by how near those are in the
+  world (`LEAF_NEAR` in `light.wgsl`), not all alike: between an outer
+  leaf and one deep in the crown, seen through a gap beside it, the light
+  has nothing in common, and patches of leaves and ferns went brighter
+  and darker even under a standing camera, as each frame's shift of a
+  part of a pixel sent other rays through the gaps.
   Light pass 10.30 to 10.49 ms against 20.15 to 20.73 looking down a
   slope the sun grazes, 1.63 to 1.76 against 2.01 to 2.04 at the start,
   4.00 to 4.23 against 4.49 to 4.55 on the cluttered scene from above;
@@ -1421,7 +1440,7 @@ Update this list with each piece.
 - Which pixels send their own ray toward the sun (light.wgsl): a
   pixel takes the light of those of the nine rays round it that are
   of its own surface, if three at least are and they agree; a leaf
-  takes what the leaves round it get. All nine had to be of its
+  takes what the leaves near it get (below). All nine had to be of its
   surface and agree, and in a wood, where every other pixel is an
   outline or a leaf, nearly every pixel sent its own: 12.7 of the
   pass's 17.8 ms with 100 trees. They agree, too, when none gets more
