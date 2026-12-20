@@ -211,6 +211,7 @@ impl Part {
 /// The surface made by the graphics card (mesher.rs) comes a frame or
 /// two after it is asked for: `waiting` until then
 /// (`Renderer::surface`).
+#[derive(Clone)]
 pub struct ChunkMesh {
     parts: [Option<Part>; 2],
     /// The mesher's ticket for its surface, while it has not come.
@@ -236,15 +237,13 @@ impl ChunkMesh {
     }
 }
 
-/// A chunk to draw: its ring, which chunk of the ring it is, whether it
-/// stands in for the ring before (see `Streamer::draws`), and its mesh.
-pub struct Draw<'a> {
+/// A chunk to draw: its ring, which chunk of the ring it is, and its mesh.
+pub struct Draw {
     pub ring: usize,
     pub chunk: IVec3,
-    pub stands_in: bool,
     /// Drawn behind the finer cubes that are in its place, to show through where they do not quite meet their neighbours.
     pub under: bool,
-    pub mesh: &'a ChunkMesh,
+    pub mesh: ChunkMesh,
 }
 
 pub struct View {
@@ -391,6 +390,7 @@ pub struct Renderer {
     /// The slab what `meshes_to_send` holds is for.
     slab_to_send: usize,
     nodes_to_send: ToSend,
+    grid_to_send: ToSend,
     pub width: u32,
     pub height: u32,
 }
@@ -934,7 +934,7 @@ impl Renderer {
             ms: [0.0; 3],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), width, height }
     }
 
     /// The window has changed size.
@@ -1120,11 +1120,12 @@ impl Renderer {
             self.meshes_to_send.send(&self.queue, slab);
         }
         self.nodes_to_send.send(&self.queue, &self.nodes);
+        self.grid_to_send.send(&self.queue, &self.grid);
     }
 
-    /// Writes ring `l`'s part of the grid (`Streamer::grid`).
-    pub fn write_grid(&self, l: usize, grid: &[u32]) {
-        self.queue.write_buffer(&self.grid, (l * grid.len()) as u64 * 4, bytemuck::cast_slice(grid));
+    /// Writes places of the rings' grids, one ring's after another's, from place `start` on (`Streamer::grids`).
+    pub fn write_grid(&mut self, start: usize, places: &[u32]) {
+        self.grid_to_send.add(&self.queue, &self.grid, start as u64 * 4, &[bytemuck::cast_slice(places)]);
     }
 
     /// Writes some cells of a map of the ground (ground.rs).
@@ -1163,7 +1164,7 @@ impl Renderer {
     /// `windows` is each ring's window, as the grid was written for it.
     ///
     /// And `trees`, those drawn from what was baked of them.
-    pub fn render(&mut self, view: &View, windows: &[IVec3; RINGS], draws: &[Draw], trees: &Trees, screen: &Screen) -> Drawn {
+    pub fn render(&mut self, view: &View, windows: &[IVec3; RINGS], draws: &[Vec<Draw>], trees: &Trees, screen: &Screen) -> Drawn {
         self.send();
         self.collect_times();
         self.mesh_step();
@@ -1257,7 +1258,7 @@ impl Renderer {
             self.occluders = Some(grid);
         }
         let occluders = self.occluders.as_ref().filter(|_| view.occlusion);
-        for d in draws.iter().filter(|_| !view.voxels) {
+        for d in draws.iter().flatten().filter(|_| !view.voxels) {
             let size = rings::chunk_size(d.ring) as f32;
             let corner = (d.chunk.as_dvec3() * size as f64 - view.eye).as_vec3();
             // (Round the chunk, a ball: out of view if all of it is further from the way the camera looks than the picture's corner.)
@@ -1273,7 +1274,7 @@ impl Renderer {
                 drawn.hidden += 1;
                 continue;
             }
-            seen.push((far, Instance { chunk: corner.extend(rings::cell(d.ring) as f32).to_array(), ring: [d.ring as f32, d.under as u8 as f32, d.mesh.wider.max(1) as f32, 0.0] }, d.mesh));
+            seen.push((far, Instance { chunk: corner.extend(rings::cell(d.ring) as f32).to_array(), ring: [d.ring as f32, d.under as u8 as f32, d.mesh.wider.max(1) as f32, 0.0] }, &d.mesh));
             drawn.chunks += 1;
             drawn.triangles += d.mesh.indices() as usize / 3;
         }

@@ -43,6 +43,11 @@ struct Globals {
 };
 @group(0) @binding(0) var<uniform> globals: Globals;
 // The chunks' octrees (octree.rs), and for every chunk of every ring's
-// window where its octree is (`Streamer::grid`).
+// window where its octree is (`Streamer::grids`; `in_grid`).
 @group(0) @binding(1) var<storage, read> nodes: array<u32>;
 @group(0) @binding(2) var<storage, read> grid: array<u32>;
+
+// The place in `grid` of a chunk of a ring's window, counted from its first.
+fn in_grid(ring: u32, chunk: vec3<u32>) -> u32 {
+    return ((ring * WIDTH + chunk.z) * WIDTH + chunk.x) * WIDTH + chunk.y;
+}

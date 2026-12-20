@@ -312,8 +312,8 @@ fn picture(start: Start, args: &[String], file: &str) {
                 r.read_image();   // (waits for the frame to be drawn, as a window waits for the screen)
                 frames += 1;
                 most_waiting = most_waiting.max(game.streamer.outstanding());
-                lagging += game.streamer.draws().iter().any(|d| d.stands_in) as usize;
                 let by = game.streamer.too_coarse();
+                lagging += !by.is_empty() as usize;
                 stood += by.len();
                 too_coarse += by.iter().copied().max().unwrap_or(0);
                 coarsest = coarsest.max(by.iter().copied().max().unwrap_or(0));
