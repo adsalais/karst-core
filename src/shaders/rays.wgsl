@@ -63,7 +63,7 @@ fn cell_material(cell: u32) -> u32 {
 // air, in a solid cube, or in a chunk that is not there. The way down
 // a chunk's octree is `trace`'s.
 fn cell_at(ring: u32, p: vec3<f32>) -> u32 {
-    if (any(p < vec3<f32>(0.0)) || any(p >= vec3<f32>(CHUNK * f32(WIDTH)))) {
+    if (any(p < vec3<f32>(0.0)) || any(p >= vec3<f32>(CHUNK * f32(window_wide())))) {
         return NO_CELL;
     }
     let chunk = vec3<u32>(p / CHUNK);
@@ -182,7 +182,7 @@ fn fir_whole(up: f32) -> f32 {
     return smoothstep(0.12, 0.35, up);
 }
 fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cubes: bool, inside: u32, leaves_from: f32) -> Hit {
-    let span = CHUNK * f32(WIDTH);   // a window's width in cells
+    let span = CHUNK * f32(window_wide());   // a window's width in cells
     // (Never quite along an axis: no division by nothing.)
     let step_dir = dir + select(vec3<f32>(0.0), vec3<f32>(1e-6), abs(dir) < vec3<f32>(1e-6));
     var hit: Hit;
@@ -453,7 +453,7 @@ fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32, coarser
     leaves_end = 0.0;
     let ring = u32(log2(FOLIAGE_CELL) + 0.5) + coarser;
     let cell = FOLIAGE_CELL * f32(1u << coarser);
-    let span = CHUNK * f32(WIDTH);
+    let span = CHUNK * f32(window_wide());
     let step_dir = dir + select(vec3<f32>(0.0), vec3<f32>(1e-6), abs(dir) < vec3<f32>(1e-6));
     var found = vec3<f32>(0.0);
     var leafy = inside;

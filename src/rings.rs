@@ -49,7 +49,7 @@ pub const CHUNK: i32 = 1 << CHUNK_BITS;
 pub const NAMED: [(&str, &[i32]); 4] = [("low", &[16]), ("medium", &[22]), ("high", &[32]), ("ultra", &[40])];
 
 /// How many chunks wide each ring is, from one side of the ball to the
-/// other. Said once as the program starts, before anything is made.
+/// other. (Changed while the game runs, `Streamer::refit` comes after.)
 static WIDE: [AtomicI32; RINGS] = [const { AtomicI32::new(NAMED[1].1[0]) }; RINGS];
 
 /// Makes the rings as wide as `asked` says (chunks), the finest first:
@@ -79,6 +79,13 @@ pub fn told(between: &str) -> String {
     (0..=last).map(|l| wide(l).to_string()).collect::<Vec<_>>().join(between)
 }
 
+/// Which of `NAMED` the rings are as wide as, or come nearest to; and whether they are just that.
+pub fn named() -> (usize, bool) {
+    let off = |step: usize| (0..RINGS).map(|l| (wide(l) - NAMED[step].1.get(l).or(NAMED[step].1.last()).unwrap()).abs()).sum::<i32>();
+    let nearest = (0..NAMED.len()).min_by_key(|&step| off(step)).unwrap();
+    (nearest, off(nearest) == 0)
+}
+
 /// How many chunks wide ring `l` is.
 pub fn wide(l: usize) -> i32 {
     WIDE[l].load(Relaxed)
@@ -94,6 +101,12 @@ pub fn reach_cm(l: usize) -> f64 {
     reach(l) as f64 * cell(l) as f64
 }
 
+/// How far (cm) from the camera the last ring's window ends, at the most: with the rings as wide as they are, or as any of `NAMED`.
+pub fn farthest() -> i64 {
+    let widest = NAMED.iter().map(|named| named.1[named.1.len() - 1]).fold(wide(RINGS - 1), i32::max);
+    (window_wide(widest) / 2) as i64 * chunk_size(RINGS - 1) as i64
+}
+
 /// How many chunks a ring's window has on each side past those the ring
 /// reaches into: one that is loaded before it is wanted and one that is
 /// kept a while after (`wanted`, `kept`), two for the rest of the cube
@@ -103,7 +116,12 @@ const ROUND: i32 = 5;
 
 /// How wide (in chunks) the window has to be that holds ring `l`.
 pub fn window_for(l: usize) -> i32 {
-    if wide(l) == 0 { 0 } else { 2 * ((wide(l) + 1) / 2 + ROUND) }
+    window_wide(wide(l))
+}
+
+/// The same for a ring `wide` chunks wide.
+fn window_wide(wide: i32) -> i32 {
+    if wide == 0 { 0 } else { 2 * ((wide + 1) / 2 + ROUND) }
 }
 
 /// How wide the rings' windows are: all as wide as the widest ring needs.
@@ -167,13 +185,18 @@ pub fn band(l: usize, cx: i32, cz: i32, cam: DVec3, margin: f32) -> (i32, i32) {
 /// Is the column of ring `l` to be loaded? If the ring reaches into it, or
 /// will within a chunk's walk.
 pub fn wanted(l: usize, cx: i32, cz: i32, cam: DVec3) -> bool {
-    wide(l) > 0 && cube_off(l, cx, cz, cam) < reach(l) + CHUNK as f32
+    within(l, cx, cz, cam, 1.0)
+}
+
+/// Is the column of ring `l` no more than `margin` chunks past where the ring reaches?
+pub fn within(l: usize, cx: i32, cz: i32, cam: DVec3, margin: f32) -> bool {
+    wide(l) > 0 && cube_off(l, cx, cz, cam) < reach(l) + margin * CHUNK as f32
 }
 
 /// Is the column of ring `l` to be kept, once loaded? A chunk further than
 /// it is wanted from, so that a step back and forth does not load it again.
 pub fn kept(l: usize, cx: i32, cz: i32, cam: DVec3) -> bool {
-    wide(l) > 0 && cube_off(l, cx, cz, cam) < reach(l) + 2.0 * CHUNK as f32
+    within(l, cx, cz, cam, 2.0)
 }
 
 #[cfg(test)]

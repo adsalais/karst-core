@@ -1095,7 +1095,7 @@ pub struct Making {
     /// Of each tree, in the order of `id`: still to be made (0), being made (1), or in the store (2).
     trees: Arc<Vec<AtomicU8>>,
     threads: Vec<std::thread::JoinHandle<fjall::Result<()>>>,
-    /// The tree the loading screen names, and since when (`says`).
+    /// The tree the title screen names, and since when (`says`).
     named: Option<(usize, std::time::Instant)>,
 }
 
@@ -1158,7 +1158,7 @@ impl Making {
         self.trees.iter().filter(|state| state.load(Ordering::Relaxed) == 2).count() as f32 / self.trees.len() as f32
     }
 
-    /// Which tree is being made, for the loading screen: of those at
+    /// Which tree is being made, for the title screen: of those at
     /// work on, the one begun last, and another no sooner than
     /// `NAMED_FOR` later. (220 are made in 11 to 12 s, too many to
     /// read. Each named until it was done, a fir or a tall oak stood

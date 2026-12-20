@@ -833,6 +833,11 @@ impl Streamer {
     /// Brings what is loaded to where the camera is: drops the columns no
     /// longer kept and asks for those now wanted.
     pub fn set_camera(&mut self, eye: DVec3) {
+        self.follow(eye, 2.0);
+    }
+
+    /// The same, keeping what is within `keep` chunks past the rings: two, or the one that is wanted.
+    fn follow(&mut self, eye: DVec3, keep: f32) {
         let Streamer { shared, width, windows, last, columns, asked, changed, stale, rings: loaded, parked, parked_bytes, found, remade, gone, .. } = self;
         // (A chunk no longer shown is kept on the graphics card, but not one a change by hand has reached.)
         let mut park = |place: Place, chunk: Chunk, parked: &mut HashMap<Place, Chunk>, parked_bytes: &mut u64| {
@@ -859,7 +864,7 @@ impl Streamer {
                 continue;
             }
             last[l] = eye;
-            let stays = |&(ring, cx, cz): &Key| ring != l || rings::kept(l, cx, cz, eye);
+            let stays = |&(ring, cx, cz): &Key| ring != l || rings::within(l, cx, cz, eye, keep);
             // (What a ring no longer shows stays on the graphics card: `parked`.)
             columns.retain(|key, stored| {
                 if !stays(key) {
@@ -875,7 +880,7 @@ impl Streamer {
             // loses those that are no longer kept and is asked for those
             // now wanted that it has not.
             for (key, stored) in columns.iter_mut().filter(|(key, _)| key.0 == l) {
-                let kept = rings::band(l, key.1, key.2, eye, 2.0);
+                let kept = rings::band(l, key.1, key.2, eye, keep);
                 for cy in stored.chunks.keys().copied().filter(|cy| !(kept.0..=kept.1).contains(cy)).collect::<Vec<_>>() {
                     let chunk = stored.chunks.remove(&cy).unwrap();
                     park((l, key.1, cy, key.2), chunk, parked, parked_bytes);
@@ -1219,6 +1224,48 @@ impl Streamer {
         self.gone.extend(shown.chain(old.parked.drain().map(|(_, chunk)| chunk)).chain(old.remade.drain().filter_map(|(_, chunk)| chunk)).chain(old.gone.drain(..)));
     }
 
+    /// The rings have been made wider or narrower (`rings::set`), with the world loaded: what they still show
+    /// stays as it is, and what they now lack is asked for. Only the octrees' place on the graphics card
+    /// changes size, and each chunk's is moved to the new one, one after the other.
+    pub fn refit(&mut self, r: &mut Renderer) {
+        self.width = rings::window_width();
+        (self.last, self.stale) = ([DVec3::INFINITY; RINGS], [true; RINGS]);
+        // (Kept the two chunks past the rings as at a walk, what 22 chunks wide left of itself was more than there is room for at 16:
+        // 171 octrees were left out. And nothing is asked for if nothing has been yet: the baked trees may still be in the making.)
+        if self.windows[0] != IVec3::MAX {
+            self.follow(self.eye, 1.0);
+        }
+        for chunk in self.gone.drain(..) {
+            let_go(chunk, &mut self.space, r);
+        }
+        let room = nodes() as u32;
+        let takes = |chunk: &Chunk| chunk.nodes as u64;
+        let shown: u64 = self.columns.values().flat_map(|column| column.chunks.values()).map(takes).sum();
+        if shown + self.parked.values().map(takes).sum::<u64>() > room as u64 {
+            release(&mut self.parked, &mut self.parked_bytes, &mut self.space, r, self.eye, 0);
+        }
+        let Streamer { columns, parked, remade, .. } = self;
+        let mut all: Vec<&mut Chunk> = columns.values_mut().flat_map(|column| column.chunks.values_mut()).chain(parked.values_mut()).chain(remade.values_mut().flatten()).filter(|chunk| chunk.nodes > 0).collect();
+        all.sort_unstable_by_key(|chunk| chunk.voxels);
+        let (mut at, mut moved) = (0, Vec::<(u32, u32, u32)>::new());
+        for chunk in all {
+            if at + chunk.nodes > room {
+                (chunk.voxels, chunk.nodes) = (EMPTY, 0);
+                self.left_out += 1;
+                continue;
+            }
+            // (Those that were next to each other go in one piece.)
+            match moved.last_mut().filter(|(from, _, count)| from + count == chunk.voxels) {
+                Some(piece) => piece.2 += chunk.nodes,
+                None => moved.push((chunk.voxels, at, chunk.nodes)),
+            }
+            chunk.voxels = at;
+            at += chunk.nodes;
+        }
+        self.space = Space { free: vec![(at, room - at)] };
+        r.refit(&moved);
+    }
+
     /// The bytes the parked chunks take on the graphics card.
     pub fn parked(&self) -> u64 {
         self.parked_bytes
@@ -1234,7 +1281,7 @@ impl Streamer {
     /// chunk whose mesh the graphics card has not made yet. (It was the
     /// columns not made and the chunks not meshed, added: a column that
     /// came in went out of the one count and its chunks into the other,
-    /// more of them, and the loading screen's bar, which goes by this,
+    /// more of them, and the title screen's bar, which goes by this,
     /// went back each time: 97 times in one load of a wood of 100, from
     /// as far as 0.29 of its length. Now never, in a load of a wood of 25
     /// where it had gone back 109 times.)

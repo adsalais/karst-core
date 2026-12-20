@@ -294,7 +294,7 @@ for the wood, `masses` and `Simpler` for the foliage), never by the
 land's mesher.
 
 The game makes them as it starts, before it loads anything, if the store
-has not got them all (`bake::Making`, 11 to 12 s; the loading screen
+has not got them all (`bake::Making`, 11 to 12 s; the title screen
 names them). They are made again when the program they come from has changed:
 the store keeps a number worked out from the sources (`bake::version`),
 so a baked tree is never an older one than the code says. A source file
@@ -1019,7 +1019,14 @@ Update this list with each piece.
   be 0 wide): ask `rings::reach` and `rings::wide`. What has to look the
   same on both sides of a hand-over goes by how far a place is between
   the two rings' ends (`crown_pixel` in mesh.wgsl), not by how wide a
-  pixel is there. (They went by the picture's height, `--pixels-per-cell`,
+  pixel is there. The rings can change while the game runs (the player's
+  detail slider: `Game::set_detail`, `Streamer::refit`), so nothing may
+  work out a size from them once and keep it: how wide the windows are is
+  sent to the shaders with each frame. What the rings still show stays
+  where it is, and only what they lack is made. (At the start: 48 ms to
+  change to the widest, then 16 s for its 43 000 chunks with the world on
+  the screen, and one frame of 0.2 s as the octrees are moved; back to a
+  narrower one it is all there within 0.3 s.) (They went by the picture's height, `--pixels-per-cell`,
   the same number of cells for every ring, and the baked trees were made
   for that number.)
 - A chunk as an octree, with the surface in its cells: `octree.rs`. The
@@ -1101,7 +1108,7 @@ Update this list with each piece.
   `shaders/sky.wgsl`, with the noise of `clouds.rs`); the plain sky and
   the main light's colour are in `shaders/air.wgsl`, and light the
   ground. The clock in the top right corner, and while the mouse is free
-  two sliders at the bottom, the time of day and the date (`hud.rs`
+  sliders at the bottom, the time of day and the date first (`hud.rs`
   says where they are, `shaders/blit.wgsl` draws them); `--hour`,
   `--month`, and `--ui` for a picture with them. Until a slider or
   `--hour` sets the hour the sun is where it was placed by hand, as
@@ -1588,9 +1595,16 @@ Update this list with each piece.
   darker where the ray was stopped, grey where the ground faces away
   and no ray is sent: in `shaders/light.wgsl`. Look at it before
   believing a light pass is slow for no reason.
-- The loading screen and the readout: their texts in `hud.rs`, drawn by
-  `shaders/blit.wgsl` over the finished picture. `--overlay` and
-  `--loading F` put them in a picture.
+- The title screen: `title.rs`. Its pages, its buttons, the settings and
+  the bar that says how much is loaded are a list of marks, rectangles
+  and lettering, worked out there for the window's size and drawn one
+  over the other by `shaders/blit.wgsl`; the mouse is asked of the same
+  places. Something new on it is a mark or a button there, and nothing in
+  the shader. How far the detail goes is kept in the save, through a new
+  game too (`store::detail`); `--rings` goes over it.
+- The readout, the clock and the sliders: their texts in `hud.rs`, drawn
+  by `shaders/blit.wgsl` too. `--overlay` and `--ui` put them in a
+  picture, `--page` and `--loading F` the title screen.
 - The camera, walking and flying: `game.rs`. The window, the keys and the
   mouse: `window.rs`.
 - The sun's shadow, soft: `light.wgsl`, `trace` in `rays.wgsl`. One

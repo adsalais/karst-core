@@ -7,7 +7,7 @@
 //!   they are not. It comes with the world and is only read while
 //!   playing;
 //! - the save: what the player has changed, and where they are. One
-//!   save for now.
+//!   save for now. And how they set the game, which a new game keeps.
 //!
 //! Nothing that draws or makes the land waits for the disk to be
 //! written: what is to be written is handed to a thread of the store's
@@ -84,6 +84,7 @@ enum Write {
     Edit(Square, u64, Option<Edit>),
     Made(u64),
     Player(Player),
+    Detail(&'static str),
     Shape([u8; 17], Vec<u8>),
     Listed(Stored),
     Planted(u64, Planted),
@@ -215,10 +216,11 @@ fn write(db: Database, edits: Keyspace, shapes: Keyspace, list: Keyspace, trees:
         Write::Edit(square, number, None) => edits.remove(key(square, number)),
         Write::Made(count) => state.insert("edits made", count.to_le_bytes()),
         Write::Player(player) => state.insert("player", player_bytes(&player)),
+        Write::Detail(name) => state.insert("detail", name),
         Write::Shape(key, bytes) => shapes.insert(key, bytes),
         Write::Listed(shape) => list.insert(shape.id.to_be_bytes(), stored_bytes(&shape)),
         Write::Planted(number, tree) => trees.insert(number.to_be_bytes(), planted_bytes(&tree)),
-        Write::Erase(done) => edits.clear().and_then(|()| state.clear()).map(|()| {
+        Write::Erase(done) => edits.clear().and_then(|()| state.remove("edits made")).and_then(|()| state.remove("player")).map(|()| {
             let _ = done.send(());
         }),
         Write::Done(done) => {
@@ -440,7 +442,16 @@ pub fn keep_player(player: Player) {
     send(true, Write::Player(player));
 }
 
-/// Everything in the save is taken out: a new game. (Waits until it is: what is read after must not be what was there.)
+/// How far the detail goes, as last set: one of the names in `rings::NAMED`.
+pub fn detail() -> Option<String> {
+    String::from_utf8(SAVE.get()?.state.get("detail").ok()??.to_vec()).ok()
+}
+
+pub fn keep_detail(name: &'static str) {
+    send(true, Write::Detail(name));
+}
+
+/// The game in the save is taken out, for a new one. (Waits until it is: what is read after must not be what was there.)
 pub fn erase() {
     let (done, wait) = channel();
     send(true, Write::Erase(done));

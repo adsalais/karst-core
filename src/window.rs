@@ -3,7 +3,7 @@
 use crate::Start;
 use crate::game::Game;
 use crate::gpu::Renderer;
-use crate::hud;
+use crate::title;
 use glam::Vec3;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -53,26 +53,17 @@ impl Play {
     /// The mouse is on a slider, or dragging one: sets what the slider
     /// stands for. `press`: the button has just gone down.
     fn slide(&mut self, press: bool) -> bool {
+        self.game.slide_at(self.size(), self.last_cursor, &mut self.drag, press)
+    }
+
+    fn size(&self) -> (u32, u32) {
         let size = self.window.inner_size();
-        self.game.slide_at((size.width, size.height), self.last_cursor, &mut self.drag, press)
+        (size.width, size.height)
     }
 
     fn on_key(&mut self, code: KeyCode) {
         if !self.game.entered {
-            // The loading screen, once it is ready: Space goes in. With
-            // a game to go on with, N asks for a new one, N again
-            // takes the save away and starts it, and Esc keeps it.
-            match code {
-                KeyCode::Space if self.game.ready() => {
-                    self.game.entered = true;
-                    self.set_grab(true);
-                }
-                KeyCode::KeyN if self.game.ready() && self.game.saved && !self.game.erasing => self.game.erasing = true,
-                KeyCode::KeyN if self.game.erasing => self.game.new_game(&mut self.renderer),
-                KeyCode::Escape => self.game.erasing = false,
-                _ => {}
-            }
-            return;
+            return self.game.title_key(code, &mut self.renderer);
         }
         match code {
             KeyCode::KeyV => self.game.voxels = !self.game.voxels,
@@ -128,13 +119,14 @@ impl Play {
         let mut game = start.game();
         (game.readout, game.crosshair, game.clock, game.sliders) = (true, true, true, true);
         // (On foot, unless the game gone on with was left flying.)
-        if !game.saved {
+        if !game.title.saved {
             game.set_walk(true);
         }
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())));
-        let renderer = Renderer::new(instance, Some(window.clone()), size.width.max(1), size.height.max(1));
+        let mut renderer = Renderer::new(instance, Some(window.clone()), size.width.max(1), size.height.max(1));
+        start.detail(&mut game, &mut renderer);
         game.take_trees();
-        println!("{}", hud::KEYS.join("\n").to_lowercase());
+        println!("{}", title::KEYS.join("\n").to_lowercase());
         Play { game, window, renderer, keys: HashSet::new(), grabbed: false, raw_motion: false, last_cursor: None, drag: None, last_frame: Instant::now() }
     }
 
@@ -147,7 +139,7 @@ impl Play {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     match event.state {
                         ElementState::Pressed => {
-                            // (The Space that leaves the loading screen is not also a move.)
+                            // (The key that leaves the title screen is not also a move.)
                             let playing = self.game.entered;
                             if !event.repeat {
                                 self.on_key(code);
@@ -160,6 +152,11 @@ impl Play {
                             self.keys.remove(&code);
                         }
                     }
+                }
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if !self.game.entered => {
+                if let Some(at) = self.last_cursor {
+                    self.game.title_click(self.size(), at, &mut self.renderer);
                 }
             }
             // With the mouse free, a slider can be dragged; a click anywhere else takes the mouse.
@@ -181,7 +178,10 @@ impl Play {
                     self.game.resize_brush(up > 0.0);
                 }
             }
-            WindowEvent::MouseInput { state: ElementState::Released, .. } => self.drag = None,
+            WindowEvent::MouseInput { state: ElementState::Released, .. } => {
+                self.drag = None;
+                self.game.let_go(&mut self.renderer);
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 // For systems that do not send the mouse's own movements.
                 if self.grabbed
@@ -191,7 +191,9 @@ impl Play {
                     self.game.look((position.x - x) as f32, (position.y - y) as f32);
                 }
                 self.last_cursor = Some((position.x, position.y));
-                if self.drag.is_some() {
+                if !self.game.entered {
+                    self.game.title_point(self.size(), (position.x, position.y));
+                } else if self.drag.is_some() {
                     self.slide(false);
                 }
             }
@@ -199,6 +201,9 @@ impl Play {
                 let now = Instant::now();
                 let dt = (now - self.last_frame).as_secs_f32();
                 self.last_frame = now;
+                if self.game.goes_in() {
+                    self.set_grab(true);
+                }
                 self.update(dt.min(0.1));
                 self.game.draw(&mut self.renderer, dt);
             }

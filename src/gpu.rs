@@ -370,6 +370,8 @@ pub struct Renderer {
     /// The voxel view's, in the light pass's place.
     voxels: wgpu::RenderPipeline,
     globals: wgpu::Buffer,
+    /// Of what every pass that draws the world is given (`octrees`), and that.
+    layout: wgpu::BindGroupLayout,
     bind: wgpu::BindGroup,
     /// The pass that shows the picture: its pipeline and what it is told (`Hud`). (Its bindings: `Targets`.)
     blit: wgpu::RenderPipeline,
@@ -430,6 +432,27 @@ fn texture(device: &wgpu::Device, label: &str, format: wgpu::TextureFormat, usag
         view_formats: &[],
         texture_binding_view_dimension: None,
     })
+}
+
+/// Can the graphics card bind the octrees of rings as wide as they are now?
+fn holds(device: &wgpu::Device) -> bool {
+    stream::nodes() * 4 <= device.limits().max_storage_buffer_binding_size
+}
+
+/// The chunks' octrees and the rings' grids on the graphics card, with nothing in them yet, for rings as wide as they are now; and what every pass that draws the world is given.
+fn octrees(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, globals: &wgpu::Buffer) -> (wgpu::Buffer, wgpu::Buffer, wgpu::BindGroup) {
+    let nodes = buffer(device, "octrees", stream::nodes() * 4, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+    let grid = buffer(device, "grid", RINGS as u64 * (rings::window_width() as u64).pow(3) * 4, wgpu::BufferUsages::STORAGE);
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("globals"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: nodes.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: grid.as_entire_binding() },
+        ],
+    });
+    (nodes, grid, bind)
 }
 
 /// What a frame's passes draw into, and their bindings to one another's results.
@@ -610,7 +633,6 @@ impl Renderer {
     /// A renderer that draws into `window`, or without one into a picture
     /// of `width` by `height` (`read_image`).
     pub fn new(instance: wgpu::Instance, window: Option<Arc<Window>>, width: u32, height: u32) -> Renderer {
-        let ring_width = rings::window_width();
         let surface = window.map(|w| instance.create_surface(w).expect("create surface"));
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -686,7 +708,6 @@ impl Renderer {
             ("CLOCK_TURN: f32", format!("{CLOCK_TURN:?}")),
             ("CHUNK: f32", format!("{}.0", rings::CHUNK)),
             ("CHUNK_BITS: u32", format!("{}u", rings::CHUNK_BITS)),
-            ("WIDTH: u32", format!("{ring_width}u")),
             ("EMPTY: u32", format!("{}u", stream::EMPTY)),
             ("SOLID: u32", format!("{}u", stream::SOLID)),
             ("MISSING: u32", format!("{}u", stream::MISSING)),
@@ -885,21 +906,10 @@ impl Renderer {
         let cards_pipeline = mesh_pipeline("mesh: leaf cards", None, false);
 
         let globals = buffer(&device, "globals", size_of::<Globals>() as u64, wgpu::BufferUsages::UNIFORM);
-        let most = device.limits().max_storage_buffer_binding_size as u64;
-        if stream::nodes() * 4 > most {
-            crate::refuse(format!("--rings {}: their octrees take {} MB, and the graphics card has {} MB at the most for them", rings::told(","), stream::nodes() * 4 / 1_000_000, most / 1_000_000));
+        if !holds(&device) {
+            crate::refuse(format!("--rings {}: their octrees take {} MB, and the graphics card has {} MB at the most for them", rings::told(","), stream::nodes() * 4 / 1_000_000, device.limits().max_storage_buffer_binding_size / 1_000_000));
         }
-        let nodes = buffer(&device, "octrees", stream::nodes() * 4, wgpu::BufferUsages::STORAGE);
-        let grid = buffer(&device, "grid", (RINGS as i32 * ring_width * ring_width * ring_width) as u64 * 4, wgpu::BufferUsages::STORAGE);
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("globals"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: nodes.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: grid.as_entire_binding() },
-            ],
-        });
+        let (nodes, grid, bind) = octrees(&device, &layout, &globals);
         let instances = buffer(&device, "instances", size_of::<Instance>() as u64, wgpu::BufferUsages::VERTEX);
 
         let blit_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("blit"), source: wgpu::ShaderSource::Wgsl((hud::wgsl() + include_str!("shaders/blit.wgsl")).into()) });
@@ -951,7 +961,7 @@ impl Renderer {
             ms: [0.0; 3],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), width, height }
     }
 
     /// The window has changed size.
@@ -1126,6 +1136,32 @@ impl Renderer {
         self.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
     }
 
+    /// The bytes of the meshes on the graphics card, and of the slabs they are in.
+    pub fn slabs_hold(&self) -> (u64, u64) {
+        let (free, all) = self.slabs.iter().fold((0, 0), |sum, (buffer, space)| (sum.0 + space.free.iter().map(|run| run.1 as u64).sum::<u64>(), sum.1 + buffer.size()));
+        (all - free, all)
+    }
+
+    /// Can the graphics card have rings as wide as they are now? (It binds only so much at once.)
+    pub fn holds_rings(&self) -> bool {
+        holds(&self.device)
+    }
+
+    /// The rings have been made wider or narrower: room for their octrees and their grids anew. Of the octrees those in `moved`
+    /// go with it: from which number, to which, and how many. (The grids are written whole after this.)
+    pub fn refit(&mut self, moved: &[(u32, u32, u32)]) {
+        self.send();
+        let (nodes, grid, bind) = octrees(&self.device, &self.layout, &self.globals);
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("octrees moved") });
+        for &(from, to, count) in moved {
+            encoder.copy_buffer_to_buffer(&self.nodes, from as u64 * 4, &nodes, to as u64 * 4, count as u64 * 4);
+        }
+        self.queue.submit([encoder.finish()]);
+        // (At once, not when the last thing that has it is gone: 0.5 to 1.6 GB.)
+        self.nodes.destroy();
+        (self.nodes, self.grid, self.bind) = (nodes, grid, bind);
+    }
+
     /// Writes a chunk's octree among the nodes, from node `at`.
     pub fn write_nodes(&mut self, at: u32, tree: &[u32]) {
         self.nodes_to_send.add(&self.queue, &self.nodes, at as u64 * 4, &[bytemuck::cast_slice(tree)]);
@@ -1236,7 +1272,7 @@ impl Renderer {
             sun: view.sun.extend(view.every_pixel as u8 as f32).to_array(),
             eye_in_window,
             crown: std::array::from_fn(|l| crown(l, &rings::reach_cm)),
-            window: windows.map(|w| w.extend(0).to_array()),
+            window: windows.map(|w| w.extend(rings::window_width()).to_array()),
             forward: view.forward.extend(shift.x).to_array(),
             right: right.extend(shift.y).to_array(),
             up: (view.up * half).extend(2.0 * half / self.height as f32).to_array(),
@@ -1322,7 +1358,7 @@ impl Renderer {
             Target::Window { config, .. } => config.format.remove_srgb_suffix() == config.format,
             Target::Picture(_) => false,
         };
-        self.queue.write_buffer(&self.hud, 0, bytemuck::bytes_of(&Hud::new([self.width, self.height], self.frame, encode, screen)));
+        self.queue.write_buffer(&self.hud, 0, bytemuck::bytes_of(&Hud::new([self.width, self.height], encode, screen)));
         let shown = match (&self.target, &frame) {
             (Target::Picture(picture), _) => picture.create_view(&Default::default()),
             (_, Some(frame)) => frame.texture.create_view(&Default::default()),

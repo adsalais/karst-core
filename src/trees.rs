@@ -2093,7 +2093,7 @@ pub fn baked() -> bool {
 /// (of full grown): a tree of the land's is the nearest of them.
 pub const VARIANTS: u32 = 5;
 pub const STAGES: [f32; 4] = [0.3, 0.55, 0.8, 1.0];
-/// What each of them is called, on the loading screen.
+/// What each of them is called, on the title screen.
 pub const STAGE_NAMES: [&str; STAGES.len()] = ["YOUNG", "HALF GROWN", "GROWN", "OLD"];
 
 /// Which of `STAGES` is nearest to `age`.

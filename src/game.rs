@@ -6,17 +6,19 @@ use crate::trees;
 use crate::edits::{self, Edit, Shape};
 use crate::ground;
 use crate::gpu::{Drawn, Renderer, View};
-use crate::hud::{self, Clock, Loading, Screen, Slider};
+use crate::hud::{self, Clock, Screen, Slider};
 use crate::viewer::{Entry, MENU};
 use crate::rings;
 use crate::store::{self, Player};
 use crate::sky;
 use crate::stream::Streamer;
 use crate::terrain;
+use crate::title::{self, Button, Loading, Page, Title};
 use crate::weather::{self, Weather};
 use crate::walk::Walker;
 use glam::{DVec3, Vec3};
 use std::time::Duration;
+use winit::keyboard::KeyCode;
 
 /// The angle the picture shows, top to bottom.
 const FOV_Y: f32 = 70.0 * std::f32::consts::PI / 180.0;
@@ -65,16 +67,19 @@ pub struct Game {
     loading: bool,
     /// The most columns that were waiting at once while it did.
     most_waiting: usize,
-    /// (Pictures) the loading screen held at this much done: 1 is ready.
+    /// None of it has been shown yet. (When it loads again for a change of detail, it has.)
+    bare: bool,
+    /// (Pictures) the title screen held at this much done: 1 is ready.
     pub held_at: Option<f32>,
-    /// The loading screen has been left: the game is on.
+    pub title: Title,
+    /// The title screen has been left: the game is on.
     pub entered: bool,
-    /// How much of the loading screen is still over the picture (1, then fading to 0).
+    /// How much of the title screen is still over the picture (1, then fading to 0).
     veil: f32,
-    /// There is a game to go on with (a save with the player in it), until the loading screen is left.
-    pub saved: bool,
-    /// A new game has been asked for from the loading screen, and not yet said again.
-    pub erasing: bool,
+    /// Which of `rings::NAMED` the mouse has dragged a slider to: the rings are made so when it lets go (`let_go`).
+    wished: Option<usize>,
+    /// In the game, the detail last asked for is still coming: how much of it was there at the most (0 to 1).
+    coming: Option<f32>,
     /// Where a new game starts, and how: what the program was started with.
     fresh: Player,
     /// How long ago the player was last kept in the save (s).
@@ -122,7 +127,7 @@ impl Game {
     pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), loaded: usize, cache: (usize, u64)) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
         let eye = DVec3::new(x, ground(x, z) + above * 100.0, z);
-        Game { handing: Vec::new(), making: None, forest: None, saved: false, erasing: false, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels())), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
+        Game { handing: Vec::new(), making: None, forest: None, title: Title::new(), wished: None, coming: None, bare: true, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels())), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
     }
 
     /// Takes the land's trees from what was baked of them, in the
@@ -223,21 +228,111 @@ impl Game {
         self.fresh = self.player();
         if let Some(player) = store::player() {
             self.set_player(player);
-            self.saved = true;
+            self.title.saved = true;
         }
     }
 
-    /// A new game, from the loading screen: the save is emptied, the
+    /// A new game, from the title screen: the save is emptied, the
     /// player is back at the start, and the world is loaded again as
     /// it was made.
-    pub fn new_game(&mut self, r: &mut Renderer) {
+    fn new_game(&mut self, r: &mut Renderer) {
         edits::erase();
         self.set_player(self.fresh);
-        (self.saved, self.erasing) = (false, false);
+        self.title.saved = false;
         if let Some(forest) = &mut self.forest {
             forest.begin_again(r);
         }
         self.rescene();
+    }
+
+    /// Makes the rings as wide as one of `rings::NAMED` says, or as the widest before it that the
+    /// graphics card has room for. The game goes on with what it shows, and what is missing comes
+    /// as it does when one walks; on the title screen it is waited for. The save keeps it for the next start.
+    pub fn set_detail(&mut self, step: usize, r: &mut Renderer) {
+        let before = rings::told(",");
+        for step in (0..=step).rev() {
+            rings::set(rings::NAMED[step].1).expect("a name for rings that can be");
+            if r.holds_rings() {
+                break;
+            }
+        }
+        if rings::told(",") == before {
+            return;
+        }
+        self.streamer.refit(r);
+        self.most_waiting = 0;
+        if self.entered { self.coming = Some(0.0) } else { self.loading = true }
+        store::keep_detail(rings::NAMED[rings::named().0].0);
+    }
+
+    /// The mouse has let go of a slider.
+    pub fn let_go(&mut self, r: &mut Renderer) {
+        if let Some(step) = self.wished.take() {
+            self.set_detail(step, r);
+        }
+    }
+
+    /// Which of `rings::NAMED` the slider of the detail is at, and whether the rings are as that says.
+    fn detail(&self) -> (usize, bool) {
+        self.wished.map_or_else(rings::named, |step| (step, true))
+    }
+
+    /// A button of the title screen is pressed.
+    fn press(&mut self, button: Button, r: &mut Renderer) {
+        match button {
+            Button::New if self.title.saved => self.title.open(Page::Erase),
+            Button::Settings => self.title.open(Page::Settings),
+            Button::Keep | Button::Back => self.title.open(Page::Start),
+            Button::Continue | Button::New | Button::Erase => {
+                if button == Button::Erase {
+                    self.new_game(r);
+                }
+                self.title.open(Page::Start);
+                self.title.going_in = true;
+            }
+        }
+    }
+
+    /// The mouse has moved to `at` over the title screen, in a window of `size`: the button it is on is the one chosen.
+    pub fn title_point(&mut self, size: (u32, u32), at: (f64, f64)) {
+        self.title.chosen = self.title.at(size, at).unwrap_or(self.title.chosen);
+        if self.wished.is_some() {
+            self.wished = title::detail_at(size, at, true);
+        }
+    }
+
+    /// And is pressed there: on a button, or on the settings' slider.
+    pub fn title_click(&mut self, size: (u32, u32), at: (f64, f64), r: &mut Renderer) {
+        if let Some(k) = self.title.at(size, at) {
+            self.press(self.title.buttons()[k], r);
+        } else if self.title.page == Page::Settings {
+            self.wished = title::detail_at(size, at, false);
+        }
+    }
+
+    /// A key on the title screen: the arrows choose, Space or Enter presses, Esc goes back.
+    pub fn title_key(&mut self, key: KeyCode, r: &mut Renderer) {
+        let (buttons, step) = (self.title.buttons(), rings::named().0);
+        match key {
+            KeyCode::Escape => {
+                self.title.going_in = false;
+                self.title.open(Page::Start);
+            }
+            KeyCode::ArrowLeft if self.title.page == Page::Settings => self.set_detail(step.saturating_sub(1), r),
+            KeyCode::ArrowRight if self.title.page == Page::Settings => self.set_detail((step + 1).min(rings::NAMED.len() - 1), r),
+            _ if buttons.is_empty() => {}
+            KeyCode::ArrowUp => self.title.chosen = (self.title.chosen + buttons.len() - 1) % buttons.len(),
+            KeyCode::ArrowDown => self.title.chosen = (self.title.chosen + 1) % buttons.len(),
+            KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter => self.press(buttons[self.title.chosen], r),
+            _ => {}
+        }
+    }
+
+    /// Goes into the game if that has been asked for and the world is there: whether it has just now.
+    pub fn goes_in(&mut self) -> bool {
+        let now = !self.entered && self.title.going_in && self.ready();
+        self.entered |= now;
+        now
     }
 
     /// The wheel: a larger brush, or a smaller.
@@ -280,12 +375,12 @@ impl Game {
         }
     }
 
-    /// The sliders there are, from the bottom up: the game's four; in
+    /// The sliders there are, from the bottom up: the game's five; in
     /// the viewer, with the snow's for a texture, and for a tree the
     /// time, the date, its seed and its age.
     pub fn sliders(&self) -> Vec<Slider> {
         match self.viewer.map(|line| MENU[line]) {
-            None => vec![Slider::Time, Slider::Date, Slider::Weather, Slider::Temp],
+            None => vec![Slider::Time, Slider::Date, Slider::Weather, Slider::Temp, Slider::Detail],
             Some(Entry::Tree(..)) => vec![Slider::Time, Slider::Date, Slider::Seed, Slider::Age],
             Some(_) => vec![Slider::Time, Slider::Date, Slider::Weather, Slider::Temp, Slider::Snow],
         }
@@ -300,6 +395,7 @@ impl Game {
             // (The knob follows the sky to where it was put, it does not jump there.)
             Slider::Weather => self.weather.now,
             Slider::Temp => (self.weather.temp - hud::TEMP_LOW) / (hud::TEMP_HIGH - hud::TEMP_LOW),
+            Slider::Detail => self.detail().0 as f32 / (rings::NAMED.len() - 1) as f32,
             Slider::Snow => self.weather.snow[0] / hud::SNOW_MOST,
             Slider::Seed => self.tree.0 as f32 / hud::SEEDS as f32,
             Slider::Age => (self.tree.1 - hud::AGE_LEAST) / (1.0 - hud::AGE_LEAST),
@@ -319,8 +415,8 @@ impl Game {
 
     /// Slider `slider` of `sliders` has been put at `along` (0 to 1): the
     /// time of day, by minutes, the date, by days, the weather, which is
-    /// then held there, the temperature at the lake, by degrees, how much
-    /// snow lies, by half centimetres, the tree's seed, or its age, by
+    /// then held there, the temperature at the lake, by degrees, how far
+    /// the detail goes, once the mouse lets go of it, how much snow lies, by half centimetres, the tree's seed, or its age, by
     /// twentieths.
     fn slide(&mut self, slider: usize, along: f32) {
         let before = self.tree;
@@ -329,6 +425,7 @@ impl Game {
             Slider::Date => self.month = (along * 360.0).round().min(359.0) / 30.0,
             Slider::Weather => self.weather.manual = Some(along),
             Slider::Temp => self.weather.set_temp((hud::TEMP_LOW + along * (hud::TEMP_HIGH - hud::TEMP_LOW)).round()),
+            Slider::Detail => self.wished = Some((along * (rings::NAMED.len() - 1) as f32).round() as usize),
             Slider::Snow => self.weather.snow_held = Some((along * hud::SNOW_MOST * 2.0).round() / 2.0),
             Slider::Seed => self.tree.0 = (along * hud::SEEDS as f32).round() as u32,
             Slider::Age => self.tree.1 = ((hud::AGE_LEAST + along * (1.0 - hud::AGE_LEAST)) * 20.0).round() / 20.0,
@@ -358,7 +455,7 @@ impl Game {
             _ => None,
         });
         self.streamer.begin_again();
-        self.loading = true;
+        (self.loading, self.bare) = (true, true);
     }
 
     /// How high the eye is above the land as it is generated (cm): what `--cam` takes.
@@ -366,35 +463,36 @@ impl Game {
         self.eye.y - ground(self.eye.x, self.eye.z)
     }
 
-    /// Is everything first asked for there? (Then the loading screen can be left.)
+    /// Is everything first asked for there? (Then the title screen can be left.)
     pub fn ready(&self) -> bool {
         !self.loading
     }
 
-    /// The loading screen, while it shows: from the start until everything
-    /// first asked for has arrived, then until it has been left and has faded.
-    fn loading_screen(&mut self, dt: f32) -> Option<Loading> {
+    /// The title screen, while it shows: until it has been left, which waits for everything first asked for, and has faded.
+    fn title_screen(&mut self, dt: f32) -> Option<Loading> {
         let waiting = self.streamer.outstanding();
         self.most_waiting = self.most_waiting.max(waiting);
         if self.loading && self.making.is_none() && waiting == 0 && self.frames > 2 && self.ground.as_ref().is_none_or(|ground| ground.whole()) && self.forest.as_ref().is_none_or(|forest| forest.whole()) {
-            self.loading = false;
+            (self.loading, self.bare) = (false, false);
         }
+        let there = 1.0 - waiting as f32 / self.most_waiting.max(1) as f32;
+        // (All but a hundredth: one who walks meanwhile asks for more all the time.)
+        self.coming = self.coming.map(|before| before.max(there)).filter(|there| *there < 0.99);
         if self.entered {
             self.veil = (self.veil - dt / 0.7).max(0.0);
         }
-        // (The viewer has no loading screen: its scene shows as it arrives, the nearest first.)
+        // (The viewer has none: its scene shows as it arrives, the nearest first.)
         if self.viewer.is_some() {
             return None;
         }
         if let Some(done) = self.held_at {
-            return Some(Loading { done, says: self.loads(), once: false, ready: done >= 1.0, line: self.saved as u32 + self.erasing as u32, veil: 1.0 });
+            return Some(Loading { done, says: self.loads(), once: false, ready: done >= 1.0, veil: 1.0 });
         }
-        let once = self.making.is_some();
-        let done = self.making.as_ref().map_or(1.0 - waiting as f32 / self.most_waiting.max(1) as f32, |making| making.done());
-        (self.veil > 0.0).then(|| Loading { done, says: self.loads(), once, ready: !self.loading, line: if self.entered { 0 } else { self.saved as u32 + self.erasing as u32 }, veil: self.veil })
+        let done = self.making.as_ref().map_or(there, |making| making.done());
+        (self.veil > 0.0).then(|| Loading { done, says: self.loads(), once: self.making.is_some(), ready: !self.loading, veil: self.veil })
     }
 
-    /// What the loading screen's bar is of: the tree being made, or the world.
+    /// What the title screen's bar is of: the tree being made, or the world.
     fn loads(&mut self) -> String {
         self.making.as_mut().map_or("LOADING THE WORLD".into(), |making| making.says())
     }
@@ -441,7 +539,7 @@ impl Game {
                 r.write_ground(&patch);
             }
         }
-        let loading = self.loading_screen(dt);
+        let loading = self.title_screen(dt);
         // The player is kept in the save every second, once in the game. (Handed to the thread that writes: store.rs.)
         self.kept += dt;
         if self.entered && self.kept >= 1.0 && store::is_open() {
@@ -465,9 +563,15 @@ impl Game {
         let (wx, snow) = self.weather.uniforms(self.eye, terrain::WATER as f64);
         let above_lake = (self.eye.y - terrain::WATER as f64) as f32;
         let view = View { eye: self.eye, forward, up, fov_y: FOV_Y, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, every_pixel: self.every_pixel, occlusion: self.occlusion, taa: self.taa, exposure: self.exposure, ground: self.viewer.and_then(|line| MENU[line].ground()) };
-        let draws: &[_] = if self.loading && self.viewer.is_none() { &[] } else { &self.streamer.drawn };
+        let draws: &[_] = if self.bare && self.viewer.is_none() { &[] } else { &self.streamer.drawn };
         let playing = loading.is_none() && self.held_at.is_none();
-        let screen = Screen { crosshair: playing && self.crosshair, clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp - weather::LAPSE * above_lake, word: wx[6][1] as u32 }), sliders: if playing && self.clock && self.sliders { self.sliders().into_iter().map(|s| (s, self.along(s))).collect() } else { Vec::new() }, menu: self.viewer.filter(|_| playing).map(|line| (line, self.menu_scroll)), loading, readout: self.readout.then_some(&self.lines[..]) };
+        let size = (r.width, r.height);
+        let marks = match (&loading, self.coming) {
+            (Some(loading), _) => title::marks(size, &self.title, loading, self.detail()),
+            (None, Some(done)) => title::coming(size, done),
+            (None, None) => Default::default(),
+        };
+        let screen = Screen { crosshair: playing && self.crosshair, clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp - weather::LAPSE * above_lake, word: wx[6][1] as u32 }), sliders: if playing && self.clock && self.sliders { self.sliders().into_iter().map(|s| (s, self.along(s))).collect() } else { Vec::new() }, menu: self.viewer.filter(|_| playing).map(|line| (line, self.menu_scroll)), marks, loading, readout: self.readout.then_some(&self.lines[..]) };
         if let Some(forest) = &mut self.forest {
             // (The land shows all it made again for a change at once: its trees with it.)
             if !self.handing.is_empty() && self.streamer.remaking() == 0 {
@@ -477,7 +581,7 @@ impl Game {
             let aspect = r.width as f32 / r.height as f32;
             forest.frame(r, self.eye, forward, (half * (1.0 + aspect * aspect).sqrt()).atan(), r.height as f64 / (2.0 * half as f64));
         }
-        let trees = self.forest.as_ref().filter(|_| !(self.loading && self.viewer.is_none())).map_or(Default::default(), |forest| forest.draws());
+        let trees = self.forest.as_ref().filter(|_| !(self.bare && self.viewer.is_none())).map_or(Default::default(), |forest| forest.draws());
         self.drawn = r.render(&view, &self.streamer.windows, draws, &trees, &screen);
         self.drawn
     }

@@ -10,7 +10,9 @@
 //!   Mouse taken    left button digs a hole where the middle of the window looks, right button
 //!                  builds a block there; the wheel makes both larger or smaller
 //!   Arrows         move the sun by hand
-//!   Mouse free     the sliders at the bottom set the time of day, the date, the weather and the temperature
+//!   Mouse free     the sliders at the bottom set the time of day, the date, the weather, the temperature
+//!                  and how far the detail goes
+//!   Title screen   the mouse, or the arrows with Space or Enter, and Esc to go back
 //!   Y              the weather goes its own way again
 //!   V              voxel view: the octrees themselves, each chunk in a colour of its own
 //!   R              steps view: how many steps each ray toward the sun took
@@ -18,7 +20,7 @@
 //!   T              the frames blended into one another (steadier) / each as it is drawn
 //!   X              the exposure follows how bright the picture is / stays as it is
 //!   F1             readout (frame time, the mesh and light passes' time, triangles, memory)
-//!   (The loading screen lists those one plays with: `hud::KEYS`.)
+//!   (The settings list those one plays with: `title::KEYS`.)
 //!
 //! Options
 //!   --cam " x,y,z,yaw,pitch"   where from: x and z in metres, y metres above
@@ -35,8 +37,11 @@
 //!                              with cells of 1 cm, the next for 2 cm, then 4 cm and so on, and the last
 //!                              for all the rings after it. The first may be 0: that ring is left out.
 //!                              Each is half the one before it at the least. Or low, medium, high or ultra:
-//!                              16, 22, 32 or 40 for all (medium if not said). What each ring then costs
-//!                              is printed with --screenshot
+//!                              16, 22, 32 or 40 for all, which is what the settings' slider does (as that was
+//!                              left, if not said, and medium at first). What each ring then costs is printed
+//!                              with --screenshot
+//!   --change-rings NAME,NAME   with --screenshot: once loaded, the rings are made that wide with the game on,
+//!                              one after the other, as the slider does it, and how it went is printed
 //!   --plant "kind,x,z,seed,age,clear"  first plants a tree in the world (--world), kept there: of
 //!                              that kind (oak, fir, tall-oak, ginkgo, maple, cherry, birch, pine,
 //!                              bush, juniper, fern), its foot at x, z (metres), the one of its
@@ -74,7 +79,8 @@
 //!   --fixed-exposure           the light shown as it is, whatever the picture's brightness
 //!   --overlay                  with the readout
 //!   --ui                       with the clock and the sliders
-//!   --loading F                with the loading screen at F done (0 to 1; 1: ready). Where trees are
+//!   --page PAGE                with the title screen, once loaded: start, erase or settings
+//!   --loading F                with the title screen at F done (0 to 1; 1: ready). Where trees are
 //!                              still to be made: as it is once F of them are there, and no further
 //!   --dig / --build            a click first, where the middle of the picture looks: a hole, or a block
 //!   --brush CM                 with the brush that size (20 if not said)
@@ -105,6 +111,7 @@ mod stream;
 mod walk;
 mod weather;
 mod terrain;
+mod title;
 mod trees;
 mod viewer;
 mod window;
@@ -115,9 +122,9 @@ use std::time::{Duration, Instant};
 
 /// The value after `name` among the arguments.
 /// The options there are: those that are followed by a value, and those that are not.
-const VALUED: [&str; 37] = [
-    "--cam", "--sun", "--hour", "--month", "--weather", "--temp", "--mist", "--fog", "--rays", "--scene", "--rings", "--forest", "--spacing", "--cache", "--parked",
-    "--screenshot", "--width", "--height", "--frames", "--kept", "--loading", "--run", "--metres", "--brush", "--save", "--world", "--arch", "--plant",
+const VALUED: [&str; 39] = [
+    "--cam", "--sun", "--hour", "--month", "--weather", "--temp", "--mist", "--fog", "--rays", "--scene", "--rings", "--change-rings", "--forest", "--spacing", "--cache", "--parked",
+    "--screenshot", "--width", "--height", "--frames", "--kept", "--loading", "--page", "--run", "--metres", "--brush", "--save", "--world", "--arch", "--plant",
     "--texture", "--tree", "--orbit", "--look", "--moved", "--age", "--seed", "--snow", "--scroll",
 ];
 const PLAIN: [&str; 13] = ["--voxels", "--steps", "--every-pixel", "--no-taa", "--fixed-exposure", "--no-occlusion", "--overlay", "--ui", "--back", "--fly", "--dig", "--build", "--edit-world"];
@@ -182,6 +189,8 @@ pub struct Start {
     viewer: Option<viewer::Viewer>,
     /// The game in the save is gone on with, if there is one.
     resume: bool,
+    /// How wide the rings are is as it was set before (`Start::detail`).
+    detail: bool,
 }
 
 impl Start {
@@ -201,6 +210,13 @@ impl Start {
         }
         game
     }
+
+    /// Sets how far the detail goes as the save has it, before anything is loaded. (With the renderer there, that says whether the graphics card has room for it.)
+    pub fn detail(&self, game: &mut Game, r: &mut gpu::Renderer) {
+        if let Some(step) = store::detail().filter(|_| self.detail).and_then(|kept| rings::NAMED.iter().position(|named| named.0 == kept)) {
+            game.set_detail(step, r);
+        }
+    }
 }
 
 /// Draws without a window: loads, goes forward if asked to, writes the picture.
@@ -208,6 +224,7 @@ fn picture(start: Start, args: &[String], file: &str) {
     let (width, height) = (arg(args, "--width").unwrap_or(1280), arg(args, "--height").unwrap_or(720));
     let mut game = start.game();
     let mut r = gpu::Renderer::new(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()), None, width, height);
+    start.detail(&mut game, &mut r);
     game.take_trees();
     let mut started = Instant::now();
     while !game.ready() {
@@ -240,7 +257,7 @@ fn picture(start: Start, args: &[String], file: &str) {
     game.occlusion = !flag(args, "--no-occlusion");
     game.taa = !flag(args, "--no-taa");
     game.exposure = !flag(args, "--fixed-exposure");
-    // (A second and more of frames: the loading screen fades, and the pass times come back for the readout.)
+    // (A second and more of frames: the title screen fades, and the pass times come back for the readout.)
     let mut drawn = Default::default();
     // (The last of them are kept, if asked for: what changes from one
     // frame to the next under a camera that stands is counted between
@@ -249,8 +266,26 @@ fn picture(start: Start, args: &[String], file: &str) {
     if let Some(brush) = arg(args, "--brush") {
         game.brush = brush;
     }
+    // (The rings made wider or narrower with the game on, as its slider does: how long until all is there, and the longest frame on the way.)
+    for name in arg::<String>(args, "--change-rings").iter().flat_map(|names| names.split(',')) {
+        let step = rings::NAMED.iter().position(|named| named.0 == name.trim()).unwrap_or_else(|| refuse(format!("--change-rings {name}: not one of {}", rings::NAMED.map(|named| named.0).join(", "))));
+        for _ in 0..60 {
+            game.draw(&mut r, 1.0 / 60.0);
+        }
+        let (began, sent) = (Instant::now(), game.streamer.sent);
+        game.set_detail(step, &mut r);
+        let (changed, mut longest, mut coarse) = (began.elapsed(), 0f64, 0);
+        while longest == 0.0 || game.streamer.outstanding() > 0 {
+            let frame = Instant::now();
+            game.draw(&mut r, 1.0 / 60.0);
+            r.wait();
+            longest = longest.max(frame.elapsed().as_secs_f64());
+            coarse += !game.streamer.too_coarse().is_empty() as usize;
+        }
+        println!("rings changed to {name} in {:.0} ms: all there after {:.2} s, {} chunks sent, the longest frame {:.0} ms; a coarser chunk stood in for finer ones in {coarse} frames; {} MB of meshes in buffers of {} MB; {} octrees left out", changed.as_secs_f64() * 1e3, began.elapsed().as_secs_f64(), game.streamer.sent - sent, longest * 1e3, r.slabs_hold().0 >> 20, r.slabs_hold().1 >> 20, game.streamer.left_out);
+    }
     let mut clicked = None;
-    // (A click is made once the loading screen has faded: the frames kept after it show what it does.)
+    // (A click is made once the title screen has faded: the frames kept after it show what it does.)
     if flag(args, "--dig") || flag(args, "--build") {
         for _ in 0..50 {
             game.draw(&mut r, 1.0 / 60.0);
@@ -331,8 +366,15 @@ fn picture(start: Start, args: &[String], file: &str) {
             println!("{name} {:.1} m at {speed} m/s: {frames} frames in {took:.1} s, the longest {:.0} ms; at most {most_waiting} columns waiting; a coarser chunk was seen in place of finer ones in {lagging} frames, {:.1} of them a frame, the coarsest {:.2} rings too coarse (at most {coarsest}); {made} chunks made of {asked} asked for, {} MB kept; {} chunks sent to the graphics card and {} found still on it, where {} MB are parked", gone / 100.0, worst * 1000.0, stood as f32 / frames as f32, too_coarse as f32 / frames as f32, bytes >> 20, game.streamer.sent - sent, game.streamer.found - found, game.streamer.parked() >> 20);
         }
     }
-    if let Some(done) = arg(args, "--loading") {
-        game.held_at = Some(done);
+    let page = arg::<String>(args, "--page").map(|page| match page.as_str() {
+        "start" => title::Page::Start,
+        "erase" => title::Page::Erase,
+        "settings" => title::Page::Settings,
+        _ => refuse(format!("--page {page}: not start, erase or settings")),
+    });
+    if page.is_some() || flag(args, "--loading") {
+        game.held_at = arg(args, "--loading").or(Some(1.0));
+        game.title.open(page.unwrap_or(title::Page::Start));
         drawn = game.draw(&mut r, 1.0 / 60.0);
     }
     println!("drew {} chunks, {:.2} M triangles; {} chunks hidden behind nearer ones", drawn.chunks, drawn.triangles as f64 / 1e6, drawn.hidden);
@@ -379,7 +421,7 @@ pub fn run(viewer: bool) {
         let wide = wide.unwrap_or_else(|| refuse(format!("--rings {asked}: it takes whole numbers with commas between, or {names}")));
         rings::set(&wide).unwrap_or_else(|said| refuse(format!("--rings {asked}: {said}")));
     }
-    let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], cache: (arg::<usize>(&args, "--cache").unwrap_or(CACHE_MB) << 20, arg::<u64>(&args, "--parked").unwrap_or(PARKED_MB) << 20), viewer: None, resume: false };
+    let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], cache: (arg::<usize>(&args, "--cache").unwrap_or(CACHE_MB) << 20, arg::<u64>(&args, "--parked").unwrap_or(PARKED_MB) << 20), viewer: None, resume: false, detail: false };
     if viewer {
         // (Its scene in place of the land; a clock that runs, at ten in
         // the morning, and a clear sky, if nothing else is asked.)
@@ -427,6 +469,7 @@ pub fn run(viewer: bool) {
         }
         // (Where it says, not where the save does, if a place is asked for.)
         start.resume = !flag(&args, "--cam");
+        start.detail = !flag(&args, "--rings");
     }
     match (arg::<String>(&args, "--screenshot"), viewer) {
         (Some(file), _) => picture(start, &args, &file),

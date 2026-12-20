@@ -1,38 +1,46 @@
-// Shows the finished picture, and what is written over it: the loading
+// Shows the finished picture, and what is written over it: the title
 // screen, the readout, the crosshair, the clock and the sliders. (The texts and their measures are
 // put before this file by hud.rs.)
 
+// A thing drawn on the title screen (`Mark` in title.rs).
+struct Mark {
+    at: vec4<i32>,   // a rectangle: from (x, y) to before (z, w)
+    kind: u32,       // SHADE, FILL, FRAME or LETTERS
+    dot: u32,        // how many pixels a dot of it is
+    bright: u32,     // 0 to 255
+    first: u32,      // lettering: its first in `glyphs`
+};
+const SHADE: u32 = 0u;
+const FILL: u32 = 1u;
+const FRAME: u32 = 2u;
+const LETTERS: u32 = 3u;
+
 struct Hud {
     size: vec2<u32>,
-    // 1: the readout, 2: the loading screen, 4: it is ready, 8: the
-    // crosshair, 16: the colours are to be made ready for the screen here,
-    // 32: the clock, 64: the loading screen says `ONCE`, 128: the
-    // viewer's menu; and from 256, which line invites in from the loading
-    // screen (0 to 2).
+    // 1: the readout, 8: the crosshair, 16: the colours are to be made
+    // ready for the screen here, 32: the clock, 128: the viewer's menu.
     flags: u32,
-    frame: u32,
-    done: f32,   // how much is loaded, 0 to 1
-    veil: f32,   // how much of the loading screen is left, 1 to 0
+    veil: f32,   // how much of the title screen is left, 1 to 0
     hour: f32,   // negative: the sun is placed by hand
     month: f32,  // 0 to 12
     temp_here: f32,   // degrees where the camera stands
     word: u32,        // which of WEATHER_WORDS says it
     picked: u32,      // which line of the viewer's menu is chosen
     scroll: u32,      // and how many lines it is turned down
-    sliders: vec4<u32>,   // x: how many sliders there are, y: how many characters `says` has
+    sliders: u32,         // how many sliders there are
+    marked: u32,          // and how many marks
     kinds: array<vec4<u32>, 2>,   // which each is: its name in SLIDER_NAMES, its ticks in SLIDER_PARTS
     along: array<vec4<f32>, 2>,   // how far along its knob is, 0 to 1
     readout: array<vec4<u32>, READOUT_COLS * READOUT_ROWS / 4u>,
-    says: array<vec4<u32>, SAYS_MOST / 4u>,   // what the loading screen's bar is of
+    marks: array<Mark, MARKS_MOST>,
+    glyphs: array<vec4<u32>, GLYPHS_MOST / 4u>,   // the marks' lettering, one mark's after another's
 };
 @group(0) @binding(0) var<uniform> hud: Hud;
 @group(0) @binding(1) var scene: texture_2d<f32>;
 
-// 3x5 pixel font: digits, A-Z, ". : space / -". 15 bits per glyph, top row first.
-const FONT: array<u32, 41> = array<u32, 41>(31599u, 11415u, 29671u, 29647u, 23497u, 31183u, 31215u, 29257u, 31727u, 31695u, 11245u, 27566u, 14627u, 27502u, 31143u, 31140u, 14699u, 23533u, 29847u, 4714u, 23469u, 18727u, 24557u, 27501u, 11114u, 27556u, 11123u, 27565u, 14478u, 29842u, 23407u, 23402u, 23549u, 23213u, 23186u, 29351u, 2u, 1040u, 0u, 4772u, 448u);
-// A K that cannot be read as an H, for the name.
-const BIG_K: u32 = 23861u;
-const LETTERS: vec3<f32> = vec3<f32>(1.0, 0.95, 0.8);
+// 3x5 pixel font: digits, A-Z, ". : space / -", and a K that cannot be read as an H, for the name on the title screen. 15 bits per glyph, top row first.
+const FONT: array<u32, 42> = array<u32, 42>(31599u, 11415u, 29671u, 29647u, 23497u, 31183u, 31215u, 29257u, 31727u, 31695u, 11245u, 27566u, 14627u, 27502u, 31143u, 31140u, 14699u, 23533u, 29847u, 4714u, 23469u, 18727u, 24557u, 27501u, 11114u, 27556u, 11123u, 27565u, 14478u, 29842u, 23407u, 23402u, 23549u, 23213u, 23186u, 29351u, 2u, 1040u, 0u, 4772u, 448u, 23861u);
+const INK: vec3<f32> = vec3<f32>(1.0, 0.95, 0.8);
 
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -155,7 +163,7 @@ fn clock(x: i32, y: i32) -> f32 {
         }
         return f32(glyph(FONT[text[k]], x - left - k * 4 * s2, y - top - (line - first) * 7 * s2, s2));
     }
-    let count = i32(hud.sliders.x);
+    let count = i32(hud.sliders);
     let x0 = (w * SLIDER_SPAN.x) / SLIDER_SPAN.z;
     let x1 = (w * SLIDER_SPAN.y) / SLIDER_SPAN.z;
     if (count == 0 || x < x0 - 38 * sc || x >= x1 + 8 * sc || y < h - (SLIDER_ROW * count + 8) * sc || y >= h - 6 * sc) {
@@ -185,54 +193,33 @@ fn clock(x: i32, y: i32) -> f32 {
     return 0.0;
 }
 
-// The loading screen's lettering: 1 on the project's name and on the
-// progress bar, less on the bar's empty part and on the keys, 0 elsewhere.
-fn title(x: i32, y: i32) -> f32 {
-    let w = i32(hud.size.x);
-    let h = i32(hud.size.y);
-    let sc = max(h / 60, 2);
-    let top = (h * 2) / 5;
-    let gx = x - (w / 2 - ((NAME_LEN * 4 - 1) * sc) / 2);
-    let gy = y - top;
-    if (gx >= 0 && gx < NAME_LEN * 4 * sc && gy >= 0 && gy < 5 * sc) {
-        let k = gx / (4 * sc);
-        return f32(glyph(select(FONT[NAME[k]], BIG_K, NAME[k] == 20u), gx - k * 4 * sc, gy, sc));
-    }
-    // Under the name, the bar, with room for two lines of lettering over it; or, once ready, the invitation to come in, pulsing slowly.
-    let ks = max(h / 300, 2);
-    let half = (h * 3) / 10;
-    let by = top + 5 * sc + 22 * ks;
-    let thick = max(sc / 3, 2);
-    if ((hud.flags & 4u) != 0u) {
-        let ex = x - (w / 2 - (ENTER_LEN * 4 * thick) / 2);
-        let ey = y - (by - 2 * thick);
-        if (ex >= 0 && ex < ENTER_LEN * 4 * thick && glyph(FONT[ENTER[i32((hud.flags >> 8u) & 3u) * ENTER_LEN + ex / (4 * thick)]], ex % (4 * thick), ey, thick)) {
-            return 0.75 + 0.25 * sin(f32(hud.frame) * 0.07);
+// The picture `c` with the marks over it, one after the other.
+fn with_marks(under: vec3<f32>, x: i32, y: i32) -> vec3<f32> {
+    var c = under;
+    for (var k = 0u; k < hud.marked; k++) {
+        let m = hud.marks[k];
+        if (x < m.at.x || y < m.at.y || x >= m.at.z || y >= m.at.w) {
+            continue;
         }
-    } else if (y >= by && y < by + thick && abs(x - w / 2) <= half) {
-        return select(0.22, 1.0, f32(x - (w / 2 - half)) <= hud.done * f32(2 * half));
-    }
-    // Over the bar, what it is of.
-    let said = i32(hud.sliders.y);
-    let sx = x - (w / 2 - said * 2 * ks);
-    if (sx >= 0 && sx < said * 4 * ks) {
-        let k = sx / (4 * ks);
-        if (glyph(FONT[hud.says[k / 4][k % 4]], sx % (4 * ks), y - (by - 8 * ks), ks)) {
-            return 0.9;
+        let dot = i32(m.dot);
+        let bright = f32(m.bright) / 255.0;
+        let d = vec2<i32>(x, y) - m.at.xy;
+        if (m.kind == SHADE) {
+            c *= 1.0 - bright;
+            continue;
         }
+        if (m.kind == FRAME && all(d >= vec2<i32>(dot)) && x < m.at.z - dot && y < m.at.w - dot) {
+            continue;
+        }
+        if (m.kind == LETTERS) {
+            let i = m.first + u32(d.x / (4 * dot));
+            if (!glyph(FONT[hud.glyphs[i / 4u][i % 4u]], d.x % (4 * dot), d.y, dot)) {
+                continue;
+            }
+        }
+        c = mix(c, vec3<f32>(1.0, 0.97, 0.88), bright);
     }
-    // And over that, while the world is built, that it is built once.
-    let ox = x - (w / 2 - ONCE_LEN * 2 * ks);
-    if ((hud.flags & 64u) != 0u && ox >= 0 && ox < ONCE_LEN * 4 * ks && glyph(FONT[ONCE[ox / (4 * ks)]], ox % (4 * ks), y - (by - 16 * ks), ks)) {
-        return 0.6;
-    }
-    // And the keys, under the bar.
-    let kx = x - (w / 2 - (KEYS_COLS * 4 * ks) / 2);
-    let ky = y - (by + 4 * sc);
-    if (kx < 0 || ky < 0 || kx >= KEYS_COLS * 4 * ks || ky >= KEYS_LINES * 8 * ks) {
-        return 0.0;
-    }
-    return 0.8 * f32(glyph(FONT[KEYS[(ky / (8 * ks)) * KEYS_COLS + kx / (4 * ks)]], kx % (4 * ks), ky % (8 * ks), ks));
+    return c;
 }
 
 @fragment
@@ -240,9 +227,8 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let x = i32(fc.x);
     let y = i32(fc.y);
     var c = px(vec2<i32>(x, y));
-    // While the world loads: the picture so far, blurred and dimmed.
-    let loading = (hud.flags & 2u) != 0u;
-    if (loading) {
+    // Under the title screen: blurred and dimmed.
+    if (hud.veil > 0.0) {
         var sum = vec3<f32>(0.0);
         let reach = 0.045 * f32(hud.size.y) * hud.veil;
         for (var k = 0; k < 32; k++) {
@@ -259,19 +245,17 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     }
     let text = readout(x, y);
     if (text >= 0.0) {
-        c = mix(c * 0.3, LETTERS, text);
+        c = mix(c * 0.3, INK, text);
     }
     let ck = clock(x, y);
     if (ck >= 0.0) {
-        c = mix(c * 0.3, LETTERS, ck);
+        c = mix(c * 0.3, INK, ck);
     }
     let list = menu(x, y);
     if (list >= 0.0) {
-        c = mix(c * 0.3, LETTERS, list);
+        c = mix(c * 0.3, INK, list);
     }
-    if (loading) {
-        c = mix(c, vec3<f32>(1.0, 0.97, 0.88), title(x, y) * hud.veil);
-    }
+    c = with_marks(c, x, y);
     if ((hud.flags & 16u) != 0u) {
         c = pow(c, vec3<f32>(1.0 / 2.2));
     }

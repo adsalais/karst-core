@@ -10,7 +10,7 @@ struct Globals {
     eye_in_window: array<vec4<f32>, RINGS>,
     // How fast a crown changes with distance in each ring (`crown_pixel` in mesh.wgsl), and how much faster past the ring's end and before its beginning; w: where it begins (cm).
     crown: array<vec4<f32>, RINGS>,
-    // Each ring's window: its first chunk.
+    // Each ring's window: its first chunk; w: how many chunks wide it is each way (the same for all of them).
     window: array<vec4<i32>, RINGS>,
     // The way the camera looks, and how far the picture reaches to its right and up at one unit ahead.
     forward: vec4<f32>,      // (w, and right's: how far aside this frame is drawn, in the picture's -1 to 1)
@@ -47,7 +47,14 @@ struct Globals {
 @group(0) @binding(1) var<storage, read> nodes: array<u32>;
 @group(0) @binding(2) var<storage, read> grid: array<u32>;
 
+// How many chunks wide each ring's window is. (Told, not written into the
+// shaders: it changes while the game runs, `Streamer::refit`.)
+fn window_wide() -> u32 {
+    return u32(globals.window[0].w);
+}
+
 // The place in `grid` of a chunk of a ring's window, counted from its first.
 fn in_grid(ring: u32, chunk: vec3<u32>) -> u32 {
-    return ((ring * WIDTH + chunk.z) * WIDTH + chunk.x) * WIDTH + chunk.y;
+    let wide = window_wide();
+    return ((ring * wide + chunk.z) * wide + chunk.x) * wide + chunk.y;
 }

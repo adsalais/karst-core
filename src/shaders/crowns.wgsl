@@ -42,11 +42,11 @@ var<private> crown_found: vec4<f32>;
 
 fn crown_top() -> f32 {
     let ring = u32(log2(FOLIAGE_CELL) + 0.5) + SKY_COARSER;
-    return (CHUNK * f32(WIDTH) - 1.0 - globals.eye_in_window[ring].y) * FOLIAGE_CELL * f32(1u << SKY_COARSER);
+    return (CHUNK * f32(window_wide()) - 1.0 - globals.eye_in_window[ring].y) * FOLIAGE_CELL * f32(1u << SKY_COARSER);
 }
 
 fn crown_over(xz: vec2<f32>) -> f32 {
-    let reach = CHUNK * f32(WIDTH) * FOLIAGE_CELL * f32(1u << SKY_COARSER);
+    let reach = CHUNK * f32(window_wide()) * FOLIAGE_CELL * f32(1u << SKY_COARSER);
     crown_found = leaves_near(vec3<f32>(xz.x, crown_top(), xz.y), vec3<f32>(0.0, -1.0, 0.0), reach, 0u, SKY_COARSER);
     return min(leaves_crown / CROWN_FULL, 1.0);
 }
