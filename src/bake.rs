@@ -8,7 +8,8 @@
 //! A tree is baked for each of its nearer levels: level `l` is what is
 //! drawn where ring `l` of the land is. Of each:
 //!
-//! - Its wood, as tubes: one round each part of its skeleton, each
+//! - Its wood, as tubes round the parts of its skeleton, those of a
+//!   limb joined into one skin (`tubes`): each
 //!   vertex the place on the part's axis, the way out from it and how
 //!   thick the part is there. The shader makes the tube as thick as
 //!   the part, or as a pixel's width asks, and thins a part away
@@ -367,21 +368,10 @@ fn pixel_near(l: usize) -> f32 {
     if l <= 1 { 0.5 } else { rings::cell(l - 1) as f32 / rings::pixels() }
 }
 
-/// The wood's tubes for level `l`.
-///
-/// A limb is a run of short straight parts, each on from the last. A
-/// level draws a run in as few tubes as stay within `WOOD_OFF` pixels
-/// of it where the level is nearest: the parts between are left out, the
-/// straight line from one kept end to the next standing for them
-/// (Douglas and Peucker's way with a line). And a tube's far end is
-/// closed only where that end is some pixels wide. (A tube for every
-/// part, each closed: a full grown oak 300 m off was 3030 triangles
-/// of wood, most of it in its crown.)
-fn tubes(tree: &Skeleton, l: usize) -> (Vec<WoodVertex>, Vec<u32>) {
-    let (mut verts, mut idx) = (Vec::new(), Vec::new());
-    let px = pixel_near(l);
-    // (Gone wherever this level is drawn, and a little nearer: a level is kept a little past where it hands over, forest.rs.)
-    let least = if l > 1 { WOOD_GONE.0 * px * 0.85 } else { 0.0 };
+/// The wood above the ground, and its limbs: each the run of parts
+/// that go on one from another, as far as they are `least` thick (the
+/// radius, cm).
+fn limbs(tree: &Skeleton, least: f32) -> (Vec<trees::Stick>, Vec<Vec<usize>>) {
     let sticks = tree.wood_on(0.0, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk);
     // (The parts the sticks are of, in their order, and which stick each part is.)
     let parts: Vec<usize> = (0..tree.parts.len()).filter(|&i| tree.parts[i].order != trees::ROOT).collect();
@@ -399,53 +389,89 @@ fn tubes(tree: &Skeleton, l: usize) -> (Vec<WoodVertex>, Vec<u32>) {
             goes_on[n] = true;
         }
     }
-    let mut tube = |a: Vec3, b: Vec3, ra: f32, rb: f32, w: &trees::Stick| {
-        let along = (b - a).normalize_or(Vec3::Y);
-        let aside = along.cross(if along.y.abs() < 0.9 { Vec3::Y } else { Vec3::X }).normalize();
-        let up = along.cross(aside);
-        // (A side some three pixels wide where it is nearest.)
-        let sides = ((std::f32::consts::TAU * ra.max(WOOD_LEAST * px) / px / 3.0).ceil() as u32).clamp(3, 16);
-        let first = verts.len() as u32;
-        // (Each end thins away by its own radius: a limb goes from its
+    let runs = (0..sticks.len()).filter(|&n| !goes_on[n]).map(|start| std::iter::successors(Some(start), |&n| Some(next[n]).filter(|&n| n != usize::MAX)).take_while(|&n| sticks[n].ra >= least).collect::<Vec<_>>());
+    let runs = runs.filter(|run| !run.is_empty()).collect();
+    (sticks, runs)
+}
+
+/// The wood's tubes for level `l`.
+///
+/// A limb is a run of short straight parts, each on from the last. A
+/// level draws a run in as few tubes as stay within `WOOD_OFF` pixels
+/// of it where the level is nearest: the parts between are left out, the
+/// straight line from one kept end to the next standing for them
+/// (Douglas and Peucker's way with a line). And the limb's far end is
+/// closed only where that end is some pixels wide. (A tube for every
+/// part, each closed: a full grown oak 300 m off was 3030 triangles
+/// of wood, most of it in its crown.)
+///
+/// The tubes of a run are one skin: where one goes on from another
+/// the two have one ring of vertices between them, square to the
+/// middle of their two ways. Each had its own two rings at first, and
+/// where a limb bent the two stood open on the outside of the bend, a
+/// slit with the sky in it, for all that each tube's end was closed
+/// by a point. (A ring so placed is a little nearer the limb's line
+/// than the limb is thick, by the bend's outside: 99 bends in 100 are
+/// under 43 degrees, 7 % there.)
+fn tubes(tree: &Skeleton, l: usize) -> (Vec<WoodVertex>, Vec<u32>) {
+    let (mut verts, mut idx) = (Vec::new(), Vec::new());
+    let px = pixel_near(l);
+    // (Gone wherever this level is drawn, and a little nearer: a level is kept a little past where it hands over, forest.rs.)
+    let least = if l > 1 { WOOD_GONE.0 * px * 0.85 } else { 0.0 };
+    let (sticks, limbs) = limbs(tree, least);
+    // A run's skin: a ring round each of its ends, `(where, which way the limb goes there, how thick it is, the stick that starts there)`,
+    // and the triangles from each ring to the next.
+    let mut skin = |ends: &[(Vec3, Vec3, f32, &trees::Stick)]| {
+        // Each end thins away by its own radius: a limb goes from its
         // tip inward as it gets further, the same whichever level draws
         // it. By the radius at the tube's start for both, a level that
         // drew three parts as one tube kept the last two where the level
         // before it had let them go: a bough's end came and went where
-        // one level handed over to the next.)
-        let vertex = |p: Vec3, out: Vec3, r: f32| {
+        // one level handed over to the next.
+        let vertex = |p: Vec3, out: Vec3, r: f32, w: &trees::Stick| {
             let n = (out * 127.0).round();
             WoodVertex { pos: p.to_array(), normal: [n.x as i8, n.y as i8, n.z as i8, w.bark as i8], extra: [w.axis, 0, 0, 0], radius: r }
         };
-        for (p, r) in [(a, ra), (b, rb)] {
+        let way = ends[0].1;
+        let mut aside = way.cross(if way.y.abs() < 0.9 { Vec3::Y } else { Vec3::X }).normalize();
+        // (The ring before: its first vertex, and how many it has.)
+        let mut before: Option<(u32, u32)> = None;
+        for &(p, way, r, w) in ends {
+            // (Each ring begins on the side the one before it does, the limb not twisted between them.)
+            aside = (aside - way * aside.dot(way)).normalize_or(way.any_orthonormal_vector());
+            let up = way.cross(aside);
+            // (A side some three pixels wide where it is nearest.)
+            let sides = ((std::f32::consts::TAU * r.max(WOOD_LEAST * px) / px / 3.0).ceil() as u32).clamp(3, 16);
+            let first = verts.len() as u32;
             for k in 0..sides {
                 let turn = k as f32 / sides as f32 * std::f32::consts::TAU;
-                verts.push(vertex(p, aside * turn.cos() + up * turn.sin(), r));
+                verts.push(vertex(p, aside * turn.cos() + up * turn.sin(), r, w));
             }
-        }
-        // (Its far end is closed by a point: where the next part turns away from it, the two leave no gap. Its start is in the wood it grows from.)
-        let closed = rb.max(WOOD_LEAST * px) > 1.5 * px;
-        if closed {
-            verts.push(vertex(b, along, rb));
-        }
-        for k in 0..sides {
-            let next = (k + 1) % sides;
-            idx.extend([k, next, sides + k, next, sides + next, sides + k].map(|i| first + i));
-            if closed {
-                idx.extend([sides + k, sides + next, 2 * sides].map(|i| first + i));
+            if let Some((from, count)) = before {
+                // Round the two rings together, whichever has its next vertex sooner. (Each triangle's first vertex is
+                // of the ring before: the way its bark runs is that vertex's, and so the tube's own.)
+                let (mut i, mut j) = (0, 0);
+                while i < count || j < sides {
+                    if j == sides || i < count && (i + 1) * sides <= (j + 1) * count {
+                        idx.extend([from + i, from + (i + 1) % count, first + j % sides]);
+                        i += 1;
+                    } else {
+                        idx.extend([from + i % count, first + (j + 1) % sides, first + j]);
+                        j += 1;
+                    }
+                }
             }
+            before = Some((first, sides));
+        }
+        // (The far end is closed by a point. The start is in the wood it grows from.)
+        let (&(p, way, r, w), (from, count)) = (ends.last().unwrap(), before.unwrap());
+        if r.max(WOOD_LEAST * px) > 1.5 * px {
+            let point = verts.len() as u32;
+            verts.push(vertex(p, way, r, w));
+            idx.extend((0..count).flat_map(|k| [from + k, from + (k + 1) % count, point]));
         }
     };
-    for start in (0..sticks.len()).filter(|&n| !goes_on[n]) {
-        // The run from this part on, as far as it is thick enough to be drawn.
-        let mut run = Vec::new();
-        let mut n = start;
-        while n != usize::MAX && sticks[n].ra >= least {
-            run.push(n);
-            n = next[n];
-        }
-        if run.is_empty() {
-            continue;
-        }
+    for run in limbs {
         // (Its ends: where each part starts, and where the last ends.)
         let ends: Vec<Vec3> = run.iter().map(|&n| sticks[n].a).chain([sticks[*run.last().unwrap()].b]).collect();
         let mut kept = vec![false; ends.len()];
@@ -464,10 +490,17 @@ fn tubes(tree: &Skeleton, l: usize) -> (Vec<WoodVertex>, Vec<u32>) {
             }
         }
         let kept: Vec<usize> = (0..ends.len()).filter(|&k| kept[k]).collect();
-        for pair in kept.windows(2) {
-            let (first, last) = (&sticks[run[pair[0]]], &sticks[run[pair[1] - 1]]);
-            tube(ends[pair[0]], ends[pair[1]], first.ra, last.rb, first);
-        }
+        // (Where two parts meet that are not as thick, as the thicker: what grows from there starts in the wood.)
+        let way = |k: usize| (ends[kept[k + 1]] - ends[kept[k]]).normalize_or(Vec3::Y);
+        let last = kept.len() - 1;
+        let rings: Vec<_> = (0..=last)
+            .map(|k| {
+                let (before, after) = (run.get(kept[k].wrapping_sub(1)).map(|&n| &sticks[n]), run.get(kept[k]).map(|&n| &sticks[n]));
+                let along = if k == 0 { way(0) } else if k == last { way(k - 1) } else { (way(k - 1) + way(k)).normalize_or(way(k)) };
+                (ends[kept[k]], along, before.map_or(0.0, |w| w.rb).max(after.map_or(0.0, |w| w.ra)), after.or(before).unwrap())
+            })
+            .collect();
+        skin(&rings);
     }
     (verts, idx)
 }
@@ -1008,5 +1041,48 @@ pub fn bake_all(folder: &std::path::Path) {
         let grown = done.iter().find(|d| d.0 == id(*species, 1, trees::STAGES.len() - 1)).unwrap();
         let levels: Vec<String> = grown.3.iter().map(|t| format!("{}+{}+{}", t[0], t[1], t[2])).collect();
         println!("{:?}: {:.1} MB of meshes, {:.1} MB of grids; full grown, seed 1, the triangles of its wood + cards + masses by level: {}", Species::ALL[s], of.iter().map(|d| d.1).sum::<u64>() as f64 / 1e6, of.iter().map(|d| d.2).sum::<u64>() as f64 / 1e6, levels.join(" "));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A limb has no slit: it is one skin, all of it joined by its
+    /// triangles, and that skin is open round the limb's start (in the
+    /// wood it grows from) and round an end too thin to be closed, and
+    /// nowhere else.
+    #[test]
+    fn a_limb_is_one_skin_open_at_its_ends_alone() {
+        for species in Species::ALL {
+            let tree = trees::grow(species, 1, 1.0);
+            let whole = limbs(&tree, 0.0).1.len();
+            let (verts, idx) = tubes(&tree, 1);
+            // (Which skin each vertex is of: those joined by a triangle are of one.)
+            let mut skin: Vec<usize> = (0..verts.len()).collect();
+            fn of(skin: &mut [usize], mut v: usize) -> usize {
+                while skin[v] != v {
+                    skin[v] = skin[skin[v]];
+                    v = skin[v];
+                }
+                v
+            }
+            let mut edges: HashMap<(u32, u32), i32> = HashMap::new();
+            for t in idx.chunks(3) {
+                for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                    let (p, q) = (of(&mut skin, a as usize), of(&mut skin, b as usize));
+                    skin[p] = q;
+                    // (Two triangles that meet go along their edge opposite ways.)
+                    *edges.entry((a.min(b), a.max(b))).or_default() += if a < b { 1 } else { -1 };
+                }
+            }
+            assert_eq!((0..verts.len()).filter(|&v| skin[v] == v).count(), whole, "{species:?}: a limb is in more pieces than one");
+            for (&(a, b), _) in edges.iter().filter(|(_, n)| **n != 0) {
+                assert_eq!(verts[a as usize].pos, verts[b as usize].pos, "{species:?}: a limb is open along its length");
+                // (An end's ring goes on to one other ring alone.)
+                let on: std::collections::HashSet<_> = idx.chunks(3).filter(|t| t.contains(&a)).flatten().map(|&v| verts[v as usize].pos.map(f32::to_bits)).collect();
+                assert_eq!(on.len(), 2, "{species:?}: a limb is open between its ends");
+            }
+        }
     }
 }
