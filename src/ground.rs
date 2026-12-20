@@ -54,10 +54,10 @@ pub const CELL: i32 = 256;
 /// (`ground_level_in` in materials.wgsl).
 pub const REACH: i32 = (N / 2 - 4) * CELL;
 
-/// How many maps there are: the last reaches as far as the window of the last ring.
+/// How many maps there are: the last reaches as far as the window of the last ring ever does. (Asked before the rings are first
+/// made wider or narrower: ten, unless `--rings` asks for a last ring wider than any by name.)
 pub fn levels() -> u32 {
-    use crate::rings;
-    levels_to((rings::window_for(rings::RINGS - 1) / 2) as i64 * rings::chunk_size(rings::RINGS - 1) as i64)
+    levels_to(crate::rings::farthest())
 }
 
 /// And how many for the last to reach `far` (cm).
