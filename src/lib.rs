@@ -330,7 +330,7 @@ fn picture(start: Start, args: &[String], file: &str) {
     }
     println!("drew {} chunks, {:.2} M triangles; {} chunks hidden behind nearer ones", drawn.chunks, drawn.triangles as f64 / 1e6, drawn.hidden);
     if let Some(forest) = &game.forest {
-        println!("baked trees: {} drawn, {} of them as far pictures, {:.0} MB of their meshes on the graphics card and {:.0} MB of pictures, {:.2} ms a frame to sort them; {:.0} MB of their grids read for the land's octrees", drawn.trees, forest.far(), forest.bytes as f64 / 1e6, (bake::count() * bake::FAR_BYTES) as f64 / 1e6, forest.took, bake::grids_read() as f64 / 1e6);
+        println!("baked trees: {} drawn as meshes and {} as far pictures, {:.0} MB of their meshes on the graphics card and {:.0} MB of pictures, {:.2} ms a frame to sort them; {:.0} MB of their grids read for the land's octrees", drawn.trees, drawn.far, forest.bytes as f64 / 1e6, (bake::count() * bake::FAR_BYTES) as f64 / 1e6, forest.took, bake::grids_read() as f64 / 1e6);
         println!("by level, trees and thousands of triangles: {}", forest.by_level().iter().map(|(trees, triangles)| format!("{trees}/{}", triangles / 1000)).collect::<Vec<_>>().join(" "));
     }
     if let Some([mesh, light, display]) = r.pass_ms() {
