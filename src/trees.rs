@@ -2174,10 +2174,15 @@ impl Standing {
     /// same, rounded under it: an oak dug there had no trunk, and only
     /// its roots, until the next start.
     pub fn reached(&self, edit: &crate::edits::Edit) -> bool {
+        let (lo, hi) = self.bounds();
+        edit.reaches(lo, hi) && self.grown().reached(self.foot(), self.turn, edit)
+    }
+
+    /// The box it is in (cm): no part of the tree is further from its foot than its spread, and its height up.
+    fn bounds(&self) -> (glam::IVec3, glam::IVec3) {
         let (tree, foot) = (self.grown(), self.foot());
-        // (Not one nowhere near, first: no part of the tree is further from its foot than that, and `height` up.)
         let (spread, up) = (DVec3::splat(tree.spread as f64), DVec3::Y * tree.height as f64);
-        edit.reaches((foot - spread).floor().as_ivec3(), (foot + spread + up).ceil().as_ivec3()) && tree.reached(foot, self.turn, edit)
+        ((foot - spread).floor().as_ivec3(), (foot + spread + up).ceil().as_ivec3())
     }
 
     /// Its foot (cm): sunk a little into the ground it stands on, as it is drawn.
@@ -2226,11 +2231,12 @@ pub fn baked_plants(wanted: &dyn Fn(u8) -> bool, s: i32, reach: bool, (x0, z0): 
         return all;
     }
     let far = glam::IVec3::new(TALLEST as i32, 0, TALLEST as i32);
-    let edits = crate::edits::reaching(glam::IVec3::new(x0, i32::MIN / 2, z0) - far - out as i32, glam::IVec3::new(x1, i32::MAX / 2, z1) + far + out as i32, 1);
-    if !edits.is_empty() {
-        for plant in &mut all {
-            plant.own = edits.iter().any(|edit| plant.reached(edit));
-        }
+    let any = !crate::edits::reaching(glam::IVec3::new(x0, i32::MIN / 2, z0) - far - out as i32, glam::IVec3::new(x1, i32::MAX / 2, z1) + far + out as i32, 1).is_empty();
+    // (Then for each plant those near it. Each plant was tried with every change of the whole box: with a million
+    // changes in the 9 km round the start the world had not loaded after 500 s, for 8 s.)
+    for plant in all.iter_mut().filter(|_| any) {
+        let (lo, hi) = plant.bounds();
+        plant.own = crate::edits::reaching(lo, hi, 1).iter().any(|edit| plant.reached(edit));
     }
     all
 }
