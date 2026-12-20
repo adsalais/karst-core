@@ -133,24 +133,26 @@ impl Track {
 
 /// How far under a track its words are.
 pub const WORDS: i32 = 6;
-/// The game's sliders: how far one is above the next, and the lowest
-/// above the window's bottom; and how much of the window's width the
-/// tracks take.
-const ROW: i32 = 17;
+/// The game's sliders: how far one is above the next (at 17 dots the
+/// words of one were two dots over the knob of the one under it, and all
+/// of them one block), and the lowest above the window's bottom; and how
+/// much of the window's width the tracks take.
+const ROW: i32 = 25;
+const LOWEST: i32 = 19;
 const ACROSS: (i32, i32) = (3, 5);
 
 /// The game's `count` sliders in a window of `size`, from the bottom up.
 pub fn tracks(size: (u32, u32), count: usize) -> Vec<Track> {
     let dot = dot(size);
     let half = size.0 as i32 * ACROSS.0 / ACROSS.1 / 2 / dot;
-    (1..=count as i32).map(|k| Track { half, y: size.1 as i32 / dot - ROW * k }).collect()
+    (0..count as i32).map(|k| Track { half, y: size.1 as i32 / dot - LOWEST - ROW * k }).collect()
 }
 
 /// Draws the game's sliders, from the bottom up: each, and how far along its knob is (0 to 1).
 pub fn draw(on: &mut Sheet, size: (u32, u32), sliders: &[(Slider, f32)], now: Now) {
     let tracks = tracks(size, sliders.len());
     let (Some(lowest), Some(highest)) = (tracks.first(), tracks.last()) else { return };
-    on.put(SHADE, 0.7, (-lowest.half - 40, highest.y - 8), (lowest.half + 26, lowest.y + WORDS + 8));
+    on.put(SHADE, 0.7, (-lowest.half - 40, highest.y - 10), (lowest.half + 26, lowest.y + WORDS + 8));
     for (track, &(slider, along)) in tracks.iter().zip(sliders) {
         on.text(1, 1.0, (-track.half - 8 - wide(1, slider.name()), track.y - 2), slider.name());
         track.draw(on, slider, along, now);
