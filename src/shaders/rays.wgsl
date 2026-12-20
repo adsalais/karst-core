@@ -141,6 +141,8 @@ const LAND_PROBE: f32 = 0.7;
 // the trunk and the ground. It is gone through as `unknown`. (`leaves_near` called from in
 // here, only for the rays that get that far, made the light pass 11 ms
 // for 3.7: the whole of it in every pixel's loop.)
+// `buried`: how far the ray may go to come out of the solid it starts in
+// (cm): see `BURIED`.
 //
 // `FAR_SOFT`: past where a ray leaves the ring it began in, the cone
 // about it widens to so many times more than was asked, over as far
@@ -181,7 +183,7 @@ const FIR_SHELL: f32 = 7.0;
 fn fir_whole(up: f32) -> f32 {
     return smoothstep(0.12, 0.35, up);
 }
-fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cubes: bool, inside: u32, leaves_from: f32) -> Hit {
+fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cubes: bool, inside: u32, leaves_from: f32, buried: f32) -> Hit {
     let span = CHUNK * f32(window_wide());   // a window's width in cells
     // (Never quite along an axis: no division by nothing.)
     let step_dir = dir + select(vec3<f32>(0.0), vec3<f32>(1e-6), abs(dir) < vec3<f32>(1e-6));
@@ -198,6 +200,8 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
     var left = vec3<f32>(0.0, 0.0, -1e9);
     // How many cells of solid it has come through since.
     var through = 0.0;
+    // (The ray has not come out of what it starts in yet.)
+    var under = buried > 0.0;
     // The foliage the ray is in (0: none): that of the last surface it came to (what is solid behind it then is foliage too).
     var leafy = inside;
     // (Whether the ray is still where no ring holds foliage.)
@@ -244,7 +248,8 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
             }
             continue;
         }
-        if (root == SOLID && leafy == 0u) {
+        under = under && t < buried;
+        if (root == SOLID && leafy == 0u && !under) {
             return hit;
         }
         var corner = vec3<f32>(chunk) * CHUNK;
@@ -343,6 +348,20 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
                 }
                 solid = false;
                 surface = NO_CELL;
+            }
+        }
+        if (under) {
+            // Is it under the surface where it comes into the cube, and still where it leaves it?
+            var still = vec2<bool>(solid);
+            if (surface != NO_CELL) {
+                let d = plane(surface);
+                still.x = dot(d.xyz, clamp(p - corner, vec3<f32>(0.0), vec3<f32>(1.0))) + d.w < 0.0;
+                still.y = dot(d.xyz, clamp(p + step_dir * across - corner, vec3<f32>(0.0), vec3<f32>(1.0))) + d.w < 0.0;
+            }
+            under = still.x && still.y;
+            if (still.x) {
+                t += (across + 0.01) * cell;
+                continue;
             }
         }
         // (Unsure only as long as it has been in such solid all the way since.)
@@ -560,6 +579,18 @@ const REACH: f32 = 128.0;
 // (the tangent of 0.265 degrees).
 const SUN: f32 = 0.004625;
 
+// How deep in the octree's solid a place the mesh pass drew may be, in
+// cells of its ring. A mesh is made from cells four times as wide as the
+// ring's (`mesh::COARSER`), and cuts the sharp edges and corners of what
+// was built by that much: a ray that began in there was stopped where it
+// began, and a built block had dark ragged strips along its edges and
+// dark triangles at its corners, different ones in each ring. Such a ray
+// is let out: nothing stops it until it has come to the air, or has
+// risen this far from the mesh without. The light pass at 1280 x 720,
+// each twice: 6.21 and 6.44 ms for 5.98 and 6.09 at the start, 5.31
+// and 5.44 for 5.20 and 5.30 under the bare trees of winter.
+const BURIED: f32 = 3.0;
+
 // The ray toward the sun from a surface the mesh pass drew: `at` is where
 // (cm from the camera) with a cell's width there, `n` the way it faces.
 // `material`: what is there (a leaf's ray starts inside its foliage).
@@ -568,14 +599,15 @@ fn sun_ray(at: vec4<f32>, n: vec3<f32>, material: u32) -> Hit {
     let start = ray_start(at, n);
     let ring = u32(log2(at.w) + 0.5);
     let inside = select(0u, material, is_foliage(material));
+    let buried = select(BURIED * at.w / max(dot(n, globals.sun.xyz), 0.1), 0.0, inside != 0u);
     if (at.w >= FOLIAGE_CELL) {
-        return trace(start, globals.sun.xyz, ring, REACH, SUN, false, inside, 0.0);
+        return trace(start, globals.sun.xyz, ring, REACH, SUN, false, inside, 0.0, buried);
     }
     // From a ring finer than the foliage's: what foliage there is before
     // the ray has gone on to the foliage's ring is read from that ring,
     // and the ray counts it from there on.
     let coarse_from = REACH * FOLIAGE_CELL * 0.5;
-    var ray = trace(start, globals.sun.xyz, ring, REACH, SUN, false, 0u, coarse_from);
+    var ray = trace(start, globals.sun.xyz, ring, REACH, SUN, false, 0u, coarse_from, buried);
     if (ray.t >= 0.0) {
         return ray;
     }
