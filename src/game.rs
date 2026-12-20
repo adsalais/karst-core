@@ -240,12 +240,12 @@ impl Game {
     /// A new game, from the loading screen: the save is emptied, the
     /// player is back at the start, and the world is loaded again as
     /// it was made.
-    pub fn new_game(&mut self) {
+    pub fn new_game(&mut self, r: &mut Renderer) {
         edits::erase();
         self.set_player(self.fresh);
         (self.saved, self.erasing) = (false, false);
         if let Some(forest) = &mut self.forest {
-            forest.begin_again();
+            forest.begin_again(r);
         }
         self.rescene();
     }
@@ -479,17 +479,14 @@ impl Game {
         if let Some(forest) = &mut self.forest {
             // (The land shows all it made again for a change at once: its trees with it.)
             if !self.handing.is_empty() && self.streamer.remaking() == 0 {
-                forest.hand(&std::mem::take(&mut self.handing));
+                forest.hand(r, &std::mem::take(&mut self.handing));
             }
             let half = (FOV_Y * 0.5).tan();
             let aspect = r.width as f32 / r.height as f32;
             forest.frame(r, self.eye, forward, (half * (1.0 + aspect * aspect).sqrt()).atan(), self.hand_over);
         }
-        let (standing, trees, far) = match &self.forest {
-            Some(forest) if !(self.loading && self.viewer.is_none()) => forest.draws(),
-            _ => (&[][..], Vec::new(), 0..0),
-        };
-        self.drawn = r.render(&view, &self.streamer.windows, &draws, standing, &trees, far, &screen);
+        let trees = self.forest.as_ref().filter(|_| !(self.loading && self.viewer.is_none())).map_or(Default::default(), |forest| forest.draws());
+        self.drawn = r.render(&view, &self.streamer.windows, &draws, &trees, &screen);
         self.drawn
     }
 }

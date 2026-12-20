@@ -68,7 +68,7 @@ impl Play {
                     self.set_grab(true);
                 }
                 KeyCode::KeyN if self.game.ready() && self.game.saved && !self.game.erasing => self.game.erasing = true,
-                KeyCode::KeyN if self.game.erasing => self.game.new_game(),
+                KeyCode::KeyN if self.game.erasing => self.game.new_game(&mut self.renderer),
                 KeyCode::Escape => self.game.erasing = false,
                 _ => {}
             }
