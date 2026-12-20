@@ -172,14 +172,18 @@ the foliage over the ground for the sky's light) and
 they gave is told with each under "What has been migrated". Not for
 what moves with the sun or the camera: the sun's shadows stay rays.
 
-One more is not filled by rays: how level the land's own ground is
-(`ground.rs`), which says where it shows rock. That ground is one
-material in the octrees, and what it shows is a look, by where it is,
-as its textures are. Its maps are made from the land's heights, on a
-thread, a cell when it comes into a map, and what is dug or built is
-not in them: it has its own material in the octrees. Several maps,
-each of cells twice as wide as the one before, and the reader goes
-from one to the next with the distance.
+One more is not filled by rays: where the land's own ground shows
+rock (`ground.rs`). That ground is one material in the octrees, and
+what it shows is a look, by where it is, as its textures are. Its maps
+are made from the land's heights, on a thread, a cell when it comes
+into a map, and what is dug or built is not in them: it has its own
+material in the octrees. Several maps, each of cells twice as wide as
+the one before, and the reader goes from one to the next with the
+distance. So each holds the same thing, fixed in the world, and as how
+far a place is from the border, not as the slope the border is drawn
+by: then the next map draws the border where this one does, and it
+stays put as one flies. A border between grounds added later goes the
+same way.
 
 ## Keep it simple
 
@@ -980,6 +984,22 @@ Weighed and not made:
 - The maps read between their four nearest cells: the border of rock
   and grass had a corner wherever it left a cell. They are read as a
   smooth surface through sixteen.
+- Each map holding how level the land is across its own cells: the
+  rock grew and shrank as one flew toward a mountain. Then the slope
+  across one width in every map, and the maps read by an interpolating
+  cubic: the border still moved, the slope crossing the rock's on a
+  flank so slowly that a hundredth off moved it by tens of metres. The
+  numbers are at the top of `ground.rs`; the maps hold how far a place
+  is from the border.
+- The slope across 10 m in every map, and a cell wider than that the
+  mean of its squares of 10 m, each counted as rock or grass with a
+  little between: 12334, 7847, 11440, 11553 and 231 pixels off when
+  the maps are read as from 10 % further, for 14115, 9196, 13844, 12105
+  and 291. And 4.2 M heights for the map of 41 m alone, 2.9 s of the
+  thread.
+- The land's noises taking their widths by shifts where they are
+  powers of two, to make the maps cheaper: 567 ns a height for 697,
+  19 % (all ten maps, one thread).
 - The border of the rock three pixels wide, the rock going over into
   the grass: see `ground_kind`.
 - In `far_wood`, the rule's noises asked only where their answer
@@ -1704,8 +1724,8 @@ Update this list with each piece.
 - What the land's own ground shows, rock where it is steep, snow
   high up, sand by the water and grass elsewhere: `ground.rs` and
   `ground_kind` in `shaders/materials.wgsl`. One material in the
-  octrees, and worked out for each pixel from maps of how level the
-  land is. The four grounds as materials of their own are what is
+  octrees, and worked out for each pixel from maps of how far each
+  place is from the rock's border. The four grounds as materials of their own are what is
   built, what a hole lays bare, and the viewer's textures.
 - Walking, with gravity, jumping and collision against the octrees:
   `walk.rs`. Not yet: swimming, the ice.

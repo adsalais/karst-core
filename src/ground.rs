@@ -1,4 +1,4 @@
-//! How level the land's own ground is, round the camera: the map the
+//! Where the land's own ground is rock, round the camera: the maps the
 //! light pass tells rock from grass by (`ground_kind` in materials.wgsl).
 //!
 //! The land's own ground is one material in the octrees
@@ -31,6 +31,38 @@
 //! (6.66 M triangles for 6.87 M over that mountain, 23.36 M for 23.55 M
 //! from the ground). What is left is the border a pixel off, in lines.
 //!
+//! Each map held how level the land was across its own cells, and as
+//! one flew toward a mountain and the light pass read a finer map, the
+//! rock grew or shrank by tens of metres: on a mountain's flank the
+//! land stays near as steep as `ROCK_LEVEL` for hundreds of metres, and
+//! a slope a hundredth off, from cells twice as wide, moves the border
+//! as far. Counted at 1280 x 720 with no plants, as the pixels more
+//! than 24 levels off when the maps are read as from 10 % further, at a
+//! mountain 650 m off and 560 m off, from 160 m over the woods, from
+//! 1500 m up and on a hillside: 14115, 9196, 13844, 12105 and 291 (two
+//! runs of one build: 281, 302, 223, 1500, 42). With the slope across
+//! 82 m in every map, 7889, 8864, 5133, 8358 and 361; read by an
+//! interpolating cubic rather than the B-spline, much the same (7984,
+//! 9101, 5367, 8655, 434).
+//!
+//! So a map holds where the border is, not the slope: the land is rock
+//! where it is less level than `ROCK_LEVEL` across a square `SLOPE`
+//! wide, in every map, and a cell holds how far its middle is from
+//! where that changes. A distance a little off moves the border by as
+//! little, and every map with cells no wider than half of `SLOPE` has
+//! the same border, drawn as finely as its cells: 453, 608, 1915, 6739
+//! and 25 (two runs of one build: 200, 190, 185, 1491, 37). What is
+//! left is past 5 km, where the maps' cells are as wide as the square
+//! or wider and take the slope across themselves. It takes the thread
+//! 1.55 s to make the seven maps at the start, for 1.82 s for the ten
+//! of 2.56 m and on, and 0.22 ms for each metre the camera goes, for
+//! 0.29; 1.8 MB on the graphics card, for 2.6 MB.
+//!
+//! Any border between grounds the land may have goes the same way: a
+//! field fixed in the world, kept as how far a place is from where it
+//! changes, not as the field to be compared in the light pass. Snow and
+//! sand go by the height, which is the same in every ring.
+//!
 //! A cell keeps its place in its map as the camera moves (the map comes
 //! round, as crowns.wgsl's does), and only the cells that come into a
 //! map are made: here, on a thread of its own, from the land's heights
@@ -42,20 +74,24 @@ use crate::terrain;
 use glam::{DVec3, IVec2};
 use std::sync::mpsc;
 
-/// The cells each way of each map, and how wide the first map's are (cm).
-/// Powers of two both: a cell of one map is four of the map before, and
-/// the land's noises are nothing at its corners once they are no wider
-/// than it (`terrain::height`).
+/// How wide a square of land the slope is taken across (cm), in every
+/// map: a border narrower than it, it has none.
+pub const SLOPE: i32 = 8192;
+/// The cells each way of each map, and how wide the first map's are
+/// (cm). Powers of two both: a cell of one map is four of the map
+/// before. A quarter of `SLOPE`: the first map alone is read to 2.6 km,
+/// and the next has the same border; finer cells would draw no border
+/// more finely, and each step of the camera would cost more of them.
 pub const N: i32 = 512;
-pub const CELL: i32 = 256;
+pub const CELL: i32 = SLOPE / 4;
 /// How far from the camera, along x or z, the first map is read (cm):
 /// to where the camera's own cell may leave it a cell short, less the
 /// two cells and a half that are read beyond a place
-/// (`ground_level_in` in materials.wgsl).
+/// (`into_rock` in materials.wgsl).
 pub const REACH: i32 = (N / 2 - 4) * CELL;
 
 /// How many maps there are: the last reaches as far as the window of the last ring ever does. (Asked before the rings are first
-/// made wider or narrower: ten, unless `--rings` asks for a last ring wider than any by name.)
+/// made wider or narrower: seven, unless `--rings` asks for a last ring wider than any by name.)
 pub fn levels() -> u32 {
     levels_to(crate::rings::farthest())
 }
@@ -66,8 +102,8 @@ fn levels_to(far: i64) -> u32 {
 }
 
 /// Some cells of a map as the graphics card takes them: of which map,
-/// from which cell and how many each way, and how level each is (255:
-/// flat), row after row.
+/// from which cell and how many each way, and how far each is into the
+/// rock (`into_rock`), row after row.
 pub struct Patch {
     pub level: u32,
     pub at: [u32; 2],
@@ -138,7 +174,7 @@ fn make(levels: u32, asked: mpsc::Receiver<(u64, IVec2)>, made: mpsc::Sender<Mad
         for level in (0..levels).rev() {
             let middle = eye.div_euclid(IVec2::splat(CELL << level));
             for (from, size) in come_in(held[level as usize], middle) {
-                let cells = level_of(level, from, size);
+                let cells = into_rock(level, from, size);
                 for patch in in_the_map(level, from, size, &cells) {
                     if made.send(Made::Cells(patch)).is_err() {
                         return;
@@ -173,20 +209,45 @@ fn come_in(was: Option<IVec2>, middle: IVec2) -> Vec<(IVec2, IVec2)> {
     out
 }
 
-/// How level the land is in each of `size` cells of map `level` from
-/// cell `from`, row after row: the y of the normal of the plane through
-/// the cell's four corners, 255 for flat.
-fn level_of(level: u32, from: IVec2, size: IVec2) -> Vec<u8> {
+/// How far each of `size` cells of map `level` from cell `from` is from
+/// the border of rock and grass, row after row: 128 on the border, 0
+/// two cells or more into the grass, 255 as far into the rock.
+///
+/// The land is rock where it is less level than `ROCK_LEVEL` across a
+/// square `SLOPE` wide round a place, and how far a cell's middle is
+/// from where that changes is taken from how level it is there and how
+/// fast that changes: the distance to the border if it ran straight.
+/// A cell wider than `SLOPE` takes the slope across itself.
+fn into_rock(level: u32, from: IVec2, size: IVec2) -> Vec<u8> {
     let cell = CELL << level;
-    let wide = size.x + 1;
-    let heights: Vec<f32> = (0..wide * (size.y + 1)).map(|i| terrain::wide_height((from.x + i % wide) * cell, (from.y + i / wide) * cell)).collect();
-    (0..size.x * size.y)
+    let across = SLOPE.max(cell);
+    // (In cells: how wide the square is, and how far either way the two
+    // slopes are that say how fast it changes. The heights are at the
+    // corners of the cells' squares, `start` the first, and the slopes
+    // are worked out for `apart` cells round the map's piece too.)
+    let span = across / cell;
+    let apart = (span / 2).max(1);
+    let start = (from - apart) * cell + (cell - across) / 2;
+    let (wide, high) = (size.x + 2 * apart + span, size.y + 2 * apart + span);
+    let heights: Vec<f32> = (0..wide * high).map(|i| terrain::wide_height(start.x + i % wide * cell, start.y + i / wide * cell)).collect();
+    let side = across as f32;
+    let fw = size.x + 2 * apart;
+    let level: Vec<f32> = (0..fw * (size.y + 2 * apart))
         .map(|i| {
-            let corner = |dx: i32, dz: i32| heights[(i % size.x + dx + wide * (i / size.x + dz)) as usize];
+            let corner = |dx: i32, dz: i32| heights[(i % fw + dx * span + wide * (i / fw + dz * span)) as usize];
             let (a, b, c, d) = (corner(0, 0), corner(1, 0), corner(0, 1), corner(1, 1));
             let (along_x, along_z) = ((b + d - a - c) * 0.5, (c + d - a - b) * 0.5);
-            let cell = cell as f32;
-            (cell / (along_x * along_x + along_z * along_z + cell * cell).sqrt() * 255.0).round() as u8
+            // (The y of the normal of the plane through the square's corners.)
+            side / (along_x * along_x + along_z * along_z + side * side).sqrt()
+        })
+        .collect();
+    let between = (2 * apart * cell) as f32;
+    (0..size.x * size.y)
+        .map(|i| {
+            let at = |dx: i32, dz: i32| level[(i % size.x + apart + dx + fw * (i / size.x + apart + dz)) as usize];
+            let (along_x, along_z) = ((at(apart, 0) - at(-apart, 0)) / between, (at(0, apart) - at(0, -apart)) / between);
+            let away = (terrain::ROCK_LEVEL - at(0, 0)) / (along_x * along_x + along_z * along_z).sqrt().max(1e-12);
+            ((0.5 + away / (4 * cell) as f32).clamp(0.0, 1.0) * 255.0).round() as u8
         })
         .collect()
 }
@@ -273,7 +334,7 @@ mod tests {
             }
             for level in 0..LEVELS {
                 let middle = IVec2::new(eye.x.floor() as i32, eye.z.floor() as i32).div_euclid(IVec2::splat(CELL << level));
-                let wanted = level_of(level, middle - N / 2, IVec2::splat(N));
+                let wanted = into_rock(level, middle - N / 2, IVec2::splat(N));
                 for (i, &cell) in wanted.iter().enumerate() {
                     let world = middle - N / 2 + IVec2::new(i as i32 % N, i as i32 / N);
                     let at = world & (N - 1);
@@ -281,6 +342,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A map of cells no wider than half of `SLOPE` puts the rock's
+    /// border where the next finer map does: where both have a place
+    /// 2 m or more into the rock or the grass, it is on the same side in
+    /// both, but for one place in a hundred at most. (Over the mountain
+    /// west of the start, 2.6 km each way: 11 of 3908, each rock in the
+    /// coarser map and grass in the finer. The distance is taken as if
+    /// the border ran straight, and a small patch's is not.)
+    #[test]
+    fn the_maps_put_the_border_in_one_place() {
+        let n = 64;
+        let (mut sure, mut off) = (0, 0);
+        for level in 1..=SLOPE.trailing_zeros() - CELL.trailing_zeros() - 1 {
+            let (cell, from) = (CELL << level, IVec2::new(-54_000, 24_000) / (CELL << level) - n / 2);
+            let coarse = into_rock(level, from, IVec2::splat(n));
+            let fine = into_rock(level - 1, from * 2, IVec2::splat(2 * n));
+            // (How far into the rock, in cm, from a cell's byte in a map of cells `cell` wide.)
+            let away = |byte: u8, cell: i32| (byte as f32 / 255.0 - 0.5) * 4.0 * cell as f32;
+            for z in 0..n - 1 {
+                for x in 0..n - 1 {
+                    // (The coarse cell's middle is the corner of four fine ones.)
+                    let a = away(coarse[(x + n * z) as usize], cell);
+                    let b = [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|&(dx, dz)| away(fine[(2 * x + dx + 2 * n * (2 * z + dz)) as usize], cell / 2)).sum::<f32>() / 4.0;
+                    if a.abs() >= 200.0 && b.abs() >= 200.0 {
+                        sure += 1;
+                        off += ((a > 0.0) != (b > 0.0)) as i32;
+                    }
+                }
+            }
+        }
+        assert!(sure > 1000 && off * 100 < sure, "{off} places of {sure} on two sides of the border");
     }
 
     /// As many maps as it takes for the last to reach where the last ring's window ends, and no more.
