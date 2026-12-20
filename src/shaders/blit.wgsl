@@ -1,8 +1,9 @@
-// Shows the finished picture, and what is written over it: the title
-// screen, the readout, the crosshair, the clock and the sliders. (The texts and their measures are
-// put before this file by hud.rs.)
+// Shows the finished picture, and what is written over it: the readout,
+// the crosshair, the clock and the viewer's menu, and as marks the title
+// screen and the sliders. (The texts and their measures are put before
+// this file by hud.rs.)
 
-// A thing drawn on the title screen (`Mark` in title.rs).
+// A thing drawn on the title screen, or of a slider (`Mark` in title.rs).
 struct Mark {
     at: vec4<i32>,   // a rectangle: from (x, y) to before (z, w)
     kind: u32,       // SHADE, FILL, FRAME or LETTERS
@@ -27,10 +28,9 @@ struct Hud {
     word: u32,        // which of WEATHER_WORDS says it
     picked: u32,      // which line of the viewer's menu is chosen
     scroll: u32,      // and how many lines it is turned down
-    sliders: u32,         // how many sliders there are
-    marked: u32,          // and how many marks
-    kinds: array<vec4<u32>, 2>,   // which each is: its name in SLIDER_NAMES, its ticks in SLIDER_PARTS
-    along: array<vec4<f32>, 2>,   // how far along its knob is, 0 to 1
+    marked: u32,      // how many marks there are
+    room: u32,
+    over: vec4<i32>,  // the rectangle all of them are in
     readout: array<vec4<u32>, READOUT_COLS * READOUT_ROWS / 4u>,
     marks: array<Mark, MARKS_MOST>,
     glyphs: array<vec4<u32>, GLYPHS_MOST / 4u>,   // the marks' lettering, one mark's after another's
@@ -115,11 +115,7 @@ fn menu(x: i32, y: i32) -> f32 {
 
 // The clock and the calendar in the top right corner, with the
 // temperature where the camera stands and the weather in a word under
-// them, and, while the mouse is free, the sliders at the bottom (which,
-// and where their knobs are, is the program's: hud.rs). 1 on
-// lettering and knobs, 0.5 on a slider's track, 0 on the panel behind
-// them, -1 outside. (Where the sliders are is hud.rs's, which reads the
-// mouse: `slider_at`.)
+// them. 1 on the lettering, 0 on the panel behind it, -1 outside.
 fn clock(x: i32, y: i32) -> f32 {
     if ((hud.flags & 32u) == 0u) {
         return -1.0;
@@ -163,39 +159,15 @@ fn clock(x: i32, y: i32) -> f32 {
         }
         return f32(glyph(FONT[text[k]], x - left - k * 4 * s2, y - top - (line - first) * 7 * s2, s2));
     }
-    let count = i32(hud.sliders);
-    let x0 = (w * SLIDER_SPAN.x) / SLIDER_SPAN.z;
-    let x1 = (w * SLIDER_SPAN.y) / SLIDER_SPAN.z;
-    if (count == 0 || x < x0 - 38 * sc || x >= x1 + 8 * sc || y < h - (SLIDER_ROW * count + 8) * sc || y >= h - 6 * sc) {
-        return -1.0;
-    }
-    for (var k = 0; k < count; k++) {
-        let kind = i32(hud.kinds[k / 4][k % 4]);
-        let ty = h - SLIDER_ROW * (k + 1) * sc;
-        let nx = x - (x0 - 34 * sc);
-        let ny = y - (ty - 2 * sc);
-        if (nx >= 0 && nx < 28 * sc && glyph(FONT[SLIDER_NAMES[kind * 7 + nx / (4 * sc)]], nx % (4 * sc), ny, sc)) {
-            return 1.0;
-        }
-        let knob = x0 + i32(hud.along[k / 4][k % 4] * f32(x1 - x0));
-        if (abs(x - knob) <= sc && abs(y - ty) <= 4 * sc) {
-            return 1.0;
-        }
-        if (x >= x0 && x <= x1) {
-            // The track, with its ticks: every three hours, every month, every tenth, every five degrees.
-            let parts = SLIDER_PARTS[kind];
-            let tick = (x - x0) * parts % (x1 - x0) < parts;
-            if (abs(y - ty) < max(sc / 2, 1) || (tick && abs(y - ty) <= 2 * sc)) {
-                return 0.5;
-            }
-        }
-    }
-    return 0.0;
+    return -1.0;
 }
 
 // The picture `c` with the marks over it, one after the other.
 fn with_marks(under: vec3<f32>, x: i32, y: i32) -> vec3<f32> {
     var c = under;
+    if (x < hud.over.x || y < hud.over.y || x >= hud.over.z || y >= hud.over.w) {
+        return c;
+    }
     for (var k = 0u; k < hud.marked; k++) {
         let m = hud.marks[k];
         if (x < m.at.x || y < m.at.y || x >= m.at.z || y >= m.at.w) {

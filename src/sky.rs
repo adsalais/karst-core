@@ -38,17 +38,23 @@ pub fn summer(month: f32) -> f32 {
     ((month - 5.5) / 12.0 * std::f32::consts::TAU).cos()
 }
 
+/// When the sun rises at that date, and how long it is up (hours). At
+/// midsummer it rises at 6 and sets at 18; at midwinter it is up from
+/// 7:30 to 16:30.
+pub fn day(month: f32) -> (f32, f32) {
+    let summer = summer(month);
+    (6.75 - 0.75 * summer, 10.5 + 1.5 * summer)
+}
+
 /// The main light at that date and hour: the way to it, whether it is
 /// the moon, and the sine of the sun's height. By day it is the sun; once
 /// the sun has set the moon takes over.
 pub fn light(month: f32, hour: f32) -> (Vec3, bool, f32) {
     let dir = |az: f32, el: f32| Vec3::new(el.cos() * az.sin(), el.sin(), el.cos() * az.cos());
     let pi = std::f32::consts::PI;
-    // The sun's course follows the time of year: at midsummer it rises at
-    // 6, sets at 18 and climbs to 60 degrees; at midwinter it is up from
-    // 7:30 to 16:30 and no higher than 24 degrees.
-    let summer = summer(month);
-    let (peak, rise, len) = (0.735 + 0.315 * summer, 6.75 - 0.75 * summer, 10.5 + 1.5 * summer);
+    // The sun's course follows the time of year (`day`): at midsummer it
+    // climbs to 60 degrees, at midwinter no higher than 24.
+    let (peak, (rise, len)) = (0.735 + 0.315 * summer(month), day(month));
     let since = (hour - rise).rem_euclid(24.0);
     let sun_el = if since < len { peak * (since / len * pi).sin() } else { -1.05 * ((since - len) / (24.0 - len) * pi).sin() };
     let sun_az = 1.3 + (hour - 17.2) / 12.0 * pi;

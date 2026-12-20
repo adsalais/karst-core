@@ -1,5 +1,5 @@
 //! What is written over the picture: the readout, the clock and the
-//! sliders, and the viewer's menu. (And the title screen: title.rs.)
+//! viewer's menu. (And the title screen: title.rs. And the sliders: sliders.rs.)
 //! The lettering is drawn by shaders/blit.wgsl; the texts are here.
 
 use crate::title::{GLYPHS_MOST, Loading, MARKS_MOST, Mark, Marks};
@@ -9,41 +9,6 @@ use bytemuck::{Pod, Zeroable};
 pub const READOUT_COLS: usize = 20;
 pub const READOUT_ROWS: usize = 11;
 
-/// The sliders at the bottom of the window while the mouse is free, from
-/// the bottom up, are some of these: the time of day, by minutes, the
-/// date, by days (30 to a month), the weather from clear to storm, the
-/// temperature at the lake from `TEMP_LOW` to `TEMP_HIGH` degrees, how far
-/// the detail goes, by the names the rings have (`rings::NAMED`); and in
-/// the viewer how much snow lies, to `SNOW_MOST` cm, a tree's seed, to
-/// `SEEDS`, and its age, from `AGE_LEAST` to 1.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Slider {
-    Time,
-    Date,
-    Weather,
-    Temp,
-    Detail,
-    Snow,
-    Seed,
-    Age,
-}
-/// Their names, and how many parts the ticks of each cut it into.
-const SLIDER_NAMES: [&str; 8] = ["TIME", "DATE", "WEATHER", "TEMP", "DETAIL", "SNOW", "SEED", "AGE"];
-const SLIDER_PARTS: [i32; 8] = [8, 12, 10, 13, crate::rings::NAMED.len() as i32 - 1, 10, 11, 9];
-/// The most sliders there are at once.
-pub const SLIDERS_MOST: usize = 8;
-pub const TEMP_LOW: f32 = -25.0;
-pub const TEMP_HIGH: f32 = 40.0;
-/// (On steep ground it takes some 19 cm for all of it to be white: light.wgsl.)
-pub const SNOW_MOST: f32 = 20.0;
-pub const SEEDS: u32 = 99;
-pub const AGE_LEAST: f32 = 0.1;
-/// Where they are, in dots (a 360th of the window's height, a pixel at
-/// the least): each this far above the one before, the first this far
-/// above the bottom; and from this share of the window's width to that
-/// one. (blit.wgsl, which draws them, is given the same numbers.)
-const SLIDER_ROW: i32 = 14;
-const SLIDER_SPAN: (i32, i32, i32) = (1, 4, 5);
 const MONTHS: &str = "JANFEBMARAPRMAYJUNJULAUGSEPOCTNOVDEC";
 /// The viewer's menu, down the left of the window: its top, in dots,
 /// under the readout, and how many of its lines show at once: the wheel
@@ -66,22 +31,6 @@ pub fn menu_at(h: u32, x: f64, y: f64, scroll: usize) -> Option<usize> {
     let dot = (h / 360).max(1) as f64;
     let line = ((y - MENU_TOP as f64 * dot) / (14.0 * dot)).floor();
     (x >= 6.0 * dot && x < (10 + (menu_cols() * 4 + 1) * 2) as f64 * dot && line >= 0.0 && (line as usize) < MENU_SHOWN.min(crate::viewer::MENU.len())).then_some(line as usize + scroll)
-}
-
-/// Which of the first `count` sliders is at (x, y) of a window `w` by
-/// `h`, if `only` allows it, and how far along it (0 to 1). (While one is
-/// dragged, `only` is that one, and the mouse may leave it.)
-pub fn slider_at(w: u32, h: u32, x: f64, y: f64, only: Option<usize>, count: usize) -> Option<(usize, f32)> {
-    let dot = (h / 360).max(1) as f64;
-    let (x0, x1) = ((w as i32 * SLIDER_SPAN.0 / SLIDER_SPAN.2) as f64, (w as i32 * SLIDER_SPAN.1 / SLIDER_SPAN.2) as f64);
-    let along = ((x - x0) / (x1 - x0)).clamp(0.0, 1.0) as f32;
-    if let Some(k) = only {
-        return Some((k, along));
-    }
-    if x < x0 - 4.0 * dot || x > x1 + 4.0 * dot {
-        return None;
-    }
-    (0..count).position(|k| (y - (h as f64 - (SLIDER_ROW * (k as i32 + 1)) as f64 * dot)).abs() <= 6.0 * dot).map(|k| (k, along))
 }
 
 /// A character's place in the font of blit.wgsl: the digits, the letters,
@@ -109,22 +58,21 @@ fn lettering(name: &str, text: &str) -> String {
 
 /// The constants blit.wgsl takes from here: the texts and their measures.
 pub fn wgsl() -> String {
-    let names: String = SLIDER_NAMES.iter().map(|l| format!("{l:7}")).collect();
     let words: String = crate::weather::NAMES.iter().map(|l| format!("{l:>8}")).collect();
     let list = |v: Vec<String>| v.join(", ");
     let menu = crate::viewer::MENU;
     let lines: String = menu.iter().map(|e| format!("{:1$}", e.name(), menu_cols())).collect();
     let mut out = String::new();
-    for (name, value) in [("MARKS_MOST: u32", format!("{MARKS_MOST}u")), ("GLYPHS_MOST: u32", format!("{GLYPHS_MOST}u")), ("READOUT_COLS: u32", format!("{READOUT_COLS}u")), ("READOUT_ROWS: u32", format!("{READOUT_ROWS}u")), ("SLIDER_ROW: i32", SLIDER_ROW.to_string()), ("SLIDER_SPAN: vec3<i32>", format!("vec3<i32>({}, {}, {})", SLIDER_SPAN.0, SLIDER_SPAN.1, SLIDER_SPAN.2)), ("SLIDER_PARTS: array<i32, 8>", format!("array<i32, 8>({})", list(SLIDER_PARTS.iter().map(|p| p.to_string()).collect()))), ("MENU_TOP: i32", MENU_TOP.to_string()), ("MENU_SHOWN: i32", MENU_SHOWN.to_string()), ("MENU_LINES: i32", menu.len().to_string()), ("MENU_COLS: i32", menu_cols().to_string()), (&format!("MENU_HEADINGS: array<u32, {}>", menu.len()), format!("array<u32, {}>({})", menu.len(), list(menu.iter().map(|e| format!("{}u", e.heading() as u32)).collect())))] {
+    for (name, value) in [("MARKS_MOST: u32", format!("{MARKS_MOST}u")), ("GLYPHS_MOST: u32", format!("{GLYPHS_MOST}u")), ("READOUT_COLS: u32", format!("{READOUT_COLS}u")), ("READOUT_ROWS: u32", format!("{READOUT_ROWS}u")), ("MENU_TOP: i32", MENU_TOP.to_string()), ("MENU_SHOWN: i32", MENU_SHOWN.to_string()), ("MENU_LINES: i32", menu.len().to_string()), ("MENU_COLS: i32", menu_cols().to_string()), (&format!("MENU_HEADINGS: array<u32, {}>", menu.len()), format!("array<u32, {}>({})", menu.len(), list(menu.iter().map(|e| format!("{}u", e.heading() as u32)).collect())))] {
         out += &format!("const {name} = {value};\n");
     }
-    out + &lettering("WEATHER_WORDS", &words) + &lettering("SLIDER_NAMES", &names) + &lettering("MONTHS", MONTHS) + &lettering("MENU_NAMES", &lines)
+    out + &lettering("WEATHER_WORDS", &words) + &lettering("MONTHS", MONTHS) + &lettering("MENU_NAMES", &lines)
 }
 
 /// What a frame has over the picture.
 #[derive(Default)]
 pub struct Screen<'a> {
-    /// The title screen, while it is over the picture; and what is written on it, or in the game while more detail comes (title.rs).
+    /// The title screen, while it is over the picture; and what is written on it, or in the game the sliders, and the bar while more detail comes (title.rs, sliders.rs).
     pub loading: Option<Loading>,
     pub marks: Marks,
     pub readout: Option<&'a [String]>,
@@ -133,8 +81,6 @@ pub struct Screen<'a> {
     /// The clock and the calendar, in the top right corner, with the
     /// temperature and the weather in a word.
     pub clock: Option<Clock>,
-    /// The sliders at the bottom, from the bottom up: which, and how far along each knob is (0 to 1).
-    pub sliders: Vec<(Slider, f32)>,
     /// The viewer's menu: which line of it is chosen, and how many lines it is turned down.
     pub menu: Option<(usize, usize)>,
 }
@@ -169,12 +115,11 @@ pub struct Hud {
     /// Which line of the viewer's menu is chosen, and how many lines it is turned down.
     picked: u32,
     scroll: u32,
-    /// How many sliders there are, and how many marks (title.rs).
-    sliders: u32,
+    /// How many marks there are (title.rs).
     marked: u32,
-    /// Which each slider is, and how far along its knob.
-    kinds: [[u32; 4]; SLIDERS_MOST / 4],
-    along: [[f32; 4]; SLIDERS_MOST / 4],
+    room: u32,
+    /// The rectangle all of them are in: a pixel out of it need not go through them.
+    over: [i32; 4],
     readout: [[u32; 4]; READOUT_COLS * READOUT_ROWS / 4],
     /// The marks, and their lettering.
     marks: [Mark; MARKS_MOST],
@@ -195,11 +140,7 @@ impl Hud {
         glyphs.as_flattened_mut().iter_mut().zip(&screen.marks.1).for_each(|(to, glyph)| *to = *glyph);
         let flags = screen.readout.is_some() as u32 | (screen.crosshair as u32) << 3 | (encode as u32) << 4 | (screen.clock.is_some() as u32) << 5 | (screen.menu.is_some() as u32) << 7;
         let c = screen.clock.unwrap_or(Clock { hour: None, month: 0.0, temp_here: 0.0, word: 0 });
-        let (mut kinds, mut along) = ([[0; 4]; SLIDERS_MOST / 4], [[0.0; 4]; SLIDERS_MOST / 4]);
-        for (k, (slider, at)) in screen.sliders.iter().take(SLIDERS_MOST).enumerate() {
-            (kinds[k / 4][k % 4], along[k / 4][k % 4]) = (*slider as u32, at.clamp(0.0, 1.0));
-        }
         let (picked, scroll) = screen.menu.unwrap_or((0, 0));
-        Hud { size, flags, veil: screen.loading.as_ref().map_or(0.0, |l| l.veil), hour: c.hour.unwrap_or(-1.0), month: c.month.rem_euclid(12.0), temp_here: c.temp_here, word: c.word, picked: picked as u32, scroll: scroll as u32, sliders: screen.sliders.len().min(SLIDERS_MOST) as u32, marked: screen.marks.0.len().min(MARKS_MOST) as u32, kinds, along, readout, marks, glyphs }
+        Hud { size, flags, veil: screen.loading.as_ref().map_or(0.0, |l| l.veil), hour: c.hour.unwrap_or(-1.0), month: c.month.rem_euclid(12.0), temp_here: c.temp_here, word: c.word, picked: picked as u32, scroll: scroll as u32, marked: screen.marks.0.len().min(MARKS_MOST) as u32, room: 0, over: screen.marks.0.iter().map(|mark| mark.at).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]).unwrap_or([0; 4]), readout, marks, glyphs }
     }
 }
