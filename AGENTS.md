@@ -1004,6 +1004,17 @@ Weighed and not made:
     between 82 and 329 m lay on the meadow as a dark smear with no
     bush.
 
+- Shadows on built blocks (`smeared` in mesher.wgsl, `BURIED` in
+  rays.wgsl), tried before what is kept:
+  - a ray that starts in solid let out before it sets off, by looking
+    up to six places along it, in place of a test in `trace`'s loop: the
+    same picture, and a light pass of 6.47 ms both times at the start
+    for 6.21 and 6.44, 5.64 and 5.80 for 5.31 and 5.44 in winter;
+  - a triangle told to be smeared by how far a corner is from the side
+    across from it: in a long narrow triangle that is little, and
+    teeth a metre long were left under the overhangs. It goes by the
+    length of each side.
+
 # What has been migrated
 
 Update this list with each piece.

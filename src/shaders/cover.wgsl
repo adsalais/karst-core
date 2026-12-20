@@ -70,7 +70,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     var top = -1.0e6;
     var wood = false;      // whether it has come to wood
     for (var k = 0; k < BOUGHS; k++) {
-        let hit = trace(start + down * gone, down, ring, 1024.0, 0.001, false, 0u, 0.0);
+        let hit = trace(start + down * gone, down, ring, 1024.0, 0.001, false, 0u, 0.0, 0.0);
         if (hit.t < 0.0) {
             break;
         }
@@ -94,7 +94,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         for (var k = 0; k < UNDERS; k++) {
             let probe = start + down * (gone + deep);
             // (In the air: a ray upward from there goes some way before it meets anything.)
-            let above = trace(probe, -down, ring, 1024.0, 0.001, false, 0u, 0.0);
+            let above = trace(probe, -down, ring, 1024.0, 0.001, false, 0u, 0.0, 0.0);
             if (above.t > 0.5 * cell) {
                 under = top - deep + min(above.t, deep);
                 break;

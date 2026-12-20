@@ -328,9 +328,44 @@ fn chosen(cell: u32) -> u32 {
     return other;
 }
 
+// Whether a triangle spreads the way one of its corners faces over
+// ground that faces another way: a side longer than SMEAR_FROM cells,
+// whose two ends face ways further apart than SMEAR (a cosine), one of
+// them that far from the triangle's own plane. Two vertices are joined
+// by where they are, not by how they face, and a flat wall became a few
+// long triangles whose corners lay on its edges and in the joints
+// between two blocks, facing half away from it: lit by those, a tower
+// of blocks of 8 m had dark triangles and teeth metres long hanging
+// from its joints. And they were other ones each time a mesh was made:
+// of two runs' pictures of that tower from 40 m, 9408 pixels were more
+// than 8 levels apart and 2974 more than 24; with this rule and the
+// rays let out of the solid (`BURIED` in rays.wgsl), 882 and 52. It
+// costs 3.10 M triangles for 3.08 on the start view, 2.55 M for 2.52
+// with the tower, and nothing in the mesh pass that could be measured.
+// Foliage is left out, whose masses face every way: with it, the tower's
+// view had 3.44 M. So are the meshes of places only, which have no
+// direction to spread.
+const SMEAR_FROM: f32 = 1.5;
+const SMEAR: f32 = 0.9;
+fn smeared(at: array<vec3<f32>, 3>, whose: vec3<u32>) -> bool {
+    let material = kind(whose.x) & 255u;
+    if (((FOLIAGE[material / 32u] >> (material % 32u)) & 1u) == 1u || slots[slot_at(whose.x)].place_only != 0u) {
+        return false;
+    }
+    let plane = normalize(cross(at[1] - at[0], at[2] - at[0]));
+    let faces = array<vec3<f32>, 3>(normalize(facing(whose.x)), normalize(facing(whose.y)), normalize(facing(whose.z)));
+    for (var k = 0u; k < 3u; k++) {
+        let next = (k + 1u) % 3u;
+        if (distance(at[k], at[next]) > SMEAR_FROM && dot(faces[k], faces[next]) < SMEAR && min(dot(plane, faces[k]), dot(plane, faces[next])) < SMEAR) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Then every triangle looks at each of its corners that is to go to
 // another vertex's place: if that turns the triangle over (seen from
-// where its corners face), the joining is refused.
+// where its corners face), or smears it, the joining is refused.
 @compute @workgroup_size(64)
 fn refuse(@builtin(global_invocation_id) id: vec3<u32>) {
     if (!own(nth(id))) {
@@ -359,7 +394,9 @@ fn refuse(@builtin(global_invocation_id) id: vec3<u32>) {
                 }
                 var then = at;
                 then[i] = point(to);
-                if (dot(cross(then[1] - then[0], then[2] - then[0]), toward) <= 0.0) {
+                var whose = now;
+                whose[i] = to;
+                if (dot(cross(then[1] - then[0], then[2] - then[0]), toward) <= 0.0 || smeared(then, whose)) {
                     atomicOr(&flags[now[i]], REFUSED);
                 }
             }
@@ -419,8 +456,9 @@ fn whole(q: Quad) -> bool {
 }
 
 // A triangle that would be turned over (its corners gone round the
-// other way, seen from where they face): the last joining of each of
-// its corners is undone. (Run several times: undoing one can turn
+// other way, seen from where they face), or smeared (two corners that
+// move in one round each see the other where it was): the last joining
+// of each of its corners is undone. (Run several times: undoing one can turn
 // another. A triangle further than the tolerance from a corner it had
 // undid them too, until the vertices were joined by their planes: with
 // that rule kept an oak from 3 m had 1.08 M triangles in its finest
@@ -446,7 +484,8 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
             let across = cross(point(to.y) - a, point(to.z) - a);
             let a0 = point(was.x);
             let toward = facing(was.x) + facing(was.y) + facing(was.z);
-            if (dot(across, toward) <= 0.0 && dot(cross(point(was.y) - a0, point(was.z) - a0), toward) > 0.0) {
+            let turned = dot(across, toward) <= 0.0 && dot(cross(point(was.y) - a0, point(was.z) - a0), toward) > 0.0;
+            if (turned || (smeared(array<vec3<f32>, 3>(a, point(to.y), point(to.z)), to) && !smeared(array<vec3<f32>, 3>(a0, point(was.y), point(was.z)), was))) {
                 // (The last joining of each corner, only: the ones before it may hold.)
                 for (var i = 0u; i < 3u; i++) {
                     if (through[i].y != NONE) {

@@ -74,7 +74,9 @@ pub struct Mesher {
 
 impl Mesher {
     pub fn new(device: &wgpu::Device) -> Mesher {
-        let source = format!("const WIDE: u32 = {WIDE}u;\nconst SLOTS: u32 = {SLOTS}u;\nconst ROW: u32 = {ROW}u;\nconst ROUNDS: u32 = {ROUNDS}u;\n{}", include_str!("shaders/mesher.wgsl"));
+        // (A bit for each material: is it foliage?)
+        let foliage: Vec<String> = (0..8).map(|n| format!("{}u", (0..32).fold(0u32, |bits, k| bits | (crate::terrain::foliage(n * 32 + k) as u32) << k))).collect();
+        let source = format!("const WIDE: u32 = {WIDE}u;\nconst SLOTS: u32 = {SLOTS}u;\nconst ROW: u32 = {ROW}u;\nconst ROUNDS: u32 = {ROUNDS}u;\nconst FOLIAGE: array<u32, 8> = array<u32, 8>({});\n{}", foliage.join(", "), include_str!("shaders/mesher.wgsl"));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("mesher"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let storage = |binding, read_only| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None }, count: None };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("mesher"), entries: &[storage(0, true), storage(1, true), storage(2, false), storage(3, false), storage(4, false), storage(5, false), storage(6, false), storage(7, false), storage(8, false), storage(9, false), storage(10, false), storage(11, false)] });
