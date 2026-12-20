@@ -1,5 +1,7 @@
 //! The camera and the world round it: what the window and the pictures share.
 
+use crate::bake;
+use crate::forest::Forest;
 use crate::trees;
 use crate::edits::{self, Edit, Shape};
 use crate::ground;
@@ -62,8 +64,10 @@ pub struct Game {
     /// The exposure follows how bright the picture is.
     pub exposure: bool,
     pub streamer: Streamer,
-    /// The land's trees drawn from what was baked of them, if asked for (forest.rs, `--baked`).
-    pub forest: Option<crate::forest::Forest>,
+    /// The baked trees that the world's store lacks, while they are made: nothing is loaded until it has them all (`take_trees`).
+    pub making: Option<bake::Making>,
+    /// The land's trees drawn from what was baked of them (forest.rs): not in the viewer, nor with a wood planted to try things on.
+    pub forest: Option<Forest>,
     /// How level the land is round the camera, for the light pass (ground.rs): none in the viewer, which has no land.
     ground: Option<ground::Map>,
     /// How large a block a click builds: half its width (cm). A hole is dug `DIG_WIDER` times as wide.
@@ -128,7 +132,23 @@ impl Game {
     pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), height: u32, pixels: f32, loaded: usize, cache: (usize, u64)) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
         let eye = DVec3::new(x, ground(x, z) + above * 100.0, z);
-        Game { handing: Vec::new(), forest: None, saved: false, erasing: false, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(ring_width(height, pixels), loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels(ring_width(height, pixels)))), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
+        Game { handing: Vec::new(), making: None, forest: None, saved: false, erasing: false, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(ring_width(height, pixels), loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels(ring_width(height, pixels)))), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
+    }
+
+    /// Takes the land's trees from what was baked of them, in the
+    /// world's store. Those it lacks are made first, while the loading
+    /// screen says so. Called once there is something to draw that
+    /// screen with: the renderer is 5 s in the making, 14 with all the
+    /// other threads at work on the trees, which were all made before
+    /// the first frame.
+    pub fn take_trees(&mut self) {
+        if !trees::of_the_land() {
+            return;
+        }
+        self.making = bake::Making::start();
+        if self.making.is_none() {
+            self.forest = Some(Forest::new(bake::open()));
+        }
     }
 
     /// Where the middle of the window looks at the world, no further
@@ -363,7 +383,7 @@ impl Game {
     fn loading_screen(&mut self, dt: f32) -> Option<Loading> {
         let waiting = self.streamer.outstanding();
         self.most_waiting = self.most_waiting.max(waiting);
-        if self.loading && waiting == 0 && self.frames > 2 && self.ground.as_ref().is_none_or(|ground| ground.whole()) && self.forest.as_ref().is_none_or(|forest| forest.whole()) {
+        if self.loading && self.making.is_none() && waiting == 0 && self.frames > 2 && self.ground.as_ref().is_none_or(|ground| ground.whole()) && self.forest.as_ref().is_none_or(|forest| forest.whole()) {
             self.loading = false;
         }
         if self.entered {
@@ -374,9 +394,15 @@ impl Game {
             return None;
         }
         if let Some(done) = self.held_at {
-            return Some(Loading { done, ready: done >= 1.0, line: self.saved as u32 + self.erasing as u32, veil: 1.0 });
+            return Some(Loading { done, says: self.loads(), ready: done >= 1.0, line: self.saved as u32 + self.erasing as u32, veil: 1.0 });
         }
-        (self.veil > 0.0).then(|| Loading { done: 1.0 - waiting as f32 / self.most_waiting.max(1) as f32, ready: !self.loading, line: if self.entered { 0 } else { self.saved as u32 + self.erasing as u32 }, veil: self.veil })
+        let done = self.making.as_ref().map_or(1.0 - waiting as f32 / self.most_waiting.max(1) as f32, |making| making.done());
+        (self.veil > 0.0).then(|| Loading { done, says: self.loads(), ready: !self.loading, line: if self.entered { 0 } else { self.saved as u32 + self.erasing as u32 }, veil: self.veil })
+    }
+
+    /// What the loading screen's bar is of: the trees being made, or the world.
+    fn loads(&self) -> String {
+        self.making.as_ref().map_or("LOADING THE WORLD".into(), |making| making.says())
     }
 
     /// What the readout says.
@@ -406,9 +432,14 @@ impl Game {
         self.frame_ms += (dt * 1000.0 - self.frame_ms) * if self.frame_ms == 0.0 { 1.0 } else { 0.1 };
         // (Never further than the rings' windows have room for: a window made larger than the screen it was opened on.)
         self.hand_over = rings::hand_over(FOV_Y, r.height, self.pixels).min(rings::most_in(self.streamer.width));
-        self.streamer.set_camera(self.eye, self.hand_over);
-        // (While it loads, nearly all of each frame goes to taking in chunks: the world is not drawn until it is all there.)
-        self.streamer.pump(r, Duration::from_millis(if self.loading { 40 } else { 4 }));
+        if self.making.as_mut().is_some_and(|making| making.over()) {
+            self.take_trees();
+        }
+        if self.making.is_none() {
+            self.streamer.set_camera(self.eye, self.hand_over);
+            // (While it loads, nearly all of each frame goes to taking in chunks: the world is not drawn until it is all there.)
+            self.streamer.pump(r, Duration::from_millis(if self.loading { 40 } else { 4 }));
+        }
         if let Some(ground) = &mut self.ground {
             for patch in ground.follow(self.eye) {
                 r.write_ground(&patch);

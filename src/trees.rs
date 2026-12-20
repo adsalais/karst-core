@@ -1929,7 +1929,7 @@ pub fn woods_from() -> usize {
 }
 
 /// Whether the land has its own plants: not the viewer's scene, nor the land with a trial wood planted on it.
-fn of_the_land() -> bool {
+pub fn of_the_land() -> bool {
     !crate::terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed) && PLANTED.lock().unwrap().is_none()
 }
 
@@ -2086,7 +2086,9 @@ fn plant_of(li: usize, x: i32, z: i32, ground: f32, line: f32, h: u32, h2: u32) 
 
 /// Whether the land's trees are drawn from what was baked of them
 /// (bake.rs, forest.rs), and the land itself holds their roots and no
-/// more: asked for with `--baked`.
+/// more: in the game, from before any land is made (`bake::open`). Not
+/// in the viewer, nor of a wood planted to try things on (`plant`),
+/// whose trees are the land's.
 pub static BAKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn baked() -> bool {

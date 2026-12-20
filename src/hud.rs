@@ -8,6 +8,9 @@ use bytemuck::{Pod, Zeroable};
 pub const READOUT_COLS: usize = 20;
 pub const READOUT_ROWS: usize = 11;
 
+/// How many characters the line over the loading screen's bar may have.
+const SAYS_MOST: usize = 72;
+
 /// The project's name, on the loading screen.
 const NAME: &str = "KARST8";
 /// The keys, listed on the loading screen (and at the top of lib.rs).
@@ -141,7 +144,7 @@ pub fn wgsl() -> String {
     let menu = crate::viewer::MENU;
     let lines: String = menu.iter().map(|e| format!("{:1$}", e.name(), menu_cols())).collect();
     let mut out = String::new();
-    for (name, value) in [("READOUT_COLS: u32", format!("{READOUT_COLS}u")), ("READOUT_ROWS: u32", format!("{READOUT_ROWS}u")), ("NAME_LEN: i32", NAME.len().to_string()), ("ENTER_LEN: i32", enter_len.to_string()), ("KEYS_COLS: i32", cols.to_string()), ("KEYS_LINES: i32", KEYS.len().to_string()), ("SLIDER_ROW: i32", SLIDER_ROW.to_string()), ("SLIDER_SPAN: vec3<i32>", format!("vec3<i32>({}, {}, {})", SLIDER_SPAN.0, SLIDER_SPAN.1, SLIDER_SPAN.2)), ("SLIDER_PARTS: array<i32, 7>", format!("array<i32, 7>({})", list(SLIDER_PARTS.iter().map(|p| p.to_string()).collect()))), ("MENU_TOP: i32", MENU_TOP.to_string()), ("MENU_SHOWN: i32", MENU_SHOWN.to_string()), ("MENU_LINES: i32", menu.len().to_string()), ("MENU_COLS: i32", menu_cols().to_string()), (&format!("MENU_HEADINGS: array<u32, {}>", menu.len()), format!("array<u32, {}>({})", menu.len(), list(menu.iter().map(|e| format!("{}u", e.heading() as u32)).collect())))] {
+    for (name, value) in [("SAYS_MOST: u32", format!("{SAYS_MOST}u")), ("READOUT_COLS: u32", format!("{READOUT_COLS}u")), ("READOUT_ROWS: u32", format!("{READOUT_ROWS}u")), ("NAME_LEN: i32", NAME.len().to_string()), ("ENTER_LEN: i32", enter_len.to_string()), ("KEYS_COLS: i32", cols.to_string()), ("KEYS_LINES: i32", KEYS.len().to_string()), ("SLIDER_ROW: i32", SLIDER_ROW.to_string()), ("SLIDER_SPAN: vec3<i32>", format!("vec3<i32>({}, {}, {})", SLIDER_SPAN.0, SLIDER_SPAN.1, SLIDER_SPAN.2)), ("SLIDER_PARTS: array<i32, 7>", format!("array<i32, 7>({})", list(SLIDER_PARTS.iter().map(|p| p.to_string()).collect()))), ("MENU_TOP: i32", MENU_TOP.to_string()), ("MENU_SHOWN: i32", MENU_SHOWN.to_string()), ("MENU_LINES: i32", menu.len().to_string()), ("MENU_COLS: i32", menu_cols().to_string()), (&format!("MENU_HEADINGS: array<u32, {}>", menu.len()), format!("array<u32, {}>({})", menu.len(), list(menu.iter().map(|e| format!("{}u", e.heading() as u32)).collect())))] {
         out += &format!("const {name} = {value};\n");
     }
     out + &lettering("WEATHER_WORDS", &words) + &lettering("SLIDER_NAMES", &names) + &lettering("MONTHS", MONTHS) + &lettering("NAME", NAME) + &lettering("ENTER", &enter) + &lettering("KEYS", &keys) + &lettering("MENU_NAMES", &lines)
@@ -152,6 +155,8 @@ pub fn wgsl() -> String {
 /// fading to 0 once the key is pressed).
 pub struct Loading {
     pub done: f32,
+    /// What it is that is done, over the bar: `SAYS_MOST` characters at the most.
+    pub says: String,
     pub ready: bool,
     /// Which line invites in, once ready (`ENTER`).
     pub line: u32,
@@ -206,11 +211,14 @@ pub struct Hud {
     /// Which line of the viewer's menu is chosen, and how many lines it is turned down.
     picked: u32,
     scroll: u32,
-    /// How many sliders there are; which each is, and how far along its knob.
+    /// How many sliders there are, and how many characters `says` has;
+    /// then which each slider is, and how far along its knob.
     sliders: [u32; 4],
     kinds: [[u32; 4]; SLIDERS_MOST / 4],
     along: [[f32; 4]; SLIDERS_MOST / 4],
     readout: [[u32; 4]; READOUT_COLS * READOUT_ROWS / 4],
+    /// The line over the loading screen's bar.
+    says: [[u32; 4]; SAYS_MOST / 4],
 }
 
 impl Hud {
@@ -222,6 +230,9 @@ impl Hud {
                 readout[k / 4][k % 4] = glyph(ch);
             }
         }
+        let mut says = [[glyph(' '); 4]; SAYS_MOST / 4];
+        let said = screen.loading.as_ref().filter(|l| !l.ready).map_or("", |l| &l.says);
+        said.chars().take(SAYS_MOST).enumerate().for_each(|(k, ch)| says[k / 4][k % 4] = glyph(ch));
         let (done, ready, veil, line) = screen.loading.as_ref().map_or((0.0, false, 0.0, 0), |l| (l.done, l.ready, l.veil, l.line));
         let flags = screen.readout.is_some() as u32 | (screen.loading.is_some() as u32) << 1 | (ready as u32) << 2 | (screen.crosshair as u32) << 3 | (encode as u32) << 4 | (screen.clock.is_some() as u32) << 5 | (screen.menu.is_some() as u32) << 7 | line << 8;
         let c = screen.clock.unwrap_or(Clock { hour: None, month: 0.0, temp_here: 0.0, word: 0 });
@@ -230,6 +241,6 @@ impl Hud {
             (kinds[k / 4][k % 4], along[k / 4][k % 4]) = (*slider as u32, at.clamp(0.0, 1.0));
         }
         let (picked, scroll) = screen.menu.unwrap_or((0, 0));
-        Hud { size, flags, frame, done, veil, hour: c.hour.unwrap_or(-1.0), month: c.month.rem_euclid(12.0), temp_here: c.temp_here, word: c.word, picked: picked as u32, scroll: scroll as u32, sliders: [screen.sliders.len().min(SLIDERS_MOST) as u32, 0, 0, 0], kinds, along, readout }
+        Hud { size, flags, frame, done, veil, hour: c.hour.unwrap_or(-1.0), month: c.month.rem_euclid(12.0), temp_here: c.temp_here, word: c.word, picked: picked as u32, scroll: scroll as u32, sliders: [screen.sliders.len().min(SLIDERS_MOST) as u32, said.chars().count().min(SAYS_MOST) as u32, 0, 0], kinds, along, readout, says }
     }
 }

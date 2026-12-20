@@ -1,9 +1,14 @@
 //! The trees baked: each tree the land can grow (its species, one of
 //! `trees::VARIANTS` seeds, one of `trees::STAGES` ages) made once
-//! into what is drawn of it at every distance, and written to a
-//! folder (`--bake`), which forest.rs reads from as the camera moves
-//! (`--baked`). The land is then made without its trees, but for
-//! their roots.
+//! into what is drawn of it at every distance, and kept in the world's
+//! store (store.rs), which forest.rs reads from as the camera moves.
+//! The land is made without its trees, but for their roots. What the
+//! store lacks, or has from another version of the program, is made as
+//! the game starts (`Making`).
+//!
+//! A tree is baked one way round. It stands any of four
+//! (`trees::turned`), which its meshes are turned to by the shader and
+//! its grids as they are copied.
 //!
 //! A tree is baked for each of its nearer levels: level `l` is what is
 //! drawn where ring `l` of the land is. Of each:
@@ -43,8 +48,8 @@ use crate::trees::{self, Skeleton, Species};
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Vec3};
 use std::collections::{BinaryHeap, HashMap};
-use std::io::Write;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 /// How many levels a tree is baked for: the rings 1 to this, the last with trees where a ring hands over at 1.5 pixels a cell.
 pub const LEVELS: usize = 8;
@@ -143,24 +148,23 @@ pub fn tree_of(id: usize) -> (Species, u32, usize) {
 ///
 /// (Loads of the start, two to three each: 9.5 to 9.9 s with the grids
 /// from 16 cm, 9.2 to 9.4 s from 8, 9.1 to 9.2 s from 4, 8.9 to 9.4 s
-/// from 2. On disk: 36, 54, 137 and 480 MB.)
+/// from 2. On disk, the rows as the program has them: 36, 54, 137 and
+/// 480 MB.)
 pub const GRIDS_FROM: usize = 2;
 
-/// What was baked of the trees for the land's octrees: for each tree
-/// and level, the box its surface is in (lattice points, the last
-/// counted in; the tree's foot at the corner of chunk (0, 0, 0)), and
-/// where its rows are in the tree's file of grids. Their heads are
-/// read when the program starts, `open_grids`; a grid's rows the first
-/// time a chunk of land wants it (`Grid::rows`).
-pub struct Grids(Vec<Grid>);
-
-#[derive(Default)]
+/// What was baked of a tree for the land's octrees at one level: the
+/// box its surface is in (lattice points, the last counted in; the
+/// tree's foot at the corner of chunk (0, 0, 0)), and its rows, read
+/// the first time a chunk of land wants them and kept from then on
+/// (`Grid::rows`).
 pub struct Grid {
     pub lo: glam::IVec3,
     pub hi: glam::IVec3,
-    /// Its file; where its rows begin in it; how many stretches and how many points they are.
-    kept: Option<(Arc<std::path::PathBuf>, u64, usize, usize)>,
-    rows: std::sync::OnceLock<Rows>,
+    /// Which tree's it is, and at which level; how many stretches and how many points its rows are.
+    of: (usize, usize),
+    stretches: usize,
+    points: usize,
+    rows: OnceLock<Rows>,
 }
 
 /// The rows of a grid: of each row of its box along x, the stretches
@@ -169,17 +173,16 @@ pub struct Grid {
 /// what the tree is made of there (`Tree::lattice`); but of a stretch
 /// well inside the wood, nothing: every point of it is solid.
 ///
-/// They are baked as they are used, and read as they are. (First the
-/// chunks of the tree were kept, as the land keeps its own on disk,
-/// compact.rs, and a grid's rows made from them the first time a
-/// chunk of land wanted it: of 58 s that the threads spent writing
+/// (First the chunks of the tree were kept, as the land keeps its own
+/// on disk, compact.rs, and a grid's rows made from them the first time
+/// a chunk of land wanted it: of 58 s that the threads spent writing
 /// the land's voxels in a load, 20 were spent on that, 6 making rows
 /// and 14 waiting for another thread to have made them. And before,
 /// each chunk of a grid unpacked whole when a chunk of land wanted
 /// it, the last few kept by each thread: the start loaded in 262 s
 /// for 6.5. A chunk of land with cells of 2.56 m has hundreds of trees
 /// in it, each a few cells of a chunk of 275 000 points.)
-#[derive(Default)]
+#[derive(Default, PartialEq, Debug)]
 struct Rows {
     /// For each row, y by y and z by z in each: where its stretches begin in `stretches`, and after the last row where they end.
     first: Vec<u32>,
@@ -188,8 +191,7 @@ struct Rows {
     made: Vec<[u8; 2]>,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 struct Stretch {
     /// Where it begins along x, from the box's side.
     x: u16,
@@ -202,10 +204,63 @@ struct Stretch {
 /// (In `Stretch::at`: every point of the stretch is inside the tree, a cell or more from its surface, and of no cell that has a material.)
 const SOLID: u32 = u32::MAX;
 
-/// The grid of one level of a tree as it is kept: the box of the
-/// tree's surface (`lo`, `hi`: lattice points, the last counted in),
-/// and its rows, from the chunks the tree was written in.
-fn packed(lo: glam::IVec3, hi: glam::IVec3, chunks: &[([i32; 3], crate::octree::Voxels)]) -> Vec<u8> {
+impl Rows {
+    /// The rows as they are kept: how many stretches each row has, a
+    /// byte; where each stretch begins, and how long it is with whether
+    /// it is solid in the highest bit; then the points' distances, their
+    /// low bytes and their high, and the two bytes of what they are made
+    /// of, each by themselves. Where a stretch's points begin is not
+    /// said: they come one stretch after another.
+    ///
+    /// That is for whatever compresses them after, the store: 35 MB of
+    /// lz4 for all the trees, for 61 of the rows as the program has
+    /// them, and no longer to read. (Measured, with an octree and with
+    /// zstd: "Tried and dropped" in AGENTS.md.)
+    fn kept(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.first.len() + self.stretches.len() * 4 + self.lattice.len() * 4);
+        out.extend(self.first.windows(2).map(|row| u8::try_from(row[1] - row[0]).expect("a row of a tree in 255 stretches at the most")));
+        out.extend(self.stretches.iter().flat_map(|stretch| stretch.x.to_le_bytes()));
+        out.extend(self.stretches.iter().flat_map(|stretch| {
+            assert!(stretch.len < 1 << 15, "a stretch of a tree's row of {} points", stretch.len);
+            (stretch.len | ((stretch.at == SOLID) as u16) << 15).to_le_bytes()
+        }));
+        out.extend(self.lattice.iter().map(|d| *d as u8));
+        out.extend(self.lattice.iter().map(|d| (*d >> 8) as u8));
+        out.extend(self.made.iter().map(|of| of[0]));
+        out.extend(self.made.iter().map(|of| of[1]));
+        out
+    }
+
+    /// And back: `rows` of them, of so many stretches and points.
+    fn from_kept(bytes: &[u8], rows: usize, stretches: usize, points: usize) -> Rows {
+        let (counts, bytes) = bytes.split_at(rows);
+        let (begin, bytes) = bytes.split_at(stretches * 2);
+        let (long, bytes) = bytes.split_at(stretches * 2);
+        let (low, bytes) = bytes.split_at(points);
+        let (high, bytes) = bytes.split_at(points);
+        let (material, way) = bytes.split_at(points);
+        let mut sum = 0;
+        let first = std::iter::once(0).chain(counts.iter().map(|&count| {
+            sum += count as u32;
+            sum
+        }));
+        let first = first.collect();
+        let mut next = 0;
+        let stretches = begin.chunks_exact(2).zip(long.chunks_exact(2)).map(|(x, long)| {
+            let (x, long) = (u16::from_le_bytes([x[0], x[1]]), u16::from_le_bytes([long[0], long[1]]));
+            let (solid, len) = (long >> 15 == 1, long & 0x7FFF);
+            let at = if solid { SOLID } else { next };
+            next += if solid { 0 } else { len as u32 };
+            Stretch { x, len, at }
+        });
+        Rows { first, stretches: stretches.collect(), lattice: low.iter().zip(high).map(|(&low, &high)| i16::from_le_bytes([low, high])).collect(), made: material.iter().zip(way).map(|(&material, &way)| [material, way]).collect() }
+    }
+}
+
+/// The rows of a tree at one level, from the chunks the tree was
+/// written in, and the box of its surface (`lo`, `hi`: lattice points,
+/// the last counted in).
+fn rows_of(lo: glam::IVec3, hi: glam::IVec3, chunks: &[([i32; 3], crate::octree::Voxels)]) -> Rows {
     use crate::octree::{POINTS, UNIT, at};
     // Every point of every chunk that is not plain air, with its row and its place along it; then in order.
     // (A point on the side of two chunks is in both, or in the one that has anything: the nearer to the tree is kept.)
@@ -250,71 +305,79 @@ fn packed(lo: glam::IVec3, hi: glam::IVec3, chunks: &[([i32; 3], crate::octree::
         last = Some(x);
     }
     rows.first.resize((wide.y * wide.z) as usize + 1, rows.stretches.len() as u32);
-    let mut bytes = bytemuck::cast_slice(&[lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, rows.stretches.len() as i32, rows.lattice.len() as i32]).to_vec();
-    bytes.extend_from_slice(bytemuck::cast_slice(&rows.first));
-    bytes.extend_from_slice(bytemuck::cast_slice(&rows.stretches));
-    bytes.extend_from_slice(bytemuck::cast_slice(&rows.lattice));
-    bytes.extend_from_slice(bytemuck::cast_slice(&rows.made));
-    bytes
+    rows
 }
 
-static GRIDS: std::sync::OnceLock<Grids> = std::sync::OnceLock::new();
+/// What was baked, of every tree: its head, and its grids by level
+/// (none where the tree has none). In memory from before any land is
+/// made (`open`).
+struct Trees {
+    heads: Vec<Head>,
+    grids: Vec<Option<Grid>>,
+}
 
-/// Reads where the grids of the baked trees of `folder` are, and their boxes: before any land is made.
-/// (A tree's file of grids: for each level, where its grid begins in the file, 0 if it has none there;
-/// then the grids, each as `packed` gives it.)
-pub fn open_grids(folder: &std::path::Path) -> Result<(), String> {
-    use std::io::{Read, Seek};
-    let mut all = Vec::new();
-    let mut bytes = 0;
+static TREES: OnceLock<Trees> = OnceLock::new();
+
+/// A tree's parts in the store, by number: its head, with its far
+/// pictures after it (0), then the mesh and the grid of each level
+/// (`mesh_part`, `grid_part`).
+const HEAD: u8 = 0;
+
+fn mesh_part(l: usize) -> u8 {
+    l as u8
+}
+
+fn grid_part(l: usize) -> u8 {
+    (LEVELS + l) as u8
+}
+
+/// Reads the heads of the baked trees, all of which the store has
+/// (`Making`), and takes the land's trees from what was baked of them
+/// from then on (`trees::baked`): before any land is made. Gives their
+/// far pictures, each tree's, in the order of `id`.
+pub fn open() -> Vec<Vec<u8>> {
+    let (mut heads, mut grids, mut pictures) = (Vec::new(), Vec::new(), Vec::new());
     for id in 0..count() {
-        let path = Arc::new(file(folder, id).with_extension("grids"));
-        let again = |e: std::io::Error| format!("{}: {e}. Bake the trees again (--bake)", path.display());
-        let mut file = std::fs::File::open(&*path).map_err(again)?;
-        bytes += file.metadata().map_err(again)?.len();
-        let mut begins = [0u64; LEVELS];
-        file.read_exact(bytemuck::cast_slice_mut(&mut begins)).map_err(again)?;
-        for at in begins {
-            let mut head = [0i32; 8];
-            if at > 0 {
-                file.seek(std::io::SeekFrom::Start(at)).map_err(again)?;
-                file.read_exact(bytemuck::cast_slice_mut(&mut head)).map_err(again)?;
-            }
-            let [lx, ly, lz, hx, hy, hz, stretches, points] = head;
-            let kept = (at > 0).then(|| (path.clone(), at + 32, stretches as usize, points as usize));
-            all.push(Grid { lo: glam::IVec3::new(lx, ly, lz), hi: glam::IVec3::new(hx, hy, hz), kept, rows: Default::default() });
-        }
+        let kept = crate::store::baked(id, HEAD);
+        let head: Head = bytemuck::pod_read_unaligned(&kept[..size_of::<Head>()]);
+        grids.extend((1..=LEVELS).map(|l| {
+            let GridHead { lo, hi, stretches, points } = head.grids[l - 1];
+            (stretches > 0).then(|| Grid { lo: lo.into(), hi: hi.into(), of: (id, l), stretches: stretches as usize, points: points as usize, rows: OnceLock::new() })
+        }));
+        pictures.push(kept[size_of::<Head>()..].to_vec());
+        heads.push(head);
     }
-    println!("baked trees: {:.0} MB of grids for the land's octrees, from cells of {} cm", bytes as f64 / 1e6, rings::cell(GRIDS_FROM));
-    GRIDS.set(Grids(all)).map_err(|_| "the baked trees' grids were read twice".to_string())
+    assert!(TREES.set(Trees { heads, grids }).is_ok(), "the baked trees were read twice");
+    trees::BAKED.store(true, Ordering::Relaxed);
+    pictures
+}
+
+/// The heads of the baked trees, in the order of `id`.
+pub fn heads() -> &'static [Head] {
+    &TREES.get().expect("the baked trees, read").heads
+}
+
+/// The mesh of baked tree `id` at level `l`: the parts of `Head::parts`, one after the other.
+pub fn mesh(id: usize, l: usize) -> fjall::Slice {
+    crate::store::baked(id, mesh_part(l))
 }
 
 /// The grid of baked tree `id` at level `l`, if it has one there.
 pub fn grid(id: usize, l: usize) -> Option<&'static Grid> {
-    GRIDS.get().and_then(|grids| grids.0.get(id * LEVELS + l.wrapping_sub(1))).filter(|grid| (1..=LEVELS).contains(&l) && grid.kept.is_some())
+    TREES.get().filter(|_| (1..=LEVELS).contains(&l)).and_then(|trees| trees.grids[id * LEVELS + l - 1].as_ref())
 }
 
 /// How many bytes the grids' rows take, those that have been read.
 pub fn grids_read() -> usize {
-    GRIDS.get().map_or(0, |grids| grids.0.iter().filter_map(|grid| grid.rows.get()).map(|rows| rows.first.len() * 4 + rows.stretches.len() * 8 + rows.lattice.len() * 4).sum())
+    let read = TREES.get().into_iter().flat_map(|trees| &trees.grids).flatten().filter_map(|grid| grid.rows.get());
+    read.map(|rows| rows.first.len() * 4 + rows.stretches.len() * 8 + rows.lattice.len() * 4).sum()
 }
 
 impl Grid {
     fn rows(&self) -> &Rows {
         self.rows.get_or_init(|| {
-            use std::io::{Read, Seek};
-            let (path, at, stretches, points) = self.kept.as_ref().expect("a grid that is kept");
             let wide = self.hi - self.lo + 1;
-            let mut rows = Rows { first: vec![0; (wide.y * wide.z) as usize + 1], stretches: vec![Stretch::zeroed(); *stretches], lattice: vec![0; *points], made: vec![[0; 2]; *points] };
-            let read = std::fs::File::open(&**path).and_then(|mut file| {
-                file.seek(std::io::SeekFrom::Start(*at))?;
-                file.read_exact(bytemuck::cast_slice_mut(&mut rows.first))?;
-                file.read_exact(bytemuck::cast_slice_mut(&mut rows.stretches))?;
-                file.read_exact(bytemuck::cast_slice_mut(&mut rows.lattice))?;
-                file.read_exact(bytemuck::cast_slice_mut(&mut rows.made))
-            });
-            read.unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            rows
+            Rows::from_kept(&crate::store::baked(self.of.0, grid_part(self.of.1)), (wide.y * wide.z) as usize, self.stretches, self.points)
         })
     }
 
@@ -353,11 +416,6 @@ impl Grid {
             }
         }
     }
-}
-
-pub fn file(folder: &std::path::Path, id: usize) -> std::path::PathBuf {
-    let (species, seed, stage) = tree_of(id);
-    folder.join(format!("{species:?}-{seed}-{stage}.tree"))
 }
 
 /// How wide a pixel is (cm) at the nearest a level is drawn: where the
@@ -896,24 +954,13 @@ fn far_texel(material: u8, card: u8, faces: Vec3, wood_behind: bool) -> [u8; 4] 
     [material, card, ((flat.x * 0.5 + 0.5) * 127.0).round() as u8 | (wood_behind as u8) << 7, ((flat.y * 0.5 + 0.5) * 255.0).round() as u8]
 }
 
-/// One tree baked: what is written of it, and what there is to say of it.
-pub struct Baked {
-    pub tree: Vec<u8>,
-    pub grids: Vec<u8>,
-    /// For each level: the wood's triangles, the leaf cards', the masses'.
-    pub triangles: [[u32; 3]; LEVELS],
-}
-
-/// How a tree's file begins: its trunk's radius at the foot, its
+/// What there is to say of a tree: its trunk's radius at the foot, its
 /// height and how far it spreads (cm), how far and how high its far
-/// pictures reach (`far`), then for each level how many vertices and
-/// indices its wood has, its leaf cards and its masses. After that
-/// the levels, each its wood's vertices and indices, its cards' and
-/// its masses'; and last its far pictures, `FAR_BYTES` of them.
+/// pictures reach (`far`), and for each level how many vertices and
+/// indices its wood has, its leaf cards and its masses, and its grid.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct Head {
-    pub magic: u32,
     pub girth: f32,
     pub height: f32,
     pub spread: f32,
@@ -921,19 +968,41 @@ pub struct Head {
     /// Its bark (a material): what its far pictures show where its leaves are down.
     pub bark: u32,
     pub counts: [[u32; 6]; LEVELS],
+    grids: [GridHead; LEVELS],
 }
 
-pub const MAGIC: u32 = 0x3352_544B;
+/// The box of a grid, and how many stretches and points its rows are: none, the tree has no grid there.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GridHead {
+    lo: [i32; 3],
+    hi: [i32; 3],
+    stretches: u32,
+    points: u32,
+}
 
-pub fn bake(species: Species, seed: u32, stage: usize) -> Baked {
+impl Head {
+    /// Where the parts are in the mesh of level `l`: its wood's vertices and indices, its cards' and its masses', each from which byte and how many.
+    pub fn parts(&self, l: usize) -> [(usize, usize); 6] {
+        let mut at = 0;
+        let sizes = [size_of::<WoodVertex>(), 4, size_of::<Vertex>(), 4, size_of::<Vertex>(), 4];
+        std::array::from_fn(|i| {
+            let size = self.counts[l - 1][i] as usize * sizes[i];
+            at += size;
+            (at - size, size)
+        })
+    }
+}
+
+/// One tree baked: each part of it there is to keep, by its number, its head the last.
+fn bake(species: Species, seed: u32, stage: usize) -> Vec<(u8, Vec<u8>)> {
     let tree = Arc::new(trees::grow(species, seed, trees::STAGES[stage]));
     let bark = tree.wood_on(0.0, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk).first().map_or(0, |w| w.bark as u32);
-    let mut head = Head { magic: MAGIC, girth: tree.girth, height: tree.height, spread: tree.spread, far: reach(&tree), bark, counts: [[0; 6]; LEVELS] };
+    let mut head = Head { girth: tree.girth, height: tree.height, spread: tree.spread, far: reach(&tree), bark, ..Head::zeroed() };
     let last = mesh_last(size(head.far));
     let mut pictures = Vec::new();
     let mut far_mass: (Vec<Vec3>, Vec<Vec3>) = Default::default();
-    let mut body: Vec<u8> = Vec::new();
-    let mut triangles = [[0; 3]; LEVELS];
+    let mut kept: Vec<(u8, Vec<u8>)> = Vec::new();
     // (The masses' surface a level is made from, the level whose cells it is of, and what is left of it.)
     let mut from: Option<(usize, Surface, Simpler)> = None;
     for l in 1..=last {
@@ -964,17 +1033,11 @@ pub fn bake(species: Species, seed: u32, stage: usize) -> Baked {
             let shown: Vec<trees::Card> = if l <= MASS_FROM { tree.cards().iter().filter_map(|c| c.in_ring(rings::cell(l) as f32)).collect() } else { Vec::new() };
             pictures = far(&tree, head.far, &shown, &far_mass.0, &far_mass.1, &mass_idx);
         }
-        head.counts[l - 1] = [wood.len() as u32, wood_idx.len() as u32, cards.len() as u32, cards_idx.len() as u32, mass.len() as u32, mass_idx.len() as u32];
-        triangles[l - 1] = [wood_idx.len() as u32 / 3, cards_idx.len() as u32 / 3, mass_idx.len() as u32 / 3];
-        body.extend_from_slice(bytemuck::cast_slice(&wood));
-        body.extend_from_slice(bytemuck::cast_slice(&wood_idx));
-        body.extend_from_slice(bytemuck::cast_slice(&cards));
-        body.extend_from_slice(bytemuck::cast_slice(&cards_idx));
-        body.extend_from_slice(bytemuck::cast_slice(&mass));
-        body.extend_from_slice(bytemuck::cast_slice(&mass_idx));
+        head.counts[l - 1] = [wood.len(), wood_idx.len(), cards.len(), cards_idx.len(), mass.len(), mass_idx.len()].map(|count| count as u32);
+        let parts: [&[u8]; 6] = [bytemuck::cast_slice(&wood), bytemuck::cast_slice(&wood_idx), bytemuck::cast_slice(&cards), bytemuck::cast_slice(&cards_idx), bytemuck::cast_slice(&mass), bytemuck::cast_slice(&mass_idx)];
+        kept.push((mesh_part(l), parts.concat()));
     }
-    // Its grids, for the land's octrees: where each level's begins, then each (`open_grids`).
-    let mut grids: Vec<u8> = vec![0; LEVELS * 8];
+    // Its grids, for the land's octrees.
     for l in GRIDS_FROM..=LEVELS {
         let (s, sticks) = (rings::cell(l) as f32, tree.wood_on(rings::cell(l) as f32, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk));
         let (mut lo, mut hi) = sticks.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), w| (lo.min(w.a.min(w.b) - w.ra), hi.max(w.a.max(w.b) + w.ra)));
@@ -1000,53 +1063,126 @@ pub fn bake(species: Species, seed: u32, stage: usize) -> Baked {
             }
         }
         if !chunks.is_empty() {
-            let at = grids.len() as u64;
-            grids[(l - 1) * 8..l * 8].copy_from_slice(&at.to_ne_bytes());
-            grids.extend(packed(within.0, within.1, &chunks));
+            let rows = rows_of(within.0, within.1, &chunks);
+            head.grids[l - 1] = GridHead { lo: within.0.to_array(), hi: within.1.to_array(), stretches: rows.stretches.len() as u32, points: rows.lattice.len() as u32 };
+            kept.push((grid_part(l), rows.kept()));
         }
     }
-    let mut file = bytemuck::bytes_of(&head).to_vec();
-    file.extend(body);
-    file.extend(pictures);
-    Baked { tree: file, grids, triangles }
+    kept.push((HEAD, [bytemuck::bytes_of(&head), &pictures].concat()));
+    kept
 }
 
-/// Bakes every tree into `folder`, and says what it came to.
-pub fn bake_all(folder: &std::path::Path) {
-    std::fs::create_dir_all(folder).expect("make the folder of baked trees");
-    let started = std::time::Instant::now();
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let done: std::sync::Mutex<Vec<(usize, u64, u64, [[u32; 3]; LEVELS])>> = Default::default();
-    std::thread::scope(|scope| {
-        for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
-            scope.spawn(|| loop {
-                let id = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if id >= count() {
-                    break;
-                }
-                let (species, seed, stage) = tree_of(id);
-                let baked = bake(species, seed, stage);
-                std::fs::write(file(folder, id), &baked.tree).expect("write a baked tree");
-                std::fs::write(file(folder, id).with_extension("grids"), &baked.grids).expect("write a baked tree's grids");
-                done.lock().unwrap().push((id, baked.tree.len() as u64, baked.grids.len() as u64, baked.triangles));
-            });
+/// What the trees are baked by, as one number: the sources of this
+/// program that they come from, and how many pixels a cell is where a
+/// ring hands over. The store keeps it with the trees, and another
+/// program's trees are made again: 11 s of all the processor's
+/// threads, after any change to these files, a comment as well. (A
+/// number to be changed by hand with the trees would be forgotten, and
+/// the trees drawn as they no longer are.)
+fn version() -> u64 {
+    let sources = [include_str!("bake.rs"), include_str!("trees.rs"), include_str!("land.rs"), include_str!("octree.rs"), include_str!("mesh.rs"), include_str!("rings.rs"), include_str!("terrain.rs")];
+    // (FNV-1a.)
+    let bytes = sources.iter().flat_map(|source| source.bytes()).chain(rings::pixels().to_le_bytes());
+    bytes.fold(0xCBF2_9CE4_8422_2325, |sum, byte| (sum ^ byte as u64).wrapping_mul(0x0100_0000_01B3))
+}
+
+/// The trees that the world's store lacks, as they are made and kept
+/// there, on threads of their own: as the game starts, before any land
+/// is made.
+pub struct Making {
+    /// Of each tree, in the order of `id`: still to be made (0), being made (1), or in the store (2).
+    trees: Arc<Vec<AtomicU8>>,
+    threads: Vec<std::thread::JoinHandle<fjall::Result<()>>>,
+}
+
+impl Making {
+    /// Begins to make the trees the store lacks. None: it has them all.
+    pub fn start() -> Option<Making> {
+        crate::store::baked_by(version());
+        let trees: Arc<Vec<AtomicU8>> = Arc::new((0..count()).map(|id| AtomicU8::new(if crate::store::has_baked(id, HEAD) { 2 } else { 0 })).collect());
+        let lacks = trees.iter().filter(|state| state.load(Ordering::Relaxed) == 0).count();
+        if lacks == 0 {
+            return None;
         }
-    });
-    let mut said = std::fs::File::create(folder.join("baked.txt")).expect("write what was baked");
-    writeln!(said, "pixels {}", rings::pixels()).unwrap();
-    let done = done.into_inner().unwrap();
-    println!("baked {} trees in {:.1} s: {:.1} MB of meshes and {:.1} MB of grids for the land's octrees", done.len(), started.elapsed().as_secs_f64(), done.iter().map(|d| d.1).sum::<u64>() as f64 / 1e6, done.iter().map(|d| d.2).sum::<u64>() as f64 / 1e6);
-    for (s, species) in Species::ALL.iter().enumerate() {
-        let of: Vec<_> = done.iter().filter(|d| tree_of(d.0).0 == *species).collect();
-        let grown = done.iter().find(|d| d.0 == id(*species, 1, trees::STAGES.len() - 1)).unwrap();
-        let levels: Vec<String> = grown.3.iter().map(|t| format!("{}+{}+{}", t[0], t[1], t[2])).collect();
-        println!("{:?}: {:.1} MB of meshes, {:.1} MB of grids; full grown, seed 1, the triangles of its wood + cards + masses by level: {}", Species::ALL[s], of.iter().map(|d| d.1).sum::<u64>() as f64 / 1e6, of.iter().map(|d| d.2).sum::<u64>() as f64 / 1e6, levels.join(" "));
+        println!("{lacks} of the {} baked trees are to be made", count());
+        let began = std::time::Instant::now();
+        // (One thread is left for drawing how far they are.)
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get() - 1).max(1);
+        let (next, at_work) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(threads)));
+        let thread = |_| {
+            let (trees, next, at_work) = (trees.clone(), next.clone(), at_work.clone());
+            std::thread::Builder::new().name("bake".into()).spawn(move || {
+                loop {
+                    let id = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(state) = trees.get(id) else { break };
+                    if state.compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+                        let (species, seed, stage) = tree_of(id);
+                        crate::store::keep_baked(id, bake(species, seed, stage))?;
+                        state.store(2, Ordering::Relaxed);
+                    }
+                }
+                // (The last of them to end sees to it that all is on the disk.)
+                if at_work.fetch_sub(1, Ordering::Relaxed) == 1 {
+                    crate::store::baked_whole()?;
+                    println!("made in {:.1} s", began.elapsed().as_secs_f64());
+                }
+                Ok(())
+            }).expect("a thread to make the trees")
+        };
+        let threads = (0..threads).map(thread).collect();
+        Some(Making { trees, threads })
+    }
+
+    /// Whether all of them are in the store. There is no game without
+    /// them: if they cannot be kept (the disk is full), that is said
+    /// and the program ends. (Here, by the thread that draws: ended by
+    /// several of those that make them at once, it fell over.)
+    pub fn over(&mut self) -> bool {
+        if self.threads.iter().any(|thread| !thread.is_finished()) {
+            return false;
+        }
+        // (Once one write has failed, all after it are refused: `Poisoned`. The one that failed says why.)
+        let failed = self.threads.drain(..).filter_map(|thread| thread.join().expect("the trees, made").err());
+        if let Some(error) = failed.min_by_key(|error| matches!(error, fjall::Error::Poisoned)) {
+            crate::refuse(format!("the trees cannot be kept in the world's store: {error}. They take 720 MB of the disk"));
+        }
+        true
+    }
+
+    /// How much is done, 0 to 1.
+    pub fn done(&self) -> f32 {
+        self.trees.iter().filter(|state| state.load(Ordering::Relaxed) == 2).count() as f32 / self.trees.len() as f32
+    }
+
+    /// Which trees are being made, for the loading screen: the species at work on, the first three of them, and how many trees of each are there.
+    pub fn says(&self) -> String {
+        let of_each = self.trees.len() / Species::ALL.len();
+        let at_work = Species::ALL.into_iter().zip(self.trees.chunks(of_each)).filter_map(|(species, trees)| {
+            let states: Vec<u8> = trees.iter().map(|state| state.load(Ordering::Relaxed)).collect();
+            states.contains(&1).then(|| format!("   {} {}/{of_each}", crate::viewer::name_of(species), states.iter().filter(|&&state| state == 2).count()))
+        });
+        std::iter::once("MAKING THE TREES".to_string()).chain(at_work.take(3)).collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A grid's rows come back from what is kept of them as they were: of a trunk with wood well inside it, and of foliage.
+    #[test]
+    fn a_grids_rows_come_back_as_they_were() {
+        let tree = Arc::new(trees::grow(Species::Oak, 1, trees::STAGES[1]));
+        let s = rings::cell(GRIDS_FROM) as f32;
+        let (cx, cz) = (0, 0);
+        let column = crate::land::Column::alone(GRIDS_FROM, cx, cz, &tree, true, true);
+        let chunks: Vec<_> = column.chunks().map(|cy| ([cx, cy, cz], column.voxels(cy))).filter(|(_, voxels)| voxels.tree().is_some()).collect();
+        let (lo, hi) = (glam::IVec3::new(0, -8, 0), glam::IVec3::new(CHUNK, (tree.height / s) as i32, CHUNK));
+        let rows = rows_of(lo, hi, &chunks);
+        let wide = hi - lo + 1;
+        assert!(rows.lattice.len() > 10_000 && rows.stretches.iter().any(|stretch| stretch.at == SOLID) && rows.stretches.iter().any(|stretch| stretch.at != SOLID));
+        assert_eq!(Rows::from_kept(&rows.kept(), (wide.y * wide.z) as usize, rows.stretches.len(), rows.lattice.len()), rows);
+    }
 
     /// A limb has no slit: it is one skin, all of it joined by its
     /// triangles, and that skin is open round the limb's start (in the

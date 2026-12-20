@@ -1,6 +1,6 @@
-//! The land's trees drawn from what was baked of them (bake.rs,
-//! `--baked`): where each stands round the camera, which level of it
-//! is drawn there, and the levels' meshes, read from the folder when
+//! The land's trees drawn from what was baked of them (bake.rs):
+//! where each stands round the camera, which level of it is drawn
+//! there, and the levels' meshes, read from the world's store when
 //! first wanted and kept on the graphics card while they are drawn.
 //!
 //! The land is cut into squares, `TILE` wide. The trees of a square
@@ -20,13 +20,12 @@
 //! being read the plant is drawn as the next coarser one that is
 //! there, or as its picture, never left out.
 
-use crate::bake::{self, Head, LEVELS};
+use crate::bake::{self, LEVELS};
 use crate::gpu::{Instance, Renderer, TreeDraw, TreeMesh};
 use crate::rings;
 use crate::trees;
 use glam::{DVec3, Vec3};
 use std::collections::HashMap;
-use std::io::{Read, Seek};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -69,7 +68,6 @@ enum Mesh {
 }
 
 pub struct Forest {
-    heads: Arc<Vec<Head>>,
     /// Where the feet are of the trees handed to the land while the program runs (`hand`).
     handed: std::collections::HashSet<(i64, i64)>,
     /// The trees' far pictures, until the first frame gives them to the graphics card.
@@ -83,7 +81,7 @@ pub struct Forest {
     /// Each level of each tree (`bake::id` times `LEVELS`, and the level less one).
     meshes: Vec<Option<Mesh>>,
     meshes_asked: Sender<u32>,
-    meshes_read: Receiver<(u32, Vec<u8>)>,
+    meshes_read: Receiver<(u32, fjall::Slice)>,
     /// The frame's trees, sorted by mesh, and for each mesh drawn which of them are its; after them, those drawn as their far pictures (`far`, before they are put there).
     standing: Vec<Instance>,
     far: Vec<Instance>,
@@ -94,16 +92,6 @@ pub struct Forest {
     /// How long the last frame's sorting took (ms), and how many bytes of meshes are on the graphics card.
     pub took: f32,
     pub bytes: u64,
-}
-
-/// Where a level's parts are in a tree's file: its wood's vertices and indices, its cards' and its masses', each from which byte and how many.
-fn parts(head: &Head, l: usize) -> [(u64, u64); 6] {
-    let sizes = |counts: &[u32; 6]| [counts[0] as u64 * size_of::<bake::WoodVertex>() as u64, counts[1] as u64 * 4, counts[2] as u64 * size_of::<crate::mesh::Vertex>() as u64, counts[3] as u64 * 4, counts[4] as u64 * size_of::<crate::mesh::Vertex>() as u64, counts[5] as u64 * 4];
-    let mut at = size_of::<Head>() as u64 + head.counts[..l - 1].iter().map(|counts| sizes(counts).iter().sum::<u64>()).sum::<u64>();
-    sizes(&head.counts[l - 1]).map(|size| {
-        at += size;
-        (at - size, size)
-    })
 }
 
 /// The level that reaches as far as a plant `tall` cm high is drawn (`bake::GONE_PIXELS`; a pixel is 2 cells / `rings::pixels` wide where a level ends).
@@ -123,29 +111,9 @@ impl Forest {
         }
     }
 
-    /// The baked trees of `folder`. An error says what is wrong with it.
-    pub fn new(folder: &std::path::Path) -> Result<Forest, String> {
-        let said = std::fs::read_to_string(folder.join("baked.txt")).map_err(|e| format!("{}: {e}", folder.join("baked.txt").display()))?;
-        if said.trim() != format!("pixels {}", rings::pixels()) {
-            return Err(format!("the trees of {} were baked for `{}`, and a ring hands over at {} pixels a cell", folder.display(), said.trim(), rings::pixels()));
-        }
-        let (mut heads, mut pictures) = (Vec::new(), Vec::new());
-        for id in 0..bake::count() {
-            let mut head = Head { magic: 0, girth: 0.0, height: 0.0, spread: 0.0, far: [0.0; 2], bark: 0, counts: [[0; 6]; LEVELS] };
-            let file = bake::file(folder, id);
-            let mut from = std::fs::File::open(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-            from.read_exact(bytemuck::bytes_of_mut(&mut head)).map_err(|e| format!("{}: {e}", file.display()))?;
-            if head.magic != bake::MAGIC {
-                return Err(format!("{} is not a baked tree, or one baked by another version: bake them again (--bake)", file.display()));
-            }
-            // (Its far pictures: after the last level.)
-            let last = parts(&head, LEVELS)[5];
-            let mut picture = vec![0; bake::FAR_BYTES];
-            from.seek(std::io::SeekFrom::Start(last.0 + last.1)).and_then(|_| from.read_exact(&mut picture)).map_err(|e| format!("{}: {e}", file.display()))?;
-            pictures.push(picture);
-            heads.push(head);
-        }
-        let heads = Arc::new(heads);
+    /// The baked trees, whose far pictures are `pictures` (`bake::open`).
+    pub fn new(pictures: Vec<Vec<u8>>) -> Forest {
+        let heads = bake::heads();
         // The kinds: the levels as far as which the layers' tallest plants are drawn, each once.
         let mut kinds: Vec<usize> = (0..=255u8).filter_map(trees::layer_tallest).map(gone_level).collect();
         kinds.sort();
@@ -155,7 +123,7 @@ impl Forest {
         let (found, tiles_found) = channel();
         let asked = Arc::new(std::sync::Mutex::new(asked));
         for _ in 0..2 {
-            let (asked, found, heads, kinds) = (asked.clone(), found.clone(), heads.clone(), kinds.clone());
+            let (asked, found, kinds) = (asked.clone(), found.clone(), kinds.clone());
             // (The kind a layer's plants are of: the first whose level reaches as far as the layer's tallest is drawn.)
             let kind_of = move |layer: u8| trees::layer_tallest(layer).map(|tallest| kinds.iter().position(|&l| l >= gone_level(tallest)).unwrap_or(kinds.len() - 1));
             std::thread::Builder::new().name("forest".into()).spawn(move || loop {
@@ -178,20 +146,14 @@ impl Forest {
         // The thread that reads the meshes: a level of a tree, whole.
         let (meshes_asked, asked) = channel::<u32>();
         let (read, meshes_read) = channel();
-        let (folder, of) = (folder.to_path_buf(), heads.clone());
         std::thread::Builder::new().name("baked".into()).spawn(move || {
             while let Ok(which) = asked.recv() {
-                let (id, l) = (which as usize / LEVELS, which as usize % LEVELS + 1);
-                let parts = parts(&of[id], l);
-                let mut bytes = vec![0; parts.iter().map(|part| part.1).sum::<u64>() as usize];
-                let done = std::fs::File::open(bake::file(&folder, id)).and_then(|mut f| f.seek(std::io::SeekFrom::Start(parts[0].0)).and_then(|_| f.read_exact(&mut bytes)));
-                done.unwrap_or_else(|e| panic!("{}: {e}", bake::file(&folder, id).display()));
-                if read.send((which, bytes)).is_err() {
+                if read.send((which, bake::mesh(which as usize / LEVELS, which as usize % LEVELS + 1))).is_err() {
                     break;
                 }
             }
         }).expect("start a thread");
-        Ok(Forest { handed: Default::default(), kinds, pictures, heads, tiles: HashMap::new(), tiles_asked, tiles_found, meshes: (0..bake::count() * LEVELS).map(|_| None).collect(), meshes_asked, meshes_read, standing: Vec::new(), far: Vec::new(), drawn: Vec::new(), frame: 0, waiting: 0, took: 0.0, bytes: 0 })
+        Forest { handed: Default::default(), kinds, pictures, tiles: HashMap::new(), tiles_asked, tiles_found, meshes: (0..bake::count() * LEVELS).map(|_| None).collect(), meshes_asked, meshes_read, standing: Vec::new(), far: Vec::new(), drawn: Vec::new(), frame: 0, waiting: 0, took: 0.0, bytes: 0 }
     }
 
     /// Whether all that the last frame wanted is there.
@@ -216,8 +178,7 @@ impl Forest {
         }
         for (which, bytes) in self.meshes_read.try_iter() {
             let (id, l) = (which as usize / LEVELS, which as usize % LEVELS + 1);
-            let first = parts(&self.heads[id], l)[0].0;
-            let part: [&[u8]; 6] = parts(&self.heads[id], l).map(|(at, size)| &bytes[(at - first) as usize..(at - first + size) as usize]);
+            let part: [&[u8]; 6] = bake::heads()[id].parts(l).map(|(at, size)| &bytes[at..at + size]);
             let mesh = r.upload_tree([(part[0], part[1]), (part[2], part[3]), (part[4], part[5])]);
             self.bytes += mesh.bytes();
             self.meshes[which as usize] = Some(Mesh::Here(mesh, self.frame));
@@ -242,7 +203,7 @@ impl Forest {
         self.waiting = self.tiles.values().filter(|tile| tile.is_none()).count();
         // Each tree in view: its level, and which mesh that is.
         let ends: [f64; LEVELS + 1] = std::array::from_fn(|l| hand_over as f64 * rings::cell(l) as f64);
-        let mut found: Vec<(u32, Instance)> = Vec::new();
+        let (heads, mut found) = (bake::heads(), Vec::<(u32, Instance)>::new());
         self.far.clear();
         let mut counts = vec![0u32; bake::count() * LEVELS];
         let far_corner = TILE as f32 * std::f32::consts::FRAC_1_SQRT_2;
@@ -263,7 +224,7 @@ impl Forest {
                 continue;
             }
             for p in tile.plants.iter_mut() {
-                let head = &self.heads[p.id as usize];
+                let head = &heads[p.id as usize];
                 // (How far the nearest of it is: its foot, its top, or what is level with the camera.)
                 let rel = DVec3::new(p.x - eye.x, p.y as f64 - eye.y, p.z - eye.z);
                 let up = (-rel.y).clamp(0.0, head.height as f64);

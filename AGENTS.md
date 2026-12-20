@@ -279,23 +279,39 @@ is to depend on them.
 A headless run says how full the octrees' store is and how many octrees
 were left out. Left out must be 0 for a picture or a timing to count.
 
-# Baked trees (a trial)
+# Baked trees
 
-`--bake FOLDER` writes the land's trees once: each species, five seeds,
-four ages (`trees::VARIANTS`, `STAGES`), each as meshes for its nearer
-levels and as pictures of itself from 24 sides for further off
-(`bake::far`), and its wood's octree at 2 cm (`bake.rs`). One rule
-draws every plant, by how large it is on the screen: meshes down to
-`bake::FAR_PIXELS` high, its picture down to `GONE_PIXELS`, then
-nothing. The picture is of what the plant's last level of meshes
-shows, its leaf cards, masses and wood, and each texel is drawn as
-what it came from. Do not give a species or a layer a rule of its own:
-change the one rule, or what the plant is baked from.
-`--baked FOLDER` draws the land's trees
-from that folder, each tree a mesh drawn where it stands, any of four
-ways round (`forest.rs`). The land makes no surface from a tree but its
-roots, which it lays on its own ground. The folder must have been baked at
-the same `--pixels-per-cell`.
+The land's trees are made once and kept in the world's store: each
+species, five seeds, four ages (`trees::VARIANTS`, `STAGES`), each as
+meshes for its nearer levels and as pictures of itself from 24 sides for
+further off (`bake::far`), and its cells for the land's octrees, from
+cells of 4 cm (`bake.rs`). Its meshes are made by bake.rs alone (`tubes`
+for the wood, `masses` and `Simpler` for the foliage), never by the
+land's mesher.
+
+The game makes them as it starts, before it loads anything, if the store
+has not got them all (`bake::Making`, 11 to 12 s; the loading screen says
+which). They are made again when the program they come from has changed:
+the store keeps a number worked out from the sources (`bake::version`),
+so a baked tree is never an older one than the code says. A source file
+that what is baked comes to depend on is added to that list.
+
+On the disk they are 717 MB, compressed (lz4) by the store, for 860 as
+the program has them: the grids' rows 35 for 137, and the meshes hardly
+smaller than they were.
+
+One rule draws every plant, by how large it is on the screen: meshes
+down to `bake::FAR_PIXELS` high, its picture down to `GONE_PIXELS`, then
+nothing. The picture is of what the plant's last level of meshes shows,
+its leaf cards, masses and wood, and each texel is drawn as what it came
+from. Do not give a species or a layer a rule of its own: change the one
+rule, or what the plant is baked from.
+
+Each tree is drawn as a mesh where it stands, any of four ways round
+(`forest.rs`): it is baked one way, and turned as it is drawn. The land
+makes no surface from a tree but its roots, which it lays on its own
+ground. Another `--pixels-per-cell` is other trees: they are made again
+for it, and again for the one before.
 
 The rays go through the land's octrees and never through a mesh, so the
 land holds the baked trees in its octrees all the same, and they cast
@@ -325,7 +341,8 @@ first change to reach a tree asks again for every chunk the tree is in
 (`Game::click`, `Streamer::again`); the tree is drawn as it was baked
 until the land shows them all, in the same frame (`Forest::hand`).
 
-Without `--baked` nothing is changed.
+Not so in the viewer, nor of a wood planted to try things on
+(`--forest`): those trees are the land's own, as it makes them.
 
 # Tried and dropped
 
@@ -838,7 +855,7 @@ Tried and dropped:
 - A baked tree's grids kept on disk as the land's chunks are, and their
   rows made when first wanted: of 58 s that the threads spent writing the
   voxels of a load, 6 went to that and 14 to waiting for it. The rows are
-  baked (`bake::packed`).
+  baked (`bake::Rows`).
 - The grids of baked trees from cells of 2 cm, not 4: 480 MB on disk for
   137, 8.9 to 9.4 s to load for 9.1 to 9.2. In a flight 9 m over the
   ground through the crowns of 81 trees in 200 m, at 8 m/s: 191 to 198

@@ -18,10 +18,11 @@ struct Hud {
     word: u32,        // which of WEATHER_WORDS says it
     picked: u32,      // which line of the viewer's menu is chosen
     scroll: u32,      // and how many lines it is turned down
-    sliders: vec4<u32>,   // x: how many sliders there are
+    sliders: vec4<u32>,   // x: how many sliders there are, y: how many characters `says` has
     kinds: array<vec4<u32>, 2>,   // which each is: its name in SLIDER_NAMES, its ticks in SLIDER_PARTS
     along: array<vec4<f32>, 2>,   // how far along its knob is, 0 to 1
     readout: array<vec4<u32>, READOUT_COLS * READOUT_ROWS / 4u>,
+    says: array<vec4<u32>, SAYS_MOST / 4u>,   // what the loading screen's bar is of
 };
 @group(0) @binding(0) var<uniform> hud: Hud;
 @group(0) @binding(1) var scene: texture_2d<f32>;
@@ -209,8 +210,17 @@ fn title(x: i32, y: i32) -> f32 {
     } else if (y >= by && y < by + thick && abs(x - w / 2) <= half) {
         return select(0.22, 1.0, f32(x - (w / 2 - half)) <= hud.done * f32(2 * half));
     }
-    // And the keys, under the bar.
     let ks = max(h / 300, 2);
+    // Over the bar, what it is of.
+    let said = i32(hud.sliders.y);
+    let sx = x - (w / 2 - said * 2 * ks);
+    if (sx >= 0 && sx < said * 4 * ks) {
+        let k = sx / (4 * ks);
+        if (glyph(FONT[hud.says[k / 4][k % 4]], sx % (4 * ks), y - (by - 8 * ks), ks)) {
+            return 0.9;
+        }
+    }
+    // And the keys, under the bar.
     let kx = x - (w / 2 - (KEYS_COLS * 4 * ks) / 2);
     let ky = y - (by + 4 * sc);
     if (kx < 0 || ky < 0 || kx >= KEYS_COLS * 4 * ks || ky >= KEYS_LINES * 8 * ks) {
