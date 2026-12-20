@@ -2165,6 +2165,21 @@ impl Standing {
         TURNED.lock().unwrap().get_or_insert_default().entry(key).or_insert(turned).clone()
     }
 
+    /// Whether the change `edit` reaches it (`Skeleton::reached`).
+    ///
+    /// The one test of it, for the program, which stops drawing a tree
+    /// when a change reaches it (`Game::click`), and for the land,
+    /// which makes it from then on. The land used to leave out the
+    /// changes wholly under the foot, which can reach the trunk all the
+    /// same, rounded under it: an oak dug there had no trunk, and only
+    /// its roots, until the next start.
+    pub fn reached(&self, edit: &crate::edits::Edit) -> bool {
+        let (tree, foot) = (self.grown(), self.foot());
+        // (Not one nowhere near, first: no part of the tree is further from its foot than that, and `height` up.)
+        let (spread, up) = (DVec3::splat(tree.spread as f64), DVec3::Y * tree.height as f64);
+        edit.reaches((foot - spread).floor().as_ivec3(), (foot + spread + up).ceil().as_ivec3()) && tree.reached(foot, self.turn, edit)
+    }
+
     /// Its foot (cm): sunk a little into the ground it stands on, as it is drawn.
     pub fn foot(&self) -> glam::DVec3 {
         glam::DVec3::new(self.x, (self.y - self.grown().girth.min(20.0)) as f64, self.z)
@@ -2214,9 +2229,7 @@ pub fn baked_plants(wanted: &dyn Fn(u8) -> bool, s: i32, reach: bool, (x0, z0): 
     let edits = crate::edits::reaching(glam::IVec3::new(x0, i32::MIN / 2, z0) - far - out as i32, glam::IVec3::new(x1, i32::MAX / 2, z1) + far + out as i32, 1);
     if !edits.is_empty() {
         for plant in &mut all {
-            let (tree, foot) = (plant.grown(), plant.foot());
-            let (lo, hi) = ((foot - DVec3::new(tree.spread as f64, 0.0, tree.spread as f64)).floor().as_ivec3(), (foot + DVec3::new(tree.spread as f64, (tree.height + tree.spread) as f64, tree.spread as f64)).ceil().as_ivec3());
-            plant.own = edits.iter().any(|edit| edit.reaches(lo, hi) && tree.reached(foot, plant.turn, edit));
+            plant.own = edits.iter().any(|edit| plant.reached(edit));
         }
     }
     all
