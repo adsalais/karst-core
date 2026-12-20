@@ -11,7 +11,7 @@
 @group(1) @binding(9) var metered: texture_2d<f32>;     // the exposure: meter.wgsl
 @group(1) @binding(11) var cover: texture_2d<f32>;      // what is overhead, from above: cover.wgsl
 @group(1) @binding(10) var crowns: texture_2d<f32>;     // how far under broadleaf crowns the ground is: crowns.wgsl
-@group(1) @binding(12) var ground_map: texture_2d_array<f32>;  // how level the land is, a map to a layer: ground.rs
+@group(1) @binding(12) var ground_map: texture_2d_array<f32>;  // how far the land is from rock, a map to a layer: ground.rs
 
 // A pixel of `first_at` is a leaf if its word is as much as this; and which way it faces (`facing_word` in first.wgsl).
 const LEAF_WORD: u32 = 1u << 22u;

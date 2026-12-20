@@ -793,13 +793,12 @@ impl Renderer {
             ("RING_IN: f32", format!("{:?}", crate::trees::RING_IN)),
             ("LAND: u32", format!("{}u", crate::terrain::LAND)),
             ("FAR_LAND: u32", format!("{}u", crate::terrain::FAR_LAND)),
-            // (What the land's own ground shows, and the maps of how level it is: `ground_kind` in materials.wgsl, ground.rs.)
+            // (What the land's own ground shows, and the maps of where it is rock: `ground_kind` in materials.wgsl, ground.rs.)
             ("GROUND_SPAN: i32", format!("{}", crate::ground::N * crate::ground::CELL)),
             ("GROUND_N: f32", format!("{:?}", crate::ground::N as f32)),
             ("GROUND_CELL: f32", format!("{:?}", crate::ground::CELL as f32)),
             ("GROUND_REACH: f32", format!("{:?}", crate::ground::REACH as f32)),
             ("GROUND_LEVELS: u32", format!("{}u", crate::ground::levels())),
-            ("ROCK_LEVEL: f32", format!("{:?}", crate::terrain::ROCK_LEVEL)),
             ("SNOW_LINE: f32", format!("{:?}", crate::terrain::SNOW_LINE)),
             ("SAND_UNDER: f32", format!("{:?}", crate::terrain::WATER + crate::terrain::SAND_OVER)),
             // (The trees' rule, for the woods drawn on the grass from too far for trees: `far_wood` in materials.wgsl.)

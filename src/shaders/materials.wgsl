@@ -670,18 +670,20 @@ fn land_noise(base: vec2<i32>, local: vec2<f32>, period: i32, seed: u32) -> f32 
     return mix(low, up, u.y) * 0.7;
 }
 
-// How level the land is at a place (a normal's y), from one of the
-// maps of it (ground.rs: a map to a layer of `ground_map`, each of
-// cells twice as wide as the one before). `whole` and `part`: the
-// place, in whole cm and from there. A cell is at its own place in
-// the world, less the whole maps before it, and the map comes round.
+// How far a place is into the rock, from one of the maps of it
+// (ground.rs: a map to a layer of `ground_map`, each of cells twice as
+// wide as the one before): 0.5 on the rock's border, more in the rock,
+// less out of it, and that by as much as the place is from the border
+// (to two cells of the map). `whole` and `part`: the place, in whole cm
+// and from there. A cell is at its own place in the world, less the
+// whole maps before it, and the map comes round.
 //
 // Read as a smooth surface through the sixteen cells round the place
 // (a cubic B-spline, by four readings between cells): read between
 // the four nearest alone, the border of rock and grass had a corner
 // wherever it left a cell, and a map's cells are 10 to 20 pixels wide
 // from 200 m straight up.
-fn ground_level_in(layer: u32, whole: vec2<i32>, part: vec2<f32>) -> f32 {
+fn into_rock(layer: u32, whole: vec2<i32>, part: vec2<f32>) -> f32 {
     let span = GROUND_SPAN << layer;
     let at = (vec2<f32>(whole & vec2<i32>(span - 1)) + part) / f32(span) * GROUND_N - 0.5;
     let cell = floor(at);
@@ -704,11 +706,13 @@ fn ground_level_in(layer: u32, whole: vec2<i32>, part: vec2<f32>) -> f32 {
 // `local`: the place, in whole cm and from there; `off`: from the
 // camera, along x and z (cm); `pixel`: a pixel's width there, cm.
 //
-// How steep is read from the maps, between two of them: a map is
-// read to `GROUND_REACH` of its own cells from the camera and counts
-// for less and less to there, the next for more and more. And no map
-// with cells finer than two pixels: a border finer than the pixels
-// would glitter.
+// Where the rock is is read from the maps, between two of them: a map
+// is read to `GROUND_REACH` from the camera and counts for less and
+// less to there, the next for more and more. Each says where the
+// border is in the world, the same in all of them, so the one read
+// changes nothing but how finely its turns are drawn (ground.rs). And
+// no map with cells finer than two pixels: a border finer than the
+// pixels would glitter.
 //
 // The border is where the mesh has the ground, and a mesh is not made
 // the same twice: between two runs it is a pixel off here and there,
@@ -723,8 +727,8 @@ fn ground_kind(base: vec3<i32>, local: vec3<f32>, off: vec2<f32>, pixel: f32) ->
     let which = clamp(max(log2(out / GROUND_REACH) + 1.0, log2(2.0 * pixel / GROUND_CELL)), 0.0, f32(GROUND_LEVELS - 1u));
     let whole = base.xz + vec2<i32>(floor(local.xz));
     let part = fract(local.xz);
-    let level = mix(ground_level_in(u32(which), whole, part), ground_level_in(min(u32(which) + 1u, GROUND_LEVELS - 1u), whole, part), fract(which));
-    if (level < ROCK_LEVEL) {
+    let into = mix(into_rock(u32(which), whole, part), into_rock(min(u32(which) + 1u, GROUND_LEVELS - 1u), whole, part), fract(which));
+    if (into > 0.5) {
         return 3u;
     }
     let y = f32(base.y) + local.y;

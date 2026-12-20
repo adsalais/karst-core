@@ -211,10 +211,16 @@ pub fn treeline(x: i32, z: i32) -> f32 {
 }
 
 /// What the land's own ground shows (`ground_kind` in materials.wgsl,
-/// which these are sent to): rock where it is less level than this (a
-/// normal's y), snow above `SNOW_LINE`, sand less than this far over
-/// the lake, and grass elsewhere.
-pub const ROCK_LEVEL: f32 = 0.72;
+/// which these are sent to, and ground.rs): rock where it is less level
+/// than this (a normal's y) across a square `ground::SLOPE` wide, snow
+/// above `SNOW_LINE`, sand less than this far over the lake, and grass
+/// elsewhere.
+///
+/// 0.80 across 82 m is as much rock as 0.72 across 2.56 m was, before
+/// the slope was taken across one width everywhere (ground.rs): 11.5 %
+/// of 20 km by 20 km round the start. At 0.72 it was 4.6 %, on the
+/// mountains alone.
+pub const ROCK_LEVEL: f32 = 0.80;
 pub const SAND_OVER: f32 = 40.0;
 
 /// `p` with its x and z brought to the nearest 64th of a cm. Added to a
