@@ -244,6 +244,9 @@ impl Game {
         edits::erase();
         self.set_player(self.fresh);
         (self.saved, self.erasing) = (false, false);
+        if let Some(forest) = &mut self.forest {
+            forest.begin_again();
+        }
         self.rescene();
     }
 

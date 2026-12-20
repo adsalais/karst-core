@@ -156,6 +156,15 @@ impl Forest {
         Forest { handed: Default::default(), kinds, pictures, tiles: HashMap::new(), tiles_asked, tiles_found, meshes: (0..bake::count() * LEVELS).map(|_| None).collect(), meshes_asked, meshes_read, standing: Vec::new(), far: Vec::new(), drawn: Vec::new(), frame: 0, waiting: 0, took: 0.0, bytes: 0 }
     }
 
+    /// Every tree is drawn from what was baked of it again: for a new
+    /// game, whose land nothing has changed. The trees the old game had
+    /// dug into were the land's, and left out of the squares found.
+    /// (Called when nothing is being looked for: `whole`.)
+    pub fn begin_again(&mut self) {
+        self.handed.clear();
+        self.tiles.clear();
+    }
+
     /// Whether all that the last frame wanted is there.
     pub fn whole(&self) -> bool {
         self.frame > 0 && self.waiting == 0
