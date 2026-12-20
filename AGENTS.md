@@ -302,17 +302,18 @@ land holds the baked trees in its octrees all the same, and they cast
 their shadows, shelter the ground from the snow and drop their leaves on
 it as the land's own trees do:
 
-- In the rings that hold foliage (cells of 16 cm and wider) the tree is
-  not worked out again: what was baked of it in the ring's cells, its
+- In the rings with cells of 4 cm and wider (`bake::GRIDS_FROM`) the tree
+  is not worked out again: what was baked of it in the ring's cells, its
   distances on the ring's lattice, is copied point for point
   (`bake::Grid`, `land::Stands`). For that a tree stands on the ring's
   lattice, half a cell from where it is drawn at the most, and is turned
   by quarter turns only.
-- In the finer rings its wood is written from its skeleton, as the
-  land's own trees are (`Column::roots`). A ray goes 10 m in those rings
-  before it comes to the others.
-- No surface is made from either: a chunk has a second octree without
-  them where it holds any (`mesh::bare`, `Cube::bare`).
+- In the two finest rings its wood is written from its skeleton, as the
+  land's own trees are (`Column::trunks`).
+- No surface is made from either. They are laid over the land last
+  (`Column::lay_baked`), and a chunk that holds any has two octrees from
+  the one writing of the land: as it was before them, for the meshes,
+  and with them, for the rays (`Column::written`).
 
 A hole or a block is in the land's octrees, and what is baked of a tree
 is whole. So a baked tree that a change by hand reaches is the land's
@@ -831,8 +832,18 @@ Tried and dropped:
   (`bake::Rows`): 8.1 s.
 - The land of a column made again for the octree no surface is made
   from, after it was let go: 15 269 columns of land in a load for 8 943,
-  and 10.0 s for 8.1. That octree is written with the chunk
-  (`Cache::make`).
+  and 10.0 s for 8.1. Then that octree written by itself with the
+  chunk: 9.0 to 9.5 s, four runs, for 7.8 to 8.1 with both made from one
+  writing of the land (`Column::written`).
+- A baked tree's grids kept on disk as the land's chunks are, and their
+  rows made when first wanted: of 58 s that the threads spent writing the
+  voxels of a load, 6 went to that and 14 to waiting for it. The rows are
+  baked (`bake::packed`).
+- The grids of baked trees from cells of 2 cm, not 4: 480 MB on disk for
+  137, 8.9 to 9.4 s to load for 9.1 to 9.2. In a flight 9 m over the
+  ground through the crowns of 81 trees in 200 m, at 8 m/s: 191 to 198
+  columns of the finest ring waited for a frame, for 235 to 240, but 33.4
+  to 33.8 ms a frame for 31.8 to 32.4.
 
 Weighed and not made:
 
