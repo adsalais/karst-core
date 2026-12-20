@@ -844,6 +844,25 @@ Tried and dropped:
   ground through the crowns of 81 trees in 200 m, at 8 m/s: 191 to 198
   columns of the finest ring waited for a frame, for 235 to 240, but 33.4
   to 33.8 ms a frame for 31.8 to 32.4.
+- A baked tree's grids packed as an octree before they are compressed
+  (a node two bytes, which of its children hold anything and which are
+  solid; the values in the order of its points). All 1529 grids from
+  cells of 4 cm, each compressed by itself, from bytes in memory to the
+  rows the land reads, one thread:
+
+  | kept as | alone | lz4 | zstd, level 3 |
+  |---|---|---|---|
+  | the rows as they are | 137 MB, 13 ms | 61 MB, 64 ms | 41 MB, 125 ms |
+  | the rows made small | 87 MB, 15 ms | 35 MB, 65 ms | 25 MB, 85 ms |
+  | an octree | 68 MB, 262 ms | 29 MB, 305 ms | 23 MB, 311 ms |
+
+  (Made small: a byte for how many stretches a row has, no place in the
+  values for a stretch, and the values' low bytes, high bytes and the
+  two of the material each by themselves.) Were the octree made into
+  rows in no time at all, it would save 2 MB and 31 ms of a whole load's
+  work. So: the rows made small, once the grids are compressed. Read
+  from the disk for the first time, 137 MB are 128 to 136 ms and 25 MB
+  18 to 21 ms: compressed, they are there sooner.
 
 Weighed and not made:
 
