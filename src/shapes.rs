@@ -121,7 +121,7 @@ mod tests {
     #[test]
     fn a_shape_kept_is_in_the_land_at_every_level() {
         let folder = std::env::temp_dir().join(format!("karst8-a-shape-kept-{}", std::process::id()));
-        store::open(&folder, true);
+        store::open(&folder, true).unwrap();
         // (Far from the land the other tests make, and over it.)
         let (x, z) = (7_000_000.0, -3_000_000.0);
         let middle = DVec3::new(x, terrain::height(x as i32, z as i32) as f64 + 30_000.0, z);

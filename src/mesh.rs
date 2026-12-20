@@ -49,7 +49,7 @@ pub struct Mesh {
 
 /// Where the surface passes in a cell, from the corner of the cell (the
 /// middle of the places its edges cross the surface), and which way it faces.
-fn vertex(cell: &Cell) -> (Vec3, Vec3) {
+pub fn vertex(cell: &Cell) -> (Vec3, Vec3) {
     let (mut sum, mut crossings, mut slope) = (Vec3::ZERO, 0.0, Vec3::ZERO);
     for c in 0..8usize {
         for axis in (0..3).filter(|axis| c >> axis & 1 == 0) {

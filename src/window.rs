@@ -83,8 +83,7 @@ impl Play {
             // (The weather goes its own way again, after the slider held it.)
             KeyCode::KeyY => self.game.weather.manual = None,
             KeyCode::F1 => self.game.readout = !self.game.readout,
-            KeyCode::Tab => self.set_grab(!self.grabbed),
-            KeyCode::Escape => self.set_grab(false),
+            KeyCode::Tab | KeyCode::Escape => self.set_grab(false),
             KeyCode::KeyF => self.game.set_walk(!self.game.walk),
             _ => {}
         }
@@ -136,6 +135,7 @@ impl Play {
         }
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())));
         let renderer = Renderer::new(instance, Some(window.clone()), size.width.max(1), size.height.max(1), game.streamer.width);
+        game.take_trees();
         println!("{}", hud::KEYS.join("\n").to_lowercase());
         Play { game, window, renderer, keys: HashSet::new(), grabbed: false, raw_motion: false, last_cursor: None, drag: None, last_frame: Instant::now() }
     }

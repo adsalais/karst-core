@@ -41,12 +41,170 @@ fn fewer_at(far: f32) -> f32 {
     return clamp(2.0 * far * far, 1.0, 8.0);
 }
 
+// A baked tree stands any of four ways (`trees::turned`, the same):
+// `turn` quarters of a turn about the upright through its foot. (A
+// chunk of the land is not turned: 0.)
+fn turned(p: vec3<f32>, turn: f32) -> vec3<f32> {
+    if (turn == 0.0) {
+        return p;
+    }
+    let c = cos(turn * 1.5707963);
+    let s = sin(turn * 1.5707963);
+    return vec3<f32>(p.x * c - p.z * s, p.y, p.x * s + p.z * c);
+}
+
+// The way a tree's wood runs (`trees::axis_code`), turned with the tree.
+fn axis_turned(code: u32, turn: f32) -> u32 {
+    if (turn == 0.0 || code == 0u) {
+        return code;
+    }
+    let uv = vec2<f32>(f32((code - 1u) % 16u), f32(code / 16u)) / AXIS_STEPS * 2.0 - 1.0;
+    let xz = vec2<f32>(uv.x + uv.y, uv.x - uv.y) * 0.5;
+    var d = turned(vec3<f32>(xz.x, max(1.0 - abs(xz.x) - abs(xz.y), 0.0), xz.y), turn);
+    d = d / (abs(d.x) + abs(d.y) + abs(d.z));
+    let to = round((vec2<f32>(d.x + d.z, d.x - d.z) * 0.5 + 0.5) * AXIS_STEPS);
+    return 1u + u32(to.x) + 16u * u32(to.y);
+}
+
+// The wood of a baked tree (bake.rs): a vertex of the tube round a
+// part of its skeleton, told as the place on the part's axis, the way
+// out from it, and how thick the part is there. The tube is as thick
+// as the part, and no thinner than WOOD_LEAST pixels; where the part
+// is under WOOD_GONE.y pixels it thins away, to nothing at
+// WOOD_GONE.x: by how far it is, whatever level of the tree is
+// drawn, so that the wood is the same on both sides of where one level
+// hands over to the next, and a limb goes from its tip inward. (What the rings' own wood does by the cell,
+// `Skeleton::sticks`: a part under three eighths of a cell left out,
+// the others no thinner than three quarters of one, in steps.)
+struct VWood {
+    @location(0) pos: vec3<f32>,     // on the part's axis, from the tree's foot (cm)
+    @location(1) normal: vec4<f32>,  // the way out from the axis; w: the material / 127
+    @location(2) chunk: vec4<f32>,   // xyz: the tree's foot from the camera (cm), w: a cell's width in its level (cm)
+    @location(3) ring: vec4<f32>,    // x: the level's ring, w: how the tree is turned
+    @location(4) extra: vec4<u32>,   // x: the way the wood runs
+    @location(5) radius: f32,        // the part's radius there (cm)
+};
+
+@vertex
+fn vs_wood(v: VWood) -> VOut {
+    var o: VOut;
+    let on_axis = v.chunk.xyz + turned(v.pos, v.ring.w);
+    let out = normalize(turned(v.normal.xyz, v.ring.w));
+    let pixel = length(on_axis) * globals.up.w;
+    let thick = max(v.radius, WOOD_LEAST * pixel) * smoothstep(WOOD_GONE.x, WOOD_GONE.y, v.radius / pixel);
+    o.rel = on_axis + out * thick;
+    o.clip = globals.view_proj * vec4<f32>(o.rel, 1.0);
+    o.normal = out;
+    o.material = select(u32(round(v.normal.w * 127.0)), u32(globals.clock.w), globals.clock.w > 0.0);
+    o.ring = vec3<f32>(v.ring.x, v.chunk.w, 0.0);
+    o.axis = axis_turned(v.extra.x, v.ring.w);
+    o.card = 0u;
+    o.uv = vec2<f32>(0.0);
+    return o;
+}
+
+// A baked plant far off (bake.rs, `far`): a picture of it on a square
+// that faces the camera, the one taken from nearest the side and the
+// height the camera sees it from. Its texels are those of the size
+// that makes one about a pixel: nothing of it is smaller than a pixel
+// to come and go. Each says what is there, of which leaf card if of
+// one, which way it faces, and whether there is wood behind. It is
+// drawn as that would be by `fs`: a card lit as a card and gone with
+// its leaves as a card goes, a mass as a mass; and where the leaves
+// are down the wood behind shows, or nothing.
+@group(1) @binding(0) var far_trees: texture_2d_array<u32>;
+
+struct VFar {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) rel: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    // Which tree's pictures, the one from which side and from which height, and the tree's level.
+    @location(2) @interpolate(flat) which: vec4<u32>,
+    // How the tree is turned, how far it reaches from its axis (cm), and its bark.
+    @location(3) @interpolate(flat) stands: vec3<f32>,
+};
+
+// chunk: xyz, the tree's foot from the camera (cm), w: which baked tree, and 256 times its bark. ring: x, its level; y, z: how far it reaches from its axis and how high (cm); w: how it is turned.
+@vertex
+fn vs_far(@builtin(vertex_index) i: u32, @location(2) chunk: vec4<f32>, @location(3) ring: vec4<f32>) -> VFar {
+    var o: VFar;
+    let middle = chunk.xyz + vec3<f32>(0.0, 0.5 * ring.z, 0.0);
+    let to_eye = -normalize(middle);
+    let height = clamp(round(asin(clamp(to_eye.y, 0.0, 1.0)) / 0.5235988), 0.0, FAR_VIEWS.y - 1.0);
+    let own = turned(to_eye, -ring.w);
+    let side = (i32(round(atan2(own.z, own.x) / 6.2831853 * FAR_VIEWS.x)) + i32(FAR_VIEWS.x)) % i32(FAR_VIEWS.x);
+    let half = vec2<f32>(ring.y, 0.5 * ring.z * cos(height * 0.5235988) + ring.y * sin(height * 0.5235988));
+    let right = normalize(vec3<f32>(to_eye.z, 0.0, -to_eye.x) + vec3<f32>(1e-6, 0.0, 0.0));
+    let up = cross(to_eye, right);
+    let at = vec2<f32>(f32(i & 1u), f32(i >> 1u));
+    o.rel = middle + right * (at.x * 2.0 - 1.0) * half.x + up * (at.y * 2.0 - 1.0) * half.y;
+    o.clip = globals.view_proj * vec4<f32>(o.rel, 1.0);
+    o.uv = vec2<f32>(at.x, 1.0 - at.y);
+    let tree = u32(chunk.w);
+    o.which = vec4<u32>(tree & 255u, u32(side), u32(height), u32(ring.x));
+    o.stands = vec3<f32>(ring.w, ring.y, f32(tree >> 8u));
+    return o;
+}
+
+// The way a texel faces, from its two numbers (an octahedron unfolded).
+fn far_facing(told: vec2<f32>) -> vec3<f32> {
+    let f = told * 2.0 - 1.0;
+    var n = vec3<f32>(f, 1.0 - abs(f.x) - abs(f.y));
+    let under = max(-n.z, 0.0);
+    n.x += select(under, -under, n.x >= 0.0);
+    n.y += select(under, -under, n.y >= 0.0);
+    return normalize(n);
+}
+
+@fragment
+fn fs_far(v: VFar) -> Drawn {
+    let level = v.which.w;
+    let cell = f32(1u << level);
+    let size = u32(clamp(round(log2(length(v.rel) * globals.up.w * FAR_TEXELS / (2.0 * v.stands.y))), 0.0, FAR_MIPS - 1.0));
+    let n = i32(u32(FAR_TEXELS) >> size);
+    let texel = textureLoad(far_trees, clamp(vec2<i32>(v.uv * f32(n)), vec2<i32>(0), vec2<i32>(n - 1)) + vec2<i32>(v.which.yz) * n, i32(v.which.x), i32(size));
+    var material = texel.r;
+    if (material == 0u) {
+        discard;
+    }
+    var card = texel.g;
+    var faces = turned(far_facing(vec2<f32>(f32(texel.b & 127u) / 127.0, f32(texel.a) / 255.0)), v.stands.x);
+    let cover = leaf_cover_of(leaf_kind(material));
+    if (is_broadleaf(material) && cover < 1.0) {
+        var bare = false;
+        if (card != 0u) {
+            bare = fract(f32(card) * 0.754877) >= cover;
+        } else {
+            bare = leaf_gone(level, v.rel / cell + globals.eye_in_window[level].xyz, cover);
+        }
+        if (bare) {
+            if ((texel.b & 128u) == 0u) {
+                discard;
+            }
+            material = u32(v.stands.z);
+            card = 0u;
+            faces = normalize(vec3<f32>(-v.rel.x, 0.0, -v.rel.z));
+        }
+    }
+    if (card != 0u) {
+        // (A leaf card: given as facing the sun, and its number for its colour and its dates, in another order. See `fs`.)
+        let lit = faces * select(-1.0, 1.0, dot(faces, globals.sun.xyz) >= 0.0);
+        return Drawn(vec4<f32>(v.rel, cell + f32(1u + (card * 97u) % 255u) / AXIS_IN_PLACE), vec4<f32>(lit, f32(material)));
+    }
+    // (A mass of foliage: lit as the leaves it stands for. See `fs`.)
+    if (is_foliage(material)) {
+        faces = normalize(faces + vec3<f32>(0.0, 0.6, 0.0));
+    }
+    return Drawn(vec4<f32>(v.rel, cell), vec4<f32>(faces, f32(material)));
+}
+
 @vertex
 fn vs(v: VIn) -> VOut {
     var o: VOut;
     let corner = v.extra.y & 7u;
     // (The surface's cells may be a coarser ring's, up to four times as wide: `mesh::coarser`. A leaf card is always of its own ring's.)
-    o.rel = v.chunk.xyz + v.pos * v.chunk.w * select(v.ring.z, 1.0, corner > 0u);
+    // (And a baked tree's masses and leaf cards are turned as the tree is: `turned`.)
+    o.rel = v.chunk.xyz + turned(v.pos, v.ring.w) * v.chunk.w * select(v.ring.z, 1.0, corner > 0u);
     if (corner > 0u) {
         // A leaf card. With distance fewer are drawn, each larger
         // (`Card::in_ring` and `Card::fewer` in trees.rs): one in
@@ -62,7 +220,7 @@ fn vs(v: VIn) -> VOut {
         let under = max(-way.y, 0.0);
         way.x += select(under, -under, way.x >= 0.0);
         way.z += select(under, -under, way.z >= 0.0);
-        way = normalize(way);
+        way = turned(normalize(way), v.ring.w);
         let reach = (f32(v.extra.y >> 3u) + 0.5) / 32.0 * CARD_OUT;
         let middle = o.rel + way * reach;
         let most = fewer_at(RING_OUT * v.chunk.w / (4.0 * LEAF_SCALE));
@@ -73,7 +231,7 @@ fn vs(v: VIn) -> VOut {
     // (A cube drawn behind the eight in its place, `Streamer::mark`: two of its cells further along the line of sight, so that it shows only where they leave a gap.)
     o.rel += normalize(o.rel) * v.chunk.w * 2.0 * v.ring.y;
     o.clip = globals.view_proj * vec4<f32>(o.rel, 1.0);
-    o.normal = v.normal.xyz;
+    o.normal = turned(v.normal.xyz, v.ring.w);
     o.material = select(u32(round(v.normal.w * 127.0)), u32(globals.clock.w), globals.clock.w > 0.0);
     o.ring = vec3<f32>(v.ring.x, v.chunk.w, v.ring.y);
     o.axis = select(v.extra.x, 0u, corner > 0u);

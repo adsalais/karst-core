@@ -233,6 +233,10 @@ the next frames, edits above all.
   forward first and says how the streaming kept up. Never start the
   windowed program to check a change. Look at the picture before believing
   anything measured on it.
+- Give it a world of its own, `--world DIR`, the same one from run to run.
+  Without, it opens the player's, as the game does: refused while a game
+  has it open, and its baked trees made again for the program tested,
+  and again for the game after. A new one takes 11 s and 717 MB.
 - Only measured numbers go in comments and commit messages.
 
 To measure performance, build with `cargo build --profile perf` and run
@@ -279,12 +283,83 @@ is to depend on them.
 A headless run says how full the octrees' store is and how many octrees
 were left out. Left out must be 0 for a picture or a timing to count.
 
+# Baked trees
+
+The land's trees are made once and kept in the world's store: each
+species, five seeds, four ages (`trees::VARIANTS`, `STAGES`), each as
+meshes for its nearer levels and as pictures of itself from 24 sides for
+further off (`bake::far`), and its cells for the land's octrees, from
+cells of 4 cm (`bake.rs`). Its meshes are made by bake.rs alone (`tubes`
+for the wood, `masses` and `Simpler` for the foliage), never by the
+land's mesher.
+
+The game makes them as it starts, before it loads anything, if the store
+has not got them all (`bake::Making`, 11 to 12 s; the loading screen
+names them). They are made again when the program they come from has changed:
+the store keeps a number worked out from the sources (`bake::version`),
+so a baked tree is never an older one than the code says. A source file
+that what is baked comes to depend on is added to that list.
+
+On the disk they are 717 MB, compressed (lz4) by the store, for 860 as
+the program has them: the grids' rows 35 for 137, and the meshes hardly
+smaller than they were.
+
+One rule draws every plant, by how large it is on the screen: meshes
+down to `bake::FAR_PIXELS` high, its picture down to `GONE_PIXELS`, then
+nothing. The picture is of what the plant's last level of meshes shows,
+its leaf cards, masses and wood, and each texel is drawn as what it came
+from. Do not give a species or a layer a rule of its own: change the one
+rule, or what the plant is baked from.
+
+Each tree is drawn as a mesh where it stands, any of four ways round
+(`forest.rs`): it is baked one way, and turned as it is drawn. The land
+makes no surface from a tree but its roots, which it lays on its own
+ground. Another `--pixels-per-cell` is other trees: they are made again
+for it, and again for the one before.
+
+The rays go through the land's octrees and never through a mesh, so the
+land holds the baked trees in its octrees all the same, and they cast
+their shadows, shelter the ground from the snow and drop their leaves on
+it as the land's own trees do:
+
+- In the rings with cells of 4 cm and wider (`bake::GRIDS_FROM`) the tree
+  is not worked out again: what was baked of it in the ring's cells, its
+  distances on the ring's lattice, is copied point for point
+  (`bake::Grid`, `land::Stands`). For that a tree stands on the ring's
+  lattice, half a cell from where it is drawn at the most, and is turned
+  by quarter turns only.
+- In the two finest rings its wood is written from its skeleton, as the
+  land's own trees are (`Column::trunks`).
+- No surface is made from either. They are laid over the land last
+  (`Column::lay_baked`), and a chunk that holds any has two octrees from
+  the one writing of the land: as it was before them, for the meshes,
+  and with them, for the rays (`Column::written`).
+
+A hole or a block is in the land's octrees, and what is baked of a tree
+is whole. So a baked tree that a change by hand reaches is the land's
+from then on (`Standing::own`, `Skeleton::reached`): the land makes all
+of it as it does where nothing is baked, turned as it stood, and it is
+drawn from what was baked no more. Which trees those are is worked out
+from the changes themselves, with nothing more kept in the save. The
+first change to reach a tree asks again for every chunk the tree is in
+(`Game::click`, `Streamer::again`); the tree is drawn as it was baked
+until the land shows them all, in the same frame (`Forest::hand`).
+
+Not so in the viewer, nor of a wood planted to try things on
+(`--forest`): those trees are the land's own, as it makes them.
+
 # Tried and dropped
 
 Read this before trying to make something faster; add to it whenever an
 attempt is measured and dropped. (Karst's own list is in its `AGENTS.md`.)
 
 Measurements that misled:
+
+- The longest frame after a click (`--dig`), with baked trees: 119 to
+  178 ms for 41 to 55 with the land's own trees. The click is made 50
+  frames after the load, and those frames do not wait for the graphics
+  card: the trees' meshes were still being read and sent in the frames
+  that were timed. After 600 frames that do wait, 24 to 37 ms for both.
 
 - Flicker under a standing camera counted between two runs of the
   program, one a frame longer than the other: see "Flickering and
@@ -769,6 +844,93 @@ Tried and dropped:
   at the worst of a frame, for 5.4 with the coarsest ring first and
   7.6 with the nearest column first; at 30 m/s 425 chunks a frame
   stood in for finer ones, for 102 to 112 and 354 to 364.
+
+- A baked tree's grid unpacked chunk by chunk when a chunk of land wants
+  it, the last twelve chunks kept by each thread: the start loaded in
+  262 s for 6.5. A chunk of land with cells of 2.56 m has hundreds of
+  trees in it, each a few cells of a chunk of 275 000 lattice points.
+  Each grid is unpacked once, into the rows of points that are not air
+  (`bake::Rows`): 8.1 s.
+- The land of a column made again for the octree no surface is made
+  from, after it was let go: 15 269 columns of land in a load for 8 943,
+  and 10.0 s for 8.1. Then that octree written by itself with the
+  chunk: 9.0 to 9.5 s, four runs, for 7.8 to 8.1 with both made from one
+  writing of the land (`Column::written`).
+- A baked tree's grids kept on disk as the land's chunks are, and their
+  rows made when first wanted: of 58 s that the threads spent writing the
+  voxels of a load, 6 went to that and 14 to waiting for it. The rows are
+  baked (`bake::Rows`).
+- The grids of baked trees from cells of 2 cm, not 4: 480 MB on disk for
+  137, 8.9 to 9.4 s to load for 9.1 to 9.2. In a flight 9 m over the
+  ground through the crowns of 81 trees in 200 m, at 8 m/s: 191 to 198
+  columns of the finest ring waited for a frame, for 235 to 240, but 33.4
+  to 33.8 ms a frame for 31.8 to 32.4.
+- A baked tree's grids packed as an octree before they are compressed
+  (a node two bytes, which of its children hold anything and which are
+  solid; the values in the order of its points). All 1529 grids from
+  cells of 4 cm, each compressed by itself, from bytes in memory to the
+  rows the land reads, one thread:
+
+  | kept as | alone | lz4 | zstd, level 3 |
+  |---|---|---|---|
+  | the rows as they are | 137 MB, 13 ms | 61 MB, 64 ms | 41 MB, 125 ms |
+  | the rows made small | 87 MB, 15 ms | 35 MB, 65 ms | 25 MB, 85 ms |
+  | an octree | 68 MB, 262 ms | 29 MB, 305 ms | 23 MB, 311 ms |
+
+  (Made small: a byte for how many stretches a row has, no place in the
+  values for a stretch, and the values' low bytes, high bytes and the
+  two of the material each by themselves.) Were the octree made into
+  rows in no time at all, it would save 2 MB and 31 ms of a whole load's
+  work. So: the rows made small, once the grids are compressed. Read
+  from the disk for the first time, 137 MB are 128 to 136 ms and 25 MB
+  18 to 21 ms: compressed, they are there sooner.
+- Baked trees meshed by the land's own mesher
+  (`feat/trees-baked-by-the-lands-mesher`, not merged): the surface of
+  level l from the cells of ring l + 2, with ring l's normals, as the
+  land's own trees are. A full grown oak's wood and masses: 68 968
+  triangles for 24 999 at cells of 2 cm, 19 828 for 21 358 at 4, 2190
+  for 13 477 at 8, 5310 for 10 619 at 16, 1170 for 4878 at 32. The
+  triangles drawn in winter, clear, from the ground: 3.15 M for 4.66 M,
+  and a mesh pass of 0.76 ms for 1.23. But they are fewer because a ring
+  leaves out wood thinner than three eighths of the cells its surface is
+  from (`Skeleton::sticks`): bare trees lose their twigs from some 10 m
+  and are dark stubs further off, as without baking.
+- A baked tree's leaf cards kept once for all its levels, 16 bytes each,
+  their corners made by the shader (each level has its own now, every
+  card four corners of 20 bytes and six indices, and every card of a
+  level is in the levels before it too). Made, measured, and not kept.
+  On disk 282 MB for 860. On the graphics card 79 MB of trees' meshes
+  for 257 to 260 after 200 m through the crowns at 8 m/s, but 43 MB of
+  them are there from the start whatever is near: 52 MB for 33 at the
+  foot of one oak. The mesh pass and the load were no shorter.
+- The surface's meshes simplified further, to draw fewer triangles:
+  half a cell off in the rings of 2 and 4 cm for a quarter, and two
+  cells off from the ring of 8 cm out for one. The wood of 100 draws
+  7.19 M and 7.08 M triangles for 7.43 M, the open hillside 2.05 M and
+  1.99 M for 2.06 M, and no pass is shorter. In a wood three triangles
+  in four were leaf cards; the surface is not where they are.
+- A ray toward the sun going down to finer rings where it meets
+  something far off (one, two or three rings finer than its distance
+  gives, never finer than the foliage's 16 cm, and only where that
+  ring is loaded): against the shade of fir crowns in blocks a metre
+  across, on snow at sunrise. A wood of 400, light pass: 9.67 to
+  10.17 ms one ring finer, 10.43 to 10.65 two, 10.65 to 10.70 three,
+  for 7.76 to 7.89; and the blocks are still there, other blocks. They
+  are not the far rings' cells: inside a crown the octree of any ring
+  has whole cubes of many cells, and a sun near the horizon runs along
+  their faces, all of a cube's length through foliage on one side of a
+  face and none on the other. (Counting only the cells the crown's
+  surface passes through took the blocks away, and most of a far
+  crown's shade with them.)
+- A leaf card as a shape of five corners drawn closely round its
+  spray, in place of its square: an oak's spray covers 0.22 of the
+  square and a fir's 0.17 (counted on 800 x 800 places), and the shape
+  was 0.73 of it, three triangles for two. The mesh pass in the wood of
+  100, three views: 2.37 ms for 2.24, 3.30 for 3.26, 3.97 for 4.05;
+  8.03 M triangles drawn for 6.45 M and 1337 MB for 1166. It is not the
+  pixels a card leaves out that the pass waits for. (Nor its triangles:
+  halving them gave nothing. Fewer cards did, 0.5 ms for a quarter
+  fewer.)
 
 Weighed and not made:
 

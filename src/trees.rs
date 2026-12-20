@@ -386,6 +386,8 @@ pub struct Foliage {
     /// The middle of each mass and how far it reaches each way.
     masses: Vec<(Vec3, Vec3)>,
     seed: u32,
+    /// By how many quarters of a turn the masses are turned from where they grew (`Skeleton::turned`): their unevenness is turned with them.
+    turn: u8,
     /// The box all of it is in.
     bounds: Option<(Vec3, Vec3)>,
     /// The masses as the rings with wider cells than `FOLIAGE_CELL` take them (`lumps`), by the ring: made when first asked for.
@@ -438,7 +440,7 @@ impl Foliage {
             // (Whole cells of the grid.)
             (lo, lo + ((hi - lo) / FOLIAGE_CELL).ceil() * FOLIAGE_CELL)
         });
-        Foliage { masses, seed, bounds, lumps: Default::default(), grid: std::sync::OnceLock::new() }
+        Foliage { masses, seed, turn: 0, bounds, lumps: Default::default(), grid: std::sync::OnceLock::new() }
     }
 
     /// The box all the foliage is in, if there is any, for the rings with cells of `FOLIAGE_CELL` and finer. (For wider cells it is `reach(cell)` more each way.)
@@ -539,7 +541,7 @@ impl Foliage {
                     return d.clamp(-far, far);
                 }
                 let p = lo + Vec3::new((i % n[0]) as f32, (i / (n[0] * n[2])) as f32, (i / n[0] % n[2]) as f32) * step;
-                (d + uneven(self.seed, p, UNEVEN.1) * 2.0 * rough).clamp(-far, far)
+                (d + uneven(self.seed, turned(p, 4 - self.turn % 4), UNEVEN.1) * 2.0 * rough).clamp(-far, far)
             })
             .collect()
     }
@@ -1560,7 +1562,7 @@ impl Skeleton {
     /// together down to the trunk.)
     #[cfg(test)]
     pub fn wood(&self, cell: f32) -> Vec<Stick> {
-        self.sticks(cell, |p, _| p)
+        self.sticks(cell, Wood::All, |p, _| p)
     }
 
     /// Its wood where it stands, its foot at `foot`, on ground `ground`
@@ -1570,8 +1572,13 @@ impl Skeleton {
     /// level, into the hill on one side and through the air on the
     /// other. It takes to the ground from where it comes out of the
     /// trunk to its heel, and climbs no more than two trunks' thickness.
-    pub fn wood_on(&self, cell: f32, foot: Vec3, ground: impl Fn(f32, f32) -> f32) -> Vec<Stick> {
-        self.sticks(cell, |p, root| {
+    ///
+    /// `turn`: turned so many quarters of a turn about its foot
+    /// (`turned`); `which`: all of its wood, or its roots alone, or
+    /// all but its roots (`Wood`).
+    pub fn wood_on(&self, cell: f32, foot: Vec3, ground: impl Fn(f32, f32) -> f32, turn: u8, which: Wood) -> Vec<Stick> {
+        self.sticks(cell, which, |p, root| {
+            let p = turned(p, turn);
             let out = ((p.x.hypot(p.z) / self.girth - 0.3) / 0.85).clamp(0.0, 1.0);
             // (`exact`: the same wood whichever column's corner `foot` is from.)
             let p = crate::terrain::exact(p);
@@ -1583,7 +1590,7 @@ impl Skeleton {
     }
 
     /// The sticks of `wood`, each end where `place` puts it (the end, and whether it is a root's).
-    fn sticks(&self, cell: f32, place: impl Fn(Vec3, bool) -> Vec3) -> Vec<Stick> {
+    fn sticks(&self, cell: f32, which: Wood, place: impl Fn(Vec3, bool) -> Vec3) -> Vec<Stick> {
         let ends = |p: &Part| (place(p.a, p.order == ROOT), place(p.b, p.order == ROOT));
         let way = |p: &Part| {
             let (a, b) = ends(p);
@@ -1617,14 +1624,21 @@ impl Skeleton {
         self.parts
             .iter()
             .zip(bark)
-            .filter(|(p, _)| p.ra >= least * 0.5)
+            .filter(|(p, _)| p.ra >= least * 0.5 && match which {
+                Wood::All => true,
+                Wood::Roots => p.order == ROOT,
+                Wood::Trunk => p.order != ROOT,
+            })
             .map(|(p, axis)| {
                 // (By how much it turns from the part it grows from.)
                 let turn = p.parent.map_or(0.0, |parent| way(p).cross(way(&self.parts[parent as usize])).length());
                 let (a, b) = ends(p);
                 // (A birch is white where its wood is stout; its twigs are dark, as Karst's.)
                 let bark = if self.bark == crate::terrain::BIRCH && p.ra < BIRCH_WHITE { crate::terrain::BARK } else { self.bark };
-                Stick { a, b, ra: p.ra.max(least), rb: p.rb.max(least), axis, bark, blend: p.ra.max(least) * BLEND * turn }
+                // (A baked tree's trunk and limbs do not swell where they join. They are in the octrees for the rays alone, and what
+                // is seen of them, the tubes of bake.rs, does not: the swelling, some cm on a trunk, held the tube inside
+                // it, and the rays to the sun started in the wood. The sunlit side of every trunk near by was in the dark.)
+                Stick { a, b, ra: p.ra.max(least), rb: p.rb.max(least), axis, bark, blend: if which == Wood::Trunk { 0.0 } else { p.ra.max(least) * BLEND * turn } }
             })
             .collect()
     }
@@ -1698,6 +1712,79 @@ pub fn plant(count: usize, x: f64, z: f64, spacing: f32) {
 /// stands in many places, or in many columns of the land, is grown
 /// once. (The land's own are of few seeds and ages each, `tree_at`.)
 static GROWN: Mutex<Option<std::collections::HashMap<(Species, u32, u32), Arc<Skeleton>>>> = Mutex::new(None);
+
+impl Skeleton {
+    /// The tree turned `turn` quarters of a turn about the upright
+    /// through its foot (`turned`): its wood, its masses of foliage
+    /// and its leaf cards, which are the same cards turned. For a
+    /// baked tree that the land makes itself, once it has been dug
+    /// into or built on (`Standing::own`): as it stood.
+    fn turned(&self, turn: u8) -> Skeleton {
+        let mass = |(middle, reach): (Vec3, Vec3)| (turned(middle, turn), turned(reach, turn).abs());
+        let parts = self.parts.iter().map(|p| Part { a: turned(p.a, turn), b: turned(p.b, turn), leaves: p.leaves.map(mass), ..*p }).collect();
+        let foliage = Foliage { turn, ..Foliage::new(self.foliage.masses.iter().copied().map(mass).collect(), self.foliage.seed) };
+        let cards: Vec<Card> = self.cards().iter().map(|c| Card { foot: turned(c.foot, turn), along: turned(c.along, turn), across: turned(c.across, turn), normal: turned(c.normal, turn), ..*c }).collect();
+        Skeleton { parts, foliage, cards: cards.into(), height: self.height, spread: self.spread, girth: self.girth, leaf: self.leaf, bark: self.bark }
+    }
+
+    /// The chunks of ring `l` that the tree is in, its foot at `foot`
+    /// (cm), with those whose meshes join theirs: where its wood is,
+    /// its leaf cards' feet, and in the rings that hold them its masses
+    /// of foliage.
+    pub fn chunks(&self, foot: DVec3, l: usize) -> Vec<[i32; 3]> {
+        let (cell, size, out) = (crate::rings::cell(l) as f32, crate::rings::chunk_size(l), crate::mesh::meshed(l) as f64);
+        let mut found = std::collections::HashSet::new();
+        let mut within = |lo: Vec3, hi: Vec3| {
+            let (from, to) = (((foot + lo.as_dvec3() - out) / size as f64).floor().as_ivec3(), ((foot + hi.as_dvec3() + out) / size as f64).floor().as_ivec3() + 1);
+            for cz in from.z..=to.z {
+                for cy in from.y..=to.y {
+                    found.extend((from.x..=to.x).map(|cx| [cx, cy, cz]));
+                }
+            }
+        };
+        for p in self.parts.iter().filter(|p| p.order != ROOT && p.ra.max(p.rb) >= cell * 0.375) {
+            within(p.a.min(p.b) - p.ra, p.a.max(p.b) + p.ra);
+        }
+        if cell <= leaf_cell() {
+            self.cards().iter().for_each(|c| within(c.foot, c.foot));
+        }
+        if cell >= leaf_cell() {
+            let further = Foliage::reach(cell);
+            self.foliage.masses.iter().for_each(|(middle, reach)| within(*middle - *reach - further, *middle + *reach + further));
+        }
+        found.into_iter().collect()
+    }
+
+    /// Whether the change `edit` reaches the tree, its foot at `foot`
+    /// (cm) and turned `turn` quarters: any of its wood above the
+    /// ground, or the box of one of its masses of foliage.
+    pub fn reached(&self, foot: DVec3, turn: u8, edit: &crate::edits::Edit) -> bool {
+        // (The edit's middle as the tree has it, not turned.)
+        let at = turned((edit.at.as_dvec3() - foot).as_vec3(), 4 - turn % 4);
+        let wood = self.parts.iter().filter(|p| p.order != ROOT).any(|p| {
+            let along = p.b - p.a;
+            let t = ((at - p.a).dot(along) / along.length_squared().max(1e-6)).clamp(0.0, 1.0);
+            edit.distance(p.a + along * t - at) <= p.ra + (p.rb - p.ra) * t
+        });
+        wood || self.foliage.masses.iter().any(|(middle, reach)| edit.distance(at.clamp(*middle - *reach, *middle + *reach) - at) <= 0.0)
+    }
+}
+
+/// The baked trees the land has made itself so far, while the program runs (`handed`).
+static HANDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A baked tree has just been reached by a change by hand, and is the land's to make from now on (`Standing::own`).
+pub fn handed() {
+    HANDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// How many times that has been: land made before the last of them may hold a tree as it was.
+pub fn handings() -> u64 {
+    HANDED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The baked trees turned, each made once (`Standing::as_it_stands`).
+static TURNED: Mutex<Option<std::collections::HashMap<(Species, u32, u32, u8), Arc<Skeleton>>>> = Mutex::new(None);
 
 fn grown(species: Species, seed: u32, age: f32) -> Arc<Skeleton> {
     let key = (species, seed, age.to_bits());
@@ -1845,7 +1932,7 @@ pub fn woods_from() -> usize {
 }
 
 /// Whether the land has its own plants: not the viewer's scene, nor the land with a trial wood planted on it.
-fn of_the_land() -> bool {
+pub fn of_the_land() -> bool {
     !crate::terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed) && PLANTED.lock().unwrap().is_none()
 }
 
@@ -1974,7 +2061,8 @@ fn tree_at(li: usize, gx: i32, gz: i32) -> Option<Plant> {
 static FOUND: std::sync::RwLock<Option<std::collections::HashMap<(u8, i32, i32), Option<Plant>>>> = std::sync::RwLock::new(None);
 
 /// A plant of the land's own: its species, seed and age, and where it stands (x, z, cm) on ground how high.
-type Plant = (Species, u32, f32, i32, i32, f32);
+/// And by how many quarters of a turn it is turned (`turned`): none, but for a baked tree.
+type Plant = (Species, u32, f32, i32, i32, f32, u8);
 
 /// What grows in a cell of layer `li` at (x, z), where the ground is `ground` high and the treeline at `line`.
 fn plant_of(li: usize, x: i32, z: i32, ground: f32, line: f32, h: u32, h2: u32) -> Plant {
@@ -1992,7 +2080,142 @@ fn plant_of(li: usize, x: i32, z: i32, ground: f32, line: f32, h: u32, h2: u32) 
         _ => (Species::Fern, between(0.6, 1.0)),
     };
     let age = age * (1.0 - 0.45 * t::smoothstep(line - 3500.0, line, ground));
-    (species, 1 + (h >> 20) % 3, (age * 16.0).round() / 16.0, x, z, ground)
+    if baked() {
+        // (One of the trees that were baked: bake.rs.)
+        return (species, 1 + (h >> 20) % VARIANTS, STAGES[stage(age)], x, z, ground, (h2 >> 13 & 3) as u8);
+    }
+    (species, 1 + (h >> 20) % 3, (age * 16.0).round() / 16.0, x, z, ground, 0)
+}
+
+/// Whether the land's trees are drawn from what was baked of them
+/// (bake.rs, forest.rs), and the land itself holds their roots and no
+/// more: in the game, from before any land is made (`bake::open`). Not
+/// in the viewer, nor of a wood planted to try things on (`plant`),
+/// whose trees are the land's.
+pub static BAKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn baked() -> bool {
+    BAKED.load(std::sync::atomic::Ordering::Relaxed) && of_the_land()
+}
+
+/// How many trees of each species are baked at each age, and the ages
+/// (of full grown): a tree of the land's is the nearest of them.
+pub const VARIANTS: u32 = 5;
+pub const STAGES: [f32; 4] = [0.3, 0.55, 0.8, 1.0];
+/// What each of them is called, on the loading screen.
+pub const STAGE_NAMES: [&str; STAGES.len()] = ["YOUNG", "HALF GROWN", "GROWN", "OLD"];
+
+/// Which of `STAGES` is nearest to `age`.
+pub fn stage(age: f32) -> usize {
+    (0..STAGES.len()).min_by(|&a, &b| (STAGES[a] - age).abs().total_cmp(&(STAGES[b] - age).abs())).unwrap()
+}
+
+/// `p` turned `turn` quarters of a turn about the upright through the
+/// origin: a baked tree stands any of four ways (the same in
+/// mesh.wgsl). Quarters, and no less: a point of a ring's lattice
+/// turned so is a point of it again, and what is baked of a tree in
+/// a ring's cells goes into the land's as it is (`Column::grids`).
+pub fn turned(p: Vec3, turn: u8) -> Vec3 {
+    let (sin, cos) = [(0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)][turn as usize % 4];
+    Vec3::new(p.x * cos - p.z * sin, p.y, p.x * sin + p.z * cos)
+}
+
+/// Which of a tree's wood: see `Skeleton::wood_on`.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Wood {
+    All,
+    Roots,
+    Trunk,
+}
+
+/// A baked tree where it stands: which tree (its species, its seed
+/// and which of `STAGES`), its foot (cm; `y` the ground there), and how
+/// it is turned.
+#[derive(Clone, Copy)]
+pub struct Standing {
+    pub species: Species,
+    pub seed: u32,
+    pub stage: usize,
+    pub x: f64,
+    pub y: f32,
+    pub z: f64,
+    pub turn: u8,
+    /// A change by hand reaches it (`Skeleton::reached`): the land
+    /// makes all of it, as it does where no tree is baked, and it is
+    /// not drawn from what was baked of it. A hole or a block is in
+    /// the land's octrees, and what is baked of a tree is whole.
+    pub own: bool,
+}
+
+impl Standing {
+    pub fn grown(&self) -> Arc<Skeleton> {
+        grown(self.species, self.seed, STAGES[self.stage])
+    }
+
+    /// The tree turned as it stands.
+    pub fn as_it_stands(&self) -> Arc<Skeleton> {
+        let (tree, key) = (self.grown(), (self.species, self.seed, STAGES[self.stage].to_bits(), self.turn % 4));
+        if key.3 == 0 {
+            return tree;
+        }
+        if let Some(turned) = TURNED.lock().unwrap().get_or_insert_default().get(&key) {
+            return turned.clone();
+        }
+        let turned = Arc::new(tree.turned(key.3));
+        TURNED.lock().unwrap().get_or_insert_default().entry(key).or_insert(turned).clone()
+    }
+
+    /// Its foot (cm): sunk a little into the ground it stands on, as it is drawn.
+    pub fn foot(&self) -> glam::DVec3 {
+        glam::DVec3::new(self.x, (self.y - self.grown().girth.min(20.0)) as f64, self.z)
+    }
+}
+
+/// How tall the plants of `layer` grow at the most (cm); one planted by hand, as any tree. None: there is no such layer.
+pub fn layer_tallest(layer: u8) -> Option<f32> {
+    if layer == 255 { Some(TALLEST) } else { LAYERS.get(layer as usize).map(|layer| layer.tallest) }
+}
+
+/// The widest cells (cm) that show a plant of `layer`.
+pub fn layer_shown_to(layer: u8) -> f32 {
+    LAYERS.get(layer as usize).map_or(512.0 * (crate::rings::pixels() / 2.0).min(1.0), shown_to)
+}
+
+/// The baked trees of the box from (x0, z0) to (x1, z1) (cm), of
+/// the layers `wanted` (their places in `LAYERS`; 255: planted by hand): those whose feet are in it
+/// or, with `reach`, any that can reach into it in land with cells
+/// `s` cm wide. As `standing` finds them, each the baked tree nearest
+/// to what would stand there.
+pub fn baked_plants(wanted: &dyn Fn(u8) -> bool, s: i32, reach: bool, (x0, z0): (i32, i32), (x1, z1): (i32, i32)) -> Vec<Standing> {
+    let left = |x: f64, z: f64, ground: f32| crate::edits::left_standing(x.floor() as i32, ground as i32, z.floor() as i32);
+    let within = |x: f64, z: f64| reach || (x >= x0 as f64 && x < x1 as f64 && z >= z0 as f64 && z < z1 as f64);
+    let out = if reach { TALLEST as f64 + 4.0 * s as f64 } else { 0.0 };
+    let by_hand = crate::store::planted((x0 as f64 - out, z0 as f64 - out), (x1 as f64 + out, z1 as f64 + out));
+    let by_hand = by_hand.into_iter().filter(|_| wanted(255)).map(|p| (p, crate::terrain::height(p.x as i32, p.z as i32))).filter(|(p, ground)| within(p.x, p.z) && left(p.x, p.z, *ground));
+    // (Of one planted by hand its seed says which tree it is, and after the last of them, the same ones turned a quarter more.)
+    let mut all: Vec<Standing> = by_hand.map(|(p, ground)| Standing { species: p.species, seed: 1 + p.seed.wrapping_sub(1) % VARIANTS, stage: stage(p.age), x: p.x, y: ground, z: p.z, turn: (p.seed.wrapping_sub(1) / VARIANTS % 4) as u8, own: false }).collect();
+    for (li, layer) in LAYERS.iter().enumerate().filter(|(li, _)| wanted(*li as u8)) {
+        let (g, out) = (layer.cell, if reach { layer.tallest.ceil() as i32 + 4 * s } else { 0 });
+        for gz in (z0 - out - g).div_euclid(g)..=(z1 + out).div_euclid(g) {
+            for gx in (x0 - out - g).div_euclid(g)..=(x1 + out).div_euclid(g) {
+                let found = tree_at(li, gx, gz).filter(|plant| within(plant.3 as f64, plant.4 as f64) && crate::store::clear_of_planted(plant.3 as f64, plant.4 as f64) && left(plant.3 as f64, plant.4 as f64, plant.5));
+                if let Some((species, seed, age, x, z, ground, turn)) = found {
+                    all.push(Standing { species, seed, stage: stage(age), x: x as f64, y: ground, z: z as f64, turn, own: false });
+                }
+            }
+        }
+    }
+    // Those a change by hand reaches. (None, nearly everywhere: the changes anywhere near are asked for once.)
+    let far = glam::IVec3::new(TALLEST as i32, 0, TALLEST as i32);
+    let edits = crate::edits::reaching(glam::IVec3::new(x0, i32::MIN / 2, z0) - far - out as i32, glam::IVec3::new(x1, i32::MAX / 2, z1) + far + out as i32, 1);
+    if !edits.is_empty() {
+        for plant in &mut all {
+            let (tree, foot) = (plant.grown(), plant.foot());
+            let (lo, hi) = ((foot - DVec3::new(tree.spread as f64, 0.0, tree.spread as f64)).floor().as_ivec3(), (foot + DVec3::new(tree.spread as f64, (tree.height + tree.spread) as f64, tree.spread as f64)).ceil().as_ivec3());
+            plant.own = edits.iter().any(|edit| edit.reaches(lo, hi) && tree.reached(foot, plant.turn, edit));
+        }
+    }
+    all
 }
 
 #[cfg(test)]
@@ -2041,7 +2264,7 @@ pub fn standing(s: i32, shown_as: i32, (x0, z0): (i32, i32), (x1, z1): (i32, i32
             for gx in (x0 - out - g).div_euclid(g)..=(x1 + out).div_euclid(g) {
                 // (Not within what a tree planted by hand keeps clear.)
                 let found = tree_at(li, gx, gz).filter(|plant| crate::store::clear_of_planted(plant.3 as f64, plant.4 as f64) && left(plant.3 as f64, plant.4 as f64, plant.5));
-                if let Some((species, seed, age, x, z, ground)) = found {
+                if let Some((species, seed, age, x, z, ground, _)) = found {
                     all.push(stand(grown(species, seed, age), x as f64, z as f64, ground));
                 }
             }

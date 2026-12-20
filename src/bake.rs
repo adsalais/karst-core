@@ -1,0 +1,1236 @@
+//! The trees baked: each tree the land can grow (its species, one of
+//! `trees::VARIANTS` seeds, one of `trees::STAGES` ages) made once
+//! into what is drawn of it at every distance, and kept in the world's
+//! store (store.rs), which forest.rs reads from as the camera moves.
+//! The land is made without its trees, but for their roots. What the
+//! store lacks, or has from another version of the program, is made as
+//! the game starts (`Making`).
+//!
+//! A tree is baked one way round. It stands any of four
+//! (`trees::turned`), which its meshes are turned to by the shader and
+//! its grids as they are copied.
+//!
+//! A tree is baked for each of its nearer levels: level `l` is what is
+//! drawn where ring `l` of the land is. Of each:
+//!
+//! - Its wood, as tubes round the parts of its skeleton, those of a
+//!   limb joined into one skin (`tubes`): each
+//!   vertex the place on the part's axis, the way out from it and how
+//!   thick the part is there. The shader makes the tube as thick as
+//!   the part, or as a pixel's width asks, and thins a part away
+//!   before it is too thin to draw (`vs_wood` in mesh.wgsl): by the
+//!   distance, not by the level, so that nothing of the wood changes
+//!   where a level hands over to the next. A level leaves out the
+//!   parts that are gone wherever it is drawn, and gives the others
+//!   as many sides as their width there asks.
+//! - Its leaf cards, as the ring draws them (`Card::in_ring`).
+//! - The masses of its foliage, from the level whose cells are the
+//!   foliage's own: the surface of that level's cells, made simpler
+//!   for each level after it, no further from it than `MASS_ERROR` of
+//!   the level's cell (`Simpler`). Every level's surface is the same
+//!   one, more or less of it.
+//!
+//! Where a plant is small on the screen (`FAR_PIXELS`) it is drawn as
+//! a picture of itself on a square that faces the camera (`far`): what
+//! its last level of meshes shows, from `FAR_VIEWS` sides, at four
+//! sizes. The levels past that one are not baked.
+//!
+//! And for the rays, which go through the land's octrees and never
+//! through a mesh: the tree as the land would write it, its wood and
+//! its masses of foliage, in the cells of each ring that holds
+//! foliage (`GRIDS_FROM`). The land copies it into its own chunks
+//! where the tree stands (`Column::grids`, `Grids`), and works out no
+//! distance to it.
+
+use crate::mesh::Vertex;
+use crate::rings::{self, CHUNK};
+use crate::trees::{self, Skeleton, Species};
+use bytemuck::{Pod, Zeroable};
+use glam::{DVec3, Vec3};
+use std::collections::{BinaryHeap, HashMap};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+
+/// How many levels a tree is baked for: the rings 1 to this, the last with trees where a ring hands over at 1.5 pixels a cell.
+pub const LEVELS: usize = 8;
+/// The first level with the masses of foliage, and the last with leaf cards: the ring whose cells are the foliage's.
+pub const MASS_FROM: usize = 4;
+/// How far a level's masses may be from the surface they are made
+/// from, of the level's cell; and how many levels finer than its own
+/// the cells of that surface are, no finer than the foliage's. (All
+/// from the foliage's own cells at first: the lumps of a crown are so
+/// many surfaces, which joining vertices never makes one, and a full
+/// grown oak 2 km off was 222 triangles. In wider cells they run into
+/// one another, as `trees::Foliage` blurs them.)
+pub const MASS_ERROR: f32 = 0.5;
+pub const MASS_FINER: usize = 1;
+/// A part of the wood is drawn no thinner than this many pixels
+/// (its radius), and is gone where its radius at its start is under
+/// `WOOD_GONE.0` pixels, whole from `WOOD_GONE.1`. (Sent to the shader.)
+///
+/// (With 1.1, and 0.55 to 0.8: the bare trees of a valley 150 to 400 m
+/// off in winter were trunks alone, dark stubs. With these they keep
+/// their boughs, for 4.59 M triangles drawn in that view against 3.93 M,
+/// and 1.59 ms in the mesh pass against 1.47 ms, at 1280 x 720.)
+pub const WOOD_LEAST: f32 = 0.75;
+pub const WOOD_GONE: (f32, f32) = (0.3, 0.45);
+/// How far from a limb's own line the tubes drawn for it may be, in pixels where their level is nearest.
+const WOOD_OFF: f32 = 0.35;
+
+/// One rule for every plant, by how large it is on the screen (its
+/// `size`): where it is under `FAR_PIXELS` high it is drawn as a
+/// picture of itself that faces the camera (`far`, `vs_far` in
+/// mesh.wgsl), and where it is under `GONE_PIXELS` it is not drawn. So
+/// an oak is meshes to some 400 m and a fern to some 20 m, and no
+/// plant has meshes baked for levels past where it becomes its picture
+/// (`mesh_last`). (By the layer it grows in, with a table of levels
+/// for each: a fern's picture was made as a tree's is, of a mass of
+/// foliage it hardly has, and showed its stems alone.)
+pub const FAR_PIXELS: f32 = 24.0;
+pub const GONE_PIXELS: f32 = 4.0;
+
+/// How large a plant is taken to be (cm), from how far it reaches from its axis and how high (`Head::far`): its height, or its reach if that is more.
+pub fn size(far: [f32; 2]) -> f32 {
+    far[0].max(far[1])
+}
+
+/// The last level a plant of that size is a mesh at: the one in which it becomes its picture. (A pixel is 2 cells / `rings::pixels` wide where a level ends.)
+pub fn mesh_last(size: f32) -> usize {
+    (1..=LEVELS).find(|&l| 2.0 * rings::cell(l) as f32 / rings::pixels() >= size / FAR_PIXELS).unwrap_or(LEVELS)
+}
+
+/// The pictures of a tree: from how many sides round it and from how
+/// many heights (level, then every 30 degrees up), how many texels
+/// each is across, and at how many sizes, each half the one before.
+/// (Sent to the shader.)
+pub const FAR_VIEWS: (usize, usize) = (8, 3);
+pub const FAR_TEXELS: usize = 32;
+pub const FAR_MIPS: usize = 4;
+/// How much of a texel of a picture the wood, or the leaf cards, have to fill to be seen in it.
+const FAR_FILL: f32 = 0.5;
+/// How many bytes the pictures of one tree are.
+pub const FAR_BYTES: usize = FAR_VIEWS.0 * FAR_VIEWS.1 * 4 * (FAR_TEXELS * FAR_TEXELS + FAR_TEXELS * FAR_TEXELS / 4 + FAR_TEXELS * FAR_TEXELS / 16 + FAR_TEXELS * FAR_TEXELS / 64);
+
+/// A vertex of the wood's tubes (`VWood` in mesh.wgsl).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct WoodVertex {
+    /// On the part's axis, from the tree's foot (cm).
+    pub pos: [f32; 3],
+    /// The way out from the axis, and the material.
+    pub normal: [i8; 4],
+    /// The way the wood runs (`trees::axis_code`).
+    pub extra: [u8; 4],
+    /// How thick the part is there (its radius, cm).
+    pub radius: f32,
+}
+
+/// Which baked tree: its number among them all.
+pub fn id(species: Species, seed: u32, stage: usize) -> usize {
+    let s = Species::ALL.iter().position(|&other| other == species).unwrap();
+    (s * trees::VARIANTS as usize + (seed as usize - 1)) * trees::STAGES.len() + stage
+}
+
+pub fn count() -> usize {
+    Species::ALL.len() * trees::VARIANTS as usize * trees::STAGES.len()
+}
+
+/// The tree of that number: its species, seed and stage.
+pub fn tree_of(id: usize) -> (Species, u32, usize) {
+    let stages = trees::STAGES.len();
+    (Species::ALL[id / stages / trees::VARIANTS as usize], 1 + (id / stages % trees::VARIANTS as usize) as u32, id % stages)
+}
+
+/// The first level a tree's grid is baked for, and the first ring that
+/// holds a baked tree by its grid. In the rings before it, with cells
+/// of 1 and 2 cm, the land writes its wood from its skeleton
+/// (`land::Column::trunks`).
+///
+/// (Loads of the start, two to three each: 9.5 to 9.9 s with the grids
+/// from 16 cm, 9.2 to 9.4 s from 8, 9.1 to 9.2 s from 4, 8.9 to 9.4 s
+/// from 2. On disk, the rows as the program has them: 36, 54, 137 and
+/// 480 MB.)
+pub const GRIDS_FROM: usize = 2;
+
+/// What was baked of a tree for the land's octrees at one level: the
+/// box its surface is in (lattice points, the last counted in; the
+/// tree's foot at the corner of chunk (0, 0, 0)), and its rows, read
+/// the first time a chunk of land wants them and kept from then on
+/// (`Grid::rows`).
+pub struct Grid {
+    pub lo: glam::IVec3,
+    pub hi: glam::IVec3,
+    /// Which tree's it is, and at which level; how many stretches and how many points its rows are.
+    of: (usize, usize),
+    stretches: usize,
+    points: usize,
+    rows: OnceLock<Rows>,
+}
+
+/// The rows of a grid: of each row of its box along x, the stretches
+/// of lattice points that are not plain air, a cell or more from the
+/// tree. Of each point, how far it is from the tree's surface and
+/// what the tree is made of there (`Tree::lattice`); but of a stretch
+/// well inside the wood, nothing: every point of it is solid.
+///
+/// (First the chunks of the tree were kept, as the land keeps its own
+/// on disk, compact.rs, and a grid's rows made from them the first time
+/// a chunk of land wanted it: of 58 s that the threads spent writing
+/// the land's voxels in a load, 20 were spent on that, 6 making rows
+/// and 14 waiting for another thread to have made them. And before,
+/// each chunk of a grid unpacked whole when a chunk of land wanted
+/// it, the last few kept by each thread: the start loaded in 262 s
+/// for 6.5. A chunk of land with cells of 2.56 m has hundreds of trees
+/// in it, each a few cells of a chunk of 275 000 points.)
+#[derive(Default, PartialEq, Debug)]
+struct Rows {
+    /// For each row, y by y and z by z in each: where its stretches begin in `stretches`, and after the last row where they end.
+    first: Vec<u32>,
+    stretches: Vec<Stretch>,
+    lattice: Vec<i16>,
+    made: Vec<[u8; 2]>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Stretch {
+    /// Where it begins along x, from the box's side.
+    x: u16,
+    /// How many points.
+    len: u16,
+    /// Where its points begin in `lattice` and `made`, or `SOLID`.
+    at: u32,
+}
+
+/// (In `Stretch::at`: every point of the stretch is inside the tree, a cell or more from its surface, and of no cell that has a material.)
+const SOLID: u32 = u32::MAX;
+
+impl Rows {
+    /// The rows as they are kept: how many stretches each row has, a
+    /// byte; where each stretch begins, and how long it is with whether
+    /// it is solid in the highest bit; then the points' distances, their
+    /// low bytes and their high, and the two bytes of what they are made
+    /// of, each by themselves. Where a stretch's points begin is not
+    /// said: they come one stretch after another.
+    ///
+    /// That is for whatever compresses them after, the store: 35 MB of
+    /// lz4 for all the trees, for 61 of the rows as the program has
+    /// them, and no longer to read. (Measured, with an octree and with
+    /// zstd: "Tried and dropped" in AGENTS.md.)
+    fn kept(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.first.len() + self.stretches.len() * 4 + self.lattice.len() * 4);
+        out.extend(self.first.windows(2).map(|row| u8::try_from(row[1] - row[0]).expect("a row of a tree in 255 stretches at the most")));
+        out.extend(self.stretches.iter().flat_map(|stretch| stretch.x.to_le_bytes()));
+        out.extend(self.stretches.iter().flat_map(|stretch| {
+            assert!(stretch.len < 1 << 15, "a stretch of a tree's row of {} points", stretch.len);
+            (stretch.len | ((stretch.at == SOLID) as u16) << 15).to_le_bytes()
+        }));
+        out.extend(self.lattice.iter().map(|d| *d as u8));
+        out.extend(self.lattice.iter().map(|d| (*d >> 8) as u8));
+        out.extend(self.made.iter().map(|of| of[0]));
+        out.extend(self.made.iter().map(|of| of[1]));
+        out
+    }
+
+    /// And back: `rows` of them, of so many stretches and points.
+    fn from_kept(bytes: &[u8], rows: usize, stretches: usize, points: usize) -> Rows {
+        let (counts, bytes) = bytes.split_at(rows);
+        let (begin, bytes) = bytes.split_at(stretches * 2);
+        let (long, bytes) = bytes.split_at(stretches * 2);
+        let (low, bytes) = bytes.split_at(points);
+        let (high, bytes) = bytes.split_at(points);
+        let (material, way) = bytes.split_at(points);
+        let mut sum = 0;
+        let first = std::iter::once(0).chain(counts.iter().map(|&count| {
+            sum += count as u32;
+            sum
+        }));
+        let first = first.collect();
+        let mut next = 0;
+        let stretches = begin.chunks_exact(2).zip(long.chunks_exact(2)).map(|(x, long)| {
+            let (x, long) = (u16::from_le_bytes([x[0], x[1]]), u16::from_le_bytes([long[0], long[1]]));
+            let (solid, len) = (long >> 15 == 1, long & 0x7FFF);
+            let at = if solid { SOLID } else { next };
+            next += if solid { 0 } else { len as u32 };
+            Stretch { x, len, at }
+        });
+        Rows { first, stretches: stretches.collect(), lattice: low.iter().zip(high).map(|(&low, &high)| i16::from_le_bytes([low, high])).collect(), made: material.iter().zip(way).map(|(&material, &way)| [material, way]).collect() }
+    }
+}
+
+/// The rows of a tree at one level, from the chunks the tree was
+/// written in, and the box of its surface (`lo`, `hi`: lattice points,
+/// the last counted in).
+fn rows_of(lo: glam::IVec3, hi: glam::IVec3, chunks: &[([i32; 3], crate::octree::Voxels)]) -> Rows {
+    use crate::octree::{POINTS, UNIT, at};
+    // Every point of every chunk that is not plain air, with its row and its place along it; then in order.
+    // (A point on the side of two chunks is in both, or in the one that has anything: the nearer to the tree is kept.)
+    let wide = hi - lo + 1;
+    let mut points: Vec<(u64, i16, [u8; 2])> = Vec::new();
+    for (chunk, voxels) in chunks {
+        let Some(tree) = voxels.tree() else { continue };
+        let (theirs, of) = tree.lattice();
+        let corner = glam::IVec3::from(*chunk) * CHUNK - lo;
+        let (from, to) = ((-corner).max(glam::IVec3::ZERO), (wide - 1 - corner).min(glam::IVec3::splat(POINTS as i32 - 1)));
+        for y in from.y..=to.y {
+            for z in from.z..=to.z {
+                let row = ((z + corner.z) + wide.z * (y + corner.y)) as u64;
+                for x in from.x..=to.x {
+                    let j = at(x as usize, y as usize, z as usize);
+                    if theirs[j] < UNIT as i16 {
+                        points.push((row << 20 | (x + corner.x) as u64, theirs[j], [of[j].0, of[j].1]));
+                    }
+                }
+            }
+        }
+    }
+    points.sort_unstable();
+    points.dedup_by_key(|point| point.0);
+    let mut rows = Rows { first: Vec::with_capacity((wide.y * wide.z) as usize + 1), ..Rows::default() };
+    let mut last = None;
+    for (key, d, of) in points {
+        let (row, x) = ((key >> 20) as usize, (key & 0xF_FFFF) as u16);
+        while rows.first.len() <= row {
+            rows.first.push(rows.stretches.len() as u32);
+            last = None;
+        }
+        let solid = d == -(UNIT as i16) && of == [0, 0];
+        match rows.stretches.last_mut().filter(|stretch| last == Some(x.wrapping_sub(1)) && (stretch.at == SOLID) == solid) {
+            Some(stretch) => stretch.len += 1,
+            None => rows.stretches.push(Stretch { x, len: 1, at: if solid { SOLID } else { rows.lattice.len() as u32 } }),
+        }
+        if !solid {
+            rows.lattice.push(d);
+            rows.made.push(of);
+        }
+        last = Some(x);
+    }
+    rows.first.resize((wide.y * wide.z) as usize + 1, rows.stretches.len() as u32);
+    rows
+}
+
+/// What was baked, of every tree: its head, and its grids by level
+/// (none where the tree has none). In memory from before any land is
+/// made (`open`).
+struct Trees {
+    heads: Vec<Head>,
+    grids: Vec<Option<Grid>>,
+}
+
+static TREES: OnceLock<Trees> = OnceLock::new();
+
+/// A tree's parts in the store, by number: its head, with its far
+/// pictures after it (0), then the mesh and the grid of each level
+/// (`mesh_part`, `grid_part`).
+const HEAD: u8 = 0;
+
+fn mesh_part(l: usize) -> u8 {
+    l as u8
+}
+
+fn grid_part(l: usize) -> u8 {
+    (LEVELS + l) as u8
+}
+
+/// Reads the heads of the baked trees, all of which the store has
+/// (`Making`), and takes the land's trees from what was baked of them
+/// from then on (`trees::baked`): before any land is made. Gives their
+/// far pictures, each tree's, in the order of `id`.
+pub fn open() -> Vec<Vec<u8>> {
+    let (mut heads, mut grids, mut pictures) = (Vec::new(), Vec::new(), Vec::new());
+    for id in 0..count() {
+        let kept = crate::store::baked(id, HEAD);
+        let head: Head = bytemuck::pod_read_unaligned(&kept[..size_of::<Head>()]);
+        grids.extend((1..=LEVELS).map(|l| {
+            let GridHead { lo, hi, stretches, points } = head.grids[l - 1];
+            (stretches > 0).then(|| Grid { lo: lo.into(), hi: hi.into(), of: (id, l), stretches: stretches as usize, points: points as usize, rows: OnceLock::new() })
+        }));
+        pictures.push(kept[size_of::<Head>()..].to_vec());
+        heads.push(head);
+    }
+    assert!(TREES.set(Trees { heads, grids }).is_ok(), "the baked trees were read twice");
+    trees::BAKED.store(true, Ordering::Relaxed);
+    pictures
+}
+
+/// The heads of the baked trees, in the order of `id`.
+pub fn heads() -> &'static [Head] {
+    &TREES.get().expect("the baked trees, read").heads
+}
+
+/// The mesh of baked tree `id` at level `l`: the parts of `Head::parts`, one after the other.
+pub fn mesh(id: usize, l: usize) -> fjall::Slice {
+    crate::store::baked(id, mesh_part(l))
+}
+
+/// The grid of baked tree `id` at level `l`, if it has one there.
+pub fn grid(id: usize, l: usize) -> Option<&'static Grid> {
+    TREES.get().filter(|_| (1..=LEVELS).contains(&l)).and_then(|trees| trees.grids[id * LEVELS + l - 1].as_ref())
+}
+
+/// How many bytes the grids' rows take, those that have been read.
+pub fn grids_read() -> usize {
+    let read = TREES.get().into_iter().flat_map(|trees| &trees.grids).flatten().filter_map(|grid| grid.rows.get());
+    read.map(|rows| rows.first.len() * 4 + rows.stretches.len() * 8 + rows.lattice.len() * 4).sum()
+}
+
+impl Grid {
+    fn rows(&self) -> &Rows {
+        self.rows.get_or_init(|| {
+            let wide = self.hi - self.lo + 1;
+            Rows::from_kept(&crate::store::baked(self.of.0, grid_part(self.of.1)), (wide.y * wide.z) as usize, self.stretches, self.points)
+        })
+    }
+
+    /// What the grid has in the box from `lo` to `hi` (its own lattice
+    /// points, the last counted in): `found` is given each stretch of
+    /// points that are not plain air, where it begins, and of each
+    /// point along x from there how far it is from the tree's surface
+    /// and what the tree is made of there.
+    pub fn within(&self, lo: glam::IVec3, hi: glam::IVec3, found: &mut impl FnMut(glam::IVec3, &[i16], &[[u8; 2]])) {
+        // (What is given of a stretch that is all solid: as many points at a time as a chunk is wide.)
+        const INSIDE: ([i16; crate::octree::POINTS], [[u8; 2]; crate::octree::POINTS]) = ([-(crate::octree::UNIT as i16); crate::octree::POINTS], [[0; 2]; crate::octree::POINTS]);
+        let (lo, hi) = (lo.max(self.lo), hi.min(self.hi));
+        if lo.cmpgt(hi).any() {
+            return;
+        }
+        let (rows, wide) = (self.rows(), self.hi - self.lo + 1);
+        for y in lo.y..=hi.y {
+            for z in lo.z..=hi.z {
+                let row = ((z - self.lo.z) + wide.z * (y - self.lo.y)) as usize;
+                for &Stretch { x, len, at } in &rows.stretches[rows.first[row] as usize..rows.first[row + 1] as usize] {
+                    let begins = self.lo.x + x as i32;
+                    let (from, to) = (begins.max(lo.x), (begins + len as i32 - 1).min(hi.x));
+                    if from > to {
+                        continue;
+                    }
+                    if at == SOLID {
+                        for from in (from..=to).step_by(INSIDE.0.len()) {
+                            let count = (to - from + 1).min(INSIDE.0.len() as i32) as usize;
+                            found(glam::IVec3::new(from, y, z), &INSIDE.0[..count], &INSIDE.1[..count]);
+                        }
+                    } else {
+                        let range = at as usize + (from - begins) as usize..=at as usize + (to - begins) as usize;
+                        found(glam::IVec3::new(from, y, z), &rows.lattice[range.clone()], &rows.made[range]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How wide a pixel is (cm) at the nearest a level is drawn: where the
+/// level before hands over, its cell `rings::pixels()` pixels wide.
+/// The first level is drawn from the camera on: half a centimetre, a
+/// trunk an arm's length off.
+fn pixel_near(l: usize) -> f32 {
+    if l <= 1 { 0.5 } else { rings::cell(l - 1) as f32 / rings::pixels() }
+}
+
+/// The wood above the ground, and its limbs: each the run of parts
+/// that go on one from another, as far as they are `least` thick (the
+/// radius, cm).
+fn limbs(tree: &Skeleton, least: f32) -> (Vec<trees::Stick>, Vec<Vec<usize>>) {
+    let sticks = tree.wood_on(0.0, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk);
+    // (The parts the sticks are of, in their order, and which stick each part is.)
+    let parts: Vec<usize> = (0..tree.parts.len()).filter(|&i| tree.parts[i].order != trees::ROOT).collect();
+    let mut stick_of = vec![usize::MAX; tree.parts.len()];
+    parts.iter().enumerate().for_each(|(n, &i)| stick_of[i] = n);
+    // The part that goes on from each: one of its order that starts where it ends.
+    let mut next = vec![usize::MAX; sticks.len()];
+    let mut goes_on = vec![false; sticks.len()];
+    for (n, &i) in parts.iter().enumerate() {
+        let part = &tree.parts[i];
+        let Some(before) = part.parent.map(|p| p as usize).filter(|&p| stick_of[p] != usize::MAX) else { continue };
+        let from = &tree.parts[before];
+        if from.order == part.order && next[stick_of[before]] == usize::MAX && (from.b - part.a).length() < 0.05 * part.ra.max(0.5) {
+            next[stick_of[before]] = n;
+            goes_on[n] = true;
+        }
+    }
+    let runs = (0..sticks.len()).filter(|&n| !goes_on[n]).map(|start| std::iter::successors(Some(start), |&n| Some(next[n]).filter(|&n| n != usize::MAX)).take_while(|&n| sticks[n].ra >= least).collect::<Vec<_>>());
+    let runs = runs.filter(|run| !run.is_empty()).collect();
+    (sticks, runs)
+}
+
+/// The wood's tubes for level `l`.
+///
+/// A limb is a run of short straight parts, each on from the last. A
+/// level draws a run in as few tubes as stay within `WOOD_OFF` pixels
+/// of it where the level is nearest: the parts between are left out, the
+/// straight line from one kept end to the next standing for them
+/// (Douglas and Peucker's way with a line). And the limb's far end is
+/// closed only where that end is some pixels wide. (A tube for every
+/// part, each closed: a full grown oak 300 m off was 3030 triangles
+/// of wood, most of it in its crown.)
+///
+/// The tubes of a run are one skin: where one goes on from another
+/// the two have one ring of vertices between them, square to the
+/// middle of their two ways. Each had its own two rings at first, and
+/// where a limb bent the two stood open on the outside of the bend, a
+/// slit with the sky in it, for all that each tube's end was closed
+/// by a point. (A ring so placed is a little nearer the limb's line
+/// than the limb is thick, by the bend's outside: 99 bends in 100 are
+/// under 43 degrees, 7 % there.)
+fn tubes(tree: &Skeleton, l: usize) -> (Vec<WoodVertex>, Vec<u32>) {
+    let (mut verts, mut idx) = (Vec::new(), Vec::new());
+    let px = pixel_near(l);
+    // (Gone wherever this level is drawn, and a little nearer: a level is kept a little past where it hands over, forest.rs.)
+    let least = if l > 1 { WOOD_GONE.0 * px * 0.85 } else { 0.0 };
+    let (sticks, limbs) = limbs(tree, least);
+    // A run's skin: a ring round each of its ends, `(where, which way the limb goes there, how thick it is, the stick that starts there)`,
+    // and the triangles from each ring to the next.
+    let mut skin = |ends: &[(Vec3, Vec3, f32, &trees::Stick)]| {
+        // Each end thins away by its own radius: a limb goes from its
+        // tip inward as it gets further, the same whichever level draws
+        // it. By the radius at the tube's start for both, a level that
+        // drew three parts as one tube kept the last two where the level
+        // before it had let them go: a bough's end came and went where
+        // one level handed over to the next.
+        let vertex = |p: Vec3, out: Vec3, r: f32, w: &trees::Stick| {
+            let n = (out * 127.0).round();
+            WoodVertex { pos: p.to_array(), normal: [n.x as i8, n.y as i8, n.z as i8, w.bark as i8], extra: [w.axis, 0, 0, 0], radius: r }
+        };
+        let way = ends[0].1;
+        let mut aside = way.cross(if way.y.abs() < 0.9 { Vec3::Y } else { Vec3::X }).normalize();
+        // (The ring before: its first vertex, and how many it has.)
+        let mut before: Option<(u32, u32)> = None;
+        for &(p, way, r, w) in ends {
+            // (Each ring begins on the side the one before it does, the limb not twisted between them.)
+            aside = (aside - way * aside.dot(way)).normalize_or(way.any_orthonormal_vector());
+            let up = way.cross(aside);
+            // (A side some three pixels wide where it is nearest; and the middle of none further inside the wood than 0.4
+            // of a cell. The ray to the sun starts 0.55 of a cell off the side, `ray_start`, and goes through the octrees,
+            // where the limb is round: it must not start in the limb's own wood.)
+            let round = std::f32::consts::PI / (0.8 * rings::cell(l) as f32 / r).sqrt();
+            let sides = ((std::f32::consts::TAU * r.max(WOOD_LEAST * px) / px / 3.0).ceil() as u32).clamp(3, 16).max(round.ceil() as u32);
+            let first = verts.len() as u32;
+            for k in 0..sides {
+                let turn = k as f32 / sides as f32 * std::f32::consts::TAU;
+                verts.push(vertex(p, aside * turn.cos() + up * turn.sin(), r, w));
+            }
+            if let Some((from, count)) = before {
+                // Round the two rings together, whichever has its next vertex sooner. (Each triangle's first vertex is
+                // of the ring before: the way its bark runs is that vertex's, and so the tube's own.)
+                let (mut i, mut j) = (0, 0);
+                while i < count || j < sides {
+                    if j == sides || i < count && (i + 1) * sides <= (j + 1) * count {
+                        idx.extend([from + i, from + (i + 1) % count, first + j % sides]);
+                        i += 1;
+                    } else {
+                        idx.extend([from + i % count, first + (j + 1) % sides, first + j]);
+                        j += 1;
+                    }
+                }
+            }
+            before = Some((first, sides));
+        }
+        // (The far end is closed by a point. The start is in the wood it grows from.)
+        let (&(p, way, r, w), (from, count)) = (ends.last().unwrap(), before.unwrap());
+        if r.max(WOOD_LEAST * px) > 1.5 * px {
+            let point = verts.len() as u32;
+            verts.push(vertex(p, way, r, w));
+            idx.extend((0..count).flat_map(|k| [from + k, from + (k + 1) % count, point]));
+        }
+    };
+    for run in limbs {
+        // (Its ends: where each part starts, and where the last ends.)
+        let ends: Vec<Vec3> = run.iter().map(|&n| sticks[n].a).chain([sticks[*run.last().unwrap()].b]).collect();
+        let mut kept = vec![false; ends.len()];
+        (kept[0], kept[ends.len() - 1]) = (true, true);
+        let mut todo = vec![(0, ends.len() - 1)];
+        while let Some((from, to)) = todo.pop() {
+            let line = ends[to] - ends[from];
+            let off = |k: usize| {
+                let t = if line.length_squared() > 0.0 { ((ends[k] - ends[from]).dot(line) / line.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+                (ends[k] - ends[from] - line * t).length()
+            };
+            let Some(furthest) = (from + 1..to).max_by(|&a, &b| off(a).total_cmp(&off(b))) else { continue };
+            if off(furthest) > WOOD_OFF * px {
+                kept[furthest] = true;
+                todo.extend([(from, furthest), (furthest, to)]);
+            }
+        }
+        let kept: Vec<usize> = (0..ends.len()).filter(|&k| kept[k]).collect();
+        // (Where two parts meet that are not as thick, as the thicker: what grows from there starts in the wood.)
+        let way = |k: usize| (ends[kept[k + 1]] - ends[kept[k]]).normalize_or(Vec3::Y);
+        let last = kept.len() - 1;
+        let rings: Vec<_> = (0..=last)
+            .map(|k| {
+                let (before, after) = (run.get(kept[k].wrapping_sub(1)).map(|&n| &sticks[n]), run.get(kept[k]).map(|&n| &sticks[n]));
+                let along = if k == 0 { way(0) } else if k == last { way(k - 1) } else { (way(k - 1) + way(k)).normalize_or(way(k)) };
+                (ends[kept[k]], along, before.map_or(0.0, |w| w.rb).max(after.map_or(0.0, |w| w.ra)), after.or(before).unwrap())
+            })
+            .collect();
+        skin(&rings);
+    }
+    (verts, idx)
+}
+
+/// The leaf cards of level `l`.
+fn cards(tree: &Skeleton, l: usize) -> (Vec<Vertex>, Vec<u32>) {
+    let s = rings::cell(l) as f32;
+    let cards: Vec<trees::Card> = tree.cards().iter().filter_map(|c| c.in_ring(s)).map(|c| trees::Card { foot: c.foot / s, along: c.along / s, across: c.across / s, ..c }).collect();
+    let mesh = crate::mesh::with_cards(&cards, s, Default::default());
+    (mesh.verts, mesh.idx)
+}
+
+/// The columns of level `l` that a box from `lo` to `hi` about the tree's foot is in.
+fn columns(l: usize, lo: Vec3, hi: Vec3) -> impl Iterator<Item = (i32, i32)> {
+    let size = rings::chunk_size(l) as f32;
+    let (x0, x1, z0, z1) = ((lo.x / size).floor() as i32, (hi.x / size).floor() as i32, (lo.z / size).floor() as i32, (hi.z / size).floor() as i32);
+    (x0..=x1).flat_map(move |cx| (z0..=z1).map(move |cz| (cx, cz)))
+}
+
+/// A surface: its vertices (cm from the tree's foot), the way each faces, and its triangles.
+#[derive(Default)]
+struct Surface {
+    pos: Vec<Vec3>,
+    normal: Vec<Vec3>,
+    tris: Vec<[u32; 3]>,
+}
+
+/// The surface of the tree's masses of foliage in the cells of level
+/// `l`: a vertex in each cell the surface passes through, where
+/// `mesh::vertex` puts it, and across each edge of the lattice that
+/// goes through the surface, a square of the four cells round it.
+fn masses(tree: &Arc<Skeleton>, l: usize) -> Surface {
+    let Some((lo, hi)) = tree.foliage.bounds() else { return Surface::default() };
+    let (s, further) = (rings::cell(l) as f32, trees::Foliage::reach(rings::cell(l) as f32) + rings::cell(l) as f32);
+    let mut surface = Surface::default();
+    // (Each cell: which vertex is its own, and whether its first corner and the next along x, y and z are inside.)
+    let mut cells: HashMap<[i32; 3], (u32, u8)> = HashMap::new();
+    for (cx, cz) in columns(l, lo - further, hi + further) {
+        let column = crate::land::Column::alone(l, cx, cz, tree, false, true);
+        for cy in column.chunks() {
+            let voxels = column.voxels(cy);
+            let Some(octree) = voxels.tree() else { continue };
+            octree.cells([0; 3], [CHUNK as usize - 1; 3], &mut |at, cell| {
+                let place = [cx * CHUNK + at[0] as i32, cy * CHUNK + at[1] as i32, cz * CHUNK + at[2] as i32];
+                let (within, normal) = crate::mesh::vertex(&cell);
+                let inside = [0, 1, 2, 4].iter().enumerate().fold(0, |bits, (i, &c)| bits | ((cell.corners[c] < 0.0) as u8) << i);
+                cells.insert(place, (surface.pos.len() as u32, inside));
+                surface.pos.push((Vec3::new(place[0] as f32, place[1] as f32, place[2] as f32) + within.clamp(Vec3::ZERO, Vec3::ONE)) * s);
+                surface.normal.push(normal);
+            });
+        }
+    }
+    for (place, &(own, inside)) in &cells {
+        for axis in 0..3 {
+            if (inside & 1 != 0) == (inside >> (axis + 1) & 1 != 0) {
+                continue;
+            }
+            let (b, c) = ((axis + 1) % 3, (axis + 2) % 3);
+            let beside = |db: i32, dc: i32| {
+                let mut other = *place;
+                (other[b], other[c]) = (other[b] - db, other[c] - dc);
+                cells.get(&other).map(|found| found.0)
+            };
+            let (Some(q1), Some(q2), Some(q3)) = (beside(1, 0), beside(1, 1), beside(0, 1)) else { continue };
+            // (Facing out of what is inside: along the edge, if its start is inside.)
+            if inside & 1 != 0 {
+                surface.tris.extend([[own, q1, q2], [own, q2, q3]]);
+            } else {
+                surface.tris.extend([[own, q2, q1], [own, q3, q2]]);
+            }
+        }
+    }
+    surface
+}
+
+/// A surface made simpler: vertices joined two by two, the cheapest
+/// first, the one kept not moved. What a joining costs is how far the
+/// vertex kept is from the planes of the triangles that all the
+/// vertices it stands for lay in (the root of the mean of the squares,
+/// weighed by the triangles' sizes: quadrics, as Garland and Heckbert
+/// have them, and the graphics card's mesher). `to` joins all that
+/// costs no more than a distance, and what is left can be read and
+/// made simpler again: each level's surface is the one before it,
+/// with fewer vertices.
+struct Simpler {
+    pos: Vec<DVec3>,
+    /// The planes summed (ten numbers of a symmetric matrix of four), and their weights.
+    planes: Vec<[f64; 10]>,
+    weight: Vec<f64>,
+    tris: Vec<[u32; 3]>,
+    /// The triangles each vertex is a corner of (some of them gone: `tris` says).
+    of: Vec<Vec<u32>>,
+    /// How many times each vertex has taken another in: a joining weighed before the last is weighed again.
+    version: Vec<u32>,
+    gone: Vec<bool>,
+    heap: BinaryHeap<std::cmp::Reverse<(u64, u32, u32, u32, u32)>>,
+}
+
+const NO_TRIANGLE: [u32; 3] = [u32::MAX; 3];
+
+impl Simpler {
+    fn new(surface: &Surface) -> Simpler {
+        let pos: Vec<DVec3> = surface.pos.iter().map(|p| p.as_dvec3()).collect();
+        let (mut planes, mut weight, mut of) = (vec![[0.0; 10]; pos.len()], vec![0.0; pos.len()], vec![Vec::new(); pos.len()]);
+        for (t, tri) in surface.tris.iter().enumerate() {
+            let [a, b, c] = tri.map(|v| pos[v as usize]);
+            let across = (b - a).cross(c - a);
+            let (area, n) = (across.length() * 0.5, across.normalize_or_zero());
+            let d = -n.dot(a);
+            let plane = [n.x * n.x, n.x * n.y, n.x * n.z, n.y * n.y, n.y * n.z, n.z * n.z, n.x * d, n.y * d, n.z * d, d * d];
+            for &v in tri {
+                (0..10).for_each(|i| planes[v as usize][i] += plane[i] * area);
+                weight[v as usize] += area;
+                of[v as usize].push(t as u32);
+            }
+        }
+        let mut simpler = Simpler { version: vec![0; pos.len()], gone: vec![false; pos.len()], pos, planes, weight, tris: surface.tris.clone(), of, heap: BinaryHeap::new() };
+        for v in 0..simpler.pos.len() as u32 {
+            simpler.weigh(v);
+        }
+        simpler
+    }
+
+    /// The vertices `v` shares a triangle with.
+    fn beside(&self, v: u32) -> Vec<u32> {
+        let mut found: Vec<u32> = self.of[v as usize].iter().filter(|&&t| self.tris[t as usize] != NO_TRIANGLE).flat_map(|&t| self.tris[t as usize]).filter(|&other| other != v).collect();
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
+    /// What it costs for `u` to become `v` (cm).
+    fn cost(&self, u: u32, v: u32) -> f64 {
+        let (p, q, r) = (self.pos[v as usize], self.planes[u as usize], self.planes[v as usize]);
+        let m: [f64; 10] = std::array::from_fn(|i| q[i] + r[i]);
+        let squares = p.x * (m[0] * p.x + 2.0 * m[1] * p.y + 2.0 * m[2] * p.z + 2.0 * m[6]) + p.y * (m[3] * p.y + 2.0 * m[4] * p.z + 2.0 * m[7]) + p.z * (m[5] * p.z + 2.0 * m[8]) + m[9];
+        (squares.max(0.0) / (self.weight[u as usize] + self.weight[v as usize]).max(1e-9)).sqrt()
+    }
+
+    /// Weighs the joinings of `v` with each vertex beside it, either way.
+    fn weigh(&mut self, v: u32) {
+        for other in self.beside(v) {
+            for (u, v) in [(v, other), (other, v)] {
+                self.heap.push(std::cmp::Reverse((self.cost(u, v).to_bits(), u, v, self.version[u as usize], self.version[v as usize])));
+            }
+        }
+    }
+
+    /// Joins all that costs no more than `most` cm.
+    fn to(&mut self, most: f64) {
+        while let Some(&std::cmp::Reverse((cost, u, v, version_u, version_v))) = self.heap.peek() {
+            if f64::from_bits(cost) > most {
+                break;
+            }
+            self.heap.pop();
+            if self.gone[u as usize] || self.gone[v as usize] || self.version[u as usize] != version_u || self.version[v as usize] != version_v {
+                continue;
+            }
+            // Not where the two have more than two neighbours in common: the surface would fold onto itself there.
+            let (round_u, round_v) = (self.beside(u), self.beside(v));
+            if round_u.iter().filter(|n| round_v.contains(n)).count() != 2 {
+                continue;
+            }
+            // Nor where a triangle would be turned over, or come to nothing.
+            let turned = self.of[u as usize].iter().map(|&t| self.tris[t as usize]).filter(|tri| *tri != NO_TRIANGLE && !tri.contains(&v)).any(|tri| {
+                let before = tri.map(|c| self.pos[c as usize]);
+                let after = tri.map(|c| self.pos[if c == u { v } else { c } as usize]);
+                let (was, is) = ((before[1] - before[0]).cross(before[2] - before[0]), (after[1] - after[0]).cross(after[2] - after[0]));
+                was.dot(is) <= 0.05 * was.length() * is.length() || is.length() < 1e-6
+            });
+            if turned {
+                continue;
+            }
+            let moved = std::mem::take(&mut self.of[u as usize]);
+            for t in moved {
+                let tri = &mut self.tris[t as usize];
+                if *tri == NO_TRIANGLE {
+                    continue;
+                }
+                if tri.contains(&v) {
+                    *tri = NO_TRIANGLE;
+                } else {
+                    tri.iter_mut().filter(|c| **c == u).for_each(|c| *c = v);
+                    self.of[v as usize].push(t);
+                }
+            }
+            let planes = self.planes[u as usize];
+            (0..10).for_each(|i| self.planes[v as usize][i] += planes[i]);
+            self.weight[v as usize] += self.weight[u as usize];
+            self.gone[u as usize] = true;
+            self.version[v as usize] += 1;
+            self.of[v as usize].retain(|&t| self.tris[t as usize] != NO_TRIANGLE);
+            self.weigh(v);
+        }
+    }
+
+    /// What is left: its vertices, each the number it had, and its triangles of those.
+    fn left(&self) -> (Vec<u32>, Vec<u32>) {
+        let mut number = vec![u32::MAX; self.pos.len()];
+        let (mut kept, mut idx) = (Vec::new(), Vec::new());
+        for tri in self.tris.iter().filter(|tri| **tri != NO_TRIANGLE) {
+            for &v in tri {
+                if number[v as usize] == u32::MAX {
+                    number[v as usize] = kept.len() as u32;
+                    kept.push(v);
+                }
+                idx.push(number[v as usize]);
+            }
+        }
+        (kept, idx)
+    }
+}
+
+/// How far a tree reaches from its axis and how high (cm): its wood, its masses of foliage and its leaf cards.
+fn reach(tree: &Skeleton) -> [f32; 2] {
+    let mut reach = [1.0f32, 1.0];
+    let mut add = |p: Vec3, r: f32| reach = [reach[0].max(p.x.hypot(p.z) + r), reach[1].max(p.y + r)];
+    for w in tree.wood_on(0.0, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk) {
+        add(w.a, w.ra);
+        add(w.b, w.rb);
+    }
+    if let Some((lo, hi)) = tree.foliage.bounds() {
+        add(Vec3::new(lo.x.abs().max(hi.x.abs()), hi.y, lo.z.abs().max(hi.z.abs())), 0.0);
+    }
+    for c in tree.cards() {
+        for p in [c.foot - c.across * 0.5, c.foot + c.across * 0.5, c.foot + c.along - c.across * 0.5, c.foot + c.along + c.across * 0.5] {
+            add(p, 0.0);
+        }
+    }
+    reach
+}
+
+/// The pictures of a tree that stand for it far off: what its last
+/// level of meshes shows, seen from `FAR_VIEWS` sides, each
+/// `FAR_TEXELS` texels across and again at each smaller size, one
+/// after the other as the graphics card keeps them. They are fitted
+/// to `reach`.
+///
+/// A texel says what is nearest the eye there (`far_texel`): its material
+/// (0: nothing), the number of the leaf card it is of if it is of
+/// one, which way it faces, and whether there is wood behind it, which
+/// is what shows when the leaves are down. A leaf card is there where
+/// the cards through a texel fill `FAR_FILL` of it together, each
+/// taken to be half leaves; and so is the wood, all its parts through
+/// the texel together: a limb by itself, and twigs each too thin to
+/// see where they are many. (Each part of the wood by itself, no
+/// thinner than a texel and left out under 0.3 of one, as the tubes
+/// are by the pixel: a bush without its leaves had no picture at all,
+/// its stems being 2 cm through and a texel 10.)
+fn far(tree: &Skeleton, reach: [f32; 2], cards: &[trees::Card], pos: &[Vec3], normal: &[Vec3], idx: &[u32]) -> Vec<u8> {
+    let sticks = tree.wood_on(0.0, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk);
+    let bark = sticks.first().map_or(0, |w| w.bark);
+    let centre = Vec3::new(0.0, reach[1] * 0.5, 0.0);
+    let mut bytes = Vec::with_capacity(FAR_BYTES);
+    for mip in 0..FAR_MIPS {
+        let n = FAR_TEXELS >> mip;
+        let (wide, high) = (FAR_VIEWS.0 * n, FAR_VIEWS.1 * n);
+        let mut picture = vec![0u8; wide * high * 4];
+        for e in 0..FAR_VIEWS.1 {
+            for a in 0..FAR_VIEWS.0 {
+                // (The way to the eye, and the picture's two ways: the same as `vs_far` has them.)
+                let (el, az) = ((e as f32 * 30.0).to_radians(), (a as f32 * 360.0 / FAR_VIEWS.0 as f32).to_radians());
+                let to_eye = Vec3::new(el.cos() * az.cos(), el.sin(), el.cos() * az.sin());
+                let right = Vec3::new(az.sin(), 0.0, -az.cos());
+                let up = to_eye.cross(right);
+                let half = [reach[0], reach[1] * 0.5 * el.cos() + reach[0] * el.sin()];
+                let texel = 2.0 * half[0] / n as f32;
+                // (In the picture, in texels, and how near the eye.)
+                let seen = |p: Vec3| {
+                    let q = p - centre;
+                    Vec3::new((q.dot(right) / half[0] * 0.5 + 0.5) * n as f32, (0.5 - q.dot(up) / half[1] * 0.5) * n as f32, q.dot(to_eye))
+                };
+                let mut near = vec![f32::MIN; n * n];
+                // (What is nearest: its material, the way it faces, and its card's number.)
+                let mut top = vec![(0u8, Vec3::ZERO, 0u8); n * n];
+                // (How much of each texel the leaf cards fill, and the nearest of them there.)
+                let mut leaves = vec![0.0f32; n * n];
+                let mut card = vec![(f32::MIN, 0u8, Vec3::ZERO, 0u8); n * n];
+                for c in cards {
+                    let corners = [c.foot - c.across * 0.5, c.foot + c.across * 0.5, c.foot + c.along + c.across * 0.5, c.foot + c.along - c.across * 0.5].map(seen);
+                    let (lo, hi) = (corners[0].min(corners[1]).min(corners[2]).min(corners[3]), corners[0].max(corners[1]).max(corners[2]).max(corners[3]));
+                    let within = |x: f32, y: f32| {
+                        let side = |k: usize| (corners[(k + 1) % 4].x - corners[k].x) * (y - corners[k].y) - (corners[(k + 1) % 4].y - corners[k].y) * (x - corners[k].x);
+                        let sides = [side(0), side(1), side(2), side(3)];
+                        sides.iter().all(|&s| s >= 0.0) || sides.iter().all(|&s| s <= 0.0)
+                    };
+                    let depth = (corners[0].z + corners[2].z) * 0.5;
+                    for j in (lo.y.floor().max(0.0) as usize)..(hi.y.ceil().clamp(0.0, n as f32) as usize) {
+                        for i in (lo.x.floor().max(0.0) as usize)..(hi.x.ceil().clamp(0.0, n as f32) as usize) {
+                            // (Nine places in the texel.)
+                            let inside = (0..9).filter(|k| within(i as f32 + (k % 3) as f32 / 3.0 + 1.0 / 6.0, j as f32 + (k / 3) as f32 / 3.0 + 1.0 / 6.0)).count();
+                            if inside == 0 {
+                                continue;
+                            }
+                            leaves[j * n + i] += inside as f32 / 9.0 * 0.5;
+                            if depth > card[j * n + i].0 {
+                                card[j * n + i] = (depth, c.material, c.normal, c.hash);
+                            }
+                        }
+                    }
+                }
+                // (How much of each texel the wood fills, and the nearest of it that fills half a texel by itself.)
+                let mut wood = vec![0.0f32; n * n];
+                let mut limb = vec![(f32::MIN, Vec3::ZERO, 0u8); n * n];
+                for t in idx.chunks_exact(3) {
+                    let [p0, p1, p2] = [seen(pos[t[0] as usize]), seen(pos[t[1] as usize]), seen(pos[t[2] as usize])];
+                    let area = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
+                    if area.abs() < 1e-9 {
+                        continue;
+                    }
+                    let (lo, hi) = (p0.min(p1).min(p2), p0.max(p1).max(p2));
+                    for j in (lo.y.floor().max(0.0) as usize)..(hi.y.ceil().min(n as f32) as usize) {
+                        for i in (lo.x.floor().max(0.0) as usize)..(hi.x.ceil().min(n as f32) as usize) {
+                            let (x, y) = (i as f32 + 0.5, j as f32 + 0.5);
+                            let w0 = ((p1.x - x) * (p2.y - y) - (p1.y - y) * (p2.x - x)) / area;
+                            let w1 = ((p2.x - x) * (p0.y - y) - (p2.y - y) * (p0.x - x)) / area;
+                            let w2 = 1.0 - w0 - w1;
+                            let depth = w0 * p0.z + w1 * p1.z + w2 * p2.z;
+                            if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 || depth <= near[j * n + i] {
+                                continue;
+                            }
+                            near[j * n + i] = depth;
+                            let faces = normal[t[0] as usize] * w0 + normal[t[1] as usize] * w1 + normal[t[2] as usize] * w2;
+                            top[j * n + i] = (tree.leaf, faces, 0);
+                        }
+                    }
+                }
+                for w in &sticks {
+                    let (a, b) = (seen(w.a), seen(w.b));
+                    // (A texel is not as high as it is wide: distances are taken in cm, and a texel's size across the part and along it.)
+                    let tall = 2.0 * half[1] / n as f32;
+                    let widest = (w.ra.max(w.rb) / texel.min(tall)).ceil() + 1.0;
+                    let (lo, hi) = (a.min(b) - widest, a.max(b) + widest);
+                    let cm = |x: f32, y: f32| glam::Vec2::new(x * texel, y * tall);
+                    let (a2, b2) = (cm(a.x, a.y), cm(b.x, b.y));
+                    let runs = (b2 - a2).normalize_or(glam::Vec2::X);
+                    let (wide, long) = (runs.y.abs() * texel + runs.x.abs() * tall, runs.x.abs() * texel + runs.y.abs() * tall);
+                    for j in (lo.y.floor().max(0.0) as usize)..(hi.y.ceil().clamp(0.0, n as f32) as usize) {
+                        for i in (lo.x.floor().max(0.0) as usize)..(hi.x.ceil().clamp(0.0, n as f32) as usize) {
+                            let p = cm(i as f32 + 0.5, j as f32 + 0.5);
+                            let along = if (b2 - a2).length_squared() > 0.0 { ((p - a2).dot(b2 - a2) / (b2 - a2).length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+                            let off = p - a2.lerp(b2, along);
+                            let thick = w.ra + (w.rb - w.ra) * along;
+                            // (Across the part, how much of the texel it covers; along it, how much of the texel it is long.)
+                            let across = (thick + 0.5 * wide - off.length()).clamp(0.0, (2.0 * thick).min(wide)) / wide;
+                            if across <= 0.0 {
+                                continue;
+                            }
+                            wood[j * n + i] += across * (((b2 - a2).length() + 2.0 * thick) / long).min(1.0);
+                            let depth = a.z + (b.z - a.z) * along + thick;
+                            if across >= 0.5 && depth > limb[j * n + i].0 {
+                                let aside = (right * off.x - up * off.y) / thick.max(off.length());
+                                limb[j * n + i] = (depth, aside + to_eye * (1.0 - aside.length_squared()).max(0.0).sqrt(), w.bark);
+                            }
+                        }
+                    }
+                }
+                for j in 0..n {
+                    for i in 0..n {
+                        let at = j * n + i;
+                        let (mut material, mut faces, mut number) = top[at];
+                        let mut nearest = near[at];
+                        if leaves[at] >= FAR_FILL && card[at].0 > nearest {
+                            (nearest, material, faces, number) = (card[at].0, card[at].1, card[at].2, card[at].3);
+                        }
+                        let behind = wood[at] >= FAR_FILL;
+                        if behind && limb[at].0 > nearest {
+                            (material, faces, number) = (limb[at].2, limb[at].1, 0);
+                        } else if behind && material == 0 {
+                            (material, faces) = (bark, Vec3::new(to_eye.x, 0.0, to_eye.z));
+                        }
+                        let to = ((e * n + j) * wide + a * n + i) * 4;
+                        picture[to..to + 4].copy_from_slice(&far_texel(material, number, faces.normalize_or(to_eye), behind));
+                    }
+                }
+            }
+        }
+        bytes.extend(picture);
+    }
+    bytes
+}
+
+/// A texel of a far picture, as `fs_far` reads it: the material, the
+/// leaf card's number (0: not of a card), and the way it faces in two
+/// numbers (as an octahedron unfolds), the first in seven bits with
+/// whether there is wood behind in the eighth.
+fn far_texel(material: u8, card: u8, faces: Vec3, wood_behind: bool) -> [u8; 4] {
+    let f = faces / (faces.x.abs() + faces.y.abs() + faces.z.abs());
+    let mut flat = glam::Vec2::new(f.x, f.y);
+    if f.z < 0.0 {
+        flat = glam::Vec2::new((1.0 - f.y.abs()) * f.x.signum(), (1.0 - f.x.abs()) * f.y.signum());
+    }
+    [material, card, ((flat.x * 0.5 + 0.5) * 127.0).round() as u8 | (wood_behind as u8) << 7, ((flat.y * 0.5 + 0.5) * 255.0).round() as u8]
+}
+
+/// What there is to say of a tree: its trunk's radius at the foot, its
+/// height and how far it spreads (cm), how far and how high its far
+/// pictures reach (`far`), and for each level how many vertices and
+/// indices its wood has, its leaf cards and its masses, and its grid.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct Head {
+    pub girth: f32,
+    pub height: f32,
+    pub spread: f32,
+    pub far: [f32; 2],
+    /// Its bark (a material): what its far pictures show where its leaves are down.
+    pub bark: u32,
+    pub counts: [[u32; 6]; LEVELS],
+    grids: [GridHead; LEVELS],
+}
+
+/// The box of a grid, and how many stretches and points its rows are: none, the tree has no grid there.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GridHead {
+    lo: [i32; 3],
+    hi: [i32; 3],
+    stretches: u32,
+    points: u32,
+}
+
+impl Head {
+    /// Where the parts are in the mesh of level `l`: its wood's vertices and indices, its cards' and its masses', each from which byte and how many.
+    pub fn parts(&self, l: usize) -> [(usize, usize); 6] {
+        let mut at = 0;
+        let sizes = [size_of::<WoodVertex>(), 4, size_of::<Vertex>(), 4, size_of::<Vertex>(), 4];
+        std::array::from_fn(|i| {
+            let size = self.counts[l - 1][i] as usize * sizes[i];
+            at += size;
+            (at - size, size)
+        })
+    }
+}
+
+/// One tree baked: each part of it there is to keep, by its number, its head the last.
+fn bake(species: Species, seed: u32, stage: usize) -> Vec<(u8, Vec<u8>)> {
+    let tree = Arc::new(trees::grow(species, seed, trees::STAGES[stage]));
+    let bark = tree.wood_on(0.0, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk).first().map_or(0, |w| w.bark as u32);
+    let mut head = Head { girth: tree.girth, height: tree.height, spread: tree.spread, far: reach(&tree), bark, ..Head::zeroed() };
+    let last = mesh_last(size(head.far));
+    let mut pictures = Vec::new();
+    let mut far_mass: (Vec<Vec3>, Vec<Vec3>) = Default::default();
+    let mut kept: Vec<(u8, Vec<u8>)> = Vec::new();
+    // (The masses' surface a level is made from, the level whose cells it is of, and what is left of it.)
+    let mut from: Option<(usize, Surface, Simpler)> = None;
+    for l in 1..=last {
+        let (wood, wood_idx) = tubes(&tree, l);
+        let (cards, cards_idx) = if l <= MASS_FROM { cards(&tree, l) } else { Default::default() };
+        let (mut mass, mut mass_idx) = (Vec::new(), Vec::new());
+        if l >= MASS_FROM {
+            let s = rings::cell(l) as f32;
+            let of = l.saturating_sub(MASS_FINER).max(MASS_FROM);
+            if from.as_ref().is_none_or(|from| from.0 != of) {
+                let surface = masses(&tree, of);
+                from = Some((of, Simpler::new(&surface), surface)).map(|(of, simpler, surface)| (of, surface, simpler));
+            }
+            let (_, surface, simpler) = from.as_mut().unwrap();
+            simpler.to((MASS_ERROR * s) as f64);
+            let (kept, idx) = simpler.left();
+            mass = kept.iter().map(|&v| {
+                let n = (surface.normal[v as usize] * 127.0).round();
+                Vertex { pos: (surface.pos[v as usize] / s).to_array(), normal: [n.x as i8, n.y as i8, n.z as i8, tree.leaf as i8], extra: [0; 4] }
+            }).collect();
+            mass_idx = idx;
+            if l == last {
+                far_mass = kept.iter().map(|&v| (surface.pos[v as usize], surface.normal[v as usize])).unzip();
+            }
+        }
+        // Its pictures: of what this last level draws, its leaf cards, its masses and its wood.
+        if l == last {
+            let shown: Vec<trees::Card> = if l <= MASS_FROM { tree.cards().iter().filter_map(|c| c.in_ring(rings::cell(l) as f32)).collect() } else { Vec::new() };
+            pictures = far(&tree, head.far, &shown, &far_mass.0, &far_mass.1, &mass_idx);
+        }
+        head.counts[l - 1] = [wood.len(), wood_idx.len(), cards.len(), cards_idx.len(), mass.len(), mass_idx.len()].map(|count| count as u32);
+        let parts: [&[u8]; 6] = [bytemuck::cast_slice(&wood), bytemuck::cast_slice(&wood_idx), bytemuck::cast_slice(&cards), bytemuck::cast_slice(&cards_idx), bytemuck::cast_slice(&mass), bytemuck::cast_slice(&mass_idx)];
+        kept.push((mesh_part(l), parts.concat()));
+    }
+    // Its grids, for the land's octrees.
+    for l in GRIDS_FROM..=LEVELS {
+        let (s, sticks) = (rings::cell(l) as f32, tree.wood_on(rings::cell(l) as f32, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk));
+        let (mut lo, mut hi) = sticks.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), w| (lo.min(w.a.min(w.b) - w.ra), hi.max(w.a.max(w.b) + w.ra)));
+        if let Some((first, last)) = tree.foliage.bounds() {
+            let further = trees::Foliage::reach(s);
+            (lo, hi) = (lo.min(first - further), hi.max(last + further));
+        }
+        if lo.x > hi.x {
+            continue;
+        }
+        let (mut chunks, mut within) = (Vec::new(), (glam::IVec3::MAX, glam::IVec3::MIN));
+        for (cx, cz) in columns(l, lo - 4.0 * s, hi + 4.0 * s) {
+            let column = crate::land::Column::alone(l, cx, cz, &tree, true, true);
+            for cy in column.chunks() {
+                let voxels = column.voxels(cy);
+                if let Some(octree) = voxels.tree() {
+                    octree.cells([0; 3], [CHUNK as usize - 1; 3], &mut |at, _| {
+                        let cell = glam::IVec3::new(cx, cy, cz) * CHUNK + glam::IVec3::new(at[0] as i32, at[1] as i32, at[2] as i32);
+                        within = (within.0.min(cell), within.1.max(cell + 1));
+                    });
+                    chunks.push(([cx, cy, cz], voxels));
+                }
+            }
+        }
+        if !chunks.is_empty() {
+            let rows = rows_of(within.0, within.1, &chunks);
+            head.grids[l - 1] = GridHead { lo: within.0.to_array(), hi: within.1.to_array(), stretches: rows.stretches.len() as u32, points: rows.lattice.len() as u32 };
+            kept.push((grid_part(l), rows.kept()));
+        }
+    }
+    kept.push((HEAD, [bytemuck::bytes_of(&head), &pictures].concat()));
+    kept
+}
+
+/// What the trees are baked by, as one number: the sources of this
+/// program that they come from, and how many pixels a cell is where a
+/// ring hands over. The store keeps it with the trees, and another
+/// program's trees are made again: 11 s of all the processor's
+/// threads, after any change to these files, a comment as well. (A
+/// number to be changed by hand with the trees would be forgotten, and
+/// the trees drawn as they no longer are.)
+fn version() -> u64 {
+    let sources = [include_str!("bake.rs"), include_str!("trees.rs"), include_str!("land.rs"), include_str!("octree.rs"), include_str!("mesh.rs"), include_str!("rings.rs"), include_str!("terrain.rs")];
+    // (FNV-1a.)
+    let bytes = sources.iter().flat_map(|source| source.bytes()).chain(rings::pixels().to_le_bytes());
+    bytes.fold(0xCBF2_9CE4_8422_2325, |sum, byte| (sum ^ byte as u64).wrapping_mul(0x0100_0000_01B3))
+}
+
+/// The trees that the world's store lacks, as they are made and kept
+/// there, on threads of their own: as the game starts, before any land
+/// is made.
+pub struct Making {
+    /// Of each tree, in the order of `id`: still to be made (0), being made (1), or in the store (2).
+    trees: Arc<Vec<AtomicU8>>,
+    threads: Vec<std::thread::JoinHandle<fjall::Result<()>>>,
+    /// The tree the loading screen names, and since when (`says`).
+    named: Option<(usize, std::time::Instant)>,
+}
+
+impl Making {
+    /// Begins to make the trees the store lacks. None: it has them all.
+    pub fn start() -> Option<Making> {
+        crate::store::baked_by(version());
+        let trees: Arc<Vec<AtomicU8>> = Arc::new((0..count()).map(|id| AtomicU8::new(if crate::store::has_baked(id, HEAD) { 2 } else { 0 })).collect());
+        let lacks = trees.iter().filter(|state| state.load(Ordering::Relaxed) == 0).count();
+        if lacks == 0 {
+            return None;
+        }
+        println!("{lacks} of the {} baked trees are to be made", count());
+        let began = std::time::Instant::now();
+        // (One thread is left for drawing how far they are.)
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get() - 1).max(1);
+        let (next, at_work) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(threads)));
+        let thread = |_| {
+            let (trees, next, at_work) = (trees.clone(), next.clone(), at_work.clone());
+            std::thread::Builder::new().name("bake".into()).spawn(move || {
+                loop {
+                    let id = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(state) = trees.get(id) else { break };
+                    if state.compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+                        let (species, seed, stage) = tree_of(id);
+                        crate::store::keep_baked(id, bake(species, seed, stage))?;
+                        state.store(2, Ordering::Relaxed);
+                    }
+                }
+                // (The last of them to end sees to it that all is on the disk.)
+                if at_work.fetch_sub(1, Ordering::Relaxed) == 1 {
+                    crate::store::baked_whole()?;
+                    println!("made in {:.1} s", began.elapsed().as_secs_f64());
+                }
+                Ok(())
+            }).expect("a thread to make the trees")
+        };
+        let threads = (0..threads).map(thread).collect();
+        Some(Making { trees, threads, named: None })
+    }
+
+    /// Whether all of them are in the store. There is no game without
+    /// them: if they cannot be kept (the disk is full), that is said
+    /// and the program ends. (Here, by the thread that draws: ended by
+    /// several of those that make them at once, it fell over.)
+    pub fn over(&mut self) -> bool {
+        if self.threads.iter().any(|thread| !thread.is_finished()) {
+            return false;
+        }
+        // (Once one write has failed, all after it are refused: `Poisoned`. The one that failed says why.)
+        let failed = self.threads.drain(..).filter_map(|thread| thread.join().expect("the trees, made").err());
+        if let Some(error) = failed.min_by_key(|error| matches!(error, fjall::Error::Poisoned)) {
+            crate::refuse(format!("the trees cannot be kept in the world's store: {error}. They take 720 MB of the disk"));
+        }
+        true
+    }
+
+    /// How much is done, 0 to 1.
+    pub fn done(&self) -> f32 {
+        self.trees.iter().filter(|state| state.load(Ordering::Relaxed) == 2).count() as f32 / self.trees.len() as f32
+    }
+
+    /// Which tree is being made, for the loading screen: of those at
+    /// work on, the one begun last, and another no sooner than
+    /// `NAMED_FOR` later. (220 are made in 11 to 12 s, too many to
+    /// read. Each named until it was done, a fir or a tall oak stood
+    /// there for 3 to 4 s and a fern for a 100th.) The line is as long
+    /// whatever it names: it is drawn about its middle, and what comes
+    /// before the tree would move with each.
+    pub fn says(&mut self) -> String {
+        const NAMED_FOR: std::time::Duration = std::time::Duration::from_millis(500);
+        if self.named.is_none_or(|(_, since)| since.elapsed() >= NAMED_FOR) && let Some(id) = self.trees.iter().rposition(|state| state.load(Ordering::Relaxed) == 1) {
+            self.named = Some((id, std::time::Instant::now()));
+        }
+        let tree = |(species, seed, stage): (Species, u32, usize)| format!("{} - VERSION {seed} - {}", crate::viewer::name_of(species), trees::STAGE_NAMES[stage]);
+        let longest = (0..count()).map(|id| tree(tree_of(id)).len()).max().unwrap();
+        format!("BUILDING THE WORLD: GENERATING {:longest$}", self.named.map_or(String::new(), |(id, _)| tree(tree_of(id))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A grid's rows come back from what is kept of them as they were: of a trunk with wood well inside it, and of foliage.
+    #[test]
+    fn a_grids_rows_come_back_as_they_were() {
+        let tree = Arc::new(trees::grow(Species::Oak, 1, trees::STAGES[1]));
+        let s = rings::cell(GRIDS_FROM) as f32;
+        let (cx, cz) = (0, 0);
+        let column = crate::land::Column::alone(GRIDS_FROM, cx, cz, &tree, true, true);
+        let chunks: Vec<_> = column.chunks().map(|cy| ([cx, cy, cz], column.voxels(cy))).filter(|(_, voxels)| voxels.tree().is_some()).collect();
+        let (lo, hi) = (glam::IVec3::new(0, -8, 0), glam::IVec3::new(CHUNK, (tree.height / s) as i32, CHUNK));
+        let rows = rows_of(lo, hi, &chunks);
+        let wide = hi - lo + 1;
+        assert!(rows.lattice.len() > 10_000 && rows.stretches.iter().any(|stretch| stretch.at == SOLID) && rows.stretches.iter().any(|stretch| stretch.at != SOLID));
+        assert_eq!(Rows::from_kept(&rows.kept(), (wide.y * wide.z) as usize, rows.stretches.len(), rows.lattice.len()), rows);
+    }
+
+    /// A limb has no slit: it is one skin, all of it joined by its
+    /// triangles, and that skin is open round the limb's start (in the
+    /// wood it grows from) and round an end too thin to be closed, and
+    /// nowhere else.
+    #[test]
+    fn a_limb_is_one_skin_open_at_its_ends_alone() {
+        for species in Species::ALL {
+            let tree = trees::grow(species, 1, 1.0);
+            let whole = limbs(&tree, 0.0).1.len();
+            let (verts, idx) = tubes(&tree, 1);
+            // (Which skin each vertex is of: those joined by a triangle are of one.)
+            let mut skin: Vec<usize> = (0..verts.len()).collect();
+            fn of(skin: &mut [usize], mut v: usize) -> usize {
+                while skin[v] != v {
+                    skin[v] = skin[skin[v]];
+                    v = skin[v];
+                }
+                v
+            }
+            let mut edges: HashMap<(u32, u32), i32> = HashMap::new();
+            for t in idx.chunks(3) {
+                for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                    let (p, q) = (of(&mut skin, a as usize), of(&mut skin, b as usize));
+                    skin[p] = q;
+                    // (Two triangles that meet go along their edge opposite ways.)
+                    *edges.entry((a.min(b), a.max(b))).or_default() += if a < b { 1 } else { -1 };
+                }
+            }
+            assert_eq!((0..verts.len()).filter(|&v| skin[v] == v).count(), whole, "{species:?}: a limb is in more pieces than one");
+            for (&(a, b), _) in edges.iter().filter(|(_, n)| **n != 0) {
+                assert_eq!(verts[a as usize].pos, verts[b as usize].pos, "{species:?}: a limb is open along its length");
+                // (An end's ring goes on to one other ring alone.)
+                let on: std::collections::HashSet<_> = idx.chunks(3).filter(|t| t.contains(&a)).flatten().map(|&v| verts[v as usize].pos.map(f32::to_bits)).collect();
+                assert_eq!(on.len(), 2, "{species:?}: a limb is open between its ends");
+            }
+        }
+    }
+}

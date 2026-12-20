@@ -2,8 +2,10 @@
 //! what is wanted of either is read:
 //!
 //! - the world's: what was added by hand to the land as it is made,
-//!   shapes kept as octrees and changes like the player's. It comes
-//!   with the world and is only read while playing;
+//!   shapes kept as octrees and changes like the player's, and the
+//!   baked trees (bake.rs), which the game makes there as it starts if
+//!   they are not. It comes with the world and is only read while
+//!   playing;
 //! - the save: what the player has changed, and where they are. One
 //!   save for now.
 //!
@@ -30,11 +32,14 @@
 //! 41 m. The shapes themselves are few and are all listed in memory
 //! (`Stored`: the box each is in and the levels it is kept at), so
 //! land away from any of them asks the disk nothing.
+//!
+//! All of it is compressed (lz4), each block or each large value by
+//! itself.
 
 use crate::edits::{Edit, Shape};
 use crate::trees::{Planted, Species};
 use std::collections::HashMap;
-use fjall::{Database, Keyspace, KeyspaceCreateOptions, PersistMode};
+use fjall::{CompressionType, Database, Keyspace, KeyspaceCreateOptions, KvSeparationOptions, PersistMode, Slice, config::CompressionPolicy};
 use glam::{DVec3, IVec3};
 use std::sync::{OnceLock, RwLock};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -99,6 +104,9 @@ struct Store {
 
 static WORLD: OnceLock<Store> = OnceLock::new();
 static SAVE: OnceLock<Store> = OnceLock::new();
+/// The world's store as it is on the disk, and the baked trees in it (`baked_by`).
+static WORLD_DISK: OnceLock<Database> = OnceLock::new();
+static BAKED: OnceLock<Keyspace> = OnceLock::new();
 /// The changes made now are the world's, not the player's (`--edit-world`).
 static EDITING_WORLD: AtomicBool = AtomicBool::new(false);
 
@@ -218,10 +226,18 @@ fn write(db: Database, edits: Keyspace, shapes: Keyspace, list: Keyspace, trees:
     }
 }
 
-/// Opens the store in folder `dir`, made if it is not there: the world's, or the save. Says so if it cannot.
-pub fn open(dir: &std::path::Path, world: bool) {
+/// How all that is kept is kept: compressed from the first. (The
+/// library leaves what was written last as it is, until enough has been
+/// written after it to move it on twice: nearly all of a store as small
+/// as a save. A store made before keeps to what it was made with.)
+fn small() -> KeyspaceCreateOptions {
+    KeyspaceCreateOptions::default().data_block_compression_policy(CompressionPolicy::all(CompressionType::Lz4))
+}
+
+/// Opens the store in folder `dir`, made if it is not there: the world's, or the save. An error says what is wrong with it.
+pub fn open(dir: &std::path::Path, world: bool) -> Result<(), String> {
     let opened = Database::builder(dir).open().and_then(|db| {
-        let keyspace = |name: &str| db.keyspace(name, KeyspaceCreateOptions::default);
+        let keyspace = |name: &str| db.keyspace(name, small);
         // (The changes were first kept by square alone, in "edits": those are brought over, each to its class.)
         let (edits, old) = (keyspace("edits by size")?, keyspace("edits")?);
         for (key, value) in old.iter().filter_map(|kept| kept.into_inner().ok()) {
@@ -232,23 +248,86 @@ pub fn open(dir: &std::path::Path, world: bool) {
             }
         }
         old.clear()?;
+        if world {
+            let _ = WORLD_DISK.set(db.clone());
+        }
         Ok((edits, keyspace("shapes")?, keyspace("shape list")?, keyspace("trees")?, keyspace("state")?, db))
     });
-    match opened {
-        Ok((edits, shapes, list, trees, state, db)) => {
-            let listed = list.iter().filter_map(|kept| kept.into_inner().ok()).filter_map(|(id, bytes)| stored_from(&id, &bytes)).collect();
-            let mut planted = (HashMap::<_, Vec<Planted>>::new(), 0);
-            for tree in trees.iter().filter_map(|kept| kept.value().ok()).filter_map(|bytes| planted_from(&bytes)) {
-                planted.0.entry(plot(tree.x, tree.z)).or_default().push(tree);
-                planted.1 += 1;
-            }
-            let (write_to, waiting) = channel();
-            let (e, sh, st) = (edits.clone(), shapes.clone(), state.clone());
-            std::thread::Builder::new().name("store".into()).spawn(move || write(db, e, sh, list, trees, st, waiting)).expect("a thread to write a store");
-            let _ = if world { &WORLD } else { &SAVE }.set(Store { edits, shapes, listed: RwLock::new(listed), planted: RwLock::new(planted), state, write: write_to });
-        }
-        Err(error) => eprintln!("no store in {}: {error}. {}", dir.display(), if world { "The world is the land alone." } else { "Nothing will be kept." }),
+    let (edits, shapes, list, trees, state, db) = opened.map_err(|error| match error {
+        fjall::Error::Locked => format!("{} is open in another karst8", dir.display()),
+        error => format!("{} cannot be opened: {error}", dir.display()),
+    })?;
+    let listed = list.iter().filter_map(|kept| kept.into_inner().ok()).filter_map(|(id, bytes)| stored_from(&id, &bytes)).collect();
+    let mut planted = (HashMap::<_, Vec<Planted>>::new(), 0);
+    for tree in trees.iter().filter_map(|kept| kept.value().ok()).filter_map(|bytes| planted_from(&bytes)) {
+        planted.0.entry(plot(tree.x, tree.z)).or_default().push(tree);
+        planted.1 += 1;
     }
+    let (write_to, waiting) = channel();
+    let (e, sh, st) = (edits.clone(), shapes.clone(), state.clone());
+    std::thread::Builder::new().name("store".into()).spawn(move || write(db, e, sh, list, trees, st, waiting)).expect("a thread to write a store");
+    let _ = if world { &WORLD } else { &SAVE }.set(Store { edits, shapes, listed: RwLock::new(listed), planted: RwLock::new(planted), state, write: write_to });
+    Ok(())
+}
+
+/// A part of a baked tree: which tree, then which part of it (bake.rs).
+fn baked_key(tree: usize, part: u8) -> [u8; 3] {
+    let [high, low] = (tree as u16).to_be_bytes();
+    [high, low, part]
+}
+
+fn trees_baked() -> &'static Keyspace {
+    BAKED.get().expect("the baked trees' part of the world's store, open")
+}
+
+/// Opens the baked trees' part of the world's store. They are by
+/// `version`: those it has from another are taken off the disk first.
+///
+/// (With their folder, which goes as soon as nothing has it open, or
+/// the next time the store is opened. Emptied, the folder kept the old
+/// files until then: 1240 to 1400 MB from each making to the next
+/// start, for 660 to 750.)
+pub fn baked_by(version: u64) {
+    let open = || {
+        let db = WORLD_DISK.get().expect("the world's store, open");
+        // (Each part of a tree in files of its own kind, 64 MB of them to a file, not among the keys: what
+        // is there is moved no more as more is written.)
+        let trees = || db.keyspace("baked trees", || small().with_kv_separation(Some(KvSeparationOptions::default().compression(CompressionType::Lz4))));
+        let old = trees()?;
+        if old.get("version")?.is_some_and(|by| *by == version.to_le_bytes()) {
+            return Ok(old);
+        }
+        db.delete_keyspace(old)?;
+        let new = trees()?;
+        new.insert("version", version.to_le_bytes())?;
+        Ok::<_, fjall::Error>(new)
+    };
+    BAKED.get_or_init(|| open().expect("write to the world's store"));
+}
+
+pub fn has_baked(tree: usize, part: u8) -> bool {
+    trees_baked().contains_key(baked_key(tree, part)).expect("read the world's store")
+}
+
+/// A part of a baked tree, which the store has.
+pub fn baked(tree: usize, part: u8) -> Slice {
+    trees_baked().get(baked_key(tree, part)).expect("read the world's store").unwrap_or_else(|| panic!("the world's store lacks part {part} of baked tree {tree}"))
+}
+
+/// Keeps the parts of a baked tree, in that order: the store has the
+/// last only if it has the others. (Written by whoever baked it, not by
+/// the thread that writes: that one's list has no end, and trees are
+/// made faster than a slow disk takes them.)
+pub fn keep_baked(tree: usize, parts: Vec<(u8, Vec<u8>)>) -> fjall::Result<()> {
+    parts.into_iter().try_for_each(|(part, bytes)| trees_baked().insert(baked_key(tree, part), bytes))
+}
+
+/// Sees to it that the trees baked are on the disk for good, and in
+/// their own files: what is only in the store's journal is read again
+/// whole each time it is opened.
+pub fn baked_whole() -> fjall::Result<()> {
+    trees_baked().rotate_memtable_and_wait()?;
+    WORLD_DISK.get().expect("the world's store, open").persist(PersistMode::SyncAll)
 }
 
 /// The squares a change is kept under: those of its class that its box reaches.

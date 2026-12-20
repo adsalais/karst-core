@@ -6,8 +6,9 @@ struct Hud {
     size: vec2<u32>,
     // 1: the readout, 2: the loading screen, 4: it is ready, 8: the
     // crosshair, 16: the colours are to be made ready for the screen here,
-    // 32: the clock, 128: the viewer's menu; and from 256, which line
-    // invites in from the loading screen (0 to 2).
+    // 32: the clock, 64: the loading screen says `ONCE`, 128: the
+    // viewer's menu; and from 256, which line invites in from the loading
+    // screen (0 to 2).
     flags: u32,
     frame: u32,
     done: f32,   // how much is loaded, 0 to 1
@@ -18,10 +19,11 @@ struct Hud {
     word: u32,        // which of WEATHER_WORDS says it
     picked: u32,      // which line of the viewer's menu is chosen
     scroll: u32,      // and how many lines it is turned down
-    sliders: vec4<u32>,   // x: how many sliders there are
+    sliders: vec4<u32>,   // x: how many sliders there are, y: how many characters `says` has
     kinds: array<vec4<u32>, 2>,   // which each is: its name in SLIDER_NAMES, its ticks in SLIDER_PARTS
     along: array<vec4<f32>, 2>,   // how far along its knob is, 0 to 1
     readout: array<vec4<u32>, READOUT_COLS * READOUT_ROWS / 4u>,
+    says: array<vec4<u32>, SAYS_MOST / 4u>,   // what the loading screen's bar is of
 };
 @group(0) @binding(0) var<uniform> hud: Hud;
 @group(0) @binding(1) var scene: texture_2d<f32>;
@@ -196,9 +198,10 @@ fn title(x: i32, y: i32) -> f32 {
         let k = gx / (4 * sc);
         return f32(glyph(select(FONT[NAME[k]], BIG_K, NAME[k] == 20u), gx - k * 4 * sc, gy, sc));
     }
-    // Under the name, the bar; or, once ready, the invitation to come in, pulsing slowly.
+    // Under the name, the bar, with room for two lines of lettering over it; or, once ready, the invitation to come in, pulsing slowly.
+    let ks = max(h / 300, 2);
     let half = (h * 3) / 10;
-    let by = top + 8 * sc;
+    let by = top + 5 * sc + 22 * ks;
     let thick = max(sc / 3, 2);
     if ((hud.flags & 4u) != 0u) {
         let ex = x - (w / 2 - (ENTER_LEN * 4 * thick) / 2);
@@ -209,8 +212,21 @@ fn title(x: i32, y: i32) -> f32 {
     } else if (y >= by && y < by + thick && abs(x - w / 2) <= half) {
         return select(0.22, 1.0, f32(x - (w / 2 - half)) <= hud.done * f32(2 * half));
     }
+    // Over the bar, what it is of.
+    let said = i32(hud.sliders.y);
+    let sx = x - (w / 2 - said * 2 * ks);
+    if (sx >= 0 && sx < said * 4 * ks) {
+        let k = sx / (4 * ks);
+        if (glyph(FONT[hud.says[k / 4][k % 4]], sx % (4 * ks), y - (by - 8 * ks), ks)) {
+            return 0.9;
+        }
+    }
+    // And over that, while the world is built, that it is built once.
+    let ox = x - (w / 2 - ONCE_LEN * 2 * ks);
+    if ((hud.flags & 64u) != 0u && ox >= 0 && ox < ONCE_LEN * 4 * ks && glyph(FONT[ONCE[ox / (4 * ks)]], ox % (4 * ks), y - (by - 16 * ks), ks)) {
+        return 0.6;
+    }
     // And the keys, under the bar.
-    let ks = max(h / 300, 2);
     let kx = x - (w / 2 - (KEYS_COLS * 4 * ks) / 2);
     let ky = y - (by + 4 * sc);
     if (kx < 0 || ky < 0 || kx >= KEYS_COLS * 4 * ks || ky >= KEYS_LINES * 8 * ks) {

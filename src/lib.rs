@@ -1,7 +1,7 @@
 //! Karst8: Karst's world on rings of octree steps.
 //!
 //! Keys
-//!   Click or Tab   turn mouse look on      Esc or Tab  free the mouse
+//!   Click          turn mouse look on      Esc or Tab  free the mouse and show the world's sliders
 //!   WASD           move (Shift: faster)    F  walk / fly
 //!   Walking:       Space jumps
 //!   Flying:        W / S go the way the camera looks (the mouse steers,
@@ -18,7 +18,7 @@
 //!   T              the frames blended into one another (steadier) / each as it is drawn
 //!   X              the exposure follows how bright the picture is / stays as it is
 //!   F1             readout (frame time, the mesh and light passes' time, triangles, memory)
-//!   (The loading screen lists them too: `hud::KEYS`.)
+//!   (The loading screen lists those one plays with: `hud::KEYS`.)
 //!
 //! Options
 //!   --cam " x,y,z,yaw,pitch"   where from: x and z in metres, y metres above
@@ -36,7 +36,7 @@
 //!   --plant "kind,x,z,seed,age,clear"  first plants a tree in the world (--world), kept there: of
 //!                              that kind (oak, fir, tall-oak, ginkgo, maple, cherry, birch, pine,
 //!                              bush, juniper, fern), its foot at x, z (metres), the one of its
-//!                              kind that seed gives (a whole number, 1 if not said), that old (0
+//!                              kind that seed gives (1 to 5, then the same ones turned a quarter, 1 if not said), that old (0
 //!                              to 1, full grown if not said), and the land's own trees kept that
 //!                              many metres from it (4 if not said)
 //!   --forest N --spacing M     a wood to try things on, in place of the land's own trees: N trees round the start, one to a square
@@ -44,8 +44,10 @@
 //!   --save DIR                 the folder the game is kept in: what was dug and built, and where
 //!                              the player is. In a window it is karst8/save in the user's data
 //!                              folder if not said; without a window nothing is kept if not said
-//!   --world DIR                the folder of what was added to the world by hand: shapes kept as
-//!                              octrees, and changes. None if not said: the world is the land alone
+//!   --world DIR                the folder of the world's own store: the baked trees, which are made there
+//!                              as the game starts if it has not got them (11 s), and what was added to the
+//!                              world by hand, shapes kept as octrees and changes. karst8/world in the
+//!                              user's data folder if not said. One game at a time has it open
 //!   --edit-world               what is dug and built now is the world's, kept there, not the player's
 //!   --arch " x,z,span,cell"    first adds an arch of rock that wide (metres) to the world, standing
 //!                              at x, z, kept in cells of that many cm at the finest (a power of
@@ -68,17 +70,20 @@
 //!   --fixed-exposure           the light shown as it is, whatever the picture's brightness
 //!   --overlay                  with the readout
 //!   --ui                       with the clock and the sliders
-//!   --loading F                with the loading screen at F done (0 to 1; 1: ready)
+//!   --loading F                with the loading screen at F done (0 to 1; 1: ready). Where trees are
+//!                              still to be made: as it is once F of them are there, and no further
 //!   --dig / --build            a click first, where the middle of the picture looks: a hole, or a block
 //!   --brush CM                 with the brush that size (20 if not said)
 //!   --run M_PER_S --metres M   first go forward that far at that speed, on
 //!                              foot, in real time, and say how the loading kept up
 //!   --back                     with --run: and back again the same way
 
+mod bake;
 mod clouds;
 mod compact;
 mod detail;
 mod edits;
+mod forest;
 mod game;
 mod gpu;
 mod ground;
@@ -201,9 +206,19 @@ fn picture(start: Start, args: &[String], file: &str) {
     let (width, height) = (arg(args, "--width").unwrap_or(1280), arg(args, "--height").unwrap_or(720));
     let mut game = start.game(height);
     let mut r = gpu::Renderer::new(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()), None, width, height, game.streamer.width);
-    let started = Instant::now();
+    game.take_trees();
+    let mut started = Instant::now();
     while !game.ready() {
         game.draw(&mut r, 0.0);
+        // (Making the trees is no part of the load: it says by itself how long it took.)
+        if let Some(making) = &game.making {
+            started = Instant::now();
+            if arg(args, "--loading").is_some_and(|asked: f32| making.done() >= asked) {
+                write_png(file, width, height, &r.read_image());
+                println!("wrote {file}, with {:.0} in 100 of the trees there", making.done() * 100.0);
+                return;
+            }
+        }
         // (Waits for the frame to be drawn, as a window waits for the
         // screen. Without it frames were sent faster than the card
         // drew them once a frame took it longer than this loop, and
@@ -314,6 +329,10 @@ fn picture(start: Start, args: &[String], file: &str) {
         drawn = game.draw(&mut r, 1.0 / 60.0);
     }
     println!("drew {} chunks, {:.2} M triangles; {} chunks hidden behind nearer ones", drawn.chunks, drawn.triangles as f64 / 1e6, drawn.hidden);
+    if let Some(forest) = &game.forest {
+        println!("baked trees: {} drawn, {} of them as far pictures, {:.0} MB of their meshes on the graphics card and {:.0} MB of pictures, {:.2} ms a frame to sort them; {:.0} MB of their grids read for the land's octrees", drawn.trees, forest.far(), forest.bytes as f64 / 1e6, (bake::count() * bake::FAR_BYTES) as f64 / 1e6, forest.took, bake::grids_read() as f64 / 1e6);
+        println!("by level, trees and thousands of triangles: {}", forest.by_level().iter().map(|(trees, triangles)| format!("{trees}/{}", triangles / 1000)).collect::<Vec<_>>().join(" "));
+    }
     if let Some([mesh, light, display]) = r.pass_ms() {
         println!("the graphics card's time: mesh pass {mesh:.2} ms, light pass {light:.2} ms, display pass {display:.2} ms");
     }
@@ -363,13 +382,12 @@ pub fn run(viewer: bool) {
     }
     // The save: the game's own in a window, and none without one, unless a folder is named.
     let picture_asked = flag(&args, "--screenshot");
-    let folder = arg::<String>(&args, "--save").map(std::path::PathBuf::from).or_else(|| {
-        let data = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).or_else(|| Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))?;
-        (!viewer && !picture_asked).then(|| data.join("karst8/save"))
-    });
+    let data = || std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).or_else(|| Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".local/share"))).map(|data| data.join("karst8"));
+    let folder = arg::<String>(&args, "--save").map(std::path::PathBuf::from).or_else(|| data().filter(|_| !picture_asked).map(|data| data.join("save")));
     // The world's own store, before any land is made: what is in it is part of the land.
-    if let Some(folder) = arg::<String>(&args, "--world").map(std::path::PathBuf::from).filter(|_| !viewer) {
-        store::open(&folder, true);
+    if !viewer {
+        let world = arg::<String>(&args, "--world").map(std::path::PathBuf::from).or_else(|| data().map(|data| data.join("world")));
+        store::open(&world.unwrap_or_else(|| refuse("--world: where the world is kept has to be said, there is no home folder".into())), true).unwrap_or_else(|said| refuse(said));
         if flag(&args, "--edit-world") {
             store::edit_world();
         }
@@ -388,14 +406,16 @@ pub fn run(viewer: bool) {
         match (kind, number(1, f64::NAN), number(2, f64::NAN), number(3, 1.0), number(4, 1.0), number(5, 4.0)) {
             (Some(species), Some(x), Some(z), Some(seed), Some(age), Some(clear)) if x.is_finite() && z.is_finite() => {
                 let planted = store::plant(trees::Planted { species, seed: seed as u32, age: age as f32, x: x * 100.0, z: z * 100.0, clear: clear as f32 * 100.0 });
-                assert!(planted, "--plant needs --world: the tree is kept there");
+                assert!(planted, "--plant is for the game: the tree is kept in its world");
                 store::world_written();
             }
             _ => panic!("--plant wants kind,x,z and may have seed,age,clear: not {tree}"),
         }
     }
     if let Some(folder) = folder.filter(|_| !viewer) {
-        store::open(&folder, false);
+        if let Err(said) = store::open(&folder, false) {
+            eprintln!("{said}. Nothing will be kept.");
+        }
         // (Where it says, not where the save does, if a place is asked for.)
         start.resume = !flag(&args, "--cam");
     }

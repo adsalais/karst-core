@@ -85,6 +85,11 @@ impl Entry {
     }
 }
 
+/// What a species is called, as the menu writes it.
+pub fn name_of(species: Species) -> &'static str {
+    MENU.iter().find_map(|entry| matches!(entry, Entry::Tree(_, of) if *of == species).then(|| entry.name().trim())).unwrap_or("")
+}
+
 /// The menu: a new texture or tree is a line here, and nothing else.
 pub const MENU: [Entry; 19] = [
     Entry::Heading("TEXTURES"),
