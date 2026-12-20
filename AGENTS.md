@@ -863,6 +863,14 @@ Tried and dropped:
   work. So: the rows made small, once the grids are compressed. Read
   from the disk for the first time, 137 MB are 128 to 136 ms and 25 MB
   18 to 21 ms: compressed, they are there sooner.
+- A baked tree's leaf cards kept once for all its levels, 16 bytes each,
+  their corners made by the shader (each level has its own now, every
+  card four corners of 20 bytes and six indices, and every card of a
+  level is in the levels before it too). Made, measured, and not kept.
+  On disk 282 MB for 860. On the graphics card 79 MB of trees' meshes
+  for 257 to 260 after 200 m through the crowns at 8 m/s, but 43 MB of
+  them are there from the start whatever is near: 52 MB for 33 at the
+  foot of one oak. The mesh pass and the load were no shorter.
 
 Weighed and not made:
 
