@@ -90,6 +90,8 @@ pub struct Game {
     fresh: Player,
     /// How long ago the player was last kept in the save (s).
     kept: f32,
+    /// Where the eye was when the changes far from it were last taken out of the memory (`edits::forget_far`).
+    forgot: DVec3,
     /// The readout is shown.
     pub readout: bool,
     /// The mark at the middle of the window is shown.
@@ -132,7 +134,7 @@ impl Game {
     pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), height: u32, pixels: f32, loaded: usize, cache: (usize, u64)) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
         let eye = DVec3::new(x, ground(x, z) + above * 100.0, z);
-        Game { handing: Vec::new(), making: None, forest: None, saved: false, erasing: false, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(ring_width(height, pixels), loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels(ring_width(height, pixels)))), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
+        Game { handing: Vec::new(), making: None, forest: None, saved: false, erasing: false, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(ring_width(height, pixels), loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels(ring_width(height, pixels)))), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
     }
 
     /// Takes the land's trees from what was baked of them, in the
@@ -441,6 +443,10 @@ impl Game {
         }
         if self.making.is_none() {
             self.streamer.set_camera(self.eye, self.hand_over);
+            if self.forgot.distance(self.eye) >= edits::FORGET_EACH {
+                self.forgot = self.eye;
+                edits::forget_far(self.eye, self.streamer.width);
+            }
             // (While it loads, nearly all of each frame goes to taking in chunks: the world is not drawn until it is all there.)
             self.streamer.pump(r, Duration::from_millis(if self.loading { 40 } else { 4 }));
         }

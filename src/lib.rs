@@ -407,7 +407,7 @@ pub fn run(viewer: bool) {
             (Some(species), Some(x), Some(z), Some(seed), Some(age), Some(clear)) if x.is_finite() && z.is_finite() => {
                 let planted = store::plant(trees::Planted { species, seed: seed as u32, age: age as f32, x: x * 100.0, z: z * 100.0, clear: clear as f32 * 100.0 });
                 assert!(planted, "--plant is for the game: the tree is kept in its world");
-                store::world_written();
+                store::written(false);
             }
             _ => panic!("--plant wants kind,x,z and may have seed,age,clear: not {tree}"),
         }

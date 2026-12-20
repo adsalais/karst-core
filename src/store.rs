@@ -22,7 +22,8 @@
 //! large changes alone; and the squares of a class are 32 of its cells
 //! wide, 20 m at least, so that a change reaches few of them and a
 //! column of land few too. They are read a region of 64 by 64 squares
-//! at a time (`region`), as the land round it is made.
+//! at a time (`region`), as the land round it is made, and leave the
+//! memory again when the camera is far from it (`edits::forget_far`).
 //!
 //! A shape kept as octrees is in chunks, each under the shape's
 //! number, then its level, then its place (`shape_key`): a chunk of
@@ -383,10 +384,21 @@ pub fn classes() -> u32 {
 /// How many squares of its class a region is wide: 1.3 km at least.
 const REGION: i32 = 64;
 
+/// How wide the regions of a class are (cm).
+pub fn region_side(class: u8) -> i64 {
+    side(class) as i64 * REGION as i64
+}
+
+/// The region a square is in.
+pub fn region_of((class, x, z): Square) -> Square {
+    (class, x.div_euclid(REGION), z.div_euclid(REGION))
+}
+
 /// The regions of a class that the box from `lo` to `hi` (cm) reaches.
 pub fn regions_in(class: u8, lo: IVec3, hi: IVec3) -> impl Iterator<Item = Square> {
-    let side = side(class) * REGION;
-    (lo.z.div_euclid(side)..=hi.z.div_euclid(side)).flat_map(move |z| (lo.x.div_euclid(side)..=hi.x.div_euclid(side)).map(move |x| (class, x, z)))
+    let side = region_side(class);
+    let (lo, hi) = (lo.as_i64vec3(), hi.as_i64vec3());
+    (lo.z.div_euclid(side)..=hi.z.div_euclid(side)).flat_map(move |z| (lo.x.div_euclid(side)..=hi.x.div_euclid(side)).map(move |x| (class, x as i32, z as i32)))
 }
 
 /// All the changes kept in a region, each under its square: with each,
@@ -493,10 +505,15 @@ pub fn clear_of_planted(x: f64, z: f64) -> bool {
     planted((x - PLOT, z - PLOT), (x + PLOT, z + PLOT)).iter().all(|tree| (tree.x - x).hypot(tree.z - z) > tree.clear as f64)
 }
 
-/// Waits until all that was handed to the world's store is written.
-pub fn world_written() {
+/// Whether the changes made now are kept in a store: it can be asked for them again.
+pub fn keeps_edits() -> bool {
+    store(players()).is_some()
+}
+
+/// Waits until all that was handed to the save, or to the world's store, is written.
+pub fn written(players: bool) {
     let (done, wait) = channel();
-    send(false, Write::Done(done));
+    send(players, Write::Done(done));
     let _ = wait.recv();
 }
 

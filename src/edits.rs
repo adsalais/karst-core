@@ -12,11 +12,13 @@
 //!
 //! With a store open (store.rs) the list is kept there, the player's
 //! changes in the save and the world's own in the world's store, and
-//! read from there a region at a time as the land round it is made.
+//! read from there a region at a time as the land round it is made. The
+//! regions far from the camera leave the memory again (`forget_far`).
 
+use crate::rings;
 use crate::store::{self, Square};
-use glam::{IVec3, Vec3};
-use std::collections::{BTreeMap, HashSet};
+use glam::{DVec3, IVec3, Vec3};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::RwLock;
 
 /// The largest a shape may be (cm): `Edit::size`.
@@ -92,10 +94,13 @@ impl Edit {
     }
 }
 
-/// The changes that have been asked for so far, under the squares they
-/// reach (`store::Square`): each with whether it is the player's (not
-/// the world's) and its number, which say the order they apply in: the
-/// world's first, each lot as it was made. With a store open
+/// A change as it is kept: whether it is the player's (not the world's)
+/// and its number, which say the order they apply in, the world's
+/// first, each lot as it was made.
+type Kept = (bool, u64, Edit);
+
+/// The changes that have been asked for, a region at a time, and in it
+/// under the squares they reach (`store::Square`). With a store open
 /// (store.rs), a region is read from it the first time any of it is
 /// wanted, and what is added or taken out is kept there too.
 ///
@@ -108,9 +113,8 @@ impl Edit {
 /// for 7.8 s without.
 #[derive(Default)]
 struct Log {
-    squares: BTreeMap<Square, Vec<(bool, u64, Edit)>>,
-    /// The regions that have been read.
-    read: HashSet<Square>,
+    /// The regions that have been read, each with those of its squares that have a change in them.
+    regions: HashMap<Square, BTreeMap<Square, Vec<Kept>>>,
     /// The classes there is any change of, a bit each.
     classes: u32,
     /// The next change's number, and what it was when the program started.
@@ -132,15 +136,14 @@ impl Log {
 
     /// The regions still to be read for a box and cells `cell` wide.
     fn unread(&self, lo: IVec3, hi: IVec3, cell: i32) -> impl Iterator<Item = Square> {
-        self.classes(cell).flat_map(move |class| store::regions_in(class, lo, hi)).filter(|region| !self.read.contains(region))
+        self.classes(cell).flat_map(move |class| store::regions_in(class, lo, hi)).filter(|region| !self.regions.contains_key(region))
     }
 
     fn read(&mut self, lo: IVec3, hi: IVec3, cell: i32) {
         for region in self.unread(lo, hi, cell).collect::<Vec<_>>() {
-            for (square, change) in store::region(region) {
-                self.squares.entry(square).or_default().push(change);
-            }
-            self.read.insert(region);
+            let mut squares = BTreeMap::<_, Vec<_>>::new();
+            store::region(region).for_each(|(square, change)| squares.entry(square).or_default().push(change));
+            self.regions.insert(region, squares);
         }
     }
 
@@ -160,7 +163,7 @@ impl Log {
                 continue;
             }
             for square in store::squares_in(under, lo, hi).collect::<Vec<_>>() {
-                let Some(there) = self.squares.get_mut(&square) else { continue };
+                let Some(there) = self.regions.get_mut(&store::region_of(square)).and_then(|squares| squares.get_mut(&square)) else { continue };
                 there.retain(|&(theirs, number, before)| {
                     let covered = theirs == players && before.covered_by(&edit);
                     if covered {
@@ -171,7 +174,7 @@ impl Log {
             }
         }
         for square in store::squares_of(&edit) {
-            self.squares.entry(square).or_default().push((players, number, edit));
+            self.regions.entry(store::region_of(square)).or_default().entry(square).or_default().push((players, number, edit));
             store::keep_edit(players, square, number, Some(edit));
         }
     }
@@ -182,12 +185,13 @@ impl Log {
     }
 
     /// The same, each with whether it is the player's and its number.
-    fn numbered(&self, lo: IVec3, hi: IVec3, cell: i32) -> Vec<(bool, u64, Edit)> {
+    fn numbered(&self, lo: IVec3, hi: IVec3, cell: i32) -> Vec<Kept> {
         let mut found = Vec::new();
         for class in self.classes(cell) {
             let side = store::side(class);
             let (from, to) = ((lo.x.div_euclid(side), lo.z.div_euclid(side)), (hi.x.div_euclid(side), hi.z.div_euclid(side)));
-            let squares = self.squares.range((class, from.0, from.1)..=(class, to.0, to.1)).filter(|((_, _, z), _)| (from.1..=to.1).contains(z));
+            let regions = store::regions_in(class, lo, hi).filter_map(|region| self.regions.get(&region));
+            let squares = regions.flat_map(|squares| squares.range((class, from.0, from.1)..=(class, to.0, to.1))).filter(|((_, _, z), _)| (from.1..=to.1).contains(z));
             found.extend(squares.flat_map(|(_, changes)| changes).copied().filter(|(_, _, edit)| edit.reaches(lo, hi)));
         }
         found.sort_unstable_by_key(|&(players, number, _)| (players, number));
@@ -195,11 +199,21 @@ impl Log {
         found
     }
 
+    /// Takes out the regions further than `kept` from `eye` along x or z (cm, for each class).
+    fn take_far(&mut self, eye: DVec3, kept: &dyn Fn(u8) -> f64) -> Vec<BTreeMap<Square, Vec<Kept>>> {
+        let far = |&(class, x, z): &Square| {
+            let side = store::region_side(class) as f64;
+            let off = |at: i32, eye: f64| (at as f64 * side - eye).max(eye - (at + 1) as f64 * side);
+            off(x, eye.x).max(off(z, eye.z)) > kept(class)
+        };
+        self.regions.extract_if(|region, _| far(region)).map(|(_, squares)| squares).collect()
+    }
+
     /// See `left_standing`.
     fn left_standing(&self, x: i32, ground: i32, z: i32) -> bool {
         let (under, over) = (IVec3::new(x, ground - FOOT, z), IVec3::new(x, ground + FOOT, z));
         // (Those made since the program started do not count: of the lot that is being added to, the later numbers.)
-        let then = |&(players, number, _): &(bool, u64, Edit)| players != store::players() || number < self.started;
+        let then = |&(players, number, _): &Kept| players != store::players() || number < self.started;
         let (mut ground_there, mut covered) = (true, false);
         for (_, _, edit) in self.numbered(under, over, 1).into_iter().filter(then) {
             let holds = |p: IVec3| edit.distance((p - edit.at).as_vec3()) <= 0.0;
@@ -236,6 +250,38 @@ pub fn add(edit: Edit) {
 /// cells `cell` cm wide (`Edit::shows`), in the order they apply.
 pub fn reaching(lo: IVec3, hi: IVec3, cell: i32) -> Vec<Edit> {
     with(lo, hi, cell, |log| log.reaching(lo, hi, cell))
+}
+
+/// How far the camera goes between two calls of `forget_far` (cm).
+pub const FORGET_EACH: f64 = 100_000.0;
+
+/// Takes out of the memory the changes that no land round `eye` asks
+/// for, in windows `width` chunks wide: they are read from the store
+/// again if the camera comes back. On a thread of its own, which waits
+/// for the store: what was made just before must have been written.
+///
+/// Land asks for the changes of a class in the rings whose cells show
+/// them, and for all of them as far as it shows trees: 7.2 km with
+/// windows 44 wide. (With a million changes in the 9 km round the start,
+/// 530 000 of them are in the memory there, and none 100 km away.)
+pub fn forget_far(eye: DVec3, width: i32) {
+    // (With no store to ask, what is in the memory is all there is.)
+    if !store::keeps_edits() {
+        return;
+    }
+    let forget = move || {
+        let Some(made) = LOG.read().unwrap().as_ref().map(|log| log.next) else { return };
+        store::written(store::players());
+        let kept = |class: u8| {
+            let widest = crate::trees::shown_to_widest().max((1i64 << class) as f32);
+            let ring = (0..rings::RINGS).rev().find(|&l| rings::cell(l) as f32 <= widest).unwrap_or(0);
+            // (And the trees that reach into the last column, and the way to the next call.)
+            (width / 2 + 2) as f64 * rings::chunk_size(ring) as f64 + crate::trees::TALLEST as f64 + FORGET_EACH
+        };
+        // (Let go of once no one waits for the list. Not if a change was made meanwhile: the next time, then.)
+        let _far = LOG.write().unwrap().as_mut().filter(|log| log.next == made).map(|log| log.take_far(eye, &kept));
+    };
+    std::thread::Builder::new().name("edits".into()).spawn(forget).expect("start a thread");
 }
 
 /// How far under a tree's foot the ground must still be there, and how far over it nothing built, for the tree to stand (cm).
@@ -286,6 +332,28 @@ mod tests {
         // (In cells of 1.28 m the block of 10 cm does not count; the hole of 40 cm does.)
         assert_eq!(log.reaching(IVec3::splat(-50), IVec3::splat(50), 128), vec![edit(3, 40.0, Shape::Ball, None)]);
         assert!((edit(0, 10.0, Shape::Block, None).distance(Vec3::new(13.0, 14.0, 0.0)) - 5.0).abs() < 1e-5);
+    }
+
+    /// The regions far from the camera are taken out, each class's as far
+    /// as its own distance, and a region taken out is one to be read
+    /// again; those near keep what they have.
+    #[test]
+    fn what_is_far_is_forgotten_and_asked_for_again() {
+        let mut log = Log::default();
+        let hole = |km: i32, size: f32| Edit { at: IVec3::new(km * 100_000, 0, -km * 100_000), size, shape: Shape::Ball, material: None };
+        for (km, size) in [(0, 20.0), (30, 400.0), (30, 20.0), (-200, 400.0), (-200, 20.0)] {
+            log.add(hole(km, size));
+        }
+        for km in [0, 30, -200] {
+            log.read(hole(km, 1.0).at, hole(km, 1.0).at, 1);
+        }
+        let found = |log: &Log, km: i32| log.reaching(hole(km, 1.0).at, hole(km, 1.0).at, 1).len();
+        let kept = |class: u8| if class == hole(0, 20.0).class() { 1e6 } else { 5e6 };
+        assert_eq!([0, 30, -200].map(|km| found(&log, km)), [1, 2, 2]);
+        log.take_far(DVec3::ZERO, &kept);
+        assert_eq!([0, 30, -200].map(|km| found(&log, km)), [1, 1, 0]);
+        let unread = |log: &Log, km: i32| log.unread(hole(km, 1.0).at, hole(km, 1.0).at, 1).count();
+        assert_eq!([0, 30, -200].map(|km| unread(&log, km)), [0, 1, 2]);
     }
 
     /// A tree does not stand where the ground under its foot was dug

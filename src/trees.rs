@@ -2201,6 +2201,11 @@ pub fn layer_shown_to(layer: u8) -> f32 {
     LAYERS.get(layer as usize).map_or(512.0 * (crate::rings::pixels() / 2.0).min(1.0), shown_to)
 }
 
+/// The widest cells (cm) that show any tree.
+pub fn shown_to_widest() -> f32 {
+    LAYERS.iter().map(shown_to).fold(layer_shown_to(255), f32::max)
+}
+
 /// The baked trees of the box from (x0, z0) to (x1, z1) (cm), of
 /// the layers `wanted` (their places in `LAYERS`; 255: planted by hand): those whose feet are in it
 /// or, with `reach`, any that can reach into it in land with cells
