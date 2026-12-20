@@ -1076,9 +1076,17 @@ impl Streamer {
         })
     }
 
-    /// How many bytes the cache may hold, and the chunks parked on the graphics card.
-    pub fn room(&self) -> (usize, u64) {
-        (self.shared.cache.room, self.parked_room)
+    /// Begins again with nothing loaded: a new game, or another scene.
+    /// What was loaded goes off the graphics card at the next `pump`.
+    /// (It was dropped here alone, and the room of its meshes was never
+    /// given back: 55 MB more for each new game at the start.)
+    pub fn begin_again(&mut self) {
+        let new = Streamer::new(self.width, self.rings, self.shared.cache.room, self.parked_room);
+        let mut old = std::mem::replace(self, new);
+        // (The room in the list of octrees too is as it was, until they are let go of.)
+        std::mem::swap(&mut self.space, &mut old.space);
+        let shown = old.columns.drain().flat_map(|(_, stored)| stored.chunks.into_values());
+        self.gone.extend(shown.chain(old.parked.drain().map(|(_, chunk)| chunk)).chain(old.remade.drain().filter_map(|(_, chunk)| chunk)).chain(old.gone.drain(..)));
     }
 
     /// The bytes the parked chunks take on the graphics card.
