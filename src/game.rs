@@ -367,7 +367,7 @@ impl Game {
             Some(Entry::Tree(_, species)) => Some((species, self.tree.0, self.tree.1)),
             _ => None,
         });
-        self.streamer = Streamer::new(self.streamer.width, self.streamer.rings, self.streamer.room().0, self.streamer.room().1);
+        self.streamer.begin_again();
         self.loading = true;
     }
 
