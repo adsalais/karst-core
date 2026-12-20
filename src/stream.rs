@@ -155,6 +155,8 @@ type Place = (usize, i32, i32, i32);
 struct Cache {
     cubes: Mutex<HashMap<Place, Arc<Cube>>>,
     columns: Mutex<HashMap<Key, Arc<Column>>>,
+    /// Those of them whose land is kept (`let_go`).
+    lands: Mutex<HashSet<Key>>,
     /// The columns being made, each held by the thread that makes it (`column`).
     making: Mutex<HashMap<Key, Arc<Mutex<()>>>>,
     /// The bytes its cubes take, and how many it may hold.
@@ -192,7 +194,7 @@ fn reach_of_column((l, cx, cz): Key) -> (IVec3, IVec3) {
 
 impl Cache {
     fn new(room: usize, wooded: bool) -> Cache {
-        Cache { cubes: Mutex::default(), columns: Mutex::default(), making: Mutex::default(), bytes: 0.into(), room, settled: 0.into(), asked: 0.into(), made: 0.into(), edits: RwLock::default(), wooded }
+        Cache { cubes: Mutex::default(), columns: Mutex::default(), lands: Mutex::default(), making: Mutex::default(), bytes: 0.into(), room, settled: 0.into(), asked: 0.into(), made: 0.into(), edits: RwLock::default(), wooded }
     }
 
     /// Whether a change by hand has reached the box from `lo` to `hi`,
@@ -274,13 +276,38 @@ impl Cache {
                 self.made(&column, (l, cx, cy, cz));
             }
             *column.land.lock().unwrap() = None;
+        } else {
+            self.lands.lock().unwrap().insert((l, cx, cz));
         }
         column
     }
 
     /// The land of a column, made again if it was let go.
     fn land(&self, column: &Column, (l, cx, cz): Key) -> Arc<land::Column> {
-        column.land.lock().unwrap().get_or_insert_with(|| Arc::new(land::Column::new_as(l, cx, cz, self.wooded))).clone()
+        let again = || {
+            self.lands.lock().unwrap().insert((l, cx, cz));
+            Arc::new(land::Column::new_as(l, cx, cz, self.wooded))
+        };
+        column.land.lock().unwrap().get_or_insert_with(again).clone()
+    }
+
+    /// Lets go of the land of the columns of ring `l` no longer kept.
+    /// That of the columns just before those kept stays: their meshes
+    /// join them.
+    ///
+    /// (Only the columns that have their land are gone through. All those
+    /// ever made were, each time the camera had moved an eighth of a
+    /// chunk: 2.9 ms a frame as a flight at 30 m/s began, 23 ms after
+    /// 2.5 km of it, for 1.5 and 2.1.)
+    fn let_go(&self, l: usize, eye: DVec3, hand_over: f32) {
+        self.lands.lock().unwrap().retain(|key| {
+            if key.0 != l || (0..4).any(|n| rings::kept(l, key.1 + (n & 1), key.2 + (n >> 1), eye, hand_over)) {
+                return true;
+            }
+            let column = self.columns.lock().unwrap().get(key).cloned();
+            // (Held by a thread that is making it: the next time.)
+            column.is_some_and(|column| column.land.try_lock().map(|mut land| *land = None).is_err())
+        });
     }
 
     fn cube(&self, place: Place) -> Arc<Cube> {
@@ -357,6 +384,9 @@ impl Cache {
             }
             self.forget(&cubes.remove(&place).unwrap());
         }
+        // (And the columns none of whose cubes are left: what they say is worked out again.)
+        let left: HashSet<Key> = cubes.keys().map(|&(l, cx, _, cz)| (l, cx, cz)).collect();
+        self.columns.lock().unwrap().retain(|&(l, cx, cz), _| left.contains(&(l, cx, cz)) || rings::kept(l, cx, cz, eye, hand_over) || rings::kept(l, cx + 1, cz + 1, eye, hand_over));
         self.settled.store(self.bytes.load(Relaxed), Relaxed);
     }
 }
@@ -860,12 +890,8 @@ impl Streamer {
                     queue.jobs.push((*key, lacks));
                 }
             }
-            // (The land of a column no longer kept is let go. That of the columns just before those kept stays: their meshes join them.)
-            for (&(_, cx, cz), column) in shared.cache.columns.lock().unwrap().iter().filter(|(key, _)| key.0 == l) {
-                if !(0..4).any(|n| rings::kept(l, cx + (n & 1), cz + (n >> 1), eye, hand_over)) {
-                    *column.land.lock().unwrap() = None;
-                }
-            }
+            shared.cache.let_go(l, eye, hand_over);
+            shared.wooded.let_go(l, eye, hand_over);
             for z in window.z..window.z + *width {
                 for x in window.x..window.x + *width {
                     if l < *loaded && rings::wanted(l, x, z, eye, hand_over) && !columns.contains_key(&(l, x, z)) && !asked.contains(&(l, x, z)) {
