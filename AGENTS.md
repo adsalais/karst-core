@@ -1015,6 +1015,18 @@ Weighed and not made:
     teeth a metre long were left under the overhangs. It goes by the
     length of each side.
 
+- For the flicker of thin shadows with the sun's rays several pixels apart
+  (a birch and a small tree as the camera moves, 1280 x 720, one ray in
+  four; pixels a frame that come or go: the birch's lit side 15, the small
+  tree's shadow 13):
+  - the rays staggered in their squares, and no more: the shadow 3, but
+    the birch 13, and 26 for 21 with one ray in nine;
+  - with that, a ray of its own for a pixel that has none on its surface:
+    the birch 11, and the light pass 1 to 3 ms longer at 1920 x 1080; for
+    one that has fewer than three: 1.4 to 4.6 ms;
+  - with that, the rays of the two frames before rather than of one (which
+    is what was taken: 3 and 7): 2 and 6, for up to 0.8 ms more.
+
 # What has been migrated
 
 Update this list with each piece.
@@ -1066,9 +1078,15 @@ Update this list with each piece.
   `gpu.rs`, with what each costs; `--shadows`, kept in the save)
   (`shaders/first.wgsl`, a pass as many times less wide and less high,
   timed with the light pass); the
-  light pass sends a ray for another pixel only where the nine traced
-  ones around it are not of its surface or do not agree (a shadow's
-  edge, an outline). Nothing is kept from frame to frame, no denoiser.
+  light pass gives the pixels between the light of the nine traced ones
+  around them, and of the nine of the frame before round where the same
+  place was in its picture: what sun a place gets is the same in both, so
+  they are read as this frame's are, by where they lie and which way they
+  face, and nothing older is kept: no trail, no denoiser. Which pixel of
+  a square has the ray goes by the square's place and by the frame
+  (`ray_pixel` in `globals.wgsl`), so that every row and column has its
+  share: with the first pixel of each the rays were on every second row,
+  and the shadow of a thin stem came and went as the camera moved.
   Light pass 10.30 to 10.49 ms against 20.15 to 20.73 looking down a
   slope the sun grazes, 1.63 to 1.76 against 2.01 to 2.04 at the start,
   4.00 to 4.23 against 4.49 to 4.55 on the cluttered scene from above;

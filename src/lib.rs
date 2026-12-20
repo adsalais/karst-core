@@ -72,7 +72,7 @@
 //!   --kept K                   the last K of those frames written too, FILE.0.png the last, FILE.1.png
 //!                              the one before: what changes from frame to frame is counted between
 //!                              these, of one run, not between two runs, which differ by themselves
-//!   --creep CM                 the camera goes aside so far with each of those frames: for what crawls
+//!   --creep ASIDE,AHEAD        the camera goes so far (cm) with each of those frames: for what crawls
 //!                              as it moves, with --kept
 //!   --voxels                   the voxel view
 //!   --steps                    the steps view
@@ -308,9 +308,10 @@ fn picture(start: Start, args: &[String], file: &str) {
     let mut longest = 0f64;
     for frame in 0..frames {
         let began = Instant::now();
-        if let Some(cm) = arg::<f32>(args, "--creep") {
-            // (To its left or right, by as much whatever the time a frame takes.)
-            game.eye += (game.basis().1 * cm).as_dvec3();
+        if let Some(cm) = numbers(args, "--creep", 2) {
+            // (By as much whatever the time a frame takes.)
+            let (forward, right, _) = game.basis();
+            game.eye += right.as_dvec3() * cm[0] + forward.as_dvec3() * cm[1];
         }
         drawn = game.draw(&mut r, 1.0 / 60.0);
         if clicked.is_some() {
