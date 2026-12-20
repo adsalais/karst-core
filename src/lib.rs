@@ -1,7 +1,7 @@
 //! Karst8: Karst's world on rings of octree steps.
 //!
 //! Keys
-//!   Click or Tab   turn mouse look on      Esc or Tab  free the mouse
+//!   Click          turn mouse look on      Esc or Tab  free the mouse and show the world's sliders
 //!   WASD           move (Shift: faster)    F  walk / fly
 //!   Walking:       Space jumps
 //!   Flying:        W / S go the way the camera looks (the mouse steers,
@@ -18,7 +18,7 @@
 //!   T              the frames blended into one another (steadier) / each as it is drawn
 //!   X              the exposure follows how bright the picture is / stays as it is
 //!   F1             readout (frame time, the mesh and light passes' time, triangles, memory)
-//!   (The loading screen lists them too: `hud::KEYS`.)
+//!   (The loading screen lists those one plays with: `hud::KEYS`.)
 //!
 //! Options
 //!   --cam " x,y,z,yaw,pitch"   where from: x and z in metres, y metres above
