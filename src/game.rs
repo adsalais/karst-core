@@ -21,13 +21,6 @@ use std::time::Duration;
 /// The angle the picture shows, top to bottom.
 const FOV_Y: f32 = 70.0 * std::f32::consts::PI / 180.0;
 
-/// How wide a ring's window must be (chunks) for pictures up to `height`
-/// pixels high, with a cell of the next ring `pixels` wide where a ring
-/// hands over.
-pub fn ring_width(height: u32, pixels: f32) -> i32 {
-    rings::width_for(rings::hand_over(FOV_Y, height, pixels))
-}
-
 pub struct Game {
     /// The eye (cm), and where it looks (radians).
     pub eye: DVec3,
@@ -46,10 +39,6 @@ pub struct Game {
     pub weather: Weather,
     /// On foot, or flying.
     pub walk: bool,
-    /// How wide on the screen (pixels) a cell of the next ring is where a ring hands over to it.
-    pixels: f32,
-    /// How far (in its cells) a ring hands over to the next, in the picture last drawn.
-    pub hand_over: f32,
     walker: Walker,
     /// The octrees themselves are drawn, not their meshes.
     pub voxels: bool,
@@ -128,13 +117,12 @@ fn ground(x: f64, z: f64) -> f64 {
 
 impl Game {
     /// With the eye at x and z (metres) and `above` metres over the
-    /// ground, for pictures up to `height` pixels high (see `ring_width`).
-    /// Only the first `loaded` rings are loaded.
+    /// ground. Only the first `loaded` rings are loaded.
     #[allow(clippy::too_many_arguments)]
-    pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), height: u32, pixels: f32, loaded: usize, cache: (usize, u64)) -> Game {
+    pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), loaded: usize, cache: (usize, u64)) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
         let eye = DVec3::new(x, ground(x, z) + above * 100.0, z);
-        Game { handing: Vec::new(), making: None, forest: None, saved: false, erasing: false, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, pixels, hand_over: 0.0, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(ring_width(height, pixels), loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels(ring_width(height, pixels)))), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
+        Game { handing: Vec::new(), making: None, forest: None, saved: false, erasing: false, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels())), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
     }
 
     /// Takes the land's trees from what was baked of them, in the
@@ -425,8 +413,8 @@ impl Game {
             format!("DIR {:.2} {:.2}", self.yaw, self.pitch),
             // The sun as --sun takes it, or the hour and the month as --hour and --month do.
             self.hour.map_or(format!("SUN {:.2} {:.2}", self.sun.0, self.sun.1), |hour| format!("HOUR {hour:.2} M {:.2}", self.month)),
-            // How far the finest ring reaches (m), and how many chunks wide a ring's window is.
-            format!("RING {:.2}M / {}", self.hand_over / 100.0, self.streamer.width),
+            // How many chunks wide the rings are, as --rings takes them.
+            format!("RINGS {}", rings::told(" ")),
             format!("BRUSH {:.0}CM", self.brush),
         ];
     }
@@ -436,16 +424,14 @@ impl Game {
     pub fn draw(&mut self, r: &mut Renderer, dt: f32) -> Drawn {
         self.frames += 1;
         self.frame_ms += (dt * 1000.0 - self.frame_ms) * if self.frame_ms == 0.0 { 1.0 } else { 0.1 };
-        // (Never further than the rings' windows have room for: a window made larger than the screen it was opened on.)
-        self.hand_over = rings::hand_over(FOV_Y, r.height, self.pixels).min(rings::most_in(self.streamer.width));
         if self.making.as_mut().is_some_and(|making| making.over()) {
             self.take_trees();
         }
         if self.making.is_none() {
-            self.streamer.set_camera(self.eye, self.hand_over);
+            self.streamer.set_camera(self.eye);
             if self.forgot.distance(self.eye) >= edits::FORGET_EACH {
                 self.forgot = self.eye;
-                edits::forget_far(self.eye, self.streamer.width);
+                edits::forget_far(self.eye);
             }
             // (While it loads, nearly all of each frame goes to taking in chunks: the world is not drawn until it is all there.)
             self.streamer.pump(r, Duration::from_millis(if self.loading { 40 } else { 4 }));
@@ -478,7 +464,7 @@ impl Game {
         self.weather.update(dt, self.month, self.hour, sun_height, self.eye, self.yaw);
         let (wx, snow) = self.weather.uniforms(self.eye, terrain::WATER as f64);
         let above_lake = (self.eye.y - terrain::WATER as f64) as f32;
-        let view = View { eye: self.eye, forward, up, fov_y: FOV_Y, hand_over: self.hand_over, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, every_pixel: self.every_pixel, occlusion: self.occlusion, taa: self.taa, exposure: self.exposure, ground: self.viewer.and_then(|line| MENU[line].ground()) };
+        let view = View { eye: self.eye, forward, up, fov_y: FOV_Y, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, every_pixel: self.every_pixel, occlusion: self.occlusion, taa: self.taa, exposure: self.exposure, ground: self.viewer.and_then(|line| MENU[line].ground()) };
         let draws: &[_] = if self.loading && self.viewer.is_none() { &[] } else { &self.streamer.drawn };
         let playing = loading.is_none() && self.held_at.is_none();
         let screen = Screen { crosshair: playing && self.crosshair, clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp - weather::LAPSE * above_lake, word: wx[6][1] as u32 }), sliders: if playing && self.clock && self.sliders { self.sliders().into_iter().map(|s| (s, self.along(s))).collect() } else { Vec::new() }, menu: self.viewer.filter(|_| playing).map(|line| (line, self.menu_scroll)), loading, readout: self.readout.then_some(&self.lines[..]) };
@@ -489,7 +475,7 @@ impl Game {
             }
             let half = (FOV_Y * 0.5).tan();
             let aspect = r.width as f32 / r.height as f32;
-            forest.frame(r, self.eye, forward, (half * (1.0 + aspect * aspect).sqrt()).atan(), self.hand_over);
+            forest.frame(r, self.eye, forward, (half * (1.0 + aspect * aspect).sqrt()).atan(), r.height as f64 / (2.0 * half as f64));
         }
         let trees = self.forest.as_ref().filter(|_| !(self.loading && self.viewer.is_none())).map_or(Default::default(), |forest| forest.draws());
         self.drawn = r.render(&view, &self.streamer.windows, draws, &trees, &screen);

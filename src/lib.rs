@@ -30,9 +30,13 @@
 //!   --temp T                   the temperature at the lake (C)
 //!   --mist M --fog F --rays R  mist over the low ground, fog, the sun's rays in the haze, held at that strength (0 to 1)
 //!   --scene clutter            a scene to test on: the land with pillars, lumps in the air and slabs all over it
-//!   --pixels-per-cell N        how fine the picture is: a cell of the land is never seen wider than
-//!                              N pixels (1.5 if not said), for nearer than that a ring of finer cells
-//!                              takes over. From 1 to 4: smaller is finer and costs more
+//!   --rings N,N,N              how far each ring of the land reaches: how many of its chunks (64 cells)
+//!                              it is wide, from one side to the other. The first number is for the ring
+//!                              with cells of 1 cm, the next for 2 cm, then 4 cm and so on, and the last
+//!                              for all the rings after it. The first may be 0: that ring is left out.
+//!                              Each is half the one before it at the least. Or low, medium, high or ultra:
+//!                              16, 22, 32 or 40 for all (medium if not said). What each ring then costs
+//!                              is printed with --screenshot
 //!   --plant "kind,x,z,seed,age,clear"  first plants a tree in the world (--world), kept there: of
 //!                              that kind (oak, fir, tall-oak, ginkgo, maple, cherry, birch, pine,
 //!                              bush, juniper, fern), its foot at x, z (metres), the one of its
@@ -112,7 +116,7 @@ use std::time::{Duration, Instant};
 /// The value after `name` among the arguments.
 /// The options there are: those that are followed by a value, and those that are not.
 const VALUED: [&str; 37] = [
-    "--cam", "--sun", "--hour", "--month", "--weather", "--temp", "--mist", "--fog", "--rays", "--scene", "--pixels-per-cell", "--forest", "--spacing", "--cache", "--parked",
+    "--cam", "--sun", "--hour", "--month", "--weather", "--temp", "--mist", "--fog", "--rays", "--scene", "--rings", "--forest", "--spacing", "--cache", "--parked",
     "--screenshot", "--width", "--height", "--frames", "--kept", "--loading", "--run", "--metres", "--brush", "--save", "--world", "--arch", "--plant",
     "--texture", "--tree", "--orbit", "--look", "--moved", "--age", "--seed", "--snow", "--scroll",
 ];
@@ -172,7 +176,6 @@ pub struct Start {
     weather: Option<f32>,
     temp: Option<f32>,
     haze: [Option<f32>; 3],
-    pixels: f32,
     /// How many bytes the streamer's cache may hold (`--cache`, MB), and the chunks it keeps on the graphics card when no ring shows them (`--parked`, MB).
     cache: (usize, u64),
     /// The viewer, not the game (viewer.rs).
@@ -183,10 +186,9 @@ pub struct Start {
 
 impl Start {
     /// The game, for pictures up to `height` pixels high.
-    pub fn game(&self, height: u32) -> Game {
+    pub fn game(&self) -> Game {
         let (cam, sun) = (&self.cam, &self.sun);
-        rings::set_pixels(self.pixels);
-        let mut game = Game::new(cam[0], cam[1], cam[2], cam[3] as f32, cam[4] as f32, (sun[0] as f32, sun[1] as f32), height, self.pixels, if self.viewer.is_some() { viewer::RINGS } else { rings::RINGS }, self.cache);
+        let mut game = Game::new(cam[0], cam[1], cam[2], cam[3] as f32, cam[4] as f32, (sun[0] as f32, sun[1] as f32), if self.viewer.is_some() { viewer::RINGS } else { rings::RINGS }, self.cache);
         (game.hour, game.month) = (self.hour, self.month);
         game.weather = weather::Weather::new(self.month, self.hour, self.weather, self.temp);
         game.weather.held = self.haze;
@@ -204,8 +206,8 @@ impl Start {
 /// Draws without a window: loads, goes forward if asked to, writes the picture.
 fn picture(start: Start, args: &[String], file: &str) {
     let (width, height) = (arg(args, "--width").unwrap_or(1280), arg(args, "--height").unwrap_or(720));
-    let mut game = start.game(height);
-    let mut r = gpu::Renderer::new(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()), None, width, height, game.streamer.width);
+    let mut game = start.game();
+    let mut r = gpu::Renderer::new(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()), None, width, height);
     game.take_trees();
     let mut started = Instant::now();
     while !game.ready() {
@@ -280,8 +282,13 @@ fn picture(start: Start, args: &[String], file: &str) {
         }
     }
     let (columns, chunks, triangles, bytes) = game.streamer.loaded();
-    println!("a ring hands over at {:.0} of its cells ({:.2} m for the finest), in windows {} chunks wide", game.hand_over, game.hand_over / 100.0, game.streamer.width);
-    println!("octrees: {:.1} M numbers of the {} M there is room for, {} left out", game.streamer.octree_numbers() as f64 / (1 << 20) as f64, stream::nodes(game.streamer.width) >> 20, game.streamer.left_out);
+    println!("the rings are {} chunks wide, the finest first, in windows of {}", rings::told(","), game.streamer.width);
+    // (What each costs: how wide to make it is weighed by that.)
+    for l in (0..rings::RINGS).filter(|&l| rings::wide(l) > 0) {
+        let cost = game.streamer.of_ring(l);
+        println!("  cells of {:>5} cm, {:>3} wide, to {:>8.0} m: {:>5} chunks, {:>5.2} M triangles in {:>4.0} MB, octrees {:>4.0} MB", rings::cell(l), rings::wide(l), rings::reach_cm(l) / 100.0, cost.chunks, cost.triangles as f64 / 1e6, cost.bytes as f64 / 1e6, cost.nodes as f64 * 4e-6);
+    }
+    println!("octrees: {:.1} M numbers of the {} M there is room for, {} left out", game.streamer.octree_numbers() as f64 / (1 << 20) as f64, stream::nodes() >> 20, game.streamer.left_out);
     println!("loaded in {:.2} s: {columns} columns, {chunks} chunks, {:.2} M triangles, {:.0} MB on the graphics card", loading, triangles as f64 / 1e6, bytes as f64 / 1e6);
 
     if let (Some(speed), Some(metres)) = (arg::<f32>(args, "--run"), arg::<f32>(args, "--metres")) {
@@ -364,13 +371,15 @@ pub fn run(viewer: bool) {
     if let Some(count) = arg::<usize>(&args, "--forest") {
         trees::plant(count, cam[0] * 100.0, cam[2] * 100.0, arg::<f32>(&args, "--spacing").unwrap_or(8.0) * 100.0);
     }
-    // (From 1 to 4, which is what it is used at. Nothing, less than nothing or no number failed in the shaders, with
-    // nothing said of why; and under 1 at 1920 x 1080 the rays' octrees are more than the graphics card binds at once.)
-    let pixels = arg::<f32>(&args, "--pixels-per-cell").unwrap_or(rings::PIXELS);
-    if !(1.0..=4.0).contains(&pixels) {
-        refuse(format!("--pixels-per-cell {pixels}: it takes a number from 1 to 4"));
+    // (How many chunks wide the rings are, the finest first and the last for all after it; or a name for such a list.)
+    if let Some(asked) = arg::<String>(&args, "--rings") {
+        let named = rings::NAMED.iter().find(|named| named.0 == asked).map(|named| named.1.to_vec());
+        let names = rings::NAMED.map(|named| named.0).join(", ");
+        let wide = named.or_else(|| asked.split(',').map(|v| v.trim().parse().ok()).collect::<Option<Vec<i32>>>());
+        let wide = wide.unwrap_or_else(|| refuse(format!("--rings {asked}: it takes whole numbers with commas between, or {names}")));
+        rings::set(&wide).unwrap_or_else(|said| refuse(format!("--rings {asked}: {said}")));
     }
-    let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], pixels, cache: (arg::<usize>(&args, "--cache").unwrap_or(CACHE_MB) << 20, arg::<u64>(&args, "--parked").unwrap_or(PARKED_MB) << 20), viewer: None, resume: false };
+    let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], cache: (arg::<usize>(&args, "--cache").unwrap_or(CACHE_MB) << 20, arg::<u64>(&args, "--parked").unwrap_or(PARKED_MB) << 20), viewer: None, resume: false };
     if viewer {
         // (Its scene in place of the land; a clock that runs, at ten in
         // the morning, and a clear sky, if nothing else is asked.)

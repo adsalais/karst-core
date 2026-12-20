@@ -51,7 +51,7 @@ use std::collections::{BinaryHeap, HashMap};
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
-/// How many levels a tree is baked for: the rings 1 to this, the last with trees where a ring hands over at 1.5 pixels a cell.
+/// How many levels a tree is baked for: the rings 1 to this, the last with trees.
 pub const LEVELS: usize = 8;
 /// The first level with the masses of foliage, and the last with leaf cards: the ring whose cells are the foliage's.
 pub const MASS_FROM: usize = 4;
@@ -94,9 +94,9 @@ pub fn size(far: [f32; 2]) -> f32 {
     far[0].max(far[1])
 }
 
-/// The last level a plant of that size is a mesh at: the one in which it becomes its picture. (A pixel is 2 cells / `rings::pixels` wide where a level ends.)
+/// The last level a plant of that size is a mesh at: the one in which it becomes its picture.
 pub fn mesh_last(size: f32) -> usize {
-    (1..=LEVELS).find(|&l| 2.0 * rings::cell(l) as f32 / rings::pixels() >= size / FAR_PIXELS).unwrap_or(LEVELS)
+    (1..=LEVELS).find(|&l| trees::pixel_at(l) >= size / FAR_PIXELS).unwrap_or(LEVELS)
 }
 
 /// The pictures of a tree: from how many sides round it and from how
@@ -418,12 +418,12 @@ impl Grid {
     }
 }
 
-/// How wide a pixel is (cm) at the nearest a level is drawn: where the
-/// level before hands over, its cell `rings::pixels()` pixels wide.
+/// How wide a pixel is taken to be (cm) at the nearest a level is drawn:
+/// half as wide as where the level before ends.
 /// The first level is drawn from the camera on: half a centimetre, a
 /// trunk an arm's length off.
 fn pixel_near(l: usize) -> f32 {
-    if l <= 1 { 0.5 } else { rings::cell(l - 1) as f32 / rings::pixels() }
+    if l <= 1 { 0.5 } else { trees::pixel_at(l - 1) / 2.0 }
 }
 
 /// The wood above the ground, and its limbs: each the run of parts
@@ -1076,8 +1076,7 @@ fn bake(species: Species, seed: u32, stage: usize) -> Vec<(u8, Vec<u8>)> {
 }
 
 /// What the trees are baked by, as one number: the sources of this
-/// program that they come from, and how many pixels a cell is where a
-/// ring hands over. The store keeps it with the trees, and another
+/// program that they come from. The store keeps it with the trees, and another
 /// program's trees are made again: 11 s of all the processor's
 /// threads, after any change to these files, a comment as well. (A
 /// number to be changed by hand with the trees would be forgotten, and
@@ -1085,7 +1084,7 @@ fn bake(species: Species, seed: u32, stage: usize) -> Vec<(u8, Vec<u8>)> {
 fn version() -> u64 {
     let sources = [include_str!("bake.rs"), include_str!("trees.rs"), include_str!("land.rs"), include_str!("octree.rs"), include_str!("mesh.rs"), include_str!("rings.rs"), include_str!("terrain.rs")];
     // (FNV-1a.)
-    let bytes = sources.iter().flat_map(|source| source.bytes()).chain(rings::pixels().to_le_bytes());
+    let bytes = sources.iter().flat_map(|source| source.bytes());
     bytes.fold(0xCBF2_9CE4_8422_2325, |sum, byte| (sum ^ byte as u64).wrapping_mul(0x0100_0000_01B3))
 }
 

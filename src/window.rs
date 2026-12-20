@@ -120,21 +120,19 @@ impl Play {
 }
 
 impl Play {
-    /// Opens the window. The rings are made wide enough for the whole
-    /// screen it is on, so that it can be made as large as the screen.
+    /// Opens the window.
     fn open(el: &ActiveEventLoop, start: &Start) -> Play {
         let attrs = Window::default_attributes().with_title("karst8").with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
         let window = Arc::new(el.create_window(attrs).expect("create window"));
         let size = window.inner_size();
-        let screen = window.current_monitor().map_or(size.height, |m| m.size().height).max(size.height);
-        let mut game = start.game(screen);
+        let mut game = start.game();
         (game.readout, game.crosshair, game.clock, game.sliders) = (true, true, true, true);
         // (On foot, unless the game gone on with was left flying.)
         if !game.saved {
             game.set_walk(true);
         }
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())));
-        let renderer = Renderer::new(instance, Some(window.clone()), size.width.max(1), size.height.max(1), game.streamer.width);
+        let renderer = Renderer::new(instance, Some(window.clone()), size.width.max(1), size.height.max(1));
         game.take_trees();
         println!("{}", hud::KEYS.join("\n").to_lowercase());
         Play { game, window, renderer, keys: HashSet::new(), grabbed: false, raw_motion: false, last_cursor: None, drag: None, last_frame: Instant::now() }

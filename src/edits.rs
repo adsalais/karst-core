@@ -256,15 +256,15 @@ pub fn reaching(lo: IVec3, hi: IVec3, cell: i32) -> Vec<Edit> {
 pub const FORGET_EACH: f64 = 100_000.0;
 
 /// Takes out of the memory the changes that no land round `eye` asks
-/// for, in windows `width` chunks wide: they are read from the store
+/// for: they are read from the store
 /// again if the camera comes back. On a thread of its own, which waits
 /// for the store: what was made just before must have been written.
 ///
 /// Land asks for the changes of a class in the rings whose cells show
-/// them, and for all of them as far as it shows trees: 7.2 km with
-/// windows 44 wide. (With a million changes in the 9 km round the start,
+/// them, and for all of them as far as it shows trees: 3.4 km with
+/// rings 32 chunks wide. (With a million changes in the 9 km round the start,
 /// 530 000 of them are in the memory there, and none 100 km away.)
-pub fn forget_far(eye: DVec3, width: i32) {
+pub fn forget_far(eye: DVec3) {
     // (With no store to ask, what is in the memory is all there is.)
     if !store::keeps_edits() {
         return;
@@ -273,10 +273,10 @@ pub fn forget_far(eye: DVec3, width: i32) {
         let Some(made) = LOG.read().unwrap().as_ref().map(|log| log.next) else { return };
         store::written(store::players());
         let kept = |class: u8| {
-            let widest = crate::trees::shown_to_widest().max((1i64 << class) as f32);
-            let ring = (0..rings::RINGS).rev().find(|&l| rings::cell(l) as f32 <= widest).unwrap_or(0);
+            let widest = (crate::trees::shown_to_widest() as i64).max(1 << class);
+            let ring = (0..rings::RINGS).rev().find(|&l| rings::cell(l) as i64 <= widest).unwrap_or(0);
             // (And the trees that reach into the last column, and the way to the next call.)
-            (width / 2 + 2) as f64 * rings::chunk_size(ring) as f64 + crate::trees::TALLEST as f64 + FORGET_EACH
+            (rings::window_for(ring) / 2) as f64 * rings::chunk_size(ring) as f64 + crate::trees::TALLEST as f64 + FORGET_EACH
         };
         // (Let go of once no one waits for the list. Not if a change was made meanwhile: the next time, then.)
         let _far = LOG.write().unwrap().as_mut().filter(|log| log.next == made).map(|log| log.take_far(eye, &kept));

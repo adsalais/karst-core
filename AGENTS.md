@@ -256,7 +256,7 @@ To test what bare land does not show (rays among things, meshes of
 things that stand and hang over), pass `--scene clutter`: the land with
 pillars, lumps in the air and slabs all over it (`terrain::clutter`). It
 is a test scene only: nothing of the world is to depend on it. Run it
-with `--pixels-per-cell 4`: with the usual rings its octrees do not all fit on
+with `--rings 8`: with the usual rings its octrees do not all fit on
 the graphics card, and those left out cast no shadow (see below).
 
 To look at a ground's texture or at a tree, or to change one, use the
@@ -314,8 +314,8 @@ rule, or what the plant is baked from.
 Each tree is drawn as a mesh where it stands, any of four ways round
 (`forest.rs`): it is baked one way, and turned as it is drawn. The land
 makes no surface from a tree but its roots, which it lays on its own
-ground. Another `--pixels-per-cell` is other trees: they are made again
-for it, and again for the one before.
+ground. How far the rings reach (`--rings`) changes nothing of what is
+baked: it only says how far off each level is drawn.
 
 The rays go through the land's octrees and never through a mesh, so the
 land holds the baked trees in its octrees all the same, and they cast
@@ -438,7 +438,7 @@ Measurements that misled:
   Every timing of that scene in this list up to the soft shadows was
   made so, the two sides of each comparison alike. A stepped edge seen
   on those patches was taken for a fault of the soft shadow; with every
-  octree there (`--pixels-per-cell 4`: 46.8 M numbers) it is not seen.
+  octree there (`--pixels-per-cell 4`, which is `--rings 8` now: 46.8 M numbers) it is not seen.
 - Views in which the fault does not show. A soft shadow's edge was cut
   into teeth where its ray came into a solid cell, and letting the ray
   go on was tried and dropped for "little gained": 61 abrupt steps to
@@ -1010,12 +1010,18 @@ Update this list with each piece.
 
 - The land's height (Karst's `natural_height`): `terrain.rs`. Not yet: the
   house's plot, the rivers, the fine relief, the lakes' water.
-- Rings, chunks and their hand-over: `rings.rs`. A ring hands over where
-  the next one's cells are `PIXELS` wide on the screen, 1.5 (`--pixels-per-cell N` to
-  try another), a distance in a straight line worked out from the
-  picture's height and angle; only the columns a ring reaches into are
-  loaded. A ring's width in chunks follows from that: it is no round
-  number, and nothing may count on it being one.
+- Rings, chunks and their hand-over: `rings.rs`. How far each ring
+  reaches is asked for, ring by ring, as so many of its chunks from one
+  side to the other (`--rings`); only the columns a ring reaches into
+  are loaded. Any whole number will do, another for each ring, and
+  nothing may count on one ring being as wide as another, on a width
+  being a round number or on the finest ring being there at all (it may
+  be 0 wide): ask `rings::reach` and `rings::wide`. What has to look the
+  same on both sides of a hand-over goes by how far a place is between
+  the two rings' ends (`crown_pixel` in mesh.wgsl), not by how wide a
+  pixel is there. (They went by the picture's height, `--pixels-per-cell`,
+  the same number of cells for every ring, and the baked trees were made
+  for that number.)
 - A chunk as an octree, with the surface in its cells: `octree.rs`. The
   land written into it: `land.rs`. Its mesh, made from the octrees:
   the cells in `mesh.rs`, the triangles on the graphics card
@@ -1410,7 +1416,7 @@ Update this list with each piece.
   | 25 | 4 pixels | 3.67 s | 13.7 M | 454 MB | | 17.1 ms |
   | 0 | 4 pixels | 1.18 s | 3.1 M | 111 MB | | 2.7 ms |
 
-  (`--pixels-per-cell` is how wide a ring's cells are where it hands over: with
+  (`--pixels-per-cell`, which `--rings` replaced, was how wide a ring's cells are where it hands over: with
   4 every ring is seen half as far and its window is 16 chunks wide
   for 24.) The light pass is what a wood costs most, and wider cells
   do nothing for it: see the entry above for what was done about it

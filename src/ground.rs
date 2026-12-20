@@ -54,10 +54,14 @@ pub const CELL: i32 = 256;
 /// (`ground_level_in` in materials.wgsl).
 pub const REACH: i32 = (N / 2 - 4) * CELL;
 
-/// How many maps there are, for rings in windows `width` chunks wide:
-/// the last reaches as far as the last ring's window does.
-pub fn levels(width: i32) -> u32 {
-    let far = (width / 2) as i64 * crate::rings::CHUNK as i64 * crate::rings::cell(crate::rings::RINGS - 1) as i64;
+/// How many maps there are: the last reaches as far as the window of the last ring.
+pub fn levels() -> u32 {
+    use crate::rings;
+    levels_to((rings::window_for(rings::RINGS - 1) / 2) as i64 * rings::chunk_size(rings::RINGS - 1) as i64)
+}
+
+/// And how many for the last to reach `far` (cm).
+fn levels_to(far: i64) -> u32 {
     1 + (0..).find(|&k| (REACH as i64) << k >= far).unwrap()
 }
 
@@ -283,8 +287,8 @@ mod tests {
     #[test]
     fn a_map_is_as_many_levels_as_the_rings_reach() {
         for width in [28, 36, 44, 60] {
-            let levels = levels(width);
-            let far = (width / 2) as i64 * crate::rings::CHUNK as i64 * crate::rings::cell(crate::rings::RINGS - 1) as i64;
+            let far = width / 2 * crate::rings::chunk_size(crate::rings::RINGS - 1) as i64;
+            let levels = levels_to(far);
             assert!((REACH as i64) << (levels - 1) >= far && ((REACH as i64) << (levels - 2)) < far, "{levels} maps for windows {width} chunks wide");
         }
     }

@@ -35,10 +35,42 @@ struct VOut {
     @location(6) uv: vec2<f32>,                      // across a leaf card: (0.5, 0) is the foot of its twig
 };
 
-// One leaf card in how many is drawn at a distance, told in units of
-// where the ring of 4 cm hands over (`Card::fewer` in trees.rs, the same).
-fn fewer_at(far: f32) -> f32 {
-    return clamp(2.0 * far * far, 1.0, 8.0);
+// How wide a pixel is (cm) where ring `l` ends, in the picture the trees are made for (`pixel_at` in trees.rs).
+fn pixel_at(l: u32) -> f32 {
+    return 2.0 * f32(1u << l) / PIXELS;
+}
+
+// How wide a pixel is taken to be (cm) `far` cm from the camera, for how
+// a crown is drawn there: how many of its leaf cards, and where they
+// dissolve into its mass. By how far that is of the way from the end of
+// one ring to the end of the next: at each end it is what the crown was
+// made for, however near or far off that ring is asked to end. (The true
+// width of a pixel is that only where the rings end where the picture
+// the trees are made for has them.)
+//
+// `ring`: the one that draws it. A ring is drawn a while longer than to
+// its end, and the next one a while nearer than from it: each goes by
+// the other's line there, so that both draw the same crown where one
+// takes over from the other (`Globals.crown`, from gpu.rs). (The ring the
+// place is in was looked for here at first, for each corner and each
+// pixel of a card: a mesh pass of 2.46 to
+// 2.48 ms at 1280 x 720, for 2.22 to 2.27 so.)
+fn crown_pixel(ring: u32, far: f32) -> f32 {
+    let line = globals.crown[ring];
+    let past = far - globals.eye_in_window[ring].w;
+    let end = pixel_at(ring);
+    return clamp(end + line.x * past + line.y * max(past, 0.0) + line.z * max(line.w - far, 0.0), 0.25 * end, 2.0 * end);
+}
+
+// One leaf card in how many is drawn where a pixel is that wide (`Card::fewer` in trees.rs, the same).
+fn fewer_at(pixel: f32) -> f32 {
+    return clamp(pixel * pixel / 8.0, 1.0, 8.0);
+}
+
+// And in ring `ring`: no further either way than what it holds (`Card::in_ring`).
+fn fewer_in(ring: u32, pixel: f32) -> f32 {
+    let end = pixel_at(ring);
+    return clamp(fewer_at(pixel), fewer_at(RING_IN * 0.5 * end), fewer_at(RING_OUT * end));
 }
 
 // A baked tree stands any of four ways (`trees::turned`, the same):
@@ -146,9 +178,12 @@ fn vs_far(@builtin(vertex_index) i: u32, p: VPlant) -> VFar {
     // How far the nearest of it is: its foot, its top, or what is level with the camera. Past where it is
     // GONE_PIXELS high it is not drawn, and over the last of the way there it sinks into the ground.
     let far = length(foot + vec3<f32>(0.0, clamp(-foot.y, 0.0, p.high), 0.0));
-    let gone_at = min(max(p.wide, p.high) / (GONE_PIXELS * globals.up.w), globals.rings.x * f32(1u << (p.which >> 18u)));
+    let gone_at = min(max(p.wide, p.high) / (GONE_PIXELS * globals.up.w), pixel_at(p.which >> 18u) / globals.up.w);
     let size = vec2<f32>(p.wide, p.high) * (1.0 - smoothstep(GOES.x, GOES.y, far / gone_at));
-    let level = u32(clamp(ceil(log2(far / globals.rings.x)), 1.0, f32(LEVELS)));
+    var level = 1u;
+    while (level < LEVELS && far > globals.eye_in_window[level].w) {
+        level += 1u;
+    }
     let middle = foot + vec3<f32>(0.0, 0.5 * size.y, 0.0);
     let to_eye = -normalize(middle);
     let height = clamp(round(asin(clamp(to_eye.y, 0.0, 1.0)) / 0.5235988), 0.0, FAR_VIEWS.y - 1.0);
@@ -243,8 +278,9 @@ fn vs(v: VIn) -> VOut {
         way = turned(normalize(way), v.ring.w);
         let reach = (f32(v.extra.y >> 3u) + 0.5) / 32.0 * CARD_OUT;
         let middle = o.rel + way * reach;
-        let most = fewer_at(RING_OUT * v.chunk.w / (4.0 * LEAF_SCALE));
-        let fewer = clamp(fewer_at(length(middle) / (globals.rings.x * 4.0 * LEAF_SCALE)), fewer_at(RING_IN * v.chunk.w / (8.0 * LEAF_SCALE)), most);
+        let ring = u32(v.ring.x);
+        let most = fewer_at(RING_OUT * pixel_at(ring));
+        let fewer = fewer_in(ring, crown_pixel(ring, length(middle)));
         let left = 1.0 - smoothstep(0.93, 1.0, f32(v.extra.z) * fewer / 255.0);
         o.rel = middle - way * reach * sqrt(fewer / most) * left;
     }
@@ -338,7 +374,6 @@ fn fs(v: VOut) -> Drawn {
             discard;
         }
     }
-    let px_cm = far * globals.up.w;
     var lit_as = normalize(v.normal);
     if (v.card != 0u) {
         // A leaf card: it dissolves before its leaves are pixel-sized
@@ -346,8 +381,8 @@ fn fs(v: VOut) -> Drawn {
         // then only the leaves drawn on it are kept. (The card's number
         // goes where wood has its way: light.wgsl tints it by it.)
         // (As many times later as it is larger: see `vs`.)
-        let fewer = clamp(fewer_at(far / (globals.rings.x * 4.0 * LEAF_SCALE)), fewer_at(RING_IN * v.ring.y / (8.0 * LEAF_SCALE)), fewer_at(RING_OUT * v.ring.y / (4.0 * LEAF_SCALE)));
-        if (pattern < smoothstep(LEAVES_GO.x, LEAVES_GO.y, px_cm / sqrt(fewer))) {
+        let pixel_there = crown_pixel(u32(v.ring.x), far);
+        if (pattern < smoothstep(LEAVES_GO.x, LEAVES_GO.y, pixel_there / sqrt(fewer_in(u32(v.ring.x), pixel_there)))) {
             discard;
         }
         // (A cherry's spray that is its flowers still: by the card's own number, as the light pass colours it.)
@@ -420,8 +455,8 @@ fn fs(v: VOut) -> Drawn {
         // and boughs over the shadow of its leaves (Karst keeps it
         // there as well). Where such a ring is in its own place the
         // mass is whole already: it begins where a pixel is 16 cm
-        // (`rings::PIXELS`), and the mass is whole from 12.
-        if (v.ring.y <= FOLIAGE_CELL && pattern >= smoothstep(LEAVES_GO.x - 0.5, LEAVES_GO.y - 1.5, px_cm / 2.0)) {
+        // (`pixel_at`), and the mass is whole from 12.
+        if (v.ring.y <= FOLIAGE_CELL && pattern >= smoothstep(LEAVES_GO.x - 0.5, LEAVES_GO.y - 1.5, crown_pixel(u32(v.ring.x), far) / 2.0)) {
             discard;
         }
         // It is lit as the leaves it stands for, which face out of the

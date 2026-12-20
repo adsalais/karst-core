@@ -320,56 +320,63 @@ impl Card {
     /// took it over from that of 8 cm, and back only some steps further
     /// off, when the window let it go.)
     pub fn in_ring(&self, cell: f32) -> Option<Card> {
-        // (In units of where the ring of 4 cm hands over: this ring's near side and its far side.)
-        // (And where a ring hands over at fewer pixels a cell, each ring is that much further off: `leaf_scale`.)
-        let (near, far) = (RING_IN * cell / (8.0 * leaf_scale()), RING_OUT * cell / (4.0 * leaf_scale()));
-        if cell > leaf_cell() || self.hash as f32 > 255.0 / Self::fewer(near) {
+        // (How wide a pixel is at this ring's near side and at its far side.)
+        let (near, far) = (RING_IN * cell / PIXELS, RING_OUT * 2.0 * cell / PIXELS);
+        if cell > FOLIAGE_CELL || self.hash as f32 > 255.0 / Self::fewer(near) {
             return None;
         }
         let larger = Self::fewer(far).sqrt();
         Some(Card { foot: self.foot - self.along * (larger - 1.0) * 0.5, along: self.along * larger, across: self.across * larger, ..*self })
     }
 
-    /// One card in how many is drawn at a distance, told in units of
-    /// where the ring of 4 cm hands over (20.56 m at 1280 x 720): all of
-    /// them to 0.7 of that (14.5 m), at life size, then fewer as the
-    /// square of the distance: one in two where that ring hands over,
-    /// one in eight at twice as far, where they dissolve into the mass.
+    /// One card in how many is drawn where a pixel is `pixel` cm wide
+    /// (as `pixel_at` has it): all of them to 2.8 cm (14.5 m, at 1280 x
+    /// 720), at life size, then fewer as the square of the distance: one
+    /// in two at 4 cm, one in eight at 8 cm, where they dissolve into the
+    /// mass.
     /// (First one in two from 10 m on: a tree walked up to changed its
     /// sprays from 40 m to 10 m. Then all of them to 20.56 m and one in
     /// four at twice that. This is to draw fewer: the wood of 100 has
     /// 5.89 M triangles in view for 7.43 M, 1144 MB on the graphics
     /// card for 1486, and a mesh pass of 2.18 ms for 2.72.)
-    pub fn fewer(far: f32) -> f32 {
-        (2.0 * far * far).clamp(1.0, 8.0)
+    pub fn fewer(pixel: f32) -> f32 {
+        (pixel * pixel / 8.0).clamp(1.0, 8.0)
     }
 }
 
-/// How wide the cells of a tree's foliage are (cm): finer than this, the voxels say nothing of it.
+/// How wide on the screen (pixels) a cell of the next ring is where a
+/// ring hands over to it, in the picture that the trees are made for:
+/// what is baked of a tree for a ring, how thick its tubes are cut and
+/// which leaf cards it keeps, is right for a pixel as wide as it is
+/// there (`pixel_at`).
+///
+/// It is not how far the rings reach, which is asked for ring by ring
+/// (`rings::set`). Where one ends nearer than that or further off, a
+/// tree goes from each level to the next there all the same, each level
+/// looks as it was baked, and nothing is baked again. (It was one
+/// number for both, and another number was other trees: all of them
+/// made again for it, and again for the one before.)
+///
+/// It was 2, with each ring's surface made from its own cells or the
+/// next ring's. With cells two rings coarser (`mesh::COARSER`), 1.5:
+/// from the ground at 1920 x 1080, one run each, 23.17 M triangles,
+/// 1646 MB on the graphics card, a mesh pass of 2.93 ms and a load of
+/// 18.2 s, where 2 gives 14.13 M, 1015 MB, 2.41 ms and 13.4 s, and 1
+/// gives 48.67 M, 3459 MB, 4.63 ms and 40.2 s.
+pub const PIXELS: f32 = 1.5;
+
+/// How wide a pixel is (cm) where ring `l` ends, in that picture.
+pub fn pixel_at(l: usize) -> f32 {
+    2.0 * crate::rings::cell(l) as f32 / PIXELS
+}
+
+/// How wide the cells of a tree's foliage are (cm): finer than this, the
+/// voxels say nothing of it. The ring with these cells is the last with
+/// leaf cards and the first whose octree holds the masses: it is the one
+/// in which the mass comes to be whole, where a pixel is 12 cm wide
+/// (mesh.wgsl: twice `LEAVES_GO.y` less 1.5).
 pub const FOLIAGE_CELL: f32 = 16.0;
 
-/// How wide a pixel is (cm) where the mass of foliage is whole
-/// behind the leaf cards (mesh.wgsl: twice `LEAVES_GO.y` less 1.5).
-const MASS_WHOLE: f32 = 12.0;
-
-/// The cells (cm) of the ring where the leaf cards end and the
-/// masses of foliage begin: the last with cards, the first whose
-/// octree holds the masses. The ring in which the mass comes to be
-/// whole, so that there are cards until it is: a ring with cells of
-/// `c` cm is seen where a pixel is `c / pixels` to twice that wide.
-/// That is the foliage's own cells where a ring hands over at two
-/// pixels a cell, as it was, and at 1.5; at one pixel, the ring
-/// before. Never wider than the foliage's own.
-pub fn leaf_cell() -> f32 {
-    2f32.powf((MASS_WHOLE * crate::rings::pixels()).log2().floor()).min(FOLIAGE_CELL)
-}
-
-/// By how much each ring is nearer than where a ring hands over
-/// at two pixels a cell, which is what the leaf cards' distances were
-/// written for (`Card::in_ring`, and `LEAF_SCALE` in mesh.wgsl).
-pub fn leaf_scale() -> f32 {
-    crate::rings::pixels() / 2.0
-}
 /// How far out of a mass, in its radii, what it adds is still counted.
 const REACH: f32 = 2.0;
 /// How uneven the foliage's surface is made (cm each way), and how wide its unevenness (cm).
@@ -1745,10 +1752,10 @@ impl Skeleton {
         for p in self.parts.iter().filter(|p| p.order != ROOT && p.ra.max(p.rb) >= cell * 0.375) {
             within(p.a.min(p.b) - p.ra, p.a.max(p.b) + p.ra);
         }
-        if cell <= leaf_cell() {
+        if cell <= FOLIAGE_CELL {
             self.cards().iter().for_each(|c| within(c.foot, c.foot));
         }
-        if cell >= leaf_cell() {
+        if cell >= FOLIAGE_CELL {
             let further = Foliage::reach(cell);
             self.foliage.masses.iter().for_each(|(middle, reach)| within(*middle - *reach - further, *middle + *reach + further));
         }
@@ -1828,24 +1835,26 @@ struct Layer {
 
 /// The land's own trees (Karst's layers, with karst8's species).
 ///
-/// The tall ones are drawn as far as the ring with cells of 5.12 m: a
+/// The land holds the tall ones as far as the ring with cells of 2.56 m.
+/// That was the one of 5.12 m while a ring ended where the next one's
+/// cells are two pixels wide, not 1.5, as far off: a
 /// ring further than Karst's, past which the land was plain green
-/// seen from a height. It is 0.9 to 1.0 s more of a load (5.0 to 5.5 s
+/// seen from a height. It was 0.9 to 1.0 s more of a load (5.0 to 5.5 s
 /// without, 5.9 to 6.5 s with), 4 M triangles and 97 MB on the
 /// graphics card. A ring further still, 8.5 to 9.2 s.
 const LAYERS: [Layer; 6] = [
     // Old trees, far apart, where the forest is thickest.
-    Layer { cell: 2560, salt: 0xA1, chance: |d| (d - 0.55) * 0.9, shown_to: 512, tallest: 2100.0 },
+    Layer { cell: 2560, salt: 0xA1, chance: |d| (d - 0.55) * 0.9, shown_to: 256, tallest: 2100.0 },
     // The canopy, and lone trees out on the meadows.
-    Layer { cell: 640, salt: 0xA2, chance: |d| d * 0.80 + 0.012, shown_to: 512, tallest: 2500.0 },
+    Layer { cell: 640, salt: 0xA2, chance: |d| d * 0.80 + 0.012, shown_to: 256, tallest: 2500.0 },
     // Young trees under and between them, and the maples.
-    Layer { cell: 320, salt: 0xA3, chance: |d| d * 0.22, shown_to: 64, tallest: 1300.0 },
+    Layer { cell: 320, salt: 0xA3, chance: |d| d * 0.22, shown_to: 32, tallest: 1300.0 },
     // Bushes, thickest at the forest's edge; junipers on the heights.
-    Layer { cell: 200, salt: 0xA4, chance: |d| 0.02 + 0.22 * (1.0 - (d - 0.35).abs() * 3.0).max(0.0), shown_to: 16, tallest: 260.0 },
+    Layer { cell: 200, salt: 0xA4, chance: |d| 0.02 + 0.22 * (1.0 - (d - 0.35).abs() * 3.0).max(0.0), shown_to: 8, tallest: 260.0 },
     // Birch groves: close together, only inside a grove (`grove`).
-    Layer { cell: 270, salt: 0xA5, chance: |_| 0.62, shown_to: 512, tallest: 1800.0 },
+    Layer { cell: 270, salt: 0xA5, chance: |_| 0.62, shown_to: 256, tallest: 1800.0 },
     // Ferns, under thick forest.
-    Layer { cell: 120, salt: 0xA6, chance: |d| 0.45 * crate::terrain::smoothstep(0.45, 0.75, d), shown_to: 8, tallest: 85.0 },
+    Layer { cell: 120, salt: 0xA6, chance: |d| 0.45 * crate::terrain::smoothstep(0.45, 0.75, d), shown_to: 4, tallest: 85.0 },
 ];
 const BUSHES: usize = 3;
 const BIRCHES: usize = 4;
@@ -1928,7 +1937,7 @@ pub fn woods_from() -> usize {
     if !of_the_land() {
         return crate::rings::RINGS;
     }
-    (0..crate::rings::RINGS).find(|&l| LAYERS.iter().all(|layer| crate::rings::cell(l) as f32 > shown_to(layer))).unwrap_or(crate::rings::RINGS)
+    (0..crate::rings::RINGS).find(|&l| LAYERS.iter().all(|layer| crate::rings::cell(l) > layer.shown_to)).unwrap_or(crate::rings::RINGS)
 }
 
 /// Whether the land has its own plants: not the viewer's scene, nor the land with a trial wood planted on it.
@@ -1940,7 +1949,7 @@ pub fn of_the_land() -> bool {
 /// `finer` draws: the cells of the one can then be the surface of the
 /// other as they are (`mesh::wooded`).
 pub fn drawn_alike(finer: usize, l: usize) -> bool {
-    !of_the_land() || LAYERS.iter().all(|layer| crate::rings::cell(finer) as f32 > shown_to(layer) || crate::rings::cell(l) as f32 <= shown_to(layer))
+    !of_the_land() || LAYERS.iter().all(|layer| crate::rings::cell(finer) > layer.shown_to || crate::rings::cell(l) <= layer.shown_to)
 }
 
 /// The cells (cm) whose plants the land of ring `l` is written with
@@ -1948,24 +1957,6 @@ pub fn drawn_alike(finer: usize, l: usize) -> bool {
 /// surface of the ring `mesh::COARSER` rings finer, that ring's.
 pub fn held_as(l: usize, wooded: bool) -> i32 {
     crate::rings::cell(if wooded { l.saturating_sub(crate::mesh::COARSER) } else { l })
-}
-
-/// The widest cells of the land (cm) that show a layer, as the
-/// program runs: `Layer::shown_to` is for rings that hand over where
-/// the next one's cell is two pixels wide, and where it is fewer each
-/// ring reaches further, so a layer ends in a finer ring, no further
-/// off than it did.
-///
-/// Not in a wider ring where it is more: cells wider than these do
-/// not show a tree, however near they are. (It went by the pixels
-/// both ways at first. At 4 pixels a cell the tall trees were then
-/// written into cells of 10 m, and for the last rings with them into
-/// columns 1.3 and 2.6 km wide: at 1920 x 1080 a load of 11.84 to
-/// 12.98 s from the ground for 7.13 to 7.61 s, and of 8.43 to 8.94 s
-/// from 200 m over a mountain for 3.66 to 3.75 s, four runs each,
-/// alternating.)
-fn shown_to(layer: &Layer) -> f32 {
-    layer.shown_to as f32 * (crate::rings::pixels() / 2.0).min(1.0)
 }
 
 /// For the woods drawn on the grass: the chance of a tree in a cell of
@@ -2197,13 +2188,13 @@ pub fn layer_tallest(layer: u8) -> Option<f32> {
 }
 
 /// The widest cells (cm) that show a plant of `layer`.
-pub fn layer_shown_to(layer: u8) -> f32 {
-    LAYERS.get(layer as usize).map_or(512.0 * (crate::rings::pixels() / 2.0).min(1.0), shown_to)
+pub fn layer_shown_to(layer: u8) -> i32 {
+    LAYERS.get(layer as usize).map_or(LAYERS[0].shown_to, |layer| layer.shown_to)
 }
 
 /// The widest cells (cm) that show any tree.
-pub fn shown_to_widest() -> f32 {
-    LAYERS.iter().map(shown_to).fold(layer_shown_to(255), f32::max)
+pub fn shown_to_widest() -> i32 {
+    LAYERS.iter().map(|layer| layer.shown_to).max().unwrap()
 }
 
 /// The baked trees of the box from (x0, z0) to (x1, z1) (cm), of
@@ -2285,7 +2276,7 @@ pub fn standing(s: i32, shown_as: i32, (x0, z0): (i32, i32), (x1, z1): (i32, i32
     if BARE.get() {
         return all;
     }
-    for (li, layer) in LAYERS.iter().enumerate().filter(|(_, layer)| shown_as as f32 <= shown_to(layer)) {
+    for (li, layer) in LAYERS.iter().enumerate().filter(|(_, layer)| shown_as <= layer.shown_to) {
         let (g, out) = (layer.cell, layer.tallest.ceil() as i32 + 4 * s);
         // (A plant is up to three quarters of a cell from its cell's corner.)
         for gz in (z0 - out - g).div_euclid(g)..=(z1 + out).div_euclid(g) {

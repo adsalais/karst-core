@@ -114,8 +114,8 @@ pub struct Forest {
     far: Vec<Plant>,
     squares: Vec<(usize, i32, i32)>,
     frame: u64,
-    /// From where, and for what hand-over, the squares within reach were last looked for; and how many of them are being found.
-    looked: Option<(DVec3, f32)>,
+    /// From where, and for how wide a pixel, the squares within reach were last looked for; and how many of them are being found.
+    looked: Option<(DVec3, f64)>,
     finding: usize,
     /// How many squares and meshes are still to come.
     waiting: usize,
@@ -124,9 +124,9 @@ pub struct Forest {
     pub bytes: u64,
 }
 
-/// The level that reaches as far as a plant `tall` cm high is drawn (`bake::GONE_PIXELS`; a pixel is 2 cells / `rings::pixels` wide where a level ends).
+/// The level that reaches as far as a plant `tall` cm high is drawn (`bake::GONE_PIXELS`), in the picture they are made for.
 fn gone_level(tall: f32) -> usize {
-    (1..=LEVELS).find(|&l| 2.0 * rings::cell(l) as f32 / rings::pixels() >= tall / bake::GONE_PIXELS).unwrap_or(LEVELS)
+    (1..=LEVELS).find(|&l| trees::pixel_at(l) >= tall / bake::GONE_PIXELS).unwrap_or(LEVELS)
 }
 
 /// What the shader is told of a plant of kind `kind` (the level that reaches as far as it is drawn) in square (tx, tz), for its far picture.
@@ -215,9 +215,9 @@ impl Forest {
 
     /// Makes the frame's trees ready: those within reach of `eye` and in
     /// the view (`forward`; `widest`: the angle from it to the picture's
-    /// corner), each at its level, where a level hands over at `hand_over`
-    /// of its cells.
-    pub fn frame(&mut self, r: &mut Renderer, eye: DVec3, forward: Vec3, widest: f32, hand_over: f32) {
+    /// corner), each at its level: each level ends where the ring with its
+    /// cells does. `pixel`: how far off (cm) a pixel is 1 cm wide.
+    pub fn frame(&mut self, r: &mut Renderer, eye: DVec3, forward: Vec3, widest: f32, pixel: f64) {
         let started = std::time::Instant::now();
         self.frame += 1;
         if !self.pictures.is_empty() {
@@ -240,10 +240,10 @@ impl Forest {
         // The squares of each kind within reach of its last level, the nearest asked for first; those two squares past it are let go.
         // (Looked for again when the camera has moved a 64th of a square: they are asked for a good part of a square before they are within reach.)
         let kinds = self.kinds.clone();
-        let reach = |kind: usize| (hand_over * rings::cell(kinds[kind]) as f32) as f64;
+        let reach = |kind: usize| trees::pixel_at(kinds[kind]) as f64 * pixel;
         let off = |(_, tx, tz): (usize, i32, i32)| ((tx as f64 + 0.5) * TILE as f64 - eye.x).hypot((tz as f64 + 0.5) * TILE as f64 - eye.z);
-        if self.looked.is_none_or(|(from, then)| then != hand_over || from.distance(eye) > TILE as f64 / 64.0) {
-            self.looked = Some((eye, hand_over));
+        if self.looked.is_none_or(|(from, then)| then != pixel || from.distance(eye) > TILE as f64 / 64.0) {
+            self.looked = Some((eye, pixel));
             let tile_of = |v: f64| (v / TILE as f64).floor() as i32;
             let mut wanted = Vec::new();
             for kind in 0..kinds.len() {
@@ -267,7 +267,7 @@ impl Forest {
         }
         self.waiting = self.finding;
         // Each tree in view: its level, and which mesh that is.
-        let ends: [f64; LEVELS + 1] = std::array::from_fn(|l| hand_over as f64 * rings::cell(l) as f64);
+        let ends: [f64; LEVELS + 1] = std::array::from_fn(rings::reach_cm);
         let (heads, mut found) = (bake::heads(), Vec::<(u32, Instance)>::new());
         self.far.clear();
         self.squares.clear();
@@ -279,8 +279,6 @@ impl Forest {
             let along = middle.dot(forward);
             (middle.length_squared() - along * along).max(0.0).sqrt() * cos - along * sin > radius
         };
-        // (How far off a pixel is 1 cm wide.)
-        let pixel = hand_over as f64 * rings::pixels() as f64 / 2.0;
         for (&(kind, tx, tz), tile) in self.tiles.iter_mut().filter_map(|(place, tile)| Some((place, tile.as_mut()?))) {
             if tile.plants.is_empty() {
                 continue;

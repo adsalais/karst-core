@@ -2,12 +2,11 @@
 //! as wide as the one inside it. Everything that says how wide a cell is,
 //! how far a ring reaches or where it hands over to the next is here.
 //!
-//! A ring hands over to the next where the next one's cells have become
-//! too small on the screen to be told from its own: that distance follows
-//! from the picture's height and the angle it shows (`hand_over`), and is
-//! the same number of cells for every ring. It is a distance in a straight
-//! line, so a ring is a ball round the camera, and of each ring only the
-//! columns of chunks under that ball are loaded (`wanted`).
+//! How far each ring reaches is asked for, ring by ring: so many of its
+//! chunks from one side to the other (`set`, `--rings`). There it hands
+//! over to the next. It is a distance in a straight line, so a ring is a
+//! ball round the camera, and of each ring only the columns of chunks
+//! under that ball are loaded (`wanted`).
 //!
 //! The rings are the levels of one tree: a chunk of a ring is a cube, cut
 //! into eight chunks of the ring inside it, and a cube is drawn whole or
@@ -18,6 +17,7 @@
 //! the camera (`window`) wide enough to hold the ball.
 
 use glam::{DVec3, IVec3};
+use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 
 /// How many rings there are. The last has cells of 2^(RINGS - 1) cm.
 ///
@@ -36,56 +36,79 @@ pub const RINGS: usize = 15;
 /// A chunk's width in cells: 2^CHUNK_BITS.
 pub const CHUNK_BITS: u32 = 6;
 pub const CHUNK: i32 = 1 << CHUNK_BITS;
-/// How wide on the screen (pixels) a cell of the next ring is where a ring
-/// hands over to it, if nothing else is asked.
+/// How many chunks wide the rings are by the names `--rings` knows: the
+/// finest first, and the last number for all the rings after it.
 ///
-/// It was 2, with each ring's surface made from its own cells or the
-/// next ring's. With cells two rings coarser (`mesh::COARSER`), 1.5:
-/// from the ground at 1920 x 1080, one run each, 23.17 M triangles,
-/// 1646 MB on the graphics card, a mesh pass of 2.93 ms and a load of
-/// 18.2 s, where 2 gives 14.13 M, 1015 MB, 2.41 ms and 13.4 s, and 1
-/// gives 48.67 M, 3459 MB, 4.63 ms and 40.2 s.
-pub const PIXELS: f32 = 1.5;
+/// At 1280 x 720 from the start, one run each: 16, 22, 32 and 40 wide
+/// are a load of 5.3, 8.5, 15.6 and 23.4 s, 1.84, 3.06, 5.88 and 8.82 M
+/// triangles, 329, 549, 1031 and 1536 MB on the graphics card and a mesh
+/// pass of 1.7, 2.2, 3.2 and 3.8 ms; the light pass is 6.1 to 6.3 ms with
+/// all of them. Until the rings were each as wide as asked they went by
+/// the picture's height, all the same: 21.5 wide there and 32.2 at 1080.
+/// (48 wide, the octrees are more than the graphics card binds at once.)
+pub const NAMED: [(&str, &[i32]); 4] = [("low", &[16]), ("medium", &[22]), ("high", &[32]), ("ultra", &[40])];
 
-/// How wide that is in the program as it runs (`--pixels-per-cell`),
-/// said once at its start, before anything is made: the land's plants
-/// and their leaf cards are drawn as far as it says
-/// (`trees::woods_from`, `trees::leaf_cell`).
-static ASKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// How many chunks wide each ring is, from one side of the ball to the
+/// other. Said once as the program starts, before anything is made.
+static WIDE: [AtomicI32; RINGS] = [const { AtomicI32::new(NAMED[1].1[0]) }; RINGS];
 
-pub fn set_pixels(pixels: f32) {
-    ASKED.store(pixels.to_bits(), std::sync::atomic::Ordering::Relaxed);
-}
-
-pub fn pixels() -> f32 {
-    match ASKED.load(std::sync::atomic::Ordering::Relaxed) {
-        0 => PIXELS,
-        bits => f32::from_bits(bits),
+/// Makes the rings as wide as `asked` says (chunks), the finest first:
+/// the last number is for all the rings after it. A finest ring that is
+/// 0 wide is not there, and the next is the finest. Says what is wrong
+/// if they cannot be so.
+pub fn set(asked: &[i32]) -> Result<(), String> {
+    let wide: [i32; RINGS] = std::array::from_fn(|l| asked.get(l).or(asked.last()).copied().unwrap_or(0));
+    if asked.len() > RINGS {
+        return Err(format!("there are {RINGS} rings, not {}", asked.len()));
     }
+    let most = 2 * (crate::stream::WIDEST / 2 - ROUND);
+    if let Some(l) = (0..RINGS).find(|&l| !(0..=most).contains(&wide[l])) {
+        return Err(format!("the ring with cells of {} cm cannot be {} chunks wide, only 0 to {most}", cell(l), wide[l]));
+    }
+    // (What a ring does not show the next one does, so it has to reach as far: half as many of its chunks, twice as wide.)
+    if let Some(l) = (1..RINGS).find(|&l| 2 * wide[l] < wide[l - 1] || wide[l] == 0 && l + 1 == RINGS) {
+        return Err(format!("the ring with cells of {} cm, {} chunks wide, ends before the one inside it: {} at least", cell(l), wide[l], (wide[l - 1] + 1) / 2));
+    }
+    (0..RINGS).for_each(|l| WIDE[l].store(wide[l], Relaxed));
+    Ok(())
 }
 
-/// How far from the camera (in its cells) a ring hands over to the next,
-/// in a picture `height` pixels high that shows an angle of `fov_y`: where
-/// a cell of the next ring, twice as wide, is `pixels` wide on the screen.
-pub fn hand_over(fov_y: f32, height: u32, pixels: f32) -> f32 {
-    let pixel = 2.0 * (fov_y * 0.5).tan() / height as f32; // how wide a pixel is, at a distance of one
-    2.0 / (pixels * pixel)
+/// How wide the rings are, as `set` takes it: the last number once for all the rings it is for.
+pub fn told(between: &str) -> String {
+    let last = (1..RINGS).rev().find(|&l| wide(l) != wide(l - 1)).unwrap_or(0);
+    (0..=last).map(|l| wide(l).to_string()).collect::<Vec<_>>().join(between)
 }
 
-/// How wide (in chunks) a ring's window must be to hold a hand-over of
-/// `hand_over` cells: on each side the chunks it reaches into, one more
-/// that is loaded before it is wanted and one that is kept a while after
-/// (`wanted`, `kept`), two for the rest of the cube of the next level
-/// those lie in (`cube_off`), and one because the window follows the
-/// camera two chunks at a time.
-pub fn width_for(hand_over: f32) -> i32 {
-    // (No wider than the streamer can: then the rings hand over nearer, `most_in`.)
-    (2 * ((hand_over / CHUNK as f32).ceil() as i32 + 5)).min(crate::stream::WIDEST)
+/// How many chunks wide ring `l` is.
+pub fn wide(l: usize) -> i32 {
+    WIDE[l].load(Relaxed)
 }
 
-/// The longest hand-over (in cells) a window `width` chunks wide can hold.
-pub fn most_in(width: i32) -> f32 {
-    ((width / 2 - 5) * CHUNK) as f32
+/// How far from the camera ring `l` hands over to the next, in its own cells.
+pub fn reach(l: usize) -> f32 {
+    (wide(l) * CHUNK / 2) as f32
+}
+
+/// The same in cm.
+pub fn reach_cm(l: usize) -> f64 {
+    reach(l) as f64 * cell(l) as f64
+}
+
+/// How many chunks a ring's window has on each side past those the ring
+/// reaches into: one that is loaded before it is wanted and one that is
+/// kept a while after (`wanted`, `kept`), two for the rest of the cube
+/// of the next level those lie in (`cube_off`), and one because the
+/// window follows the camera two chunks at a time.
+const ROUND: i32 = 5;
+
+/// How wide (in chunks) the window has to be that holds ring `l`.
+pub fn window_for(l: usize) -> i32 {
+    if wide(l) == 0 { 0 } else { 2 * ((wide(l) + 1) / 2 + ROUND) }
+}
+
+/// How wide the rings' windows are: all as wide as the widest ring needs.
+pub fn window_width() -> i32 {
+    (0..RINGS).map(window_for).max().unwrap()
 }
 
 /// The width (cm) of a cell of ring `l`.
@@ -129,9 +152,9 @@ fn cube_off(l: usize, cx: i32, cz: i32, cam: DVec3) -> f32 {
 /// Those no further from the camera than the ring reaches and `margin`
 /// chunks more: one for what is loaded before it is wanted, two for what
 /// is kept a while after (as `wanted` and `kept`).
-pub fn band(l: usize, cx: i32, cz: i32, cam: DVec3, hand_over: f32, margin: f32) -> (i32, i32) {
-    let (reach, off) = (hand_over + margin * CHUNK as f32, cube_off(l, cx, cz, cam));
-    if off >= reach {
+pub fn band(l: usize, cx: i32, cz: i32, cam: DVec3, margin: f32) -> (i32, i32) {
+    let (reach, off) = (reach(l) + margin * CHUNK as f32, cube_off(l, cx, cz, cam));
+    if wide(l) == 0 || off >= reach {
         return (1, 0);
     }
     let (at, up) = (cam.y / cell(l) as f64, (reach * reach - off * off).sqrt() as f64);
@@ -143,14 +166,14 @@ pub fn band(l: usize, cx: i32, cz: i32, cam: DVec3, hand_over: f32, margin: f32)
 
 /// Is the column of ring `l` to be loaded? If the ring reaches into it, or
 /// will within a chunk's walk.
-pub fn wanted(l: usize, cx: i32, cz: i32, cam: DVec3, hand_over: f32) -> bool {
-    cube_off(l, cx, cz, cam) < hand_over + CHUNK as f32
+pub fn wanted(l: usize, cx: i32, cz: i32, cam: DVec3) -> bool {
+    wide(l) > 0 && cube_off(l, cx, cz, cam) < reach(l) + CHUNK as f32
 }
 
 /// Is the column of ring `l` to be kept, once loaded? A chunk further than
 /// it is wanted from, so that a step back and forth does not load it again.
-pub fn kept(l: usize, cx: i32, cz: i32, cam: DVec3, hand_over: f32) -> bool {
-    cube_off(l, cx, cz, cam) < hand_over + 2.0 * CHUNK as f32
+pub fn kept(l: usize, cx: i32, cz: i32, cam: DVec3) -> bool {
+    wide(l) > 0 && cube_off(l, cx, cz, cam) < reach(l) + 2.0 * CHUNK as f32
 }
 
 #[cfg(test)]
@@ -162,12 +185,12 @@ mod tests {
         (first.x..first.x + width).contains(&cx) && (first.z..first.z + width).contains(&cz)
     }
 
+    /// (The only test that says how wide the rings are, and no other goes by it.)
     #[test]
     fn a_window_holds_all_that_is_kept_of_its_ring_and_lies_on_the_next_rings_chunks() {
-        // (720 and 1080 pixels high, at 70 degrees, and a hand-over that is a whole number of chunks.)
-        for hand_over in [hand_over(1.22, 720, PIXELS), hand_over(1.22, 1080, 1.0), 512.0] {
-            let width = width_for(hand_over);
-            assert!(most_in(width) >= hand_over && most_in(width - 2) < hand_over, "the window is not the smallest that holds {hand_over}");
+        for asked in NAMED.iter().map(|named| named.1).chain([&[0, 24, 12, 31][..], &[8, 24, 40, 20, 33]]) {
+            set(asked).unwrap();
+            let width = window_width();
             for cam in [DVec3::ZERO, DVec3::new(-9234.5, 7001.2, 46123.9), DVec3::new(127.99, -64.0, 1e6), DVec3::new(-0.01, 0.0, 63.99)] {
                 for l in 0..RINGS {
                     let first = window(l, cam, width);
@@ -175,12 +198,18 @@ mod tests {
                     // Every column round the window, a chunk further out than it is wide, is in it or not kept.
                     for cz in first.z - 2..first.z + width + 2 {
                         for cx in first.x - 2..first.x + width + 2 {
-                            assert!(in_window(first, width, cx, cz) || !kept(l, cx, cz, cam, hand_over), "ring {l}: column {cx} {cz} is kept outside the window");
-                            assert!(kept(l, cx, cz, cam, hand_over) || !wanted(l, cx, cz, cam, hand_over));
+                            assert!(in_window(first, width, cx, cz) || !kept(l, cx, cz, cam), "{asked:?}, ring {l}: column {cx} {cz} is kept outside the window");
+                            assert!(kept(l, cx, cz, cam) || !wanted(l, cx, cz, cam));
+                            // What a ring loads, the next has loaded too: it stands in for it until it has come.
+                            assert!(l + 1 == RINGS || !wanted(l, cx, cz, cam) || wanted(l + 1, cx >> 1, cz >> 1, cam), "{asked:?}, ring {l}: column {cx} {cz} is not in the next");
                         }
                     }
                 }
             }
         }
+        for wrong in [&[40, 19][..], &[0], &[200], &[-1], &[22, 0, 22], &[22; RINGS + 1]] {
+            assert!(set(wrong).is_err(), "{wrong:?}");
+        }
+        set(NAMED[1].1).unwrap();
     }
 }

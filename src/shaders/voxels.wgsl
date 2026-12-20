@@ -27,8 +27,8 @@ fn chunk_colour(chunk: vec3<i32>, ring: u32) -> vec3<f32> {
 @fragment
 fn fs(v: VOut) -> @location(0) vec4<f32> {
     let dir = normalize(globals.forward.xyz + globals.right.xyz * v.across.x + globals.up.xyz * v.across.y);
-    // (The rings hand over where their meshes do.)
-    let hit = trace(vec3<f32>(0.0), dir, 0u, globals.rings.x, 0.0, true, 0u, 0.0);
+    // (Each ring as far as it is loaded: a little further than where its meshes hand over.)
+    let hit = trace(vec3<f32>(0.0), dir, 0u, 1e6, 0.0, true, 0u, 0.0);
     if (hit.t < 0.0) {
         return vec4<f32>(shown(plain_sky(dir, false)), 1.0);
     }
