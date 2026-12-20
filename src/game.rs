@@ -5,7 +5,7 @@ use crate::forest::Forest;
 use crate::trees;
 use crate::edits::{self, Edit, Shape};
 use crate::ground;
-use crate::gpu::{Drawn, Renderer, View};
+use crate::gpu::{self, Drawn, Renderer, View};
 use crate::hud::{Clock, Screen};
 use crate::sliders::{self, Slider};
 use crate::viewer::{Entry, MENU};
@@ -47,8 +47,8 @@ pub struct Game {
     pub voxels: bool,
     /// What each ray toward the sun cost is drawn, not the picture.
     pub steps: bool,
-    /// A ray toward the sun for every pixel, not for one in four and where those disagree.
-    pub every_pixel: bool,
+    /// How many rays the sun's shadows are made of: which of `gpu::SHADOWS`.
+    pub shadows: usize,
     /// Chunks hidden behind nearer ones are not drawn (occlusion.rs).
     pub occlusion: bool,
     /// The frames are blended into one another, each drawn a part of a pixel aside.
@@ -128,7 +128,7 @@ impl Game {
     pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), loaded: usize, cache: (usize, u64)) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
         let eye = DVec3::new(x, ground(x, z) + above * 100.0, z);
-        Game { handing: Vec::new(), making: None, forest: None, title: Title::new(), wished: None, coming: None, bare: true, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, walker: Walker::default(), voxels: false, steps: false, every_pixel: false, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels())), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
+        Game { handing: Vec::new(), making: None, forest: None, title: Title::new(), wished: None, coming: None, bare: true, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, walker: Walker::default(), voxels: false, steps: false, shadows: gpu::SHADOWS_AT_FIRST, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels())), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
     }
 
     /// Takes the land's trees from what was baked of them, in the
@@ -263,7 +263,7 @@ impl Game {
         self.streamer.refit(r);
         self.most_waiting = 0;
         if self.entered { self.coming = Some(0.0) } else { self.loading = true }
-        store::keep_detail(rings::NAMED[rings::named().0].0);
+        store::keep_setting(store::DETAIL, rings::NAMED[rings::named().0].0);
     }
 
     /// The mouse has let go of a slider.
@@ -392,12 +392,12 @@ impl Game {
         }
     }
 
-    /// The sliders there are, from the bottom up: the game's five; in
+    /// The sliders there are, from the bottom up: the game's six; in
     /// the viewer, with the snow's for a texture, and for a tree the
     /// time, the date, its seed and its age.
     pub fn sliders(&self) -> Vec<Slider> {
         match self.viewer.map(|line| MENU[line]) {
-            None => vec![Slider::Time, Slider::Date, Slider::Weather, Slider::Temp, Slider::Detail],
+            None => vec![Slider::Time, Slider::Date, Slider::Weather, Slider::Temp, Slider::Detail, Slider::Shadows],
             Some(Entry::Tree(..)) => vec![Slider::Time, Slider::Date, Slider::Seed, Slider::Age],
             Some(_) => vec![Slider::Time, Slider::Date, Slider::Weather, Slider::Temp, Slider::Snow],
         }
@@ -413,6 +413,7 @@ impl Game {
             Slider::Weather => self.weather.now,
             Slider::Temp => (self.weather.temp - sliders::TEMP_LOW) / (sliders::TEMP_HIGH - sliders::TEMP_LOW),
             Slider::Detail => self.detail() as f32 / (rings::NAMED.len() - 1) as f32,
+            Slider::Shadows => self.shadows as f32 / (gpu::SHADOWS.len() - 1) as f32,
             Slider::Snow => self.weather.snow[0] / sliders::SNOW_MOST,
             Slider::Seed => self.tree.0 as f32 / sliders::SEEDS as f32,
             Slider::Age => (self.tree.1 - sliders::AGE_LEAST) / (1.0 - sliders::AGE_LEAST),
@@ -436,8 +437,9 @@ impl Game {
     /// A slider has been put at `along` (0 to 1): the
     /// time of day, by minutes, the date, by days, the weather, which is
     /// then held there, the temperature at the lake, by degrees, how far
-    /// the detail goes, once the mouse lets go of it, how much snow lies, by half centimetres, the tree's seed, or its age, by
-    /// twentieths.
+    /// the detail goes, once the mouse lets go of it, how many rays the
+    /// shadows are made of, at once, how much snow lies, by half
+    /// centimetres, the tree's seed, or its age, by twentieths.
     fn slide(&mut self, slider: Slider, along: f32) {
         let before = self.tree;
         match slider {
@@ -446,6 +448,13 @@ impl Game {
             Slider::Weather => self.weather.manual = Some(along),
             Slider::Temp => self.weather.set_temp((sliders::TEMP_LOW + along * (sliders::TEMP_HIGH - sliders::TEMP_LOW)).round()),
             Slider::Detail => self.wished = Some((along * (rings::NAMED.len() - 1) as f32).round() as usize),
+            Slider::Shadows => {
+                let step = (along * (gpu::SHADOWS.len() - 1) as f32).round() as usize;
+                if step != self.shadows {
+                    self.shadows = step;
+                    store::keep_setting(store::SHADOWS, gpu::SHADOWS[step].0);
+                }
+            }
             Slider::Snow => self.weather.snow_held = Some((along * sliders::SNOW_MOST * 2.0).round() / 2.0),
             Slider::Seed => self.tree.0 = (along * sliders::SEEDS as f32).round() as u32,
             Slider::Age => self.tree.1 = ((sliders::AGE_LEAST + along * (1.0 - sliders::AGE_LEAST)) * 20.0).round() / 20.0,
@@ -582,7 +591,7 @@ impl Game {
         self.weather.update(dt, self.month, self.hour, sun_height, self.eye, self.yaw);
         let (wx, snow) = self.weather.uniforms(self.eye, terrain::WATER as f64);
         let above_lake = (self.eye.y - terrain::WATER as f64) as f32;
-        let view = View { eye: self.eye, forward, up, fov_y: FOV_Y, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, every_pixel: self.every_pixel, occlusion: self.occlusion, taa: self.taa, exposure: self.exposure, ground: self.viewer.and_then(|line| MENU[line].ground()) };
+        let view = View { eye: self.eye, forward, up, fov_y: FOV_Y, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, shadows: self.shadows, occlusion: self.occlusion, taa: self.taa, exposure: self.exposure, ground: self.viewer.and_then(|line| MENU[line].ground()) };
         let draws: &[_] = if self.bare && self.viewer.is_none() { &[] } else { &self.streamer.drawn };
         let playing = loading.is_none() && self.held_at.is_none();
         let size = (r.width, r.height);

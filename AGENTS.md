@@ -1061,8 +1061,11 @@ Update this list with each piece.
   told and the octrees (`shaders/globals.wgsl`), the seasons
   (`seasons.wgsl`), the light and the air (`air.wgsl`), foliage and
   the leaves on a card (`leaves.wgsl`), the rays (`rays.wgsl`).
-- A ray toward the sun for one pixel in four (`shaders/first.wgsl`, a
-  pass half as wide and half as high, timed with the light pass); the
+- A ray toward the sun for one pixel in four, or for as many as the
+  player's slider says, from one in nine to every one (`SHADOWS` in
+  `gpu.rs`, with what each costs; `--shadows`, kept in the save)
+  (`shaders/first.wgsl`, a pass as many times less wide and less high,
+  timed with the light pass); the
   light pass sends a ray for another pixel only where the nine traced
   ones around it are not of its surface or do not agree (a shadow's
   edge, an outline). Nothing is kept from frame to frame, no denoiser.
@@ -1070,9 +1073,11 @@ Update this list with each piece.
   slope the sun grazes, 1.63 to 1.76 against 2.01 to 2.04 at the start,
   4.00 to 4.23 against 4.49 to 4.55 on the cluttered scene from above;
   pixels off by more than 24 levels from a ray for every pixel: 0, 2
-  and 1. In the steps view such pixels are dark blue. P, or
-  `--every-pixel`, sends a ray for every pixel as before: to tell
-  whether a fault of the shadows comes from this.
+  and 1. In the steps view such pixels are dark blue. `ultra` sends a
+  ray for every pixel: to tell whether a fault of the shadows comes
+  from this. The mean of the rays round a pixel is by a smooth curve: by
+  straight lines from one to the next a shadow's slanting edge had
+  teeth, and what crawls from frame to frame was the same either way.
 - The falling rain and snow, from Karst (`shaders/fall.wgsl`): squares
   turned to the camera, drawn over a copy of the finished picture after
   the frames are blended, and only while any falls: none under a roof,
@@ -1611,8 +1616,8 @@ Update this list with each piece.
   and lettering, worked out there for the window's size and drawn one
   over the other by `shaders/blit.wgsl`; the mouse is asked of the same
   places. Something new on it is a mark or a button there, and nothing in
-  the shader. How far the detail goes is kept in the save, through a new
-  game too (`store::detail`); `--rings` goes over it.
+  the shader. What the settings are at is kept in the save, through a new
+  game too (`store::setting`); `--rings` and `--shadows` go over it.
 - The sliders, the game's, the viewer's and the settings': `sliders.rs`,
   marks like the title screen's. A slider says in words what it goes
   between, and its ticks are where those words change and not the same

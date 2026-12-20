@@ -5,7 +5,7 @@
 @group(1) @binding(0) var place: texture_2d<f32>;    // what mesh.wgsl drew: see `Drawn` there
 @group(1) @binding(1) var facing: texture_2d<f32>;
 
-@group(1) @binding(5) var first: texture_2d<f32>;       // the sun's light for one pixel in four: first.wgsl
+@group(1) @binding(5) var first: texture_2d<f32>;       // the sun's light for the pixels that have a ray of their own: first.wgsl
 @group(1) @binding(8) var sky_map: texture_2d<f32>;     // the foliage over the ground, for the sky's light: crowns.wgsl
 @group(1) @binding(9) var metered: texture_2d<f32>;     // the exposure: meter.wgsl
 @group(1) @binding(11) var cover: texture_2d<f32>;      // what is overhead, from above: cover.wgsl
@@ -334,7 +334,8 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // (No ray where no light would come: the moon under the horizon, a new moon.)
     var sunlight = max(dot(n, globals.sun.xyz), 0.0) * f32(sun_color().b > 0.0);
     if (sunlight > 0.0) {
-        // The sun's light is known for one pixel in four (first.wgsl).
+        // The sun's light is known for one pixel in four, or in as many
+        // as the shadows' quality says (`rays_apart`: first.wgsl).
         // Where the nine of them around this one are of its surface and
         // agree, it has their light; where they do not (a shadow's edge,
         // an outline), what lies between those right beside it. Nothing
@@ -343,6 +344,8 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // 4, 1 and 5 pixels of three views were off by more than 24
         // levels from a ray for every pixel; with nine, 2, 0 and 1.)
         let px = vec2<i32>(fc.xy);
+        let step = rays_apart();
+        let every = all(step == vec2<i32>(1));
         let last = vec2<i32>(textureDimensions(first)) - 1;
         var low = 1.0;
         var high = -1.0;
@@ -358,15 +361,18 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // All that sent a ray, of its surface or not, each by how near it is.
         var any = vec4<f32>(0.0);
         var any_count = 0.0;
-        // Those right beside it (itself, or the two or four it lies
-        // between), each by how near it is.
+        // Those of its surface, each by how near it is: a smooth curve,
+        // three of them wide (a quadratic B-spline). By straight lines
+        // between the two or four it lies between, the edge of a shadow
+        // that slants across the picture had teeth, a step for each ray,
+        // with one pixel in four already and plainly with one in nine.
         var beside = vec4<f32>(0.0);
         var near = 0.0;
         for (var k = 0; k < 9; k++) {
-            let other = clamp((px + 1) / 2 + vec2<i32>(k % 3, k / 3) - 1, vec2<i32>(0), last);
+            let other = clamp((px + step / 2) / step + vec2<i32>(k % 3, k / 3) - 1, vec2<i32>(0), last);
             let sent = textureLoad(first, other, 0);
-            let there = textureLoad(place, other * 2, 0);
-            let faces = textureLoad(facing, other * 2, 0);
+            let there = textureLoad(place, other * step, 0);
+            let faces = textureLoad(facing, other * step, 0);
             let leaf_too = is_foliage(u32(faces.w));
             let alike = dot(faces.xyz, n) > 0.95 && abs(dot(there.xyz - at.xyz, n)) < at.w;
             if (sent.x >= 0.0) {
@@ -381,7 +387,9 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
                 high = max(high, light);
                 theirs += sent;
                 count += 1.0;
-                let apart = max(vec2<f32>(0.0), 1.0 - abs(vec2<f32>(other * 2 - px)) * 0.5);
+                let off = abs(vec2<f32>(other * step - px)) / vec2<f32>(step);
+                let edge = max(1.5 - off, vec2<f32>(0.0));
+                let apart = select(0.5 * edge * edge, 0.75 - off * off, off < vec2<f32>(0.5));
                 if (apart.x * apart.y > 0.0) {
                     beside += sent * apart.x * apart.y;
                     near += apart.x * apart.y;
@@ -393,13 +401,13 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // than the least that foliage leaves (a ray stopped by a bough
         // behind deep foliage, beside one that got through: 0 and 0.04).
         // Leaves take what the leaves round them get whatever it is.
-        if (globals.sun.w == 0.0 && count >= select(MOST_OF_NINE, 1.0, leaf) && (leaf || high - low < AGREE || high <= LEAF_LEAST * 1.01)) {
+        if (!every && count >= select(MOST_OF_NINE, 1.0, leaf) && (leaf || high - low < AGREE || high <= LEAF_LEAST * 1.01)) {
             sunlight *= select(0.5 * (low + high) / through_leaves(theirs.y), theirs.x, leaf) * leaf_shade(theirs.y, theirs.z, theirs.w > 0.5, at.xyz);
             if (globals.meter.z > 0.0) {
                 // (The steps view: no ray of its own.)
                 return vec4<f32>(0.0, 0.0, 0.25 + 0.25 * low, 1.0);
             }
-        } else if (globals.sun.w == 0.0 && (near > 0.0 || count > 0.0 || any_count > 0.0)) {
+        } else if (!every && (near > 0.0 || count > 0.0 || any_count > 0.0)) {
             // They do not agree: a shadow's edge, an outline, a twig,
             // or the soft edge of a shadow cast from far off (under
             // bare trees and a low sun that is most of the ground).

@@ -4,12 +4,13 @@
 //! marks: title.rs), and where the mouse is on it.
 
 use crate::title::{FILL, SHADE, Sheet, dot, in_dots, wide};
-use crate::{rings, sky, weather};
+use crate::{gpu, rings, sky, weather};
 
 /// What there is a slider for: the time of day, by minutes, the date, by
 /// days (30 to a month), the weather from clear to storm, the temperature
 /// at the lake from `TEMP_LOW` to `TEMP_HIGH` degrees, how far the detail
-/// goes, by the names the rings have (`rings::NAMED`); and in the viewer
+/// goes, by the names the rings have (`rings::NAMED`), how many rays the
+/// sun's shadows are made of (`gpu::SHADOWS`); and in the viewer
 /// how much snow lies, to `SNOW_MOST` cm, a tree's seed, to `SEEDS`, and
 /// its age, from `AGE_LEAST` to 1.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -19,6 +20,7 @@ pub enum Slider {
     Weather,
     Temp,
     Detail,
+    Shadows,
     Snow,
     Seed,
     Age,
@@ -59,6 +61,7 @@ impl Slider {
             Slider::Weather => "WEATHER",
             Slider::Temp => "TEMP",
             Slider::Detail => "DETAIL",
+            Slider::Shadows => "SHADOWS",
             Slider::Snow => "SNOW",
             Slider::Seed => "SEED",
             Slider::Age => "AGE",
@@ -82,6 +85,7 @@ impl Slider {
             Slider::Weather => up_to(&[(weather::FAIR, "CLEAR"), (weather::CLOUDY, "FAIR"), (weather::GREY, "CLOUDY"), (weather::RAIN, "GREY"), (weather::STORM, if now.snowing { "SNOW" } else { "RAIN" }), (1.0, if now.snowing { "BLIZZARD" } else { "STORM" })]),
             Slider::Temp => up_to(&[(degrees(0.0), "FREEZING"), (degrees(10.0), "COLD"), (degrees(20.0), "MILD"), (degrees(30.0), "WARM"), (1.0, "HOT")]),
             Slider::Detail => steps(rings::NAMED.iter().map(|named| named.0)),
+            Slider::Shadows => steps(gpu::SHADOWS.iter().map(|named| named.0)),
             Slider::Snow => steps(["NONE", "5 CM", "10 CM", "15 CM", "20 CM"].into_iter()),
             Slider::Seed => steps(["0", "33", "66", "99"].into_iter()),
             Slider::Age => vec![(0.0, 0.0, "YOUNG"), ((0.5 - AGE_LEAST) / (1.0 - AGE_LEAST), (0.5 - AGE_LEAST) / (1.0 - AGE_LEAST), "HALF GROWN"), (1.0, 1.0, "FULL GROWN")],
@@ -160,7 +164,7 @@ mod tests {
     use crate::title::{LETTERS, MARKS_MOST, GLYPHS_MOST};
     use crate::weather::Weather;
 
-    const ALL: [Slider; 8] = [Slider::Time, Slider::Date, Slider::Weather, Slider::Temp, Slider::Detail, Slider::Snow, Slider::Seed, Slider::Age];
+    const ALL: [Slider; 9] = [Slider::Time, Slider::Date, Slider::Weather, Slider::Temp, Slider::Detail, Slider::Shadows, Slider::Snow, Slider::Seed, Slider::Age];
     const SIZES: [(u32, u32); 6] = [(640, 360), (1280, 720), (1920, 1080), (2560, 1440), (1000, 1000), (3440, 1440)];
 
     /// The words go along the track in order, from one end to the other, in the font's characters.
@@ -181,7 +185,7 @@ mod tests {
     fn they_fit_the_window_and_the_mouse_finds_them() {
         for size in SIZES {
             for month in (0..12).map(|k| k as f32) {
-                let shown: Vec<_> = ALL.iter().enumerate().map(|(k, &slider)| (slider, k as f32 / 7.0)).collect();
+                let shown: Vec<_> = ALL.iter().enumerate().map(|(k, &slider)| (slider, k as f32 / 8.0)).collect();
                 let mut on = Sheet::new(size, 1.0);
                 draw(&mut on, size, &shown, Now { month, snowing: month < 3.0 });
                 assert!(on.marks.len() + 8 <= MARKS_MOST && on.glyphs.len() + 64 <= GLYPHS_MOST, "{} marks, {} glyphs", on.marks.len(), on.glyphs.len());

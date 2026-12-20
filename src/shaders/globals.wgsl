@@ -5,7 +5,7 @@
 
 struct Globals {
     view_proj: mat4x4<f32>,
-    sun: vec4<f32>,          // xyz: toward the sun, w: not 0 for a ray toward it for every pixel
+    sun: vec4<f32>,          // xyz: toward the sun, w: a ray is sent toward it for one pixel in so many across the picture (first.wgsl; `rays_apart`)
     // Where the eye is in each ring's window, in the ring's cells, and how far from it (cm) the ring hands over to the next.
     eye_in_window: array<vec4<f32>, RINGS>,
     // How fast a crown changes with distance in each ring (`crown_pixel` in mesh.wgsl), and how much faster past the ring's end and before its beginning; w: where it begins (cm).
@@ -38,7 +38,7 @@ struct Globals {
     wx: array<vec4<f32>, 8>,
     // The snow lying (cm) at sixteen heights above the lake, BAND_CM apart.
     snow: array<vec4<f32>, 4>,
-    // The exposure (meter.wgsl): x: not 0 if it follows the picture, y: not 0 if it does so at once. z: not 0 for the steps view.
+    // The exposure (meter.wgsl): x: not 0 if it follows the picture, y: not 0 if it does so at once. z: not 0 for the steps view. w: a ray toward the sun for one pixel in so many down the picture.
     meter: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -46,6 +46,11 @@ struct Globals {
 // window where its octree is (`Streamer::grids`; `in_grid`).
 @group(0) @binding(1) var<storage, read> nodes: array<u32>;
 @group(0) @binding(2) var<storage, read> grid: array<u32>;
+
+// How many pixels apart the sun's rays are, across the picture and down: 1 and 1 for every pixel.
+fn rays_apart() -> vec2<i32> {
+    return vec2<i32>(i32(globals.sun.w), i32(globals.meter.w));
+}
 
 // How many chunks wide each ring's window is. (Told, not written into the
 // shaders: it changes while the game runs, `Streamer::refit`.)

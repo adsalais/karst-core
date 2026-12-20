@@ -151,7 +151,7 @@ impl Title {
 
     /// And its sliders, over the buttons.
     pub fn sliders(&self) -> &'static [Slider] {
-        if self.page == Page::Settings { &[Slider::Detail] } else { &[] }
+        if self.page == Page::Settings { &[Slider::Detail, Slider::Shadows] } else { &[] }
     }
 
     /// Where the title of slider `k` is, under `top`: the one after the last is where what is under them begins.
@@ -321,12 +321,16 @@ fn about(slider: Slider, along: f32) -> (&'static str, String, &'static str) {
             let what = if named || at != nearest { "HOW FAR AROUND YOU THINGS KEEP THEIR FINE DETAIL".into() } else { format!("RINGS {}", rings::told(" ")) };
             ("DETAIL DISTANCE", what, COSTS[at])
         }
+        Slider::Shadows => ("SHADOW QUALITY", "HOW SHARP THE EDGES OF THE SUN SHADOWS ARE".into(), SHADOW_COSTS[step(SHADOW_COSTS.len())]),
         _ => unreachable!("not in the settings"),
     }
 }
 
 /// What each of `rings::NAMED` asks of the machine.
 const COSTS: [&str; rings::NAMED.len()] = ["THE FASTEST TO LOAD AND TO DRAW", "A GOOD BALANCE", "SLOWER TO LOAD - FOR A GOOD GRAPHICS CARD", "THE SLOWEST TO LOAD - FOR A STRONG GRAPHICS CARD"];
+
+/// And each of `gpu::SHADOWS`.
+const SHADOW_COSTS: [&str; crate::gpu::SHADOWS.len()] = ["SOFT EDGES - FOR A SMALL GRAPHICS CARD", "FASTER TO DRAW", "A GOOD BALANCE", "SLOWER TO DRAW - FOR A GOOD GRAPHICS CARD", "A RAY FOR EVERY PIXEL - FOR A STRONG GRAPHICS CARD"];
 
 #[cfg(test)]
 mod tests {
@@ -367,7 +371,7 @@ mod tests {
     #[test]
     fn all_that_is_written_is_in_the_font() {
         let buttons = [Button::Continue, Button::New, Button::Settings, Button::Keep, Button::Erase, Button::Back].map(Button::says);
-        for says in KEYS.iter().chain(&COSTS).chain(&buttons).chain(&[NAME, ONCE]) {
+        for says in KEYS.iter().chain(&COSTS).chain(&SHADOW_COSTS).chain(&buttons).chain(&[NAME, ONCE]) {
             assert!(says.chars().all(|ch| ch == ' ' || glyph(ch) != glyph(' ')), "{says}");
         }
     }

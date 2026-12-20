@@ -68,7 +68,6 @@ impl Play {
         match code {
             KeyCode::KeyV => self.game.voxels = !self.game.voxels,
             KeyCode::KeyR => self.game.steps = !self.game.steps,
-            KeyCode::KeyP => self.game.every_pixel = !self.game.every_pixel,
             KeyCode::KeyT => self.game.taa = !self.game.taa,
             KeyCode::KeyX => self.game.exposure = !self.game.exposure,
             // (The weather goes its own way again, after the slider held it.)
@@ -124,7 +123,7 @@ impl Play {
         }
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())));
         let mut renderer = Renderer::new(instance, Some(window.clone()), size.width.max(1), size.height.max(1));
-        start.detail(&mut game, &mut renderer);
+        start.settings(&mut game, &mut renderer);
         game.take_trees();
         println!("{}", title::KEYS.join("\n").to_lowercase());
         Play { game, window, renderer, keys: HashSet::new(), grabbed: false, raw_motion: false, last_cursor: None, drag: None, last_frame: Instant::now() }

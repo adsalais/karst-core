@@ -11,12 +11,11 @@
 //!                  builds a block there; the wheel makes both larger or smaller
 //!   Arrows         move the sun by hand
 //!   Mouse free     the sliders at the bottom set the time of day, the date, the weather, the temperature
-//!                  and how far the detail goes
+//!                  how far the detail goes and how many rays the sun's shadows are made of
 //!   Title screen   the mouse, or the arrows with Space or Enter, and Esc to go back
 //!   Y              the weather goes its own way again
 //!   V              voxel view: the octrees themselves, each chunk in a colour of its own
 //!   R              steps view: how many steps each ray toward the sun took
-//!   P              a ray toward the sun for every pixel / for one in four and where those disagree
 //!   T              the frames blended into one another (steadier) / each as it is drawn
 //!   X              the exposure follows how bright the picture is / stays as it is
 //!   F1             readout (frame time, the mesh and light passes' time, triangles, memory)
@@ -40,6 +39,8 @@
 //!                              16, 22, 32 or 40 for all, which is what the settings' slider does (as that was
 //!                              left, if not said, and medium at first). What each ring then costs is printed
 //!                              with --screenshot
+//!   --shadows NAME             how many rays the sun's shadows are made of (lowest, low, medium, high or
+//!                              ultra, a ray for every pixel), in place of what the save has
 //!   --change-rings NAME,NAME   with --screenshot: once loaded, the rings are made that wide with the game on,
 //!                              one after the other, as the slider does it, and how it went is printed
 //!   --plant "kind,x,z,seed,age,clear"  first plants a tree in the world (--world), kept there: of
@@ -71,9 +72,10 @@
 //!   --kept K                   the last K of those frames written too, FILE.0.png the last, FILE.1.png
 //!                              the one before: what changes from frame to frame is counted between
 //!                              these, of one run, not between two runs, which differ by themselves
+//!   --creep CM                 the camera goes aside so far with each of those frames: for what crawls
+//!                              as it moves, with --kept
 //!   --voxels                   the voxel view
 //!   --steps                    the steps view
-//!   --every-pixel              a ray toward the sun for every pixel
 //!   --no-taa                   each frame as it is drawn, not blended into the frames before
 //!   --no-occlusion             every chunk in view drawn, hidden behind a nearer one or not
 //!   --fixed-exposure           the light shown as it is, whatever the picture's brightness
@@ -123,12 +125,12 @@ use std::time::{Duration, Instant};
 
 /// The value after `name` among the arguments.
 /// The options there are: those that are followed by a value, and those that are not.
-const VALUED: [&str; 39] = [
+const VALUED: [&str; 41] = [
     "--cam", "--sun", "--hour", "--month", "--weather", "--temp", "--mist", "--fog", "--rays", "--scene", "--rings", "--change-rings", "--forest", "--spacing", "--cache", "--parked",
     "--screenshot", "--width", "--height", "--frames", "--kept", "--loading", "--page", "--run", "--metres", "--brush", "--save", "--world", "--arch", "--plant",
-    "--texture", "--tree", "--orbit", "--look", "--moved", "--age", "--seed", "--snow", "--scroll",
+    "--texture", "--tree", "--orbit", "--look", "--moved", "--age", "--seed", "--snow", "--scroll", "--creep", "--shadows",
 ];
-const PLAIN: [&str; 13] = ["--voxels", "--steps", "--every-pixel", "--no-taa", "--fixed-exposure", "--no-occlusion", "--overlay", "--ui", "--back", "--fly", "--dig", "--build", "--edit-world"];
+const PLAIN: [&str; 12] = ["--voxels", "--steps", "--no-taa", "--fixed-exposure", "--no-occlusion", "--overlay", "--ui", "--back", "--fly", "--dig", "--build", "--edit-world"];
 
 /// Says what is wrong with the command line and leaves.
 fn refuse(what: String) -> ! {
@@ -190,8 +192,10 @@ pub struct Start {
     viewer: Option<viewer::Viewer>,
     /// The game in the save is gone on with, if there is one.
     resume: bool,
-    /// How wide the rings are is as it was set before (`Start::detail`).
+    /// How wide the rings are is as it was set before (`Start::settings`).
     detail: bool,
+    /// How many rays the sun's shadows are made of (which of `gpu::SHADOWS`), if it is asked for.
+    shadows: Option<usize>,
 }
 
 impl Start {
@@ -212,11 +216,13 @@ impl Start {
         game
     }
 
-    /// Sets how far the detail goes as the save has it, before anything is loaded. (With the renderer there, that says whether the graphics card has room for it.)
-    pub fn detail(&self, game: &mut Game, r: &mut gpu::Renderer) {
-        if let Some(step) = store::detail().filter(|_| self.detail).and_then(|kept| rings::NAMED.iter().position(|named| named.0 == kept)) {
+    /// Sets the settings as the save has them, where nothing else is asked for, before anything is loaded. (With the renderer there, that says whether the graphics card has room for the rings.)
+    pub fn settings(&self, game: &mut Game, r: &mut gpu::Renderer) {
+        if let Some(step) = store::setting(store::DETAIL).filter(|_| self.detail).and_then(|kept| rings::NAMED.iter().position(|named| named.0 == kept)) {
             game.set_detail(step, r);
         }
+        let kept = || store::setting(store::SHADOWS).and_then(|kept| gpu::SHADOWS.iter().position(|named| named.0 == kept));
+        game.shadows = self.shadows.or_else(kept).unwrap_or(game.shadows);
     }
 }
 
@@ -225,7 +231,7 @@ fn picture(start: Start, args: &[String], file: &str) {
     let (width, height) = (arg(args, "--width").unwrap_or(1280), arg(args, "--height").unwrap_or(720));
     let mut game = start.game();
     let mut r = gpu::Renderer::new(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()), None, width, height);
-    start.detail(&mut game, &mut r);
+    start.settings(&mut game, &mut r);
     game.take_trees();
     let mut started = Instant::now();
     while !game.ready() {
@@ -254,7 +260,6 @@ fn picture(start: Start, args: &[String], file: &str) {
     game.voxels = flag(args, "--voxels");
     (game.clock, game.sliders) = (flag(args, "--ui"), true);
     game.steps = flag(args, "--steps");
-    game.every_pixel = flag(args, "--every-pixel");
     game.occlusion = !flag(args, "--no-occlusion");
     game.taa = !flag(args, "--no-taa");
     game.exposure = !flag(args, "--fixed-exposure");
@@ -303,6 +308,10 @@ fn picture(start: Start, args: &[String], file: &str) {
     let mut longest = 0f64;
     for frame in 0..frames {
         let began = Instant::now();
+        if let Some(cm) = arg::<f32>(args, "--creep") {
+            // (To its left or right, by as much whatever the time a frame takes.)
+            game.eye += (game.basis().1 * cm).as_dvec3();
+        }
         drawn = game.draw(&mut r, 1.0 / 60.0);
         if clicked.is_some() {
             r.wait();
@@ -422,7 +431,8 @@ pub fn run(viewer: bool) {
         let wide = wide.unwrap_or_else(|| refuse(format!("--rings {asked}: it takes whole numbers with commas between, or {names}")));
         rings::set(&wide).unwrap_or_else(|said| refuse(format!("--rings {asked}: {said}")));
     }
-    let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], cache: (arg::<usize>(&args, "--cache").unwrap_or(CACHE_MB) << 20, arg::<u64>(&args, "--parked").unwrap_or(PARKED_MB) << 20), viewer: None, resume: false, detail: false };
+    let shadows = arg::<String>(&args, "--shadows").map(|asked| gpu::SHADOWS.iter().position(|named| named.0 == asked).unwrap_or_else(|| refuse(format!("--shadows {asked}: not one of {}", gpu::SHADOWS.map(|named| named.0).join(", ")))));
+    let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], cache: (arg::<usize>(&args, "--cache").unwrap_or(CACHE_MB) << 20, arg::<u64>(&args, "--parked").unwrap_or(PARKED_MB) << 20), viewer: None, resume: false, detail: false, shadows };
     if viewer {
         // (Its scene in place of the land; a clock that runs, at ten in
         // the morning, and a clear sky, if nothing else is asked.)

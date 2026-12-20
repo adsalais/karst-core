@@ -1,7 +1,7 @@
 //! The graphics card's side: the chunks' meshes and octrees, and a frame's
 //! passes. The mesh pass draws what is seen in each pixel (where,
 //! facing which way, made of what) and traces nothing; the first rays find
-//! the sun's light for one pixel in four; the light pass sends a ray for
+//! the sun's light for one pixel in four (or as `SHADOWS` has it); the light pass sends a ray for
 //! the others where those do not agree, and gives each pixel its colour (the voxel
 //! view takes its place, and draws the octrees themselves); the display
 //! pass shows the result, in the window or in a picture, with what is
@@ -29,7 +29,37 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// the screen's 256 levels, or a blend of a few thousandths a frame would
 /// never get anywhere.
 const KEPT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-/// The sun's light for one pixel in four (first.wgsl).
+/// How many rays the sun's shadows may be made of, by name: one for a
+/// pixel in so many across the picture and so many down (first.wgsl),
+/// and for those between the smooth mean of the nine round each
+/// (light.wgsl). The light pass at 1920 x 1080 with the rings 22 wide
+/// (ms), from the lowest to the highest and back:
+///
+/// | one pixel in | 9         | 6         | 4           | 2           | 1           |
+/// |--------------|-----------|-----------|-------------|-------------|-------------|
+/// | the start    | 5.75 5.90 | 6.54 6.55 | 7.46 7.53   | 10.56 10.58 | 18.22 18.58 |
+/// | in a wood    | 5.86 5.87 | 6.72 6.84 | 7.92 7.88   | 11.79 11.72 | 20.60 20.52 |
+/// | autumn, 40 m | 8.08 8.36 | 9.92 9.93 | 11.98 12.40 | 18.64 19.05 | 32.12 32.27 |
+/// | winter       | 8.77 8.74 | 9.56 9.39 | 10.69 10.58 | 14.36 14.40 | 19.92 20.33 |
+/// | 300 m up     | 3.66 3.64 | 4.16 4.13 | 4.72 4.88   | 6.65 6.65   | 10.99 11.09 |
+///
+/// The shade is no paler with fewer: what is dark in the exact picture
+/// is 0.04 to 0.42 levels of 255 lighter with one in 9 than with one in
+/// 4. Nor does more of it crawl: with each frame as it is drawn and the
+/// camera creeping aside (`--creep`), what a picture is off by changes
+/// from one to the next by 0.26 levels a pixel for 0.24 on a tower of
+/// blocks, 1.25 for 1.18 at the start.
+///
+/// Further apart across than down: the ground is seen aslant, and a
+/// shadow on it is wider than high. One in 6 the other way round cost
+/// as much and was further from the exact picture in five views of six.
+/// One in 16 (3.2 to 8.2 ms) is not offered: a shadow a few pixels wide,
+/// as under the edge of a built block at 40 m, came apart into dashes.
+pub const SHADOWS: [(&str, [u32; 2]); 5] = [("lowest", [3, 3]), ("low", [3, 2]), ("medium", [2, 2]), ("high", [2, 1]), ("ultra", [1, 1])];
+/// Which of them it is until one is asked for.
+pub const SHADOWS_AT_FIRST: usize = 2;
+
+/// The sun's light for the pixels that have a ray of their own (first.wgsl).
 const FIRST: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// What is overhead, seen from above (cover.wgsl): how high the cover stands, and how much foliage is over it.
 const COVER: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
@@ -288,8 +318,8 @@ pub struct View {
     pub voxels: bool,
     /// Draw what each ray toward the sun cost, not the picture.
     pub steps: bool,
-    /// A ray toward the sun for every pixel, not for one in four and where those disagree.
-    pub every_pixel: bool,
+    /// How many rays the sun's shadows are made of: which of `SHADOWS`.
+    pub shadows: usize,
     /// Leave out the chunks hidden behind nearer ones (occlusion.rs).
     pub occlusion: bool,
     /// Each frame is drawn a part of a pixel aside and blended into the frames before (taa.wgsl).
@@ -386,6 +416,8 @@ pub struct Renderer {
     /// How many frames the kept picture is made of.
     blended: u32,
     detail: Detail,
+    /// How many pixels apart the sun's rays are that the targets were made for (`SHADOWS`).
+    rays_apart: [u32; 2],
     targets: Targets,
     /// Occlusion culling (occlusion.rs): the pass that reduces each frame's depth, and the last grid that came back.
     reduce: crate::occlusion::DepthReduce,
@@ -486,12 +518,12 @@ struct Targets {
 
 impl Targets {
     #[allow(clippy::too_many_arguments)]
-    fn new(device: &wgpu::Device, first_rays: &wgpu::RenderPipeline, light: &wgpu::RenderPipeline, blit: &wgpu::RenderPipeline, hud: &wgpu::Buffer, taa: &wgpu::RenderPipeline, taa_told: &wgpu::Buffer, meter_pipeline: &wgpu::RenderPipeline, fall: &wgpu::RenderPipeline, cover: &wgpu::TextureView, crowns: &wgpu::TextureView, sky: &wgpu::TextureView, ground: &wgpu::TextureView, detail: &Detail, width: u32, height: u32) -> Targets {
+    fn new(device: &wgpu::Device, first_rays: &wgpu::RenderPipeline, light: &wgpu::RenderPipeline, blit: &wgpu::RenderPipeline, hud: &wgpu::Buffer, taa: &wgpu::RenderPipeline, taa_told: &wgpu::Buffer, meter_pipeline: &wgpu::RenderPipeline, fall: &wgpu::RenderPipeline, cover: &wgpu::TextureView, crowns: &wgpu::TextureView, sky: &wgpu::TextureView, ground: &wgpu::TextureView, detail: &Detail, width: u32, height: u32, rays_apart: [u32; 2]) -> Targets {
         let drawn_and_read = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let target = |label, format, usage| texture(device, label, format, usage, width, height).create_view(&Default::default());
         let (place, facing, scene) = (target("place", PLACE, drawn_and_read), target("facing", FACING, drawn_and_read), target("scene", SCENE, drawn_and_read));
-        // (Half as wide and half as high, rounded up.)
-        let first = texture(device, "first", FIRST, drawn_and_read, width.div_ceil(2), height.div_ceil(2)).create_view(&Default::default());
+        // (As many times less wide and high as its rays are pixels apart, rounded up.)
+        let first = texture(device, "first", FIRST, drawn_and_read, width.div_ceil(rays_apart[0]), height.div_ceil(rays_apart[1])).create_view(&Default::default());
         let first_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("first"),
             layout: &first_rays.get_bind_group_layout(1),
@@ -951,7 +983,7 @@ impl Renderer {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        let targets = Targets::new(&device, &first_rays, &light, &blit, &hud, &taa, &taa_told, &meter, &fall, &cover, &crowns, &sky, &layers(&ground), &detail, width, height);
+        let targets = Targets::new(&device, &first_rays, &light, &blit, &hud, &taa, &taa_told, &meter, &fall, &cover, &crowns, &sky, &layers(&ground), &detail, width, height, SHADOWS[SHADOWS_AT_FIRST].1);
         let timer = device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| Timer {
             set: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("pass timers"), ty: wgpu::QueryType::Timestamp, count: 6 }),
             resolve: buffer(&device, "timer resolve", 48, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
@@ -961,7 +993,7 @@ impl Renderer {
             ms: [0.0; 3],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), width, height }
     }
 
     /// The window has changed size.
@@ -973,7 +1005,13 @@ impl Renderer {
         (config.width, config.height) = (width, height);
         surface.configure(&self.device, config);
         (self.width, self.height) = (width, height);
-        self.targets = Targets::new(&self.device, &self.first_rays, &self.light, &self.blit, &self.hud, &self.taa, &self.taa_told, &self.meter, &self.fall, &self.cover, &self.crowns, &self.sky, &layers(&self.ground), &self.detail, width, height);
+        self.target_anew();
+    }
+
+    /// The passes' targets made again, for the size the picture has and for how far apart the sun's rays are.
+    fn target_anew(&mut self) {
+        let (width, height) = (self.width, self.height);
+        self.targets = Targets::new(&self.device, &self.first_rays, &self.light, &self.blit, &self.hud, &self.taa, &self.taa_told, &self.meter, &self.fall, &self.cover, &self.crowns, &self.sky, &layers(&self.ground), &self.detail, width, height, self.rays_apart);
         (self.reduce, self.occluders) = (crate::occlusion::DepthReduce::new(&self.device, &self.targets.place, width, height), None);
         self.before = None;
     }
@@ -1218,6 +1256,12 @@ impl Renderer {
     ///
     /// And `trees`, those drawn from what was baked of them.
     pub fn render(&mut self, view: &View, windows: &[IVec3; RINGS], draws: &[Vec<Draw>], trees: &Trees, screen: &Screen) -> Drawn {
+        let rays_apart = SHADOWS[view.shadows].1;
+        if rays_apart != self.rays_apart {
+            self.rays_apart = rays_apart;
+            self.target_anew();
+            self.before = None;
+        }
         self.send();
         self.collect_times();
         self.mesh_step();
@@ -1269,7 +1313,7 @@ impl Renderer {
         let right = view.forward.cross(view.up) * half * aspect;
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
-            sun: view.sun.extend(view.every_pixel as u8 as f32).to_array(),
+            sun: view.sun.extend(rays_apart[0] as f32).to_array(),
             eye_in_window,
             crown: std::array::from_fn(|l| crown(l, &rings::reach_cm)),
             window: windows.map(|w| w.extend(rings::window_width()).to_array()),
@@ -1282,7 +1326,7 @@ impl Renderer {
             wx: view.wx,
             snow: view.snow,
             // (At once while the world loads: the picture is not yet the view.)
-            meter: [view.exposure as u32 as f32, screen.loading.as_ref().is_some_and(|l| !l.ready) as u32 as f32, view.steps as u32 as f32, 0.0],
+            meter: [view.exposure as u32 as f32, screen.loading.as_ref().is_some_and(|l| !l.ready) as u32 as f32, view.steps as u32 as f32, rays_apart[1] as f32],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         // For the blend: where this frame's picture lies against the last one's.
@@ -1430,7 +1474,7 @@ impl Renderer {
                 pass.draw(0..3, 0..1);
             }
         }
-        let first_rays = !view.voxels && !view.every_pixel;
+        let first_rays = !view.voxels && rays_apart != [1, 1];
         if first_rays {
             // (Timed with the light pass: it begins the measure, the light pass ends it.)
             let mut pass = over(&mut encoder, "first", &[&self.targets.first], &self.timer, Some(2), None);
