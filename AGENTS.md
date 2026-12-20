@@ -909,6 +909,19 @@ Tried and dropped:
   7.19 M and 7.08 M triangles for 7.43 M, the open hillside 2.05 M and
   1.99 M for 2.06 M, and no pass is shorter. In a wood three triangles
   in four were leaf cards; the surface is not where they are.
+- A ray toward the sun going down to finer rings where it meets
+  something far off (one, two or three rings finer than its distance
+  gives, never finer than the foliage's 16 cm, and only where that
+  ring is loaded): against the shade of fir crowns in blocks a metre
+  across, on snow at sunrise. A wood of 400, light pass: 9.67 to
+  10.17 ms one ring finer, 10.43 to 10.65 two, 10.65 to 10.70 three,
+  for 7.76 to 7.89; and the blocks are still there, other blocks. They
+  are not the far rings' cells: inside a crown the octree of any ring
+  has whole cubes of many cells, and a sun near the horizon runs along
+  their faces, all of a cube's length through foliage on one side of a
+  face and none on the other. (Counting only the cells the crown's
+  surface passes through took the blocks away, and most of a far
+  crown's shade with them.)
 
 Weighed and not made:
 
