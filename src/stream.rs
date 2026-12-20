@@ -829,6 +829,14 @@ impl Streamer {
                 (stored.first, stored.count) = (first, count);
             } else if !cache.changed(&version, key.0, reach_of_column(key)) {
                 self.ranges.insert(key, (first, count));
+                // (The chunks it has now and had not, those the change does not reach too, are waited for with the others. A tree that
+                // becomes the land's own makes the columns under its crown as tall as it is, with chunks of nothing but air in them. Nobody
+                // asked for those: each was a place with no chunk yet, and the coarser chunk it is in was drawn instead of the fine
+                // ones, over the hole and as thick roots, until the camera moved.)
+                let band = rings::band(key.0, key.1, key.2, self.eye, self.hand_over, 1.0);
+                for cy in (first.max(band.0)..=(first + count - 1).min(band.1)).filter(|cy| !(stored.first..stored.first + stored.count).contains(cy)) {
+                    self.remade.entry((key.0, key.1, cy, key.2)).or_insert(None);
+                }
             }
             let mut again = Vec::new();
             for (cy, cube, mut finished) in chunks {
