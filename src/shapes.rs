@@ -75,7 +75,7 @@ pub fn keep(distance: impl Fn(DVec3) -> f32 + Sync, lo: IVec3, hi: IVec3, materi
             }
         });
     }
-    store::world_written();
+    store::written(false);
     (chunks.into_inner(), bytes.into_inner())
 }
 
