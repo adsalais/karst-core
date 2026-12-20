@@ -26,6 +26,9 @@ fn faces_of(word: u32) -> vec3<f32> {
 // How far apart (of the sun's whole light) the pixels around may be for
 // one between them to take their light and send no ray.
 const AGREE: f32 = 0.02;
+// How near in the world (cm) a ray's leaf must be to a leaf to tell it
+// its light; or as near as the rays are apart there, where that is more.
+const LEAF_NEAR: f32 = 10.0;
 // How many of the nine must be of a pixel's surface for it to take their light.
 const MOST_OF_NINE: f32 = 3.0;
 // How far apart in the world (cm, and a hundredth of how far off they are) two pixels share the sky's light by half.
@@ -352,8 +355,8 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // an outline), what lies between those right beside it. And the
         // same nine of the frame before, round where this place was in
         // its picture: what sun a place gets is the same from one frame
-        // to the next, so that they are as good as this frame's, and
-        // they were other pixels' (`ray_pixel`). Older ones are not kept:
+        // to the next, so that they are as good as this frame's, and as
+        // the camera moves they are of other places. Older ones are not kept:
         // nothing can trail. (With the four nearest in place of nine,
         // 4, 1 and 5 pixels of three views were off by more than 24
         // levels from a ray for every pixel; with nine, 2, 0 and 1.)
@@ -390,9 +393,9 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // before; with a ray of their own for such pixels 11, for 1 to 3
         // ms more.)
         let res = vec2<f32>(textureDimensions(place));
+        let leaf_near = max(LEAF_NEAR, length(at.xyz) * globals.up.w * f32(step.x));
         for (var ago = select(0, 2, every); ago < 2; ago++) {
             var seen = vec2<f32>(px);
-            var turn = globals.rays.z;
             var moved = vec3<f32>(0.0);
             if (ago == 1) {
                 // (Not where all of this frame's nine count and agree, most of
@@ -401,15 +404,14 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
                 if (!leaf && count == 9.0 && high - low < AGREE) {
                     break;
                 }
-                turn = i32(globals.moved.w);
                 moved = globals.moved.xyz;
                 let then = globals.before * vec4<f32>(at.xyz + moved, 1.0);
                 seen = (then.xy / then.w * vec2<f32>(0.5, -0.5) + 0.5) * res - 0.5;
-                if (turn < 0 || then.w <= 0.0 || seen.x < 0.0 || seen.y < 0.0 || seen.x > res.x - 1.0 || seen.y > res.y - 1.0) {
+                if (globals.moved.w == 0.0 || then.w <= 0.0 || seen.x < 0.0 || seen.y < 0.0 || seen.x > res.x - 1.0 || seen.y > res.y - 1.0) {
                     break;
                 }
             }
-            let layer = globals.rays.w ^ ago;
+            let layer = globals.rays.z ^ ago;
             let middle = vec2<i32>(seen + 0.5) / step;
             for (var k = 0; k < 9; k++) {
                 let other = clamp(middle + vec2<i32>(k % 3, k / 3) - 1, vec2<i32>(0), last);
@@ -428,9 +430,21 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
                     let light = sent.x * through_leaves(sent.y);
                     low = min(low, light);
                     high = max(high, light);
-                    theirs += sent;
-                    count += 1.0;
-                    let off = abs(vec2<f32>(ray_pixel(other, turn)) - seen) / vec2<f32>(step);
+                    // (Leaves by how near they are in the world. All alike,
+                    // a ray from the crown's outer leaves and one from a leaf
+                    // deep in it, seen through a gap, counted as much for
+                    // both, and each frame's shift of a part of a pixel sent
+                    // other rays through the gaps: patches of leaves and
+                    // ferns went brighter and darker under a standing camera,
+                    // more the fewer the rays. Under an oak at one in nine,
+                    // squares of 8 pixels went up and down by 0.23 levels,
+                    // the worst by 5.3, for 0.17 and 1.9 now; with a ray for
+                    // every pixel it is 0.17 and 1.8.)
+                    let share = 1.0 / (1.0 + dot(away, away) / (leaf_near * leaf_near));
+                    let one = select(1.0, share * share, leaf);
+                    theirs += sent * one;
+                    count += one;
+                    let off = abs(vec2<f32>(ray_pixel(other)) - seen) / vec2<f32>(step);
                     let edge = max(1.5 - off, vec2<f32>(0.0));
                     let apart = select(0.5 * edge * edge, 0.75 - off * off, off < vec2<f32>(0.5));
                     beside += sent * apart.x * apart.y;
@@ -438,12 +452,12 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
                 }
             }
         }
-        theirs /= max(count, 1.0);
+        theirs /= max(count, 1e-30);
         // They agree if their light is the same, or all of it is no more
         // than the least that foliage leaves (a ray stopped by a bough
         // behind deep foliage, beside one that got through: 0 and 0.04).
-        // Leaves take what the leaves round them get whatever it is.
-        if (!every && count >= select(MOST_OF_NINE, 1.0, leaf) && (leaf || high - low < AGREE || high <= LEAF_LEAST * 1.01)) {
+        // Leaves take what the leaves near them get whatever it is.
+        if (!every && select(count >= MOST_OF_NINE, count > 0.0, leaf) && (leaf || high - low < AGREE || high <= LEAF_LEAST * 1.01)) {
             sunlight *= select(0.5 * (low + high) / through_leaves(theirs.y), theirs.x, leaf) * leaf_shade(theirs.y, theirs.z, theirs.w > 0.5, at.xyz);
             if (globals.meter.z > 0.0) {
                 // (The steps view: no ray of its own.)

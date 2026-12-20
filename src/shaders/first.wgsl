@@ -37,7 +37,7 @@ fn facing_word(n: vec3<f32>, leaf: bool) -> f32 {
 @fragment
 fn fs(@builtin(position) fc: vec4<f32>) -> Sent {
     // (After the point of the width is the way the wood runs: see mesh.wgsl.)
-    let px = ray_pixel(vec2<i32>(fc.xy), globals.rays.z);
+    let px = ray_pixel(vec2<i32>(fc.xy));
     let drawn = textureLoad(place, px, 0);
     let at = vec4<f32>(drawn.xyz, floor(drawn.w));
     let faces = textureLoad(facing, px, 0);

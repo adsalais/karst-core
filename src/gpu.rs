@@ -33,22 +33,22 @@ const KEPT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// pixel in so many across the picture and so many down (first.wgsl),
 /// and for those between the smooth mean of the nine round each, and of
 /// the frame before's nine (light.wgsl). The light pass at 1920 x 1080
-/// with the rings 22 wide (ms), from the lowest to the highest and back:
+/// with the rings 22 wide (ms), two runs of each:
 ///
 /// | one pixel in | 9         | 6           | 4           | 2           | 1           |
 /// |--------------|-----------|-------------|-------------|-------------|-------------|
-/// | the start    | 6.15 6.18 | 6.97 6.99   | 8.07 8.05   | 11.38 11.30 | 17.44 17.45 |
-/// | in a wood    | 6.17 6.22 | 7.13 7.25   | 8.41 8.56   | 12.06 12.22 | 20.17 20.00 |
-/// | autumn, 40 m | 8.27 8.42 | 10.17 10.14 | 12.80 12.79 | 18.88 18.73 | 31.81 31.81 |
-/// | winter       | 7.99 7.95 | 8.53 8.63   | 10.14 10.12 | 13.91 13.66 | 19.88 19.70 |
-/// | 300 m up     | 4.35 4.30 | 4.85 4.77   | 5.54 5.54   | 7.37 7.35   | 10.42 10.44 |
+/// | the start    | 6.12 5.95 | 6.92 6.88   | 7.86 7.82   | 10.86 10.91 | 16.82 16.95 |
+/// | in a wood    | 6.17 6.27 | 7.15 7.04   | 8.10 8.12   | 11.96 11.97 | 19.47 19.21 |
+/// | autumn, 40 m | 8.92 8.96 | 10.35 10.27 | 12.86 13.31 | 18.95 18.75 | 30.76 30.46 |
+/// | winter       | 7.79 7.71 | 8.23 8.93   | 9.90 9.82   | 13.88 13.34 | 18.83 18.98 |
+/// | 300 m up     | 4.13 4.12 | 4.65 4.61   | 5.42 5.36   | 7.16 7.10   | 10.04 10.02 |
 ///
 /// The shade is no paler with fewer: what is dark in the exact picture
-/// is 0.08 to 0.44 levels of 255 lighter with one in 9 than with one in
+/// is 0.09 to 0.27 levels of 255 lighter with one in 9 than with one in
 /// 4. Nor does much more of it crawl as the camera moves (`--creep`):
 /// what a square of 4 pixels is off by changes from one frame to the next
-/// by 0.10 levels for 0.07 on a tower of blocks, 0.32 for 0.30 at the
-/// start, 0.88 for 0.71 in a wood and 0.08 for 0.08 in winter.
+/// by 0.08 levels for 0.06 on a tower of blocks, 0.21 for 0.20 at the
+/// start, 0.35 for 0.26 in a wood and 0.09 for 0.08 in winter.
 ///
 /// Further apart across than down: the ground is seen aslant, and a
 /// shadow on it is wider than high. One in 6 the other way round cost
@@ -419,10 +419,10 @@ pub struct Renderer {
     taa_told: wgpu::Buffer,
     kept: usize,
     before: Option<(Mat4, DVec3, Vec3, Vec3)>,
-    /// The last frame's view, eye and turn (`ray_pixel` in globals.wgsl),
-    /// if it sent rays toward the sun for some pixels: they are read
-    /// again. And the layer of `Targets.first` they are in.
-    rays_before: Option<(Mat4, DVec3, i32)>,
+    /// The last frame's view and eye, if it sent rays toward the sun for
+    /// some pixels: they are read again. And the layer of `Targets.first`
+    /// they are in.
+    rays_before: Option<(Mat4, DVec3)>,
     rays_layer: usize,
     /// How many frames the kept picture is made of.
     blended: u32,
@@ -1341,9 +1341,7 @@ impl Renderer {
         // (For the passes that send a ray through each pixel.)
         let half = (view.fov_y * 0.5).tan();
         let right = view.forward.cross(view.up) * half * aspect;
-        // (Which pixels send a ray toward the sun: each of a square in its turn.)
         let first_rays = !view.voxels && rays_apart != [1, 1];
-        let turn = (self.frame % (rays_apart[0] * rays_apart[1])) as i32;
         self.rays_layer = 1 - self.rays_layer;
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
@@ -1361,12 +1359,12 @@ impl Renderer {
             snow: view.snow,
             // (At once while the world loads: the picture is not yet the view.)
             meter: [view.exposure as u32 as f32, screen.loading.as_ref().is_some_and(|l| !l.ready) as u32 as f32, view.steps as u32 as f32, 0.0],
-            rays: [rays_apart[0] as i32, rays_apart[1] as i32, turn, self.rays_layer as i32],
-            before: self.rays_before.map_or(Mat4::IDENTITY, |(then, _, _)| then).to_cols_array_2d(),
-            moved: self.rays_before.map_or([0.0, 0.0, 0.0, -1.0], |(_, eye, turn)| (view.eye - eye).as_vec3().extend(turn as f32).to_array()),
+            rays: [rays_apart[0] as i32, rays_apart[1] as i32, self.rays_layer as i32, 0],
+            before: self.rays_before.map_or(Mat4::IDENTITY, |(then, _)| then).to_cols_array_2d(),
+            moved: self.rays_before.map_or([0.0; 4], |(_, eye)| (view.eye - eye).as_vec3().extend(1.0).to_array()),
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
-        self.rays_before = first_rays.then_some((view_proj, view.eye, turn));
+        self.rays_before = first_rays.then_some((view_proj, view.eye));
         // For the blend: where this frame's picture lies against the last one's.
         let state = match self.before {
             None => 0.0,

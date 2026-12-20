@@ -41,10 +41,10 @@ struct Globals {
     // The exposure (meter.wgsl): x: not 0 if it follows the picture, y: not 0 if it does so at once. z: not 0 for the steps view.
     meter: vec4<f32>,
     // The rays toward the sun (first.wgsl): xy: one for a pixel in so
-    // many across the picture and down, z: which pixel of those has it
-    // this frame (`ray_pixel`), w: the layer of `first` they are in. And
-    // of the frame before, whose rays light.wgsl reads again: its view,
-    // how far the eye has come since (cm), and its z (-1: it had none).
+    // many across the picture and down (`ray_pixel`), z: the layer of
+    // `first` they are in. And of the frame before, whose rays light.wgsl
+    // reads again: its view, how far the eye has come since (cm), and w 0
+    // if it had none.
     rays: vec4<i32>,
     before: mat4x4<f32>,
     moved: vec4<f32>,
@@ -56,18 +56,15 @@ struct Globals {
 @group(0) @binding(2) var<storage, read> grid: array<u32>;
 
 // The pixel that has the ray toward the sun, of the `square`th so many
-// across and down, in a frame of that `turn`. Not the same one in each
-// square: with the first of each, the rays were on every second row and
-// column at one in four, and a shadow a pixel high was seen along its
-// whole length or not at all, by how it fell: the shadow of a thin stem
-// ran together into a smudge that slid along the ground as the camera
-// moved. By their squares' places every row and column has its share of
-// them, and over the frames every pixel of a square has its turn.
-fn ray_pixel(square: vec2<i32>, turn: i32) -> vec2<i32> {
+// across and down. Not the same one in each square: with the first of
+// each, the rays were on every second row and column at one in four, and
+// a shadow a pixel high was seen along its whole length or not at all,
+// by how it fell: the shadow of a thin stem ran together into a smudge
+// that slid along the ground as the camera moved. By their squares'
+// places every row and column has its share of them.
+fn ray_pixel(square: vec2<i32>) -> vec2<i32> {
     let step = globals.rays.xy;
-    // (Three by two has no common divisor: the same turn across and down comes to all six.)
-    let on = vec2<i32>(turn, select(turn * (step.y - 1) + turn / step.x, turn, step.x != step.y));
-    return square * step + (square.yx + on) % step;
+    return square * step + square.yx % step;
 }
 
 // How many chunks wide each ring's window is. (Told, not written into the
