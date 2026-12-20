@@ -140,11 +140,23 @@ fn vs_wood(v: VWood) -> VOut {
 // height the camera sees it from. Its texels are those of the size
 // that makes one about a pixel: nothing of it is smaller than a pixel
 // to come and go. Each says what is there, of which leaf card if of
-// one, which way it faces, and whether there is wood behind. It is
-// drawn as that would be by `fs`: a card lit as a card and gone with
-// its leaves as a card goes, a mass as a mass; and where the leaves
-// are down the wood behind shows, or nothing.
+// one, which way it faces, and whether there is wood behind; and in a
+// texture of its own how near the eye it is. It is drawn as that would
+// be by `fs`: a card lit as a card and gone with its leaves as a card
+// goes, a mass as a mass; and where the leaves are down the wood
+// behind shows, or nothing. And where it was: its place is put back
+// along the line of sight from the square to the surface of the mesh
+// it was taken from. (Given as on the square, which goes through the
+// tree's middle, its sun rays went through half its crown, and a tree
+// in the sun was dark as far as it was a picture, lit nearer as a
+// mesh: a wood seen from the air turned from dark to light in patches
+// as one flew. Flying over one at 1 m a frame, low rings, the pixels
+// in the middle of the picture with nothing like them within a pixel
+// in the frame before were 22.6 a frame, 164 at most; with this 1.3,
+// 15 at most. For 7 MB more on the graphics card, 29 MB of pictures
+// to 36, and 0.02 ms more of mesh pass, 1920 x 1080.)
 @group(1) @binding(0) var far_trees: texture_2d_array<u32>;
+@group(1) @binding(1) var far_nearness: texture_2d_array<u32>;
 
 struct VFar {
     @builtin(position) clip: vec4<f32>,
@@ -152,8 +164,8 @@ struct VFar {
     @location(1) uv: vec2<f32>,
     // Which tree's pictures, the one from which side and from which height, and the tree's level.
     @location(2) @interpolate(flat) which: vec4<u32>,
-    // How the tree is turned, how far it reaches from its axis (cm), and its bark.
-    @location(3) @interpolate(flat) stands: vec3<f32>,
+    // How the tree is turned, how far it reaches from its axis (cm), its bark, and the most anything of it is in front of the square or behind it (cm).
+    @location(3) @interpolate(flat) stands: vec4<f32>,
 };
 
 // A plant where it stands (`Plant` in gpu.rs), told once and for all:
@@ -197,7 +209,9 @@ fn vs_far(@builtin(vertex_index) i: u32, p: VPlant) -> VFar {
     o.clip = globals.view_proj * vec4<f32>(o.rel, 1.0);
     o.uv = vec2<f32>(at.x, 1.0 - at.y);
     o.which = vec4<u32>(p.which & 255u, u32(side), u32(height), level);
-    o.stands = vec3<f32>(turn, size.x, f32(p.which >> 8u & 255u));
+    // (As `far` in bake.rs has it, for the picture's height.)
+    let deep = size.x * cos(height * 0.5235988) + 0.5 * size.y * sin(height * 0.5235988);
+    o.stands = vec4<f32>(turn, size.x, f32(p.which >> 8u & 255u), deep);
     return o;
 }
 
@@ -217,13 +231,15 @@ fn fs_far(v: VFar) -> Drawn {
     let cell = f32(1u << level);
     let size = u32(clamp(round(log2(length(v.rel) * globals.up.w * FAR_TEXELS / (2.0 * v.stands.y))), 0.0, FAR_MIPS - 1.0));
     let n = i32(u32(FAR_TEXELS) >> size);
-    let texel = textureLoad(far_trees, clamp(vec2<i32>(v.uv * f32(n)), vec2<i32>(0), vec2<i32>(n - 1)) + vec2<i32>(v.which.yz) * n, i32(v.which.x), i32(size));
+    let at = clamp(vec2<i32>(v.uv * f32(n)), vec2<i32>(0), vec2<i32>(n - 1)) + vec2<i32>(v.which.yz) * n;
+    let texel = textureLoad(far_trees, at, i32(v.which.x), i32(size));
     var material = texel.r;
     if (material == 0u) {
         discard;
     }
     var card = texel.g;
     var faces = turned(far_facing(vec2<f32>(f32(texel.b & 127u) / 127.0, f32(texel.a) / 255.0)), v.stands.x);
+    var nearer = (f32(textureLoad(far_nearness, at, i32(v.which.x), i32(size)).r) / 255.0 * 2.0 - 1.0) * v.stands.w;
     let cover = leaf_cover_of(leaf_kind(material));
     if (is_broadleaf(material) && cover < 1.0) {
         var bare = false;
@@ -239,18 +255,21 @@ fn fs_far(v: VFar) -> Drawn {
             material = u32(v.stands.z);
             card = 0u;
             faces = normalize(vec3<f32>(-v.rel.x, 0.0, -v.rel.z));
+            // (The wood behind: how near is not kept. Its trunk is on the square.)
+            nearer = 0.0;
         }
     }
+    let place = v.rel - normalize(v.rel) * nearer;
     if (card != 0u) {
         // (A leaf card: given as facing the sun, and its number for its colour and its dates, in another order. See `fs`.)
         let lit = faces * select(-1.0, 1.0, dot(faces, globals.sun.xyz) >= 0.0);
-        return Drawn(vec4<f32>(v.rel, cell + f32(1u + (card * 97u) % 255u) / AXIS_IN_PLACE), vec4<f32>(lit, f32(material)));
+        return Drawn(vec4<f32>(place, cell + f32(1u + (card * 97u) % 255u) / AXIS_IN_PLACE), vec4<f32>(lit, f32(material)));
     }
     // (A mass of foliage: lit as the leaves it stands for. See `fs`.)
     if (is_foliage(material)) {
         faces = normalize(faces + vec3<f32>(0.0, 0.6, 0.0));
     }
-    return Drawn(vec4<f32>(v.rel, cell), vec4<f32>(faces, f32(material)));
+    return Drawn(vec4<f32>(place, cell), vec4<f32>(faces, f32(material)));
 }
 
 @vertex

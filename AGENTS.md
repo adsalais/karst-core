@@ -312,7 +312,9 @@ One rule draws every plant, by how large it is on the screen: meshes
 down to `bake::FAR_PIXELS` high, its picture down to `GONE_PIXELS`, then
 nothing. The picture is of what the plant's last level of meshes shows,
 its leaf cards, masses and wood, and each texel is drawn as what it came
-from. Do not give a species or a layer a rule of its own: change the one
+from, and where: how near the eye it is, from the picture's square, is
+kept with it, and its sun rays start from the mesh's surface, not from
+inside the crown. Do not give a species or a layer a rule of its own: change the one
 rule, or what the plant is baked from.
 
 Each tree is drawn as a mesh where it stands, any of four ways round

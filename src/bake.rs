@@ -32,8 +32,9 @@
 //!
 //! Where a plant is small on the screen (`FAR_PIXELS`) it is drawn as
 //! a picture of itself on a square that faces the camera (`far`): what
-//! its last level of meshes shows, from `FAR_VIEWS` sides, at four
-//! sizes. The levels past that one are not baked.
+//! its last level of meshes shows, and how near the eye, from
+//! `FAR_VIEWS` sides, at four sizes. The levels past that one are not
+//! baked.
 //!
 //! And for the rays, which go through the land's octrees and never
 //! through a mesh: the tree as the land would write it, its wood and
@@ -108,8 +109,9 @@ pub const FAR_TEXELS: usize = 32;
 pub const FAR_MIPS: usize = 4;
 /// How much of a texel of a picture the wood, or the leaf cards, have to fill to be seen in it.
 const FAR_FILL: f32 = 0.5;
-/// How many bytes the pictures of one tree are.
-pub const FAR_BYTES: usize = FAR_VIEWS.0 * FAR_VIEWS.1 * 4 * (FAR_TEXELS * FAR_TEXELS + FAR_TEXELS * FAR_TEXELS / 4 + FAR_TEXELS * FAR_TEXELS / 16 + FAR_TEXELS * FAR_TEXELS / 64);
+/// How many bytes the pictures of one tree are: at each size, four a
+/// texel (`far_texel`), then one a texel for how near it is (`far`).
+pub const FAR_BYTES: usize = FAR_VIEWS.0 * FAR_VIEWS.1 * 5 * (FAR_TEXELS * FAR_TEXELS + FAR_TEXELS * FAR_TEXELS / 4 + FAR_TEXELS * FAR_TEXELS / 16 + FAR_TEXELS * FAR_TEXELS / 64);
 
 /// A vertex of the wood's tubes (`VWood` in mesh.wgsl).
 #[repr(C)]
@@ -803,7 +805,11 @@ fn reach(tree: &Skeleton) -> [f32; 2] {
 /// A texel says what is nearest the eye there (`far_texel`): its material
 /// (0: nothing), the number of the leaf card it is of if it is of
 /// one, which way it faces, and whether there is wood behind it, which
-/// is what shows when the leaves are down. A leaf card is there where
+/// is what shows when the leaves are down. And, apart, how near the eye
+/// it is, from the picture's square through the tree's middle: from the
+/// most it can be behind it (0) to the most in front (255), which
+/// `fs_far` puts it back to, so that it is lit from where the mesh's
+/// surface was. A leaf card is there where
 /// the cards through a texel fill `FAR_FILL` of it together, each
 /// taken to be half leaves; and so is the wood, all its parts through
 /// the texel together: a limb by itself, and twigs each too thin to
@@ -820,6 +826,7 @@ fn far(tree: &Skeleton, reach: [f32; 2], cards: &[trees::Card], pos: &[Vec3], no
         let n = FAR_TEXELS >> mip;
         let (wide, high) = (FAR_VIEWS.0 * n, FAR_VIEWS.1 * n);
         let mut picture = vec![0u8; wide * high * 4];
+        let mut nearness = vec![128u8; wide * high];
         for e in 0..FAR_VIEWS.1 {
             for a in 0..FAR_VIEWS.0 {
                 // (The way to the eye, and the picture's two ways: the same as `vs_far` has them.)
@@ -829,6 +836,8 @@ fn far(tree: &Skeleton, reach: [f32; 2], cards: &[trees::Card], pos: &[Vec3], no
                 let up = to_eye.cross(right);
                 let half = [reach[0], reach[1] * 0.5 * el.cos() + reach[0] * el.sin()];
                 let texel = 2.0 * half[0] / n as f32;
+                // (The most anything of it can be in front of the square or behind it: as `vs_far` has it.)
+                let deep = reach[0] * el.cos() + reach[1] * 0.5 * el.sin();
                 // (In the picture, in texels, and how near the eye.)
                 let seen = |p: Vec3| {
                     let q = p - centre;
@@ -930,16 +939,21 @@ fn far(tree: &Skeleton, reach: [f32; 2], cards: &[trees::Card], pos: &[Vec3], no
                         let behind = wood[at] >= FAR_FILL;
                         if behind && limb[at].0 > nearest {
                             (material, faces, number) = (limb[at].2, limb[at].1, 0);
+                            nearest = limb[at].0;
                         } else if behind && material == 0 {
-                            (material, faces) = (bark, Vec3::new(to_eye.x, 0.0, to_eye.z));
+                            (material, faces, nearest) = (bark, Vec3::new(to_eye.x, 0.0, to_eye.z), 0.0);
                         }
-                        let to = ((e * n + j) * wide + a * n + i) * 4;
-                        picture[to..to + 4].copy_from_slice(&far_texel(material, number, faces.normalize_or(to_eye), behind));
+                        let to = (e * n + j) * wide + a * n + i;
+                        picture[to * 4..to * 4 + 4].copy_from_slice(&far_texel(material, number, faces.normalize_or(to_eye), behind));
+                        if material != 0 {
+                            nearness[to] = ((nearest / deep * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+                        }
                     }
                 }
             }
         }
         bytes.extend(picture);
+        bytes.extend(nearness);
     }
     bytes
 }
