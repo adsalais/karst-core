@@ -1635,7 +1635,10 @@ impl Skeleton {
                 let (a, b) = ends(p);
                 // (A birch is white where its wood is stout; its twigs are dark, as Karst's.)
                 let bark = if self.bark == crate::terrain::BIRCH && p.ra < BIRCH_WHITE { crate::terrain::BARK } else { self.bark };
-                Stick { a, b, ra: p.ra.max(least), rb: p.rb.max(least), axis, bark, blend: p.ra.max(least) * BLEND * turn }
+                // (A baked tree's trunk and limbs do not swell where they join. They are in the octrees for the rays alone, and what
+                // is seen of them, the tubes of bake.rs, does not: the swelling, some cm on a trunk, held the tube inside
+                // it, and the rays to the sun started in the wood. The sunlit side of every trunk near by was in the dark.)
+                Stick { a, b, ra: p.ra.max(least), rb: p.rb.max(least), axis, bark, blend: if which == Wood::Trunk { 0.0 } else { p.ra.max(least) * BLEND * turn } }
             })
             .collect()
     }

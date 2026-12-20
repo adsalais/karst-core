@@ -498,8 +498,11 @@ fn tubes(tree: &Skeleton, l: usize) -> (Vec<WoodVertex>, Vec<u32>) {
             // (Each ring begins on the side the one before it does, the limb not twisted between them.)
             aside = (aside - way * aside.dot(way)).normalize_or(way.any_orthonormal_vector());
             let up = way.cross(aside);
-            // (A side some three pixels wide where it is nearest.)
-            let sides = ((std::f32::consts::TAU * r.max(WOOD_LEAST * px) / px / 3.0).ceil() as u32).clamp(3, 16);
+            // (A side some three pixels wide where it is nearest; and the middle of none further inside the wood than 0.4
+            // of a cell. The ray to the sun starts 0.55 of a cell off the side, `ray_start`, and goes through the octrees,
+            // where the limb is round: it must not start in the limb's own wood.)
+            let round = std::f32::consts::PI / (0.8 * rings::cell(l) as f32 / r).sqrt();
+            let sides = ((std::f32::consts::TAU * r.max(WOOD_LEAST * px) / px / 3.0).ceil() as u32).clamp(3, 16).max(round.ceil() as u32);
             let first = verts.len() as u32;
             for k in 0..sides {
                 let turn = k as f32 / sides as f32 * std::f32::consts::TAU;
