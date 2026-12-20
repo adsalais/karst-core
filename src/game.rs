@@ -198,7 +198,7 @@ impl Game {
         let (lo, hi) = edit.bounds();
         let reached: Vec<trees::Standing> = if self.forest.is_some() {
             let near = trees::baked_plants(&|_| true, 1, true, (lo.x, lo.z), (hi.x, hi.z));
-            near.into_iter().filter(|p| !p.own && p.grown().reached(p.foot(), p.turn, &edit)).collect()
+            near.into_iter().filter(|p| !p.own && p.reached(&edit)).collect()
         } else {
             Vec::new()
         };

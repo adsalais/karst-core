@@ -12,11 +12,11 @@
 //!
 //! With a store open (store.rs) the list is kept there, the player's
 //! changes in the save and the world's own in the world's store, and
-//! read from there a square at a time as the land round it is made.
+//! read from there a region at a time as the land round it is made.
 
 use crate::store::{self, Square};
 use glam::{IVec3, Vec3};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::RwLock;
 
 /// The largest a shape may be (cm): `Edit::size`.
@@ -92,56 +92,76 @@ impl Edit {
     }
 }
 
-/// The changes that have been asked for so far, under the squares
-/// they reach (`store::Square`): each with whether it is the player's
-/// (not the world's) and its number, which say the order they apply
-/// in: the world's first, each lot as it was made. With a store open
-/// (store.rs), a square is read from it the first time it is wanted,
-/// and what is added or taken out is kept there too.
+/// The changes that have been asked for so far, under the squares they
+/// reach (`store::Square`): each with whether it is the player's (not
+/// the world's) and its number, which say the order they apply in: the
+/// world's first, each lot as it was made. With a store open
+/// (store.rs), a region is read from it the first time any of it is
+/// wanted, and what is added or taken out is kept there too.
+///
+/// Only the squares with a change in them are here, in order, and only
+/// those are gone through for a box. The squares of the small changes
+/// are 20 m wide, and a column of land asks for those all over it, for
+/// its trees (`trees::baked_plants`): looked for one at a time, and
+/// each in the store the first time with the other threads waiting, a
+/// world with a few holes in its save took 87 s to load and 4.7 GB,
+/// for 7.8 s without.
 #[derive(Default)]
 struct Log {
-    squares: HashMap<Square, Vec<(bool, u64, Edit)>>,
-    /// The classes there is any change of, a bit each, and the next change's number: once known.
-    known: Option<(u32, u64)>,
-    /// How many changes had been made when the program started (the next one's number then).
+    squares: BTreeMap<Square, Vec<(bool, u64, Edit)>>,
+    /// The regions that have been read.
+    read: HashSet<Square>,
+    /// The classes there is any change of, a bit each.
+    classes: u32,
+    /// The next change's number, and what it was when the program started.
+    next: u64,
     started: u64,
 }
 
 impl Log {
-    fn known(&mut self) -> &mut (u32, u64) {
-        if self.known.is_none() {
-            self.started = store::edits_made();
-        }
-        self.known.get_or_insert_with(|| (store::classes(), store::edits_made()))
+    fn open() -> Log {
+        let made = store::edits_made();
+        Log { classes: store::classes(), next: made, started: made, ..Log::default() }
     }
 
     /// The classes that count in cells `cell` cm wide and that there is any change of.
     fn classes(&self, cell: i32) -> impl Iterator<Item = u8> + use<> {
-        let there = self.known.map_or(0, |known| known.0);
+        let there = self.classes;
         (0..=store::CLASSES).filter(move |&class| 1 << class >= cell && there >> class & 1 == 1)
     }
 
-    fn square(&mut self, square: Square) -> &mut Vec<(bool, u64, Edit)> {
-        self.squares.entry(square).or_insert_with(|| store::square(square))
+    /// The regions still to be read for a box and cells `cell` wide.
+    fn unread(&self, lo: IVec3, hi: IVec3, cell: i32) -> impl Iterator<Item = Square> {
+        self.classes(cell).flat_map(move |class| store::regions_in(class, lo, hi)).filter(|region| !self.read.contains(region))
+    }
+
+    fn read(&mut self, lo: IVec3, hi: IVec3, cell: i32) {
+        for region in self.unread(lo, hi, cell).collect::<Vec<_>>() {
+            for (square, change) in store::region(region) {
+                self.squares.entry(square).or_default().push(change);
+            }
+            self.read.insert(region);
+        }
     }
 
     fn add(&mut self, edit: Edit) {
         let (players, class) = (store::players(), edit.class());
-        let known = self.known();
-        let number = known.1;
-        *known = (known.0 | 1 << class, number + 1);
-        let classes = known.0;
-        store::keep_edits_made(number + 1);
+        let number = self.next;
+        self.next += 1;
+        self.classes |= 1 << class;
+        store::keep_edits_made(self.next);
+        let (lo, hi) = edit.bounds();
+        self.read(lo, hi, 1);
         // An earlier one of the same lot that it covers is taken out, of
         // whatever class, unless that class has too many squares under
         // it to go through: it is then only kept for nothing.
-        let (lo, hi) = edit.bounds();
-        for under in (0..=class).filter(|under| classes >> under & 1 == 1) {
+        for under in self.classes(1).filter(|&under| under <= class) {
             if (hi - lo).max_element() / store::side(under) > 8 {
                 continue;
             }
             for square in store::squares_in(under, lo, hi).collect::<Vec<_>>() {
-                self.square(square).retain(|&(theirs, number, before)| {
+                let Some(there) = self.squares.get_mut(&square) else { continue };
+                there.retain(|&(theirs, number, before)| {
                     let covered = theirs == players && before.covered_by(&edit);
                     if covered {
                         store::keep_edit(players, square, number, None);
@@ -151,40 +171,37 @@ impl Log {
             }
         }
         for square in store::squares_of(&edit) {
-            self.square(square).push((players, number, edit));
+            self.squares.entry(square).or_default().push((players, number, edit));
             store::keep_edit(players, square, number, Some(edit));
         }
     }
 
-    /// The edits that reach the box and count in cells `cell` wide, or none if a square has still to be read.
-    fn reaching(&self, lo: IVec3, hi: IVec3, cell: i32) -> Option<Vec<Edit>> {
-        Some(self.numbered(lo, hi, cell)?.into_iter().map(|(_, _, edit)| edit).collect())
+    /// The edits that reach the box and count in cells `cell` wide, all its regions being read.
+    fn reaching(&self, lo: IVec3, hi: IVec3, cell: i32) -> Vec<Edit> {
+        self.numbered(lo, hi, cell).into_iter().map(|(_, _, edit)| edit).collect()
     }
 
     /// The same, each with whether it is the player's and its number.
-    fn numbered(&self, lo: IVec3, hi: IVec3, cell: i32) -> Option<Vec<(bool, u64, Edit)>> {
+    fn numbered(&self, lo: IVec3, hi: IVec3, cell: i32) -> Vec<(bool, u64, Edit)> {
         let mut found = Vec::new();
         for class in self.classes(cell) {
-            for square in store::squares_in(class, lo, hi) {
-                match self.squares.get(&square) {
-                    Some(kept) => found.extend(kept.iter().copied().filter(|(_, _, edit)| edit.reaches(lo, hi))),
-                    None if store::any() => return None,
-                    None => {}
-                }
-            }
+            let side = store::side(class);
+            let (from, to) = ((lo.x.div_euclid(side), lo.z.div_euclid(side)), (hi.x.div_euclid(side), hi.z.div_euclid(side)));
+            let squares = self.squares.range((class, from.0, from.1)..=(class, to.0, to.1)).filter(|((_, _, z), _)| (from.1..=to.1).contains(z));
+            found.extend(squares.flat_map(|(_, changes)| changes).copied().filter(|(_, _, edit)| edit.reaches(lo, hi)));
         }
         found.sort_unstable_by_key(|&(players, number, _)| (players, number));
         found.dedup_by_key(|&mut (players, number, _)| (players, number));
-        Some(found)
+        found
     }
 
     /// See `left_standing`.
-    fn left_standing(&self, x: i32, ground: i32, z: i32) -> Option<bool> {
+    fn left_standing(&self, x: i32, ground: i32, z: i32) -> bool {
         let (under, over) = (IVec3::new(x, ground - FOOT, z), IVec3::new(x, ground + FOOT, z));
         // (Those made since the program started do not count: of the lot that is being added to, the later numbers.)
         let then = |&(players, number, _): &(bool, u64, Edit)| players != store::players() || number < self.started;
         let (mut ground_there, mut covered) = (true, false);
-        for (_, _, edit) in self.numbered(under, over, 1)?.into_iter().filter(then) {
+        for (_, _, edit) in self.numbered(under, over, 1).into_iter().filter(then) {
             let holds = |p: IVec3| edit.distance((p - edit.at).as_vec3()) <= 0.0;
             if holds(under) {
                 ground_there = edit.material.is_some();
@@ -193,32 +210,32 @@ impl Log {
                 covered = edit.material.is_some();
             }
         }
-        Some(ground_there && !covered)
+        ground_there && !covered
     }
 }
 
 static LOG: RwLock<Option<Log>> = RwLock::new(None);
 
+/// Asks the log, once it has read what reaches the box from `lo` to `hi` (cm) and counts in cells `cell` cm wide.
+fn with<T>(lo: IVec3, hi: IVec3, cell: i32, ask: impl Fn(&Log) -> T) -> T {
+    if let Some(log) = LOG.read().unwrap().as_ref().filter(|log| log.unread(lo, hi, cell).next().is_none()) {
+        return ask(log);
+    }
+    let mut log = LOG.write().unwrap();
+    let log = log.get_or_insert_with(Log::open);
+    log.read(lo, hi, cell);
+    ask(log)
+}
+
 /// Makes an edit. (The streamer is told too, `Streamer::edited`: it shows the world as it was until then.)
 pub fn add(edit: Edit) {
-    LOG.write().unwrap().get_or_insert_default().add(edit);
+    LOG.write().unwrap().get_or_insert_with(Log::open).add(edit);
 }
 
 /// The edits that reach the box from `lo` to `hi` (cm) and count in
 /// cells `cell` cm wide (`Edit::shows`), in the order they apply.
 pub fn reaching(lo: IVec3, hi: IVec3, cell: i32) -> Vec<Edit> {
-    if let Some(found) = LOG.read().unwrap().as_ref().filter(|log| log.known.is_some()).and_then(|log| log.reaching(lo, hi, cell)) {
-        return found;
-    }
-    let mut log = LOG.write().unwrap();
-    let log = log.get_or_insert_default();
-    log.known();
-    for class in log.classes(cell).collect::<Vec<_>>() {
-        for square in store::squares_in(class, lo, hi) {
-            log.square(square);
-        }
-    }
-    log.reaching(lo, hi, cell).unwrap_or_default()
+    with(lo, hi, cell, |log| log.reaching(lo, hi, cell))
 }
 
 /// How far under a tree's foot the ground must still be there, and how far over it nothing built, for the tree to stand (cm).
@@ -234,12 +251,8 @@ const FOOT: i32 = 5;
 /// go from those alone. It hangs over its hole until the land is
 /// loaded again, and is not there then.
 pub fn left_standing(x: i32, ground: i32, z: i32) -> bool {
-    if let Some(standing) = LOG.read().unwrap().as_ref().filter(|log| log.known.is_some()).and_then(|log| log.left_standing(x, ground, z)) {
-        return standing;
-    }
-    // (Something has still to be read from the store.)
-    reaching(IVec3::new(x, ground - FOOT, z), IVec3::new(x, ground + FOOT, z), 1);
-    LOG.read().unwrap().as_ref().and_then(|log| log.left_standing(x, ground, z)).unwrap_or(true)
+    let foot = IVec3::new(x, ground, z);
+    with(foot - FOOT, foot + FOOT, 1, |log| log.left_standing(x, ground, z))
 }
 
 /// Forgets every change of the player's, and the save with them: a new game.
@@ -258,20 +271,20 @@ mod tests {
     #[test]
     fn the_list_keeps_what_still_counts() {
         let edit = |x: i32, size: f32, shape, material| Edit { at: IVec3::new(x, 0, 0), size, shape, material };
-        let mut log = Log { squares: HashMap::new(), known: Some((0, 0)), started: 0 };
+        let mut log = Log::default();
         log.add(edit(0, 20.0, Shape::Ball, None));
         log.add(edit(5000, 30.0, Shape::Block, Some(3)));
         log.add(edit(5, 10.0, Shape::Block, Some(3)));
-        assert_eq!(log.reaching(IVec3::splat(-9000), IVec3::splat(9000), 1).unwrap().len(), 3);
+        assert_eq!(log.reaching(IVec3::splat(-9000), IVec3::splat(9000), 1).len(), 3);
         // (A larger hole over the first: the first goes, the block in it stays, and still comes after the far block.)
         log.add(edit(3, 40.0, Shape::Ball, None));
-        assert_eq!(log.reaching(IVec3::splat(-9000), IVec3::splat(9000), 1).unwrap().len(), 3);
-        let near = log.reaching(IVec3::splat(-50), IVec3::splat(50), 1).unwrap();
+        assert_eq!(log.reaching(IVec3::splat(-9000), IVec3::splat(9000), 1).len(), 3);
+        let near = log.reaching(IVec3::splat(-50), IVec3::splat(50), 1);
         assert_eq!(near, vec![edit(5, 10.0, Shape::Block, Some(3)), edit(3, 40.0, Shape::Ball, None)]);
-        assert_eq!(log.reaching(IVec3::new(4960, -5, -5), IVec3::new(4975, 5, 5), 1).unwrap(), vec![edit(5000, 30.0, Shape::Block, Some(3))]);
-        assert!(log.reaching(IVec3::new(2000, -5, -5), IVec3::new(2100, 5, 5), 1).unwrap().is_empty());
+        assert_eq!(log.reaching(IVec3::new(4960, -5, -5), IVec3::new(4975, 5, 5), 1), vec![edit(5000, 30.0, Shape::Block, Some(3))]);
+        assert!(log.reaching(IVec3::new(2000, -5, -5), IVec3::new(2100, 5, 5), 1).is_empty());
         // (In cells of 1.28 m the block of 10 cm does not count; the hole of 40 cm does.)
-        assert_eq!(log.reaching(IVec3::splat(-50), IVec3::splat(50), 128).unwrap(), vec![edit(3, 40.0, Shape::Ball, None)]);
+        assert_eq!(log.reaching(IVec3::splat(-50), IVec3::splat(50), 128), vec![edit(3, 40.0, Shape::Ball, None)]);
         assert!((edit(0, 10.0, Shape::Block, None).distance(Vec3::new(13.0, 14.0, 0.0)) - 5.0).abs() < 1e-5);
     }
 
@@ -281,14 +294,14 @@ mod tests {
     /// what was changed since the program started does not count.
     #[test]
     fn a_tree_whose_foot_is_dug_away_or_built_over_does_not_stand() {
-        let mut log = Log { squares: HashMap::new(), known: Some((0, 0)), started: 0 };
+        let mut log = Log::default();
         let edit = |x: i32, y: i32, size: f32, shape: Shape, material: Option<u8>| Edit { at: IVec3::new(x, y, 0), size, shape, material };
         // (Four trees on ground 100 cm high, at x = 0, 1000, 2000 and 3000.)
         log.add(edit(0, 100, 30.0, Shape::Ball, None));
         log.add(edit(1000, 120, 30.0, Shape::Block, Some(3)));
         log.add(edit(2000, 100, 30.0, Shape::Ball, None));
         log.add(edit(2000, 70, 28.0, Shape::Block, Some(3)));
-        let standing = |log: &Log| [0, 1000, 2000, 3000].map(|x| log.left_standing(x, 100, 0).unwrap());
+        let standing = |log: &Log| [0, 1000, 2000, 3000].map(|x| log.left_standing(x, 100, 0));
         assert_eq!(standing(&log), [true; 4]);
         log.started = 4;
         assert_eq!(standing(&log), [false, false, true, true]);
