@@ -36,7 +36,7 @@
 //!   --plant "kind,x,z,seed,age,clear"  first plants a tree in the world (--world), kept there: of
 //!                              that kind (oak, fir, tall-oak, ginkgo, maple, cherry, birch, pine,
 //!                              bush, juniper, fern), its foot at x, z (metres), the one of its
-//!                              kind that seed gives (a whole number, 1 if not said), that old (0
+//!                              kind that seed gives (1 to 5, then the same ones turned a quarter, 1 if not said), that old (0
 //!                              to 1, full grown if not said), and the land's own trees kept that
 //!                              many metres from it (4 if not said)
 //!   --forest N --spacing M     a wood to try things on, in place of the land's own trees: N trees round the start, one to a square

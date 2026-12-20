@@ -2187,7 +2187,8 @@ pub fn baked_plants(wanted: &dyn Fn(u8) -> bool, s: i32, reach: bool, (x0, z0): 
     let out = if reach { TALLEST as f64 + 4.0 * s as f64 } else { 0.0 };
     let by_hand = crate::store::planted((x0 as f64 - out, z0 as f64 - out), (x1 as f64 + out, z1 as f64 + out));
     let by_hand = by_hand.into_iter().filter(|_| wanted(255)).map(|p| (p, crate::terrain::height(p.x as i32, p.z as i32))).filter(|(p, ground)| within(p.x, p.z) && left(p.x, p.z, *ground));
-    let mut all: Vec<Standing> = by_hand.map(|(p, ground)| Standing { species: p.species, seed: 1 + p.seed.wrapping_sub(1) % VARIANTS, stage: stage(p.age), x: p.x, y: ground, z: p.z, turn: 0, own: false }).collect();
+    // (Of one planted by hand its seed says which tree it is, and after the last of them, the same ones turned a quarter more.)
+    let mut all: Vec<Standing> = by_hand.map(|(p, ground)| Standing { species: p.species, seed: 1 + p.seed.wrapping_sub(1) % VARIANTS, stage: stage(p.age), x: p.x, y: ground, z: p.z, turn: (p.seed.wrapping_sub(1) / VARIANTS % 4) as u8, own: false }).collect();
     for (li, layer) in LAYERS.iter().enumerate().filter(|(li, _)| wanted(*li as u8)) {
         let (g, out) = (layer.cell, if reach { layer.tallest.ceil() as i32 + 4 * s } else { 0 });
         for gz in (z0 - out - g).div_euclid(g)..=(z1 + out).div_euclid(g) {
