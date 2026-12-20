@@ -32,7 +32,7 @@
 //! And for the rays, which go through the land's octrees and never
 //! through a mesh: the tree as the land would write it, its wood and
 //! its masses of foliage, in the cells of each ring that holds
-//! foliage (`grids_from`). The land copies it into its own chunks
+//! foliage (`GRIDS_FROM`). The land copies it into its own chunks
 //! where the tree stands (`Column::grids`, `Grids`), and works out no
 //! distance to it.
 
@@ -142,10 +142,10 @@ pub fn tree_of(id: usize) -> (Species, u32, usize) {
 pub const GRIDS_FROM: usize = 1;
 
 /// What was baked of the trees for the land's octrees: for each tree
-/// and level, its chunks as they are kept on disk (compact.rs), the
-/// tree's foot at the corner of chunk (0, 0, 0), and the box its
-/// surface is in (lattice points, the last counted in). Read whole
-/// when the program starts, `open_grids`; a grid is unpacked the first
+/// and level, the box its surface is in (lattice points, the last
+/// counted in; the tree's foot at the corner of chunk (0, 0, 0)), and
+/// where its rows are in the tree's file of grids. Their heads are
+/// read when the program starts, `open_grids`; a grid's rows the first
 /// time a chunk of land wants it (`Grid::rows`).
 pub struct Grids(Vec<Grid>);
 
@@ -153,120 +153,174 @@ pub struct Grids(Vec<Grid>);
 pub struct Grid {
     pub lo: glam::IVec3,
     pub hi: glam::IVec3,
-    chunks: HashMap<[i32; 3], Vec<u8>>,
+    /// Its file; where its rows begin in it; how many stretches and how many points they are.
+    kept: Option<(Arc<std::path::PathBuf>, u64, usize, usize)>,
     rows: std::sync::OnceLock<Rows>,
 }
 
-/// A grid unpacked: of each row of its box along x, the stretches of
-/// lattice points that are not plain air, a cell or more from the
+/// The rows of a grid: of each row of its box along x, the stretches
+/// of lattice points that are not plain air, a cell or more from the
 /// tree. Of each point, how far it is from the tree's surface and
-/// what the tree is made of there (`Tree::lattice`).
+/// what the tree is made of there (`Tree::lattice`); but of a stretch
+/// well inside the wood, nothing: every point of it is solid.
 ///
-/// (First each chunk of a grid unpacked whole when a chunk of land
-/// wanted it, the last few kept by each thread: the start loaded in
-/// 262 s for 6.5. A chunk of land with cells of 2.56 m has hundreds of
-/// trees in it, each a few cells of a chunk of 275 000 points.)
+/// They are baked as they are used, and read as they are. (First the
+/// chunks of the tree were kept, as the land keeps its own on disk,
+/// compact.rs, and a grid's rows made from them the first time a
+/// chunk of land wanted it: of 58 s that the threads spent writing
+/// the land's voxels in a load, 20 were spent on that, 6 making rows
+/// and 14 waiting for another thread to have made them. And before,
+/// each chunk of a grid unpacked whole when a chunk of land wanted
+/// it, the last few kept by each thread: the start loaded in 262 s
+/// for 6.5. A chunk of land with cells of 2.56 m has hundreds of trees
+/// in it, each a few cells of a chunk of 275 000 points.)
+#[derive(Default)]
 struct Rows {
     /// For each row, y by y and z by z in each: where its stretches begin in `stretches`, and after the last row where they end.
     first: Vec<u32>,
-    /// Where each begins along x, from the box's side; how many points; and where its points begin in `lattice` and `made`.
-    stretches: Vec<(u16, u16, u32)>,
+    stretches: Vec<Stretch>,
     lattice: Vec<i16>,
-    made: Vec<(u8, u8)>,
+    made: Vec<[u8; 2]>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Stretch {
+    /// Where it begins along x, from the box's side.
+    x: u16,
+    /// How many points.
+    len: u16,
+    /// Where its points begin in `lattice` and `made`, or `SOLID`.
+    at: u32,
+}
+
+/// (In `Stretch::at`: every point of the stretch is inside the tree, a cell or more from its surface, and of no cell that has a material.)
+const SOLID: u32 = u32::MAX;
+
+/// The grid of one level of a tree as it is kept: the box of the
+/// tree's surface (`lo`, `hi`: lattice points, the last counted in),
+/// and its rows, from the chunks the tree was written in.
+fn packed(lo: glam::IVec3, hi: glam::IVec3, chunks: &[([i32; 3], crate::octree::Voxels)]) -> Vec<u8> {
+    use crate::octree::{POINTS, UNIT, at};
+    // Every point of every chunk that is not plain air, with its row and its place along it; then in order.
+    // (A point on the side of two chunks is in both, or in the one that has anything: the nearer to the tree is kept.)
+    let wide = hi - lo + 1;
+    let mut points: Vec<(u64, i16, [u8; 2])> = Vec::new();
+    for (chunk, voxels) in chunks {
+        let Some(tree) = voxels.tree() else { continue };
+        let (theirs, of) = tree.lattice();
+        let corner = glam::IVec3::from(*chunk) * CHUNK - lo;
+        let (from, to) = ((-corner).max(glam::IVec3::ZERO), (wide - 1 - corner).min(glam::IVec3::splat(POINTS as i32 - 1)));
+        for y in from.y..=to.y {
+            for z in from.z..=to.z {
+                let row = ((z + corner.z) + wide.z * (y + corner.y)) as u64;
+                for x in from.x..=to.x {
+                    let j = at(x as usize, y as usize, z as usize);
+                    if theirs[j] < UNIT as i16 {
+                        points.push((row << 20 | (x + corner.x) as u64, theirs[j], [of[j].0, of[j].1]));
+                    }
+                }
+            }
+        }
+    }
+    points.sort_unstable();
+    points.dedup_by_key(|point| point.0);
+    let mut rows = Rows { first: Vec::with_capacity((wide.y * wide.z) as usize + 1), ..Rows::default() };
+    let mut last = None;
+    for (key, d, of) in points {
+        let (row, x) = ((key >> 20) as usize, (key & 0xF_FFFF) as u16);
+        while rows.first.len() <= row {
+            rows.first.push(rows.stretches.len() as u32);
+            last = None;
+        }
+        let solid = d == -(UNIT as i16) && of == [0, 0];
+        match rows.stretches.last_mut().filter(|stretch| last == Some(x.wrapping_sub(1)) && (stretch.at == SOLID) == solid) {
+            Some(stretch) => stretch.len += 1,
+            None => rows.stretches.push(Stretch { x, len: 1, at: if solid { SOLID } else { rows.lattice.len() as u32 } }),
+        }
+        if !solid {
+            rows.lattice.push(d);
+            rows.made.push(of);
+        }
+        last = Some(x);
+    }
+    rows.first.resize((wide.y * wide.z) as usize + 1, rows.stretches.len() as u32);
+    let mut bytes = bytemuck::cast_slice(&[lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, rows.stretches.len() as i32, rows.lattice.len() as i32]).to_vec();
+    bytes.extend_from_slice(bytemuck::cast_slice(&rows.first));
+    bytes.extend_from_slice(bytemuck::cast_slice(&rows.stretches));
+    bytes.extend_from_slice(bytemuck::cast_slice(&rows.lattice));
+    bytes.extend_from_slice(bytemuck::cast_slice(&rows.made));
+    bytes
 }
 
 static GRIDS: std::sync::OnceLock<Grids> = std::sync::OnceLock::new();
 
-/// Reads the grids of the baked trees of `folder`: before any land is made.
+/// Reads where the grids of the baked trees of `folder` are, and their boxes: before any land is made.
+/// (A tree's file of grids: for each level, where its grid begins in the file, 0 if it has none there;
+/// then the grids, each as `packed` gives it.)
 pub fn open_grids(folder: &std::path::Path) -> Result<(), String> {
+    use std::io::{Read, Seek};
     let mut all = Vec::new();
     let mut bytes = 0;
     for id in 0..count() {
-        let file = file(folder, id).with_extension("grids");
-        let read = std::fs::read(&file).map_err(|e| format!("{}: {e}. Bake the trees again (--bake)", file.display()))?;
-        bytes += read.len();
-        let mut grids: Vec<Grid> = (0..LEVELS).map(|_| Grid::default()).collect();
-        let mut from = &read[..];
-        while from.len() >= 32 {
-            let [l, chunks, lo @ .., hx, hy, hz]: [i32; 8] = bytemuck::pod_read_unaligned(&from[..32]);
-            let grid = &mut grids[l as usize - 1];
-            (grid.lo, grid.hi) = (glam::IVec3::from(lo), glam::IVec3::new(hx, hy, hz));
-            from = &from[32..];
-            for _ in 0..chunks {
-                let [cx, cy, cz, len]: [i32; 4] = bytemuck::pod_read_unaligned(&from[..16]);
-                grid.chunks.insert([cx, cy, cz], from[16..16 + len as usize].to_vec());
-                from = &from[16 + len as usize..];
+        let path = Arc::new(file(folder, id).with_extension("grids"));
+        let again = |e: std::io::Error| format!("{}: {e}. Bake the trees again (--bake)", path.display());
+        let mut file = std::fs::File::open(&*path).map_err(again)?;
+        bytes += file.metadata().map_err(again)?.len();
+        let mut begins = [0u64; LEVELS];
+        file.read_exact(bytemuck::cast_slice_mut(&mut begins)).map_err(again)?;
+        for at in begins {
+            let mut head = [0i32; 8];
+            if at > 0 {
+                file.seek(std::io::SeekFrom::Start(at)).map_err(again)?;
+                file.read_exact(bytemuck::cast_slice_mut(&mut head)).map_err(again)?;
             }
+            let [lx, ly, lz, hx, hy, hz, stretches, points] = head;
+            let kept = (at > 0).then(|| (path.clone(), at + 32, stretches as usize, points as usize));
+            all.push(Grid { lo: glam::IVec3::new(lx, ly, lz), hi: glam::IVec3::new(hx, hy, hz), kept, rows: Default::default() });
         }
-        all.extend(grids);
     }
-    println!("baked trees: {:.0} MB of their grids for the land's octrees, from cells of {} cm", bytes as f64 / 1e6, rings::cell(GRIDS_FROM));
+    println!("baked trees: {:.0} MB of grids for the land's octrees, from cells of {} cm", bytes as f64 / 1e6, rings::cell(GRIDS_FROM));
     GRIDS.set(Grids(all)).map_err(|_| "the baked trees' grids were read twice".to_string())
 }
 
 /// The grid of baked tree `id` at level `l`, if it has one there.
 pub fn grid(id: usize, l: usize) -> Option<&'static Grid> {
-    GRIDS.get().and_then(|grids| grids.0.get(id * LEVELS + l.wrapping_sub(1))).filter(|grid| (1..=LEVELS).contains(&l) && !grid.chunks.is_empty())
+    GRIDS.get().and_then(|grids| grids.0.get(id * LEVELS + l.wrapping_sub(1))).filter(|grid| (1..=LEVELS).contains(&l) && grid.kept.is_some())
 }
 
-/// How many bytes the grids take unpacked, those that have been.
-pub fn grids_unpacked() -> usize {
+/// How many bytes the grids' rows take, those that have been read.
+pub fn grids_read() -> usize {
     GRIDS.get().map_or(0, |grids| grids.0.iter().filter_map(|grid| grid.rows.get()).map(|rows| rows.first.len() * 4 + rows.stretches.len() * 8 + rows.lattice.len() * 4).sum())
 }
 
 impl Grid {
     fn rows(&self) -> &Rows {
         self.rows.get_or_init(|| {
-            use crate::octree::{POINTS, UNIT, at};
-            // Every point of every chunk that is not plain air, with its row and its place along it; then in order.
-            // (Not all the box first: an oak's is 365 M points at cells of 2 cm. A point on the side of two chunks
-            // is in both, or in the one that has anything: the nearer to the tree is kept.)
+            use std::io::{Read, Seek};
+            let (path, at, stretches, points) = self.kept.as_ref().expect("a grid that is kept");
             let wide = self.hi - self.lo + 1;
-            let mut points: Vec<(u64, i16, (u8, u8))> = Vec::new();
-            for (chunk, bytes) in &self.chunks {
-                let crate::octree::Voxels::Tree(tree) = crate::compact::decode(bytes) else { continue };
-                let (theirs, of) = tree.lattice();
-                let corner = glam::IVec3::from(*chunk) * CHUNK - self.lo;
-                let (lo, hi) = ((-corner).max(glam::IVec3::ZERO), (wide - 1 - corner).min(glam::IVec3::splat(POINTS as i32 - 1)));
-                for y in lo.y..=hi.y {
-                    for z in lo.z..=hi.z {
-                        let row = ((z + corner.z) + wide.z * (y + corner.y)) as u64;
-                        for x in lo.x..=hi.x {
-                            let j = at(x as usize, y as usize, z as usize);
-                            if theirs[j] < UNIT as i16 {
-                                points.push((row << 20 | (x + corner.x) as u64, theirs[j], of[j]));
-                            }
-                        }
-                    }
-                }
-            }
-            points.sort_unstable();
-            points.dedup_by_key(|point| point.0);
-            let mut rows = Rows { first: Vec::with_capacity((wide.y * wide.z) as usize + 1), stretches: Vec::new(), lattice: Vec::with_capacity(points.len()), made: Vec::with_capacity(points.len()) };
-            let mut last = None;
-            for (key, d, of) in points {
-                let (row, x) = ((key >> 20) as usize, (key & 0xF_FFFF) as u16);
-                while rows.first.len() <= row {
-                    rows.first.push(rows.stretches.len() as u32);
-                    last = None;
-                }
-                match rows.stretches.last_mut().filter(|_| last == Some(x.wrapping_sub(1))) {
-                    Some(stretch) => stretch.1 += 1,
-                    None => rows.stretches.push((x, 1, rows.lattice.len() as u32)),
-                }
-                rows.lattice.push(d);
-                rows.made.push(of);
-                last = Some(x);
-            }
-            rows.first.resize((wide.y * wide.z) as usize + 1, rows.stretches.len() as u32);
+            let mut rows = Rows { first: vec![0; (wide.y * wide.z) as usize + 1], stretches: vec![Stretch::zeroed(); *stretches], lattice: vec![0; *points], made: vec![[0; 2]; *points] };
+            let read = std::fs::File::open(&**path).and_then(|mut file| {
+                file.seek(std::io::SeekFrom::Start(*at))?;
+                file.read_exact(bytemuck::cast_slice_mut(&mut rows.first))?;
+                file.read_exact(bytemuck::cast_slice_mut(&mut rows.stretches))?;
+                file.read_exact(bytemuck::cast_slice_mut(&mut rows.lattice))?;
+                file.read_exact(bytemuck::cast_slice_mut(&mut rows.made))
+            });
+            read.unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             rows
         })
     }
 
     /// What the grid has in the box from `lo` to `hi` (its own lattice
-    /// points, the last counted in): each stretch of points along x
-    /// that is not plain air, with where it begins.
-    pub fn within(&self, lo: glam::IVec3, hi: glam::IVec3, found: &mut impl FnMut(glam::IVec3, &[i16], &[(u8, u8)])) {
+    /// points, the last counted in): `found` is given each stretch of
+    /// points that are not plain air, where it begins, and of each
+    /// point along x from there how far it is from the tree's surface
+    /// and what the tree is made of there.
+    pub fn within(&self, lo: glam::IVec3, hi: glam::IVec3, found: &mut impl FnMut(glam::IVec3, &[i16], &[[u8; 2]])) {
+        // (What is given of a stretch that is all solid: as many points at a time as a chunk is wide.)
+        const INSIDE: ([i16; crate::octree::POINTS], [[u8; 2]; crate::octree::POINTS]) = ([-(crate::octree::UNIT as i16); crate::octree::POINTS], [[0; 2]; crate::octree::POINTS]);
         let (lo, hi) = (lo.max(self.lo), hi.min(self.hi));
         if lo.cmpgt(hi).any() {
             return;
@@ -275,10 +329,18 @@ impl Grid {
         for y in lo.y..=hi.y {
             for z in lo.z..=hi.z {
                 let row = ((z - self.lo.z) + wide.z * (y - self.lo.y)) as usize;
-                for &(x, len, at) in &rows.stretches[rows.first[row] as usize..rows.first[row + 1] as usize] {
+                for &Stretch { x, len, at } in &rows.stretches[rows.first[row] as usize..rows.first[row + 1] as usize] {
                     let begins = self.lo.x + x as i32;
                     let (from, to) = (begins.max(lo.x), (begins + len as i32 - 1).min(hi.x));
-                    if from <= to {
+                    if from > to {
+                        continue;
+                    }
+                    if at == SOLID {
+                        for from in (from..=to).step_by(INSIDE.0.len()) {
+                            let count = (to - from + 1).min(INSIDE.0.len() as i32) as usize;
+                            found(glam::IVec3::new(from, y, z), &INSIDE.0[..count], &INSIDE.1[..count]);
+                        }
+                    } else {
                         let range = at as usize + (from - begins) as usize..=at as usize + (to - begins) as usize;
                         found(glam::IVec3::new(from, y, z), &rows.lattice[range.clone()], &rows.made[range]);
                     }
@@ -874,9 +936,8 @@ pub fn bake(species: Species, seed: u32, stage: usize) -> Baked {
         body.extend_from_slice(bytemuck::cast_slice(&mass));
         body.extend_from_slice(bytemuck::cast_slice(&mass_idx));
     }
-    // Its grids, for the land's octrees. At each level that holds foliage: the level, how many chunks, the box its surface is in;
-    // then each chunk's place, how many bytes it is, and it.
-    let mut grids: Vec<u8> = Vec::new();
+    // Its grids, for the land's octrees: where each level's begins, then each (`open_grids`).
+    let mut grids: Vec<u8> = vec![0; LEVELS * 8];
     for l in GRIDS_FROM..=LEVELS {
         let (s, sticks) = (rings::cell(l) as f32, tree.wood_on(rings::cell(l) as f32, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk));
         let (mut lo, mut hi) = sticks.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), w| (lo.min(w.a.min(w.b) - w.ra), hi.max(w.a.max(w.b) + w.ra)));
@@ -887,7 +948,7 @@ pub fn bake(species: Species, seed: u32, stage: usize) -> Baked {
         if lo.x > hi.x {
             continue;
         }
-        let (mut chunks, mut within, mut count) = (Vec::new(), (glam::IVec3::MAX, glam::IVec3::MIN), 0);
+        let (mut chunks, mut within) = (Vec::new(), (glam::IVec3::MAX, glam::IVec3::MIN));
         for (cx, cz) in columns(l, lo - 4.0 * s, hi + 4.0 * s) {
             let column = crate::land::Column::alone(l, cx, cz, &tree, true, true);
             for cy in column.chunks() {
@@ -897,16 +958,14 @@ pub fn bake(species: Species, seed: u32, stage: usize) -> Baked {
                         let cell = glam::IVec3::new(cx, cy, cz) * CHUNK + glam::IVec3::new(at[0] as i32, at[1] as i32, at[2] as i32);
                         within = (within.0.min(cell), within.1.max(cell + 1));
                     });
-                    let chunk = crate::compact::encode(&voxels);
-                    chunks.extend_from_slice(bytemuck::cast_slice(&[cx, cy, cz, chunk.len() as i32]));
-                    chunks.extend_from_slice(&chunk);
-                    count += 1;
+                    chunks.push(([cx, cy, cz], voxels));
                 }
             }
         }
-        if count > 0 {
-            grids.extend_from_slice(bytemuck::cast_slice(&[l as i32, count, within.0.x, within.0.y, within.0.z, within.1.x, within.1.y, within.1.z]));
-            grids.extend(chunks);
+        if !chunks.is_empty() {
+            let at = grids.len() as u64;
+            grids[(l - 1) * 8..l * 8].copy_from_slice(&at.to_ne_bytes());
+            grids.extend(packed(within.0, within.1, &chunks));
         }
     }
     let mut file = bytemuck::bytes_of(&head).to_vec();

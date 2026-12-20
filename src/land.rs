@@ -749,7 +749,7 @@ impl Column {
                 let mut i = at(first.x as usize, first.y as usize, first.z as usize) as isize;
                 for (theirs, of) in theirs.iter().zip(of) {
                     if *theirs < lattice[i as usize] {
-                        (lattice[i as usize], made[i as usize]) = (*theirs, *of);
+                        (lattice[i as usize], made[i as usize]) = (*theirs, (of[0], of[1]));
                     }
                     i += step;
                 }
