@@ -922,6 +922,15 @@ Tried and dropped:
   face and none on the other. (Counting only the cells the crown's
   surface passes through took the blocks away, and most of a far
   crown's shade with them.)
+- A leaf card as a shape of five corners drawn closely round its
+  spray, in place of its square: an oak's spray covers 0.22 of the
+  square and a fir's 0.17 (counted on 800 x 800 places), and the shape
+  was 0.73 of it, three triangles for two. The mesh pass in the wood of
+  100, three views: 2.37 ms for 2.24, 3.30 for 3.26, 3.97 for 4.05;
+  8.03 M triangles drawn for 6.45 M and 1337 MB for 1166. It is not the
+  pixels a card leaves out that the pass waits for. (Nor its triangles:
+  halving them gave nothing. Fewer cards did, 0.5 ms for a quarter
+  fewer.)
 
 Weighed and not made:
 
