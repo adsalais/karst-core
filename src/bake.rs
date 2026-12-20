@@ -135,11 +135,15 @@ pub fn tree_of(id: usize) -> (Species, u32, usize) {
     (Species::ALL[id / stages / trees::VARIANTS as usize], 1 + (id / stages % trees::VARIANTS as usize) as u32, id % stages)
 }
 
-/// The first level a tree's grid is baked for: every ring but the
-/// finest, whose cells are 1 cm, holds a baked tree by its grid. (In
-/// the finest the land writes its wood from its skeleton,
-/// `Column::roots`.)
-pub const GRIDS_FROM: usize = 1;
+/// The first level a tree's grid is baked for, and the first ring that
+/// holds a baked tree by its grid. In the rings before it, with cells
+/// of 1 and 2 cm, the land writes its wood from its skeleton
+/// (`land::Column::trunks`).
+///
+/// (Loads of the start, two to three each: 9.5 to 9.9 s with the grids
+/// from 16 cm, 9.2 to 9.4 s from 8, 9.1 to 9.2 s from 4, 8.9 to 9.4 s
+/// from 2. On disk: 36, 54, 137 and 480 MB.)
+pub const GRIDS_FROM: usize = 2;
 
 /// What was baked of the trees for the land's octrees: for each tree
 /// and level, the box its surface is in (lattice points, the last
