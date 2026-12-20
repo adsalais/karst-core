@@ -5,7 +5,7 @@
 
 struct Globals {
     view_proj: mat4x4<f32>,
-    sun: vec4<f32>,          // xyz: toward the sun, w: a ray is sent toward it for one pixel in so many across the picture (first.wgsl; `rays_apart`)
+    sun: vec4<f32>,          // xyz: toward the sun, w: 0
     // Where the eye is in each ring's window, in the ring's cells, and how far from it (cm) the ring hands over to the next.
     eye_in_window: array<vec4<f32>, RINGS>,
     // How fast a crown changes with distance in each ring (`crown_pixel` in mesh.wgsl), and how much faster past the ring's end and before its beginning; w: where it begins (cm).
@@ -38,8 +38,16 @@ struct Globals {
     wx: array<vec4<f32>, 8>,
     // The snow lying (cm) at sixteen heights above the lake, BAND_CM apart.
     snow: array<vec4<f32>, 4>,
-    // The exposure (meter.wgsl): x: not 0 if it follows the picture, y: not 0 if it does so at once. z: not 0 for the steps view. w: a ray toward the sun for one pixel in so many down the picture.
+    // The exposure (meter.wgsl): x: not 0 if it follows the picture, y: not 0 if it does so at once. z: not 0 for the steps view.
     meter: vec4<f32>,
+    // The rays toward the sun (first.wgsl): xy: one for a pixel in so
+    // many across the picture and down, z: which pixel of those has it
+    // this frame (`ray_pixel`), w: the layer of `first` they are in. And
+    // of the frame before, whose rays light.wgsl reads again: its view,
+    // how far the eye has come since (cm), and its z (-1: it had none).
+    rays: vec4<i32>,
+    before: mat4x4<f32>,
+    moved: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> globals: Globals;
 // The chunks' octrees (octree.rs), and for every chunk of every ring's
@@ -47,9 +55,19 @@ struct Globals {
 @group(0) @binding(1) var<storage, read> nodes: array<u32>;
 @group(0) @binding(2) var<storage, read> grid: array<u32>;
 
-// How many pixels apart the sun's rays are, across the picture and down: 1 and 1 for every pixel.
-fn rays_apart() -> vec2<i32> {
-    return vec2<i32>(i32(globals.sun.w), i32(globals.meter.w));
+// The pixel that has the ray toward the sun, of the `square`th so many
+// across and down, in a frame of that `turn`. Not the same one in each
+// square: with the first of each, the rays were on every second row and
+// column at one in four, and a shadow a pixel high was seen along its
+// whole length or not at all, by how it fell: the shadow of a thin stem
+// ran together into a smudge that slid along the ground as the camera
+// moved. By their squares' places every row and column has its share of
+// them, and over the frames every pixel of a square has its turn.
+fn ray_pixel(square: vec2<i32>, turn: i32) -> vec2<i32> {
+    let step = globals.rays.xy;
+    // (Three by two has no common divisor: the same turn across and down comes to all six.)
+    let on = vec2<i32>(turn, select(turn * (step.y - 1) + turn / step.x, turn, step.x != step.y));
+    return square * step + (square.yx + on) % step;
 }
 
 // How many chunks wide each ring's window is. (Told, not written into the

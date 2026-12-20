@@ -5,12 +5,23 @@
 @group(1) @binding(0) var place: texture_2d<f32>;    // what mesh.wgsl drew: see `Drawn` there
 @group(1) @binding(1) var facing: texture_2d<f32>;
 
-@group(1) @binding(5) var first: texture_2d<f32>;       // the sun's light for the pixels that have a ray of their own: first.wgsl
+@group(1) @binding(5) var first: texture_2d_array<f32>; // the sun's light for the pixels that have a ray of their own, this frame's and the last one's: first.wgsl
+@group(1) @binding(13) var first_at: texture_2d_array<f32>;  // and where those are
 @group(1) @binding(8) var sky_map: texture_2d<f32>;     // the foliage over the ground, for the sky's light: crowns.wgsl
 @group(1) @binding(9) var metered: texture_2d<f32>;     // the exposure: meter.wgsl
 @group(1) @binding(11) var cover: texture_2d<f32>;      // what is overhead, from above: cover.wgsl
 @group(1) @binding(10) var crowns: texture_2d<f32>;     // how far under broadleaf crowns the ground is: crowns.wgsl
 @group(1) @binding(12) var ground_map: texture_2d_array<f32>;  // how level the land is, a map to a layer: ground.rs
+
+// A pixel of `first_at` is a leaf if its word is as much as this; and which way it faces (`facing_word` in first.wgsl).
+const LEAF_WORD: u32 = 1u << 22u;
+fn faces_of(word: u32) -> vec3<f32> {
+    let o = vec2<f32>(vec2<u32>(word & 2047u, (word >> 11u) & 2047u)) / 2047.0 * 2.0 - 1.0;
+    let down = 1.0 - abs(o.x) - abs(o.y);
+    let folded = (1.0 - abs(o.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), o >= vec2<f32>(0.0));
+    let across = select(o, folded, down < 0.0);
+    return normalize(vec3<f32>(across.x, down, across.y));
+}
 
 // How far apart (of the sun's whole light) the pixels around may be for
 // one between them to take their light and send no ray.
@@ -335,32 +346,35 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     var sunlight = max(dot(n, globals.sun.xyz), 0.0) * f32(sun_color().b > 0.0);
     if (sunlight > 0.0) {
         // The sun's light is known for one pixel in four, or in as many
-        // as the shadows' quality says (`rays_apart`: first.wgsl).
+        // as the shadows' quality says (first.wgsl).
         // Where the nine of them around this one are of its surface and
         // agree, it has their light; where they do not (a shadow's edge,
-        // an outline), what lies between those right beside it. Nothing
-        // is kept from frame to frame. What it can miss is a shadow
-        // narrower than the two pixels between them. (With the four nearest in place of nine,
+        // an outline), what lies between those right beside it. And the
+        // same nine of the frame before, round where this place was in
+        // its picture: what sun a place gets is the same from one frame
+        // to the next, so that they are as good as this frame's, and
+        // they were other pixels' (`ray_pixel`). Older ones are not kept:
+        // nothing can trail. (With the four nearest in place of nine,
         // 4, 1 and 5 pixels of three views were off by more than 24
         // levels from a ray for every pixel; with nine, 2, 0 and 1.)
         let px = vec2<i32>(fc.xy);
-        let step = rays_apart();
+        let step = globals.rays.xy;
         let every = all(step == vec2<i32>(1));
-        let last = vec2<i32>(textureDimensions(first)) - 1;
+        let last = vec2<i32>(textureDimensions(first).xy) - 1;
         var low = 1.0;
         var high = -1.0;
-        // Those of the nine that count: the ones of its surface that sent
+        // Those that count: the ones of its surface that sent
         // a ray; for a leaf, the leaves that did (no two leaves are one
         // surface). What their rays say together, and how many they are.
-        // (All nine had to count: in a wood, where every other pixel is
+        // (All of the nine had to count: in a wood, where every other pixel is
         // an outline or a leaf, nearly every pixel sent its own ray, and
         // the pass was 17.8 ms for 2.9 without trees.)
         let leaf = is_foliage(u32(surface.w));
         var theirs = vec4<f32>(0.0);
         var count = 0.0;
         // All that sent a ray, of its surface or not, each by how near it is.
-        var any = vec4<f32>(0.0);
-        var any_count = 0.0;
+        var whatever = vec4<f32>(0.0);
+        var whatever_count = 0.0;
         // Those of its surface, each by how near it is: a smooth curve,
         // three of them wide (a quadratic B-spline). By straight lines
         // between the two or four it lies between, the edge of a shadow
@@ -368,29 +382,57 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // with one pixel in four already and plainly with one in nine.
         var beside = vec4<f32>(0.0);
         var near = 0.0;
-        for (var k = 0; k < 9; k++) {
-            let other = clamp((px + step / 2) / step + vec2<i32>(k % 3, k / 3) - 1, vec2<i32>(0), last);
-            let sent = textureLoad(first, other, 0);
-            let there = textureLoad(place, other * step, 0);
-            let faces = textureLoad(facing, other * step, 0);
-            let leaf_too = is_foliage(u32(faces.w));
-            let alike = dot(faces.xyz, n) > 0.95 && abs(dot(there.xyz - at.xyz, n)) < at.w;
-            if (sent.x >= 0.0) {
-                let w = 1.0 / (1.0 + dot(there.xyz - at.xyz, there.xyz - at.xyz) / (at.w * at.w * 64.0));
-                any += sent * w;
-                any_count += w;
+        // (This frame's alone were not enough: a trunk whose lit side is
+        // a pixel wide had none of its own surface near it for stretches,
+        // took the light of the dark ground behind, and those stretches
+        // came and went as the camera moved. On a birch, at one ray in
+        // four, 13 pixels a frame came or went so, and 7 with the frame
+        // before; with a ray of their own for such pixels 11, for 1 to 3
+        // ms more.)
+        let res = vec2<f32>(textureDimensions(place));
+        for (var ago = select(0, 2, every); ago < 2; ago++) {
+            var seen = vec2<f32>(px);
+            var turn = globals.rays.z;
+            var moved = vec3<f32>(0.0);
+            if (ago == 1) {
+                // (Not where all of this frame's nine count and agree, most of
+                // the open ground: as little came and went, and the pass was
+                // 8.01 ms for 8.49 at the start.)
+                if (!leaf && count == 9.0 && high - low < AGREE) {
+                    break;
+                }
+                turn = i32(globals.moved.w);
+                moved = globals.moved.xyz;
+                let then = globals.before * vec4<f32>(at.xyz + moved, 1.0);
+                seen = (then.xy / then.w * vec2<f32>(0.5, -0.5) + 0.5) * res - 0.5;
+                if (turn < 0 || then.w <= 0.0 || seen.x < 0.0 || seen.y < 0.0 || seen.x > res.x - 1.0 || seen.y > res.y - 1.0) {
+                    break;
+                }
             }
-            if (sent.x >= 0.0 && ((leaf && leaf_too) || (!leaf && alike))) {
-                // (They agree if the light they get does, the foliage's share taken evenly.)
-                let light = sent.x * through_leaves(sent.y);
-                low = min(low, light);
-                high = max(high, light);
-                theirs += sent;
-                count += 1.0;
-                let off = abs(vec2<f32>(other * step - px)) / vec2<f32>(step);
-                let edge = max(1.5 - off, vec2<f32>(0.0));
-                let apart = select(0.5 * edge * edge, 0.75 - off * off, off < vec2<f32>(0.5));
-                if (apart.x * apart.y > 0.0) {
+            let layer = globals.rays.w ^ ago;
+            let middle = vec2<i32>(seen + 0.5) / step;
+            for (var k = 0; k < 9; k++) {
+                let other = clamp(middle + vec2<i32>(k % 3, k / 3) - 1, vec2<i32>(0), last);
+                let sent = textureLoad(first, other, layer, 0);
+                if (sent.x < 0.0) {
+                    continue;
+                }
+                let there = textureLoad(first_at, other, layer, 0);
+                let word = u32(there.w);
+                let away = there.xyz - moved - at.xyz;
+                let w = 1.0 / (1.0 + dot(away, away) / (at.w * at.w * 64.0));
+                whatever += sent * w;
+                whatever_count += w;
+                if (select(dot(faces_of(word), n) > 0.95 && abs(dot(away, n)) < at.w, word >= LEAF_WORD, leaf)) {
+                    // (They agree if the light they get does, the foliage's share taken evenly.)
+                    let light = sent.x * through_leaves(sent.y);
+                    low = min(low, light);
+                    high = max(high, light);
+                    theirs += sent;
+                    count += 1.0;
+                    let off = abs(vec2<f32>(ray_pixel(other, turn)) - seen) / vec2<f32>(step);
+                    let edge = max(1.5 - off, vec2<f32>(0.0));
+                    let apart = select(0.5 * edge * edge, 0.75 - off * off, off < vec2<f32>(0.5));
                     beside += sent * apart.x * apart.y;
                     near += apart.x * apart.y;
                 }
@@ -407,18 +449,18 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
                 // (The steps view: no ray of its own.)
                 return vec4<f32>(0.0, 0.0, 0.25 + 0.25 * low, 1.0);
             }
-        } else if (!every && (near > 0.0 || count > 0.0 || any_count > 0.0)) {
+        } else if (!every && whatever_count > 0.0) {
             // They do not agree: a shadow's edge, an outline, a twig,
             // or the soft edge of a shadow cast from far off (under
             // bare trees and a low sun that is most of the ground).
             // It takes the light of those beside it that are of its
-            // surface, each by how near; with none, of any of the nine
+            // surface, each by how near; with none, of any of them
             // that are; with none, of whatever is nearest in the world. (It sent its
             // own ray: 0.9 % of the pixels of a wood in July, 5.6 % in
             // December, 1.8 and 3.3 ms of the light pass. A group of
             // pixels waits for the one of them that has a ray to send,
             // and these lie along lines, one in most groups.)
-            var from_them = any / max(any_count, 1e-6);
+            var from_them = whatever / whatever_count;
             if (near > 0.0) {
                 from_them = beside / near;
             } else if (count > 0.0) {
@@ -429,7 +471,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
                 return vec4<f32>(0.25, 0.0, 0.25, 1.0);
             }
         } else {
-            // (None of the nine sent a ray, or every pixel is to send its own.)
+            // (None of them sent a ray, or every pixel is to send its own.)
             let ray = sun_ray(at, n, u32(surface.w));
             sunlight *= sun_reaching(ray) * leaf_shade(ray.leaves, ray.leaf_from, ray.needles > 0.5, at.xyz);
             if (globals.meter.z > 0.0) {

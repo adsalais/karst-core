@@ -31,24 +31,24 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const KEPT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// How many rays the sun's shadows may be made of, by name: one for a
 /// pixel in so many across the picture and so many down (first.wgsl),
-/// and for those between the smooth mean of the nine round each
-/// (light.wgsl). The light pass at 1920 x 1080 with the rings 22 wide
-/// (ms), from the lowest to the highest and back:
+/// and for those between the smooth mean of the nine round each, and of
+/// the frame before's nine (light.wgsl). The light pass at 1920 x 1080
+/// with the rings 22 wide (ms), from the lowest to the highest and back:
 ///
-/// | one pixel in | 9         | 6         | 4           | 2           | 1           |
-/// |--------------|-----------|-----------|-------------|-------------|-------------|
-/// | the start    | 5.75 5.90 | 6.54 6.55 | 7.46 7.53   | 10.56 10.58 | 18.22 18.58 |
-/// | in a wood    | 5.86 5.87 | 6.72 6.84 | 7.92 7.88   | 11.79 11.72 | 20.60 20.52 |
-/// | autumn, 40 m | 8.08 8.36 | 9.92 9.93 | 11.98 12.40 | 18.64 19.05 | 32.12 32.27 |
-/// | winter       | 8.77 8.74 | 9.56 9.39 | 10.69 10.58 | 14.36 14.40 | 19.92 20.33 |
-/// | 300 m up     | 3.66 3.64 | 4.16 4.13 | 4.72 4.88   | 6.65 6.65   | 10.99 11.09 |
+/// | one pixel in | 9         | 6           | 4           | 2           | 1           |
+/// |--------------|-----------|-------------|-------------|-------------|-------------|
+/// | the start    | 6.15 6.18 | 6.97 6.99   | 8.07 8.05   | 11.38 11.30 | 17.44 17.45 |
+/// | in a wood    | 6.17 6.22 | 7.13 7.25   | 8.41 8.56   | 12.06 12.22 | 20.17 20.00 |
+/// | autumn, 40 m | 8.27 8.42 | 10.17 10.14 | 12.80 12.79 | 18.88 18.73 | 31.81 31.81 |
+/// | winter       | 7.99 7.95 | 8.53 8.63   | 10.14 10.12 | 13.91 13.66 | 19.88 19.70 |
+/// | 300 m up     | 4.35 4.30 | 4.85 4.77   | 5.54 5.54   | 7.37 7.35   | 10.42 10.44 |
 ///
 /// The shade is no paler with fewer: what is dark in the exact picture
-/// is 0.04 to 0.42 levels of 255 lighter with one in 9 than with one in
-/// 4. Nor does more of it crawl: with each frame as it is drawn and the
-/// camera creeping aside (`--creep`), what a picture is off by changes
-/// from one to the next by 0.26 levels a pixel for 0.24 on a tower of
-/// blocks, 1.25 for 1.18 at the start.
+/// is 0.08 to 0.44 levels of 255 lighter with one in 9 than with one in
+/// 4. Nor does much more of it crawl as the camera moves (`--creep`):
+/// what a square of 4 pixels is off by changes from one frame to the next
+/// by 0.10 levels for 0.07 on a tower of blocks, 0.32 for 0.30 at the
+/// start, 0.88 for 0.71 in a wood and 0.08 for 0.08 in winter.
 ///
 /// Further apart across than down: the ground is seen aslant, and a
 /// shadow on it is wider than high. One in 6 the other way round cost
@@ -59,8 +59,11 @@ pub const SHADOWS: [(&str, [u32; 2]); 5] = [("lowest", [3, 3]), ("low", [3, 2]),
 /// Which of them it is until one is asked for.
 pub const SHADOWS_AT_FIRST: usize = 2;
 
-/// The sun's light for the pixels that have a ray of their own (first.wgsl).
+/// The sun's light for the pixels that have a ray of their own
+/// (first.wgsl), and where those are: this frame's and the last one's, 48
+/// bytes for a ray, 25 MB at 1920 x 1080 with one in four.
 const FIRST: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const FIRST_AT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// What is overhead, seen from above (cover.wgsl): how high the cover stands, and how much foliage is over it.
 const COVER: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// The columns each way of each of its two maps, how wide one of the
@@ -108,6 +111,9 @@ struct Globals {
     wx: [[f32; 4]; 8],
     snow: [[f32; 4]; 4],
     meter: [f32; 4],
+    rays: [i32; 4],
+    before: [[f32; 4]; 4],
+    moved: [f32; 4],
 }
 
 /// `Globals.crown` of ring `l`. A pixel is taken to widen evenly from
@@ -413,6 +419,11 @@ pub struct Renderer {
     taa_told: wgpu::Buffer,
     kept: usize,
     before: Option<(Mat4, DVec3, Vec3, Vec3)>,
+    /// The last frame's view, eye and turn (`ray_pixel` in globals.wgsl),
+    /// if it sent rays toward the sun for some pixels: they are read
+    /// again. And the layer of `Targets.first` they are in.
+    rays_before: Option<(Mat4, DVec3, i32)>,
+    rays_layer: usize,
     /// How many frames the kept picture is made of.
     blended: u32,
     detail: Detail,
@@ -453,9 +464,14 @@ fn buffer(device: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsag
 }
 
 fn texture(device: &wgpu::Device, label: &str, format: wgpu::TextureFormat, usage: wgpu::TextureUsages, width: u32, height: u32) -> wgpu::Texture {
+    layered(device, label, format, usage, width, height, 1)
+}
+
+/// The same, of so many layers.
+fn layered(device: &wgpu::Device, label: &str, format: wgpu::TextureFormat, usage: wgpu::TextureUsages, width: u32, height: u32, depth_or_array_layers: u32) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
-        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d { width, height, depth_or_array_layers },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -493,7 +509,8 @@ struct Targets {
     facing: wgpu::TextureView,
     depth: wgpu::TextureView,
     scene: wgpu::TextureView,
-    first: wgpu::TextureView,
+    /// By `Renderer.rays_layer`: the light, and where it is.
+    first: [[wgpu::TextureView; 2]; 2],
     /// The first rays', to what the mesh pass drew.
     first_bind: wgpu::BindGroup,
     /// The exposure, in two pictures of one pixel: each frame reads one and writes the other.
@@ -522,8 +539,16 @@ impl Targets {
         let drawn_and_read = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let target = |label, format, usage| texture(device, label, format, usage, width, height).create_view(&Default::default());
         let (place, facing, scene) = (target("place", PLACE, drawn_and_read), target("facing", FACING, drawn_and_read), target("scene", SCENE, drawn_and_read));
-        // (As many times less wide and high as its rays are pixels apart, rounded up.)
-        let first = texture(device, "first", FIRST, drawn_and_read, width.div_ceil(rays_apart[0]), height.div_ceil(rays_apart[1])).create_view(&Default::default());
+        // (As many times less wide and high as its rays are pixels apart, rounded up; with a ray for every pixel it is not used.)
+        let (wide, high) = if rays_apart == [1, 1] { (1, 1) } else { (width.div_ceil(rays_apart[0]), height.div_ceil(rays_apart[1])) };
+        let [(first_read, first), (first_at_read, first_at)] = [("first", FIRST), ("first at", FIRST_AT)].map(|(label, format)| {
+            let both = layered(device, label, format, drawn_and_read, wide, high, 2);
+            let layer = |k| both.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: k, array_layer_count: Some(1), ..Default::default() });
+            (both.create_view(&Default::default()), [layer(0), layer(1)])
+        });
+        let [first_a, first_b] = first;
+        let [at_a, at_b] = first_at;
+        let first = [[first_a, at_a], [first_b, at_b]];
         let first_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("first"),
             layout: &first_rays.get_bind_group_layout(1),
@@ -544,7 +569,8 @@ impl Targets {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&detail.rock) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&detail.grain) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&detail.sampler) },
-                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&first) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&first_read) },
+                wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&first_at_read) },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&detail.clouds) },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&detail.fibre) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(sky) },
@@ -593,6 +619,11 @@ impl Targets {
 /// A texture a fragment shader reads pixel by pixel.
 fn read_texture(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None }
+}
+
+/// The same, of several layers.
+fn read_layers(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None }
 }
 
 /// One of the fine-detail textures (`detail.rs`), read between its numbers.
@@ -815,7 +846,7 @@ impl Renderer {
         let voxels_module = shader("voxels", include_str!("shaders/voxels.wgsl"));
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("world"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         // The two that draw the picture, a ray a pixel: the same but for their shader and what they read.
-        let drawn = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("drawn"), entries: &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None }, read_texture(5), detail_texture(6), detail_texture(7), read_texture(8), read_texture(9), wgpu::BindGroupLayoutEntry { binding: 10, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None }, read_texture(11), wgpu::BindGroupLayoutEntry { binding: 12, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None }] });
+        let drawn = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("drawn"), entries: &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None }, read_layers(5), read_layers(13), detail_texture(6), detail_texture(7), read_texture(8), read_texture(9), wgpu::BindGroupLayoutEntry { binding: 10, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None }, read_texture(11), wgpu::BindGroupLayoutEntry { binding: 12, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None }] });
         let seen = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("seen"), entries: &[read_texture(0), read_texture(1)] });
         let first_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("first"), bind_group_layouts: &[Some(&layout), Some(&seen)], immediate_size: 0 });
         let light_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("light"), bind_group_layouts: &[Some(&layout), Some(&drawn)], immediate_size: 0 });
@@ -834,7 +865,7 @@ impl Renderer {
             })
         };
         let light = over_the_screen("light", &shader("light", concat!(include_str!("shaders/materials.wgsl"), include_str!("shaders/sky.wgsl"), include_str!("shaders/light.wgsl"))), &light_layout, &[SCENE]);
-        let first_rays = over_the_screen("first", &shader("first", include_str!("shaders/first.wgsl")), &first_layout, &[FIRST]);
+        let first_rays = over_the_screen("first", &shader("first", include_str!("shaders/first.wgsl")), &first_layout, &[FIRST, FIRST_AT]);
         let meter = over_the_screen("meter", &shader("meter", include_str!("shaders/meter.wgsl")), &first_layout, &[METER]);
         let voxels = over_the_screen("voxels", &voxels_module, &pipeline_layout, &[SCENE]);
         // Where the broadleaf crowns stand, for the fallen leaves.
@@ -993,7 +1024,7 @@ impl Renderer {
             ms: [0.0; 3],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), width, height }
     }
 
     /// The window has changed size.
@@ -1013,7 +1044,7 @@ impl Renderer {
         let (width, height) = (self.width, self.height);
         self.targets = Targets::new(&self.device, &self.first_rays, &self.light, &self.blit, &self.hud, &self.taa, &self.taa_told, &self.meter, &self.fall, &self.cover, &self.crowns, &self.sky, &layers(&self.ground), &self.detail, width, height, self.rays_apart);
         (self.reduce, self.occluders) = (crate::occlusion::DepthReduce::new(&self.device, &self.targets.place, width, height), None);
-        self.before = None;
+        (self.before, self.rays_before) = (None, None);
     }
 
     /// Puts a mesh on the graphics card. None if it has no triangle.
@@ -1260,7 +1291,6 @@ impl Renderer {
         if rays_apart != self.rays_apart {
             self.rays_apart = rays_apart;
             self.target_anew();
-            self.before = None;
         }
         self.send();
         self.collect_times();
@@ -1311,9 +1341,13 @@ impl Renderer {
         // (For the passes that send a ray through each pixel.)
         let half = (view.fov_y * 0.5).tan();
         let right = view.forward.cross(view.up) * half * aspect;
+        // (Which pixels send a ray toward the sun: each of a square in its turn.)
+        let first_rays = !view.voxels && rays_apart != [1, 1];
+        let turn = (self.frame % (rays_apart[0] * rays_apart[1])) as i32;
+        self.rays_layer = 1 - self.rays_layer;
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
-            sun: view.sun.extend(rays_apart[0] as f32).to_array(),
+            sun: view.sun.extend(0.0).to_array(),
             eye_in_window,
             crown: std::array::from_fn(|l| crown(l, &rings::reach_cm)),
             window: windows.map(|w| w.extend(rings::window_width()).to_array()),
@@ -1326,9 +1360,13 @@ impl Renderer {
             wx: view.wx,
             snow: view.snow,
             // (At once while the world loads: the picture is not yet the view.)
-            meter: [view.exposure as u32 as f32, screen.loading.as_ref().is_some_and(|l| !l.ready) as u32 as f32, view.steps as u32 as f32, rays_apart[1] as f32],
+            meter: [view.exposure as u32 as f32, screen.loading.as_ref().is_some_and(|l| !l.ready) as u32 as f32, view.steps as u32 as f32, 0.0],
+            rays: [rays_apart[0] as i32, rays_apart[1] as i32, turn, self.rays_layer as i32],
+            before: self.rays_before.map_or(Mat4::IDENTITY, |(then, _, _)| then).to_cols_array_2d(),
+            moved: self.rays_before.map_or([0.0, 0.0, 0.0, -1.0], |(_, eye, turn)| (view.eye - eye).as_vec3().extend(turn as f32).to_array()),
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        self.rays_before = first_rays.then_some((view_proj, view.eye, turn));
         // For the blend: where this frame's picture lies against the last one's.
         let state = match self.before {
             None => 0.0,
@@ -1474,10 +1512,9 @@ impl Renderer {
                 pass.draw(0..3, 0..1);
             }
         }
-        let first_rays = !view.voxels && rays_apart != [1, 1];
         if first_rays {
             // (Timed with the light pass: it begins the measure, the light pass ends it.)
-            let mut pass = over(&mut encoder, "first", &[&self.targets.first], &self.timer, Some(2), None);
+            let mut pass = over(&mut encoder, "first", &self.targets.first[self.rays_layer].each_ref(), &self.timer, Some(2), None);
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_bind_group(1, &self.targets.first_bind, &[]);
             pass.set_pipeline(&self.first_rays);
