@@ -2205,7 +2205,11 @@ pub fn baked_plants(wanted: &dyn Fn(u8) -> bool, s: i32, reach: bool, (x0, z0): 
             }
         }
     }
-    // Those a change by hand reaches. (None, nearly everywhere: the changes anywhere near are asked for once.)
+    // Those a change by hand reaches. (None, nearly everywhere: the changes anywhere near are asked for once. Not at all where the
+    // cells are too wide for any tree: such a column is up to 10 km wide, and would have every small change there read from the store.)
+    if all.is_empty() {
+        return all;
+    }
     let far = glam::IVec3::new(TALLEST as i32, 0, TALLEST as i32);
     let edits = crate::edits::reaching(glam::IVec3::new(x0, i32::MIN / 2, z0) - far - out as i32, glam::IVec3::new(x1, i32::MAX / 2, z1) + far + out as i32, 1);
     if !edits.is_empty() {

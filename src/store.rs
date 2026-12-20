@@ -18,10 +18,11 @@
 //!
 //! A change is under its size class, then the square it reaches, then
 //! the order it was made in (`key`). Its class is the widest cells it
-//! counts in (`Edit::class`), so land of wide cells reads the large
-//! changes alone and never goes through the small ones; and the
-//! squares of a class are 32 of its cells wide, 20 m at least, so that
-//! a change reaches few of them and a column of land few too.
+//! counts in (`Edit::class`), so land of wide cells goes through the
+//! large changes alone; and the squares of a class are 32 of its cells
+//! wide, 20 m at least, so that a change reaches few of them and a
+//! column of land few too. They are read a region of 64 by 64 squares
+//! at a time (`region`), as the land round it is made.
 //!
 //! A shape kept as octrees is in chunks, each under the shape's
 //! number, then its level, then its place (`shape_key`): a chunk of
@@ -122,6 +123,12 @@ fn key((class, x, z): Square, number: u64) -> [u8; 17] {
     key[5..9].copy_from_slice(&sorted(z));
     key[9..].copy_from_slice(&number.to_be_bytes());
     key
+}
+
+/// The square and the number of a key.
+fn kept_under(key: &[u8]) -> Option<(Square, u64)> {
+    let place = |at: usize| Some((u32::from_be_bytes(key.get(at..at + 4)?.try_into().ok()?) ^ 1 << 31) as i32);
+    Some(((*key.first()?, place(1)?, place(5)?), u64::from_be_bytes(key.get(9..17)?.try_into().ok()?)))
 }
 
 /// The key of a chunk of a shape: the shape's number, the level, the column, then which chunk of the column.
@@ -361,11 +368,6 @@ pub fn is_open() -> bool {
     SAVE.get().is_some()
 }
 
-/// Whether there is any store to read changes from.
-pub fn any() -> bool {
-    SAVE.get().is_some() || WORLD.get().is_some()
-}
-
 fn send(players: bool, what: Write) {
     if let Some(store) = store(players) {
         let _ = store.write.send(what);
@@ -378,15 +380,28 @@ pub fn classes() -> u32 {
     (0..=CLASSES).filter(|&class| has(class)).fold(0, |bits, class| bits | 1 << class)
 }
 
-/// The changes kept under a square: the world's, then the player's,
-/// each lot in the order it was made. With each, whether it is the
-/// player's, and its number.
-pub fn square(square: Square) -> Vec<(bool, u64, Edit)> {
-    let of = |players: bool| {
-        let kept = store(players).into_iter().flat_map(move |store| store.edits.prefix(&key(square, 0)[..9]));
-        kept.filter_map(|kept| kept.into_inner().ok()).filter_map(move |(key, value)| Some((players, u64::from_be_bytes(key.get(9..17)?.try_into().ok()?), edit_from(&value)?)))
-    };
-    of(false).chain(of(true)).collect()
+/// How many squares of its class a region is wide: 1.3 km at least.
+const REGION: i32 = 64;
+
+/// The regions of a class that the box from `lo` to `hi` (cm) reaches.
+pub fn regions_in(class: u8, lo: IVec3, hi: IVec3) -> impl Iterator<Item = Square> {
+    let side = side(class) * REGION;
+    (lo.z.div_euclid(side)..=hi.z.div_euclid(side)).flat_map(move |z| (lo.x.div_euclid(side)..=hi.x.div_euclid(side)).map(move |x| (class, x, z)))
+}
+
+/// All the changes kept in a region, each under its square: with each,
+/// whether it is the player's (not the world's), and its number. (One
+/// look into the store for each row of its squares, which are next to
+/// each other there, and not one for each square.)
+pub fn region((class, x, z): Square) -> impl Iterator<Item = (Square, (bool, u64, Edit))> {
+    let stores = [false, true].into_iter().filter_map(|players| Some((players, store(players)?)));
+    stores.flat_map(move |(players, store)| {
+        let rows = (x * REGION..(x + 1) * REGION).flat_map(move |x| store.edits.range(key((class, x, z * REGION), 0)..key((class, x, (z + 1) * REGION), 0)));
+        rows.filter_map(|kept| kept.into_inner().ok()).filter_map(move |(key, value)| {
+            let (square, number) = kept_under(&key)?;
+            Some((square, (players, number, edit_from(&value)?)))
+        })
+    })
 }
 
 /// A change to be kept under a square with its number, or (none) no longer kept: in the save, or in the world's store.
@@ -500,6 +515,7 @@ mod tests {
             let player = Player { eye: DVec3::new(-1e8 + 0.25, 1234.5, 9e7), yaw: -0.62, pitch: 0.03, walk: true, month: 5.5, hour };
             assert_eq!(player_from(&player_bytes(&player)), Some(player));
         }
+        assert_eq!(kept_under(&key((4, -3, 5), 9)), Some(((4, -3, 5), 9)));
         assert!(key((4, -3, 5), 9) < key((4, -3, 5), 10) && key((4, -3, 5), u64::MAX) < key((4, -3, 6), 0) && key((4, -3, 0), 0) < key((4, 2, -9), 0) && key((4, 9, 9), 9) < key((5, -9, -9), 0));
         assert!(shape_key(1, 3, -2, 7, 5) < shape_key(1, 3, -2, 8, 5) && shape_key(1, 3, -2, 99, 5) < shape_key(1, 3, -2, -99, 6) && shape_key(1, 3, 9, 9, 9) < shape_key(1, 4, -9, -9, -9) && shape_key(1, 11, 9, 9, 9) < shape_key(2, 0, -9, -9, -9));
         let tree = Planted { species: Species::Cherry, seed: 77, age: 0.8125, x: -1.25e8, z: 3.0e7 + 0.5, clear: 350.0 };
