@@ -397,15 +397,16 @@ impl Game {
             return None;
         }
         if let Some(done) = self.held_at {
-            return Some(Loading { done, says: self.loads(), ready: done >= 1.0, line: self.saved as u32 + self.erasing as u32, veil: 1.0 });
+            return Some(Loading { done, says: self.loads(), once: false, ready: done >= 1.0, line: self.saved as u32 + self.erasing as u32, veil: 1.0 });
         }
+        let once = self.making.is_some();
         let done = self.making.as_ref().map_or(1.0 - waiting as f32 / self.most_waiting.max(1) as f32, |making| making.done());
-        (self.veil > 0.0).then(|| Loading { done, says: self.loads(), ready: !self.loading, line: if self.entered { 0 } else { self.saved as u32 + self.erasing as u32 }, veil: self.veil })
+        (self.veil > 0.0).then(|| Loading { done, says: self.loads(), once, ready: !self.loading, line: if self.entered { 0 } else { self.saved as u32 + self.erasing as u32 }, veil: self.veil })
     }
 
-    /// What the loading screen's bar is of: the trees being made, or the world.
-    fn loads(&self) -> String {
-        self.making.as_ref().map_or("LOADING THE WORLD".into(), |making| making.says())
+    /// What the loading screen's bar is of: the tree being made, or the world.
+    fn loads(&mut self) -> String {
+        self.making.as_mut().map_or("LOADING THE WORLD".into(), |making| making.says())
     }
 
     /// What the readout says.

@@ -1096,6 +1096,8 @@ pub struct Making {
     /// Of each tree, in the order of `id`: still to be made (0), being made (1), or in the store (2).
     trees: Arc<Vec<AtomicU8>>,
     threads: Vec<std::thread::JoinHandle<fjall::Result<()>>>,
+    /// The tree the loading screen names, and since when (`says`).
+    named: Option<(usize, std::time::Instant)>,
 }
 
 impl Making {
@@ -1133,7 +1135,7 @@ impl Making {
             }).expect("a thread to make the trees")
         };
         let threads = (0..threads).map(thread).collect();
-        Some(Making { trees, threads })
+        Some(Making { trees, threads, named: None })
     }
 
     /// Whether all of them are in the store. There is no game without
@@ -1157,14 +1159,21 @@ impl Making {
         self.trees.iter().filter(|state| state.load(Ordering::Relaxed) == 2).count() as f32 / self.trees.len() as f32
     }
 
-    /// Which trees are being made, for the loading screen: the species at work on, the first three of them, and how many trees of each are there.
-    pub fn says(&self) -> String {
-        let of_each = self.trees.len() / Species::ALL.len();
-        let at_work = Species::ALL.into_iter().zip(self.trees.chunks(of_each)).filter_map(|(species, trees)| {
-            let states: Vec<u8> = trees.iter().map(|state| state.load(Ordering::Relaxed)).collect();
-            states.contains(&1).then(|| format!("   {} {}/{of_each}", crate::viewer::name_of(species), states.iter().filter(|&&state| state == 2).count()))
-        });
-        std::iter::once("MAKING THE TREES".to_string()).chain(at_work.take(3)).collect()
+    /// Which tree is being made, for the loading screen: of those at
+    /// work on, the one begun last, and another no sooner than
+    /// `NAMED_FOR` later. (220 are made in 11 to 12 s, too many to
+    /// read. Each named until it was done, a fir or a tall oak stood
+    /// there for 3 to 4 s and a fern for a 100th.) The line is as long
+    /// whatever it names: it is drawn about its middle, and what comes
+    /// before the tree would move with each.
+    pub fn says(&mut self) -> String {
+        const NAMED_FOR: std::time::Duration = std::time::Duration::from_millis(500);
+        if self.named.is_none_or(|(_, since)| since.elapsed() >= NAMED_FOR) && let Some(id) = self.trees.iter().rposition(|state| state.load(Ordering::Relaxed) == 1) {
+            self.named = Some((id, std::time::Instant::now()));
+        }
+        let tree = |(species, seed, stage): (Species, u32, usize)| format!("{} - VERSION {seed} - {}", crate::viewer::name_of(species), trees::STAGE_NAMES[stage]);
+        let longest = (0..count()).map(|id| tree(tree_of(id)).len()).max().unwrap();
+        format!("BUILDING THE WORLD: GENERATING {:longest$}", self.named.map_or(String::new(), |(id, _)| tree(tree_of(id))))
     }
 }
 

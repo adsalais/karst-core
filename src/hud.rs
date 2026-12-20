@@ -13,6 +13,8 @@ const SAYS_MOST: usize = 72;
 
 /// The project's name, on the loading screen.
 const NAME: &str = "KARST8";
+/// Under it while the world is built (`Loading::once`): the wait is for this start alone.
+const ONCE: &str = "THIS IS DONE ONCE - THE NEXT STARTS WILL SKIP IT";
 /// The keys one plays with, listed on the loading screen. (Those for
 /// looking into how the picture is made are at the top of lib.rs alone.)
 pub const KEYS: [&str; 7] = [
@@ -135,10 +137,10 @@ pub fn wgsl() -> String {
     let menu = crate::viewer::MENU;
     let lines: String = menu.iter().map(|e| format!("{:1$}", e.name(), menu_cols())).collect();
     let mut out = String::new();
-    for (name, value) in [("SAYS_MOST: u32", format!("{SAYS_MOST}u")), ("READOUT_COLS: u32", format!("{READOUT_COLS}u")), ("READOUT_ROWS: u32", format!("{READOUT_ROWS}u")), ("NAME_LEN: i32", NAME.len().to_string()), ("ENTER_LEN: i32", enter_len.to_string()), ("KEYS_COLS: i32", cols.to_string()), ("KEYS_LINES: i32", KEYS.len().to_string()), ("SLIDER_ROW: i32", SLIDER_ROW.to_string()), ("SLIDER_SPAN: vec3<i32>", format!("vec3<i32>({}, {}, {})", SLIDER_SPAN.0, SLIDER_SPAN.1, SLIDER_SPAN.2)), ("SLIDER_PARTS: array<i32, 7>", format!("array<i32, 7>({})", list(SLIDER_PARTS.iter().map(|p| p.to_string()).collect()))), ("MENU_TOP: i32", MENU_TOP.to_string()), ("MENU_SHOWN: i32", MENU_SHOWN.to_string()), ("MENU_LINES: i32", menu.len().to_string()), ("MENU_COLS: i32", menu_cols().to_string()), (&format!("MENU_HEADINGS: array<u32, {}>", menu.len()), format!("array<u32, {}>({})", menu.len(), list(menu.iter().map(|e| format!("{}u", e.heading() as u32)).collect())))] {
+    for (name, value) in [("SAYS_MOST: u32", format!("{SAYS_MOST}u")), ("READOUT_COLS: u32", format!("{READOUT_COLS}u")), ("READOUT_ROWS: u32", format!("{READOUT_ROWS}u")), ("NAME_LEN: i32", NAME.len().to_string()), ("ONCE_LEN: i32", ONCE.len().to_string()), ("ENTER_LEN: i32", enter_len.to_string()), ("KEYS_COLS: i32", cols.to_string()), ("KEYS_LINES: i32", KEYS.len().to_string()), ("SLIDER_ROW: i32", SLIDER_ROW.to_string()), ("SLIDER_SPAN: vec3<i32>", format!("vec3<i32>({}, {}, {})", SLIDER_SPAN.0, SLIDER_SPAN.1, SLIDER_SPAN.2)), ("SLIDER_PARTS: array<i32, 7>", format!("array<i32, 7>({})", list(SLIDER_PARTS.iter().map(|p| p.to_string()).collect()))), ("MENU_TOP: i32", MENU_TOP.to_string()), ("MENU_SHOWN: i32", MENU_SHOWN.to_string()), ("MENU_LINES: i32", menu.len().to_string()), ("MENU_COLS: i32", menu_cols().to_string()), (&format!("MENU_HEADINGS: array<u32, {}>", menu.len()), format!("array<u32, {}>({})", menu.len(), list(menu.iter().map(|e| format!("{}u", e.heading() as u32)).collect())))] {
         out += &format!("const {name} = {value};\n");
     }
-    out + &lettering("WEATHER_WORDS", &words) + &lettering("SLIDER_NAMES", &names) + &lettering("MONTHS", MONTHS) + &lettering("NAME", NAME) + &lettering("ENTER", &enter) + &lettering("KEYS", &keys) + &lettering("MENU_NAMES", &lines)
+    out + &lettering("WEATHER_WORDS", &words) + &lettering("SLIDER_NAMES", &names) + &lettering("MONTHS", MONTHS) + &lettering("NAME", NAME) + &lettering("ONCE", ONCE) + &lettering("ENTER", &enter) + &lettering("KEYS", &keys) + &lettering("MENU_NAMES", &lines)
 }
 
 /// The loading screen: how much is done (0 to 1), whether all of it is and
@@ -148,6 +150,8 @@ pub struct Loading {
     pub done: f32,
     /// What it is that is done, over the bar: `SAYS_MOST` characters at the most.
     pub says: String,
+    /// It is the world being built, which only the first start waits for (`ONCE`).
+    pub once: bool,
     pub ready: bool,
     /// Which line invites in, once ready (`ENTER`).
     pub line: u32,
@@ -189,7 +193,7 @@ pub struct Hud {
     size: [u32; 2],
     /// 1: the readout, 2: the loading screen, 4: it is ready, 8: the
     /// crosshair, 16: the colours are to be made ready for the screen here,
-    /// 32: the clock, 128: the viewer's menu.
+    /// 32: the clock, 64: the loading screen says `ONCE`, 128: the viewer's menu.
     flags: u32,
     frame: u32,
     done: f32,
@@ -225,7 +229,7 @@ impl Hud {
         let said = screen.loading.as_ref().filter(|l| !l.ready).map_or("", |l| &l.says);
         said.chars().take(SAYS_MOST).enumerate().for_each(|(k, ch)| says[k / 4][k % 4] = glyph(ch));
         let (done, ready, veil, line) = screen.loading.as_ref().map_or((0.0, false, 0.0, 0), |l| (l.done, l.ready, l.veil, l.line));
-        let flags = screen.readout.is_some() as u32 | (screen.loading.is_some() as u32) << 1 | (ready as u32) << 2 | (screen.crosshair as u32) << 3 | (encode as u32) << 4 | (screen.clock.is_some() as u32) << 5 | (screen.menu.is_some() as u32) << 7 | line << 8;
+        let flags = screen.readout.is_some() as u32 | (screen.loading.is_some() as u32) << 1 | (ready as u32) << 2 | (screen.crosshair as u32) << 3 | (encode as u32) << 4 | (screen.clock.is_some() as u32) << 5 | (screen.loading.as_ref().is_some_and(|l| l.once) as u32) << 6 | (screen.menu.is_some() as u32) << 7 | line << 8;
         let c = screen.clock.unwrap_or(Clock { hour: None, month: 0.0, temp_here: 0.0, word: 0 });
         let (mut kinds, mut along) = ([[0; 4]; SLIDERS_MOST / 4], [[0.0; 4]; SLIDERS_MOST / 4]);
         for (k, (slider, at)) in screen.sliders.iter().take(SLIDERS_MOST).enumerate() {

@@ -6,8 +6,9 @@ struct Hud {
     size: vec2<u32>,
     // 1: the readout, 2: the loading screen, 4: it is ready, 8: the
     // crosshair, 16: the colours are to be made ready for the screen here,
-    // 32: the clock, 128: the viewer's menu; and from 256, which line
-    // invites in from the loading screen (0 to 2).
+    // 32: the clock, 64: the loading screen says `ONCE`, 128: the
+    // viewer's menu; and from 256, which line invites in from the loading
+    // screen (0 to 2).
     flags: u32,
     frame: u32,
     done: f32,   // how much is loaded, 0 to 1
@@ -197,9 +198,10 @@ fn title(x: i32, y: i32) -> f32 {
         let k = gx / (4 * sc);
         return f32(glyph(select(FONT[NAME[k]], BIG_K, NAME[k] == 20u), gx - k * 4 * sc, gy, sc));
     }
-    // Under the name, the bar; or, once ready, the invitation to come in, pulsing slowly.
+    // Under the name, the bar, with room for two lines of lettering over it; or, once ready, the invitation to come in, pulsing slowly.
+    let ks = max(h / 300, 2);
     let half = (h * 3) / 10;
-    let by = top + 8 * sc;
+    let by = top + 5 * sc + 22 * ks;
     let thick = max(sc / 3, 2);
     if ((hud.flags & 4u) != 0u) {
         let ex = x - (w / 2 - (ENTER_LEN * 4 * thick) / 2);
@@ -210,7 +212,6 @@ fn title(x: i32, y: i32) -> f32 {
     } else if (y >= by && y < by + thick && abs(x - w / 2) <= half) {
         return select(0.22, 1.0, f32(x - (w / 2 - half)) <= hud.done * f32(2 * half));
     }
-    let ks = max(h / 300, 2);
     // Over the bar, what it is of.
     let said = i32(hud.sliders.y);
     let sx = x - (w / 2 - said * 2 * ks);
@@ -219,6 +220,11 @@ fn title(x: i32, y: i32) -> f32 {
         if (glyph(FONT[hud.says[k / 4][k % 4]], sx % (4 * ks), y - (by - 8 * ks), ks)) {
             return 0.9;
         }
+    }
+    // And over that, while the world is built, that it is built once.
+    let ox = x - (w / 2 - ONCE_LEN * 2 * ks);
+    if ((hud.flags & 64u) != 0u && ox >= 0 && ox < ONCE_LEN * 4 * ks && glyph(FONT[ONCE[ox / (4 * ks)]], ox % (4 * ks), y - (by - 16 * ks), ks)) {
+        return 0.6;
     }
     // And the keys, under the bar.
     let kx = x - (w / 2 - (KEYS_COLS * 4 * ks) / 2);

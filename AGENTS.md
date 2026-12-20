@@ -294,8 +294,8 @@ for the wood, `masses` and `Simpler` for the foliage), never by the
 land's mesher.
 
 The game makes them as it starts, before it loads anything, if the store
-has not got them all (`bake::Making`, 11 to 12 s; the loading screen says
-which). They are made again when the program they come from has changed:
+has not got them all (`bake::Making`, 11 to 12 s; the loading screen
+names them). They are made again when the program they come from has changed:
 the store keeps a number worked out from the sources (`bake::version`),
 so a baked tree is never an older one than the code says. A source file
 that what is baked comes to depend on is added to that list.
