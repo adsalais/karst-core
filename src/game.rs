@@ -198,7 +198,7 @@ impl Game {
         let (lo, hi) = edit.bounds();
         let reached: Vec<trees::Standing> = if self.forest.is_some() {
             let near = trees::baked_plants(&|_| true, 1, true, (lo.x, lo.z), (hi.x, hi.z));
-            near.into_iter().filter(|p| !p.own && p.grown().reached(p.foot(), p.turn, &edit)).collect()
+            near.into_iter().filter(|p| !p.own && p.reached(&edit)).collect()
         } else {
             Vec::new()
         };
@@ -240,12 +240,12 @@ impl Game {
     /// A new game, from the loading screen: the save is emptied, the
     /// player is back at the start, and the world is loaded again as
     /// it was made.
-    pub fn new_game(&mut self) {
+    pub fn new_game(&mut self, r: &mut Renderer) {
         edits::erase();
         self.set_player(self.fresh);
         (self.saved, self.erasing) = (false, false);
         if let Some(forest) = &mut self.forest {
-            forest.begin_again();
+            forest.begin_again(r);
         }
         self.rescene();
     }
@@ -367,7 +367,7 @@ impl Game {
             Some(Entry::Tree(_, species)) => Some((species, self.tree.0, self.tree.1)),
             _ => None,
         });
-        self.streamer = Streamer::new(self.streamer.width, self.streamer.rings, self.streamer.room().0, self.streamer.room().1);
+        self.streamer.begin_again();
         self.loading = true;
     }
 
@@ -473,23 +473,20 @@ impl Game {
         let (wx, snow) = self.weather.uniforms(self.eye, terrain::WATER as f64);
         let above_lake = (self.eye.y - terrain::WATER as f64) as f32;
         let view = View { eye: self.eye, forward, up, fov_y: FOV_Y, hand_over: self.hand_over, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, every_pixel: self.every_pixel, occlusion: self.occlusion, taa: self.taa, exposure: self.exposure, ground: self.viewer.and_then(|line| MENU[line].ground()) };
-        let draws = if self.loading && self.viewer.is_none() { Vec::new() } else { self.streamer.draws() };
+        let draws: &[_] = if self.loading && self.viewer.is_none() { &[] } else { &self.streamer.drawn };
         let playing = loading.is_none() && self.held_at.is_none();
         let screen = Screen { crosshair: playing && self.crosshair, clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp - weather::LAPSE * above_lake, word: wx[6][1] as u32 }), sliders: if playing && self.clock && self.sliders { self.sliders().into_iter().map(|s| (s, self.along(s))).collect() } else { Vec::new() }, menu: self.viewer.filter(|_| playing).map(|line| (line, self.menu_scroll)), loading, readout: self.readout.then_some(&self.lines[..]) };
         if let Some(forest) = &mut self.forest {
             // (The land shows all it made again for a change at once: its trees with it.)
             if !self.handing.is_empty() && self.streamer.remaking() == 0 {
-                forest.hand(&std::mem::take(&mut self.handing));
+                forest.hand(r, &std::mem::take(&mut self.handing));
             }
             let half = (FOV_Y * 0.5).tan();
             let aspect = r.width as f32 / r.height as f32;
             forest.frame(r, self.eye, forward, (half * (1.0 + aspect * aspect).sqrt()).atan(), self.hand_over);
         }
-        let (standing, trees, far) = match &self.forest {
-            Some(forest) if !(self.loading && self.viewer.is_none()) => forest.draws(),
-            _ => (&[][..], Vec::new(), 0..0),
-        };
-        self.drawn = r.render(&view, &self.streamer.windows, &draws, standing, &trees, far, &screen);
+        let trees = self.forest.as_ref().filter(|_| !(self.loading && self.viewer.is_none())).map_or(Default::default(), |forest| forest.draws());
+        self.drawn = r.render(&view, &self.streamer.windows, draws, &trees, &screen);
         self.drawn
     }
 }

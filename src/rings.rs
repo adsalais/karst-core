@@ -17,7 +17,7 @@
 //! The rays find a ring's chunks through a grid, a cube of chunks round
 //! the camera (`window`) wide enough to hold the ball.
 
-use glam::{DVec3, IVec3, Vec3};
+use glam::{DVec3, IVec3};
 
 /// How many rings there are. The last has cells of 2^(RINGS - 1) cm.
 ///
@@ -79,7 +79,8 @@ pub fn hand_over(fov_y: f32, height: u32, pixels: f32) -> f32 {
 /// those lie in (`cube_off`), and one because the window follows the
 /// camera two chunks at a time.
 pub fn width_for(hand_over: f32) -> i32 {
-    2 * ((hand_over / CHUNK as f32).ceil() as i32 + 5)
+    // (No wider than the streamer can: then the rings hand over nearer, `most_in`.)
+    (2 * ((hand_over / CHUNK as f32).ceil() as i32 + 5)).min(crate::stream::WIDEST)
 }
 
 /// The longest hand-over (in cells) a window `width` chunks wide can hold.
@@ -150,13 +151,6 @@ pub fn wanted(l: usize, cx: i32, cz: i32, cam: DVec3, hand_over: f32) -> bool {
 /// it is wanted from, so that a step back and forth does not load it again.
 pub fn kept(l: usize, cx: i32, cz: i32, cam: DVec3, hand_over: f32) -> bool {
     cube_off(l, cx, cz, cam) < hand_over + 2.0 * CHUNK as f32
-}
-
-/// Does the level before `l` reach into the box from `lo` to `hi` (cm,
-/// from the camera)? Then it is that level's cubes that should be shown
-/// there, not this one's.
-pub fn finer_reaches(l: usize, lo: Vec3, hi: Vec3, hand_over: f32) -> bool {
-    l > 0 && lo.max(-hi).max(Vec3::ZERO).length() < hand_over * cell(l - 1) as f32
 }
 
 #[cfg(test)]

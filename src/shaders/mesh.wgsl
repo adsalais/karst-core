@@ -124,25 +124,45 @@ struct VFar {
     @location(3) @interpolate(flat) stands: vec3<f32>,
 };
 
-// chunk: xyz, the tree's foot from the camera (cm), w: which baked tree, and 256 times its bark. ring: x, its level; y, z: how far it reaches from its axis and how high (cm); w: how it is turned.
+// A plant where it stands (`Plant` in gpu.rs), told once and for all:
+// nothing of it changes as the camera moves.
+struct VPlant {
+    @location(2) foot: vec3<f32>,    // its foot: x and z in its square, y in the world (cm)
+    @location(3) wide: f32,          // how far it reaches from its axis
+    @location(4) high: f32,          // and how high (cm)
+    @location(5) square: vec2<i32>,  // its square, a chunk of ring SQUARE_RING wide
+    @location(6) which: u32,         // which baked tree, 8 bits; its bark, 8; how it is turned, 2; the level that reaches as far as its kind is drawn, 4
+};
+
 @vertex
-fn vs_far(@builtin(vertex_index) i: u32, @location(2) chunk: vec4<f32>, @location(3) ring: vec4<f32>) -> VFar {
+fn vs_far(@builtin(vertex_index) i: u32, p: VPlant) -> VFar {
     var o: VFar;
-    let middle = chunk.xyz + vec3<f32>(0.0, 0.5 * ring.z, 0.0);
+    let turn = f32(p.which >> 16u & 3u);
+    // Its foot from the camera: the square's corner, by whole squares, then the place in it.
+    let wide = CHUNK * f32(1u << SQUARE_RING);
+    let eye = globals.eye_in_window[SQUARE_RING].xyz * f32(1u << SQUARE_RING);
+    let squares = vec3<i32>(p.square.x, 0, p.square.y) - globals.window[SQUARE_RING].xyz;
+    let foot = vec3<f32>(squares) * wide + (p.foot - eye);
+    // How far the nearest of it is: its foot, its top, or what is level with the camera. Past where it is
+    // GONE_PIXELS high it is not drawn, and over the last of the way there it sinks into the ground.
+    let far = length(foot + vec3<f32>(0.0, clamp(-foot.y, 0.0, p.high), 0.0));
+    let gone_at = min(max(p.wide, p.high) / (GONE_PIXELS * globals.up.w), globals.rings.x * f32(1u << (p.which >> 18u)));
+    let size = vec2<f32>(p.wide, p.high) * (1.0 - smoothstep(GOES.x, GOES.y, far / gone_at));
+    let level = u32(clamp(ceil(log2(far / globals.rings.x)), 1.0, f32(LEVELS)));
+    let middle = foot + vec3<f32>(0.0, 0.5 * size.y, 0.0);
     let to_eye = -normalize(middle);
     let height = clamp(round(asin(clamp(to_eye.y, 0.0, 1.0)) / 0.5235988), 0.0, FAR_VIEWS.y - 1.0);
-    let own = turned(to_eye, -ring.w);
+    let own = turned(to_eye, -turn);
     let side = (i32(round(atan2(own.z, own.x) / 6.2831853 * FAR_VIEWS.x)) + i32(FAR_VIEWS.x)) % i32(FAR_VIEWS.x);
-    let half = vec2<f32>(ring.y, 0.5 * ring.z * cos(height * 0.5235988) + ring.y * sin(height * 0.5235988));
+    let half = vec2<f32>(size.x, 0.5 * size.y * cos(height * 0.5235988) + size.x * sin(height * 0.5235988));
     let right = normalize(vec3<f32>(to_eye.z, 0.0, -to_eye.x) + vec3<f32>(1e-6, 0.0, 0.0));
     let up = cross(to_eye, right);
     let at = vec2<f32>(f32(i & 1u), f32(i >> 1u));
     o.rel = middle + right * (at.x * 2.0 - 1.0) * half.x + up * (at.y * 2.0 - 1.0) * half.y;
     o.clip = globals.view_proj * vec4<f32>(o.rel, 1.0);
     o.uv = vec2<f32>(at.x, 1.0 - at.y);
-    let tree = u32(chunk.w);
-    o.which = vec4<u32>(tree & 255u, u32(side), u32(height), u32(ring.x));
-    o.stands = vec3<f32>(ring.w, ring.y, f32(tree >> 8u));
+    o.which = vec4<u32>(p.which & 255u, u32(side), u32(height), level);
+    o.stands = vec3<f32>(turn, size.x, f32(p.which >> 8u & 255u));
     return o;
 }
 

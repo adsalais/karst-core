@@ -100,6 +100,34 @@ pub struct Instance {
     pub ring: [f32; 4],
 }
 
+/// What the shader is told of a plant drawn as its far picture, where it stands (`VPlant` in mesh.wgsl).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct Plant {
+    pub foot: [f32; 3],
+    pub far: [f32; 2],
+    pub square: [i32; 2],
+    pub which: u32,
+}
+
+/// A square's plants on the graphics card, for their far pictures (`Renderer::upload_plants`).
+pub struct Plants {
+    slab: usize,
+    at: u32,
+    pub count: u32,
+}
+
+/// The frame's trees (`Forest::draws`).
+#[derive(Default)]
+pub struct Trees<'a> {
+    /// Those drawn as meshes, each where it stands, and which of them each mesh is drawn for.
+    pub standing: &'a [Instance],
+    pub meshes: Vec<TreeDraw<'a>>,
+    /// Those drawn as their far pictures: these, and all of these squares.
+    pub far: &'a [Plant],
+    pub squares: Vec<&'a Plants>,
+}
+
 /// A level of a baked tree on the graphics card (bake.rs): its wood, its leaf cards and its masses of foliage, each if it has any.
 pub struct TreeMesh {
     parts: [Option<Part>; 3],
@@ -115,7 +143,7 @@ impl TreeMesh {
     }
 }
 
-/// The trees to draw: one level of a baked tree, and which of the frame's trees stand as it (their numbers among `Renderer::render`'s `standing`).
+/// One level of a baked tree to draw, and which of the frame's trees stand as it (their numbers among `Trees::standing`).
 pub struct TreeDraw<'a> {
     pub mesh: &'a TreeMesh,
     pub standing: std::ops::Range<u32>,
@@ -183,6 +211,7 @@ impl Part {
 /// The surface made by the graphics card (mesher.rs) comes a frame or
 /// two after it is asked for: `waiting` until then
 /// (`Renderer::surface`).
+#[derive(Clone)]
 pub struct ChunkMesh {
     parts: [Option<Part>; 2],
     /// The mesher's ticket for its surface, while it has not come.
@@ -208,15 +237,13 @@ impl ChunkMesh {
     }
 }
 
-/// A chunk to draw: its ring, which chunk of the ring it is, whether it
-/// stands in for the ring before (see `Streamer::draws`), and its mesh.
-pub struct Draw<'a> {
+/// A chunk to draw: its ring, which chunk of the ring it is, and its mesh.
+pub struct Draw {
     pub ring: usize,
     pub chunk: IVec3,
-    pub stands_in: bool,
     /// Drawn behind the finer cubes that are in its place, to show through where they do not quite meet their neighbours.
     pub under: bool,
-    pub mesh: &'a ChunkMesh,
+    pub mesh: ChunkMesh,
 }
 
 pub struct View {
@@ -272,8 +299,9 @@ pub struct Drawn {
     pub triangles: usize,
     /// Chunks left out for being hidden behind nearer ones (occlusion.rs).
     pub hidden: usize,
-    /// Baked trees drawn.
+    /// Baked trees drawn as meshes, and as their far pictures (with those of the squares that are partly out of view, or too far to be drawn).
     pub trees: usize,
+    pub far: usize,
 }
 
 /// Measures how long the graphics card spends in each pass, where it can.
@@ -362,6 +390,7 @@ pub struct Renderer {
     /// The slab what `meshes_to_send` holds is for.
     slab_to_send: usize,
     nodes_to_send: ToSend,
+    grid_to_send: ToSend,
     pub width: u32,
     pub height: u32,
 }
@@ -625,6 +654,10 @@ impl Renderer {
             ("FAR_VIEWS: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::bake::FAR_VIEWS.0 as f32, crate::bake::FAR_VIEWS.1 as f32)),
             ("FAR_TEXELS: f32", format!("{:?}", crate::bake::FAR_TEXELS as f32)),
             ("FAR_MIPS: f32", format!("{:?}", crate::bake::FAR_MIPS as f32)),
+            ("GONE_PIXELS: f32", format!("{:?}", crate::bake::GONE_PIXELS)),
+            ("GOES: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::forest::GOES.0, crate::forest::GOES.1)),
+            ("LEVELS: u32", format!("{}u", crate::bake::LEVELS)),
+            ("SQUARE_RING: u32", format!("{}u", crate::forest::SQUARE_RING)),
             ("WOOD_LEAST: f32", format!("{:?}", crate::bake::WOOD_LEAST)),
             ("WOOD_GONE: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::bake::WOOD_GONE.0, crate::bake::WOOD_GONE.1)),
             ("CROWNS_N: i32", format!("{CROWNS_N}")),
@@ -824,7 +857,7 @@ impl Renderer {
                 module: &module,
                 entry_point: Some("vs_far"),
                 compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: size_of::<Instance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4] })],
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: size_of::<Plant>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![2 => Float32x3, 3 => Float32, 4 => Float32, 5 => Sint32x2, 6 => Uint32] })],
             },
             fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_far"), compilation_options: Default::default(), targets: &[Some(PLACE.into()), Some(FACING.into())] }),
             primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
@@ -901,7 +934,7 @@ impl Renderer {
             ms: [0.0; 3],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, blended: 0, detail, targets, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), width, height }
     }
 
     /// The window has changed size.
@@ -935,12 +968,7 @@ impl Renderer {
         if !mesh.idx.is_empty() {
             let (verts, idx): (&[u8], &[u8]) = (bytemuck::cast_slice(&mesh.verts), bytemuck::cast_slice(&mesh.idx));
             let (slab, at) = self.room((verts.len() + idx.len()) as u32);
-            // (What is gathered is for one slab at a time.)
-            if slab != self.slab_to_send {
-                self.meshes_to_send.send(&self.queue, &self.slabs[self.slab_to_send].0);
-                self.slab_to_send = slab;
-            }
-            self.meshes_to_send.add(&self.queue, &self.slabs[slab].0, at as u64, &[verts, idx]);
+            self.gather(slab, at, &[verts, idx]);
             made.parts[0] = Some(Part { slab, at, vertex_bytes: verts.len() as u32, indices: mesh.idx.len() as u32, place_only: false });
         }
         // (Its surface is the graphics card's to make.)
@@ -948,6 +976,15 @@ impl Renderer {
             made.waiting = Some(self.mesher.ask(std::mem::take(&mut mesh.cells), mesh.tolerance, mesh.place_only));
         }
         Some(made)
+    }
+
+    /// Has `parts` sent to a slab, one after the other from byte `at` of it. (What is gathered is for one slab at a time.)
+    fn gather(&mut self, slab: usize, at: u32, parts: &[&[u8]]) {
+        if slab != self.slab_to_send {
+            self.meshes_to_send.send(&self.queue, &self.slabs[self.slab_to_send].0);
+            self.slab_to_send = slab;
+        }
+        self.meshes_to_send.add(&self.queue, &self.slabs[slab].0, at as u64, parts);
     }
 
     /// Puts a level of a baked tree on the graphics card: its wood, its leaf cards and its masses, each its vertices and its indices as bake.rs wrote them.
@@ -958,14 +995,22 @@ impl Renderer {
                 continue;
             }
             let (slab, at) = self.room((verts.len() + idx.len()) as u32);
-            if slab != self.slab_to_send {
-                self.meshes_to_send.send(&self.queue, &self.slabs[self.slab_to_send].0);
-                self.slab_to_send = slab;
-            }
-            self.meshes_to_send.add(&self.queue, &self.slabs[slab].0, at as u64, &[verts, idx]);
+            self.gather(slab, at, &[verts, idx]);
             *part = Some(Part { slab, at, vertex_bytes: verts.len() as u32, indices: idx.len() as u32 / 4, place_only: false });
         }
         made
+    }
+
+    /// Puts a square's plants on the graphics card (there is one at the least), in one of the slabs (`upload`).
+    pub fn upload_plants(&mut self, plants: &[Plant]) -> Plants {
+        let bytes: &[u8] = bytemuck::cast_slice(plants);
+        let (slab, at) = self.room(bytes.len() as u32);
+        self.gather(slab, at, &[bytes]);
+        Plants { slab, at, count: plants.len() as u32 }
+    }
+
+    pub fn free_plants(&mut self, plants: Plants) {
+        self.slabs[plants.slab].1.give(plants.at, plants.count * size_of::<Plant>() as u32);
     }
 
     /// Takes the baked trees' far pictures (bake.rs, `far`): each tree's, at every size, in the order of `bake::id`.
@@ -1075,11 +1120,12 @@ impl Renderer {
             self.meshes_to_send.send(&self.queue, slab);
         }
         self.nodes_to_send.send(&self.queue, &self.nodes);
+        self.grid_to_send.send(&self.queue, &self.grid);
     }
 
-    /// Writes ring `l`'s part of the grid (`Streamer::grid`).
-    pub fn write_grid(&self, l: usize, grid: &[u32]) {
-        self.queue.write_buffer(&self.grid, (l * grid.len()) as u64 * 4, bytemuck::cast_slice(grid));
+    /// Writes places of the rings' grids, one ring's after another's, from place `start` on (`Streamer::grids`).
+    pub fn write_grid(&mut self, start: usize, places: &[u32]) {
+        self.grid_to_send.add(&self.queue, &self.grid, start as u64 * 4, &[bytemuck::cast_slice(places)]);
     }
 
     /// Writes some cells of a map of the ground (ground.rs).
@@ -1117,8 +1163,8 @@ impl Renderer {
     /// Draws those of the chunks that are in view, and `screen` over them.
     /// `windows` is each ring's window, as the grid was written for it.
     ///
-    /// And the baked trees: `standing`, each tree where it stands, `trees`, which of them each mesh is drawn for, and `far`, which are drawn as their far pictures.
-    pub fn render(&mut self, view: &View, windows: &[IVec3; RINGS], draws: &[Draw], standing: &[Instance], trees: &[TreeDraw], far: std::ops::Range<u32>, screen: &Screen) -> Drawn {
+    /// And `trees`, those drawn from what was baked of them.
+    pub fn render(&mut self, view: &View, windows: &[IVec3; RINGS], draws: &[Vec<Draw>], trees: &Trees, screen: &Screen) -> Drawn {
         self.send();
         self.collect_times();
         self.mesh_step();
@@ -1212,7 +1258,7 @@ impl Renderer {
             self.occluders = Some(grid);
         }
         let occluders = self.occluders.as_ref().filter(|_| view.occlusion);
-        for d in draws.iter().filter(|_| !view.voxels) {
+        for d in draws.iter().flatten().filter(|_| !view.voxels) {
             let size = rings::chunk_size(d.ring) as f32;
             let corner = (d.chunk.as_dvec3() * size as f64 - view.eye).as_vec3();
             // (Round the chunk, a ball: out of view if all of it is further from the way the camera looks than the picture's corner.)
@@ -1228,7 +1274,7 @@ impl Renderer {
                 drawn.hidden += 1;
                 continue;
             }
-            seen.push((far, Instance { chunk: corner.extend(rings::cell(d.ring) as f32).to_array(), ring: [d.ring as f32, d.under as u8 as f32, d.mesh.wider.max(1) as f32, 0.0] }, d.mesh));
+            seen.push((far, Instance { chunk: corner.extend(rings::cell(d.ring) as f32).to_array(), ring: [d.ring as f32, d.under as u8 as f32, d.mesh.wider.max(1) as f32, 0.0] }, &d.mesh));
             drawn.chunks += 1;
             drawn.triangles += d.mesh.indices() as usize / 3;
         }
@@ -1242,15 +1288,18 @@ impl Renderer {
         // (The trees after the chunks.)
         let chunks = instances.len() as u32;
         if !view.voxels {
-            instances.extend_from_slice(standing);
-            drawn.triangles += trees.iter().map(|tree| tree.mesh.indices() as usize / 3 * tree.standing.len()).sum::<usize>() + 2 * far.len();
-            drawn.trees = standing.len();
+            instances.extend_from_slice(trees.standing);
+            drawn.far = trees.far.len() + trees.squares.iter().map(|plants| plants.count as usize).sum::<usize>();
+            drawn.triangles += trees.meshes.iter().map(|tree| tree.mesh.indices() as usize / 3 * tree.standing.len()).sum::<usize>() + 2 * drawn.far;
+            drawn.trees = trees.standing.len();
         }
-        let bytes: &[u8] = bytemuck::cast_slice(&instances);
-        if self.instances.size() < bytes.len() as u64 {
-            self.instances = buffer(&self.device, "instances", bytes.len().next_power_of_two() as u64, wgpu::BufferUsages::VERTEX);
+        // (And after those the plants drawn as their far pictures.)
+        let (bytes, far): (&[u8], &[u8]) = (bytemuck::cast_slice(&instances), bytemuck::cast_slice(trees.far));
+        if self.instances.size() < (bytes.len() + far.len()) as u64 {
+            self.instances = buffer(&self.device, "instances", (bytes.len() + far.len()).next_power_of_two() as u64, wgpu::BufferUsages::VERTEX);
         }
         self.queue.write_buffer(&self.instances, 0, bytes);
+        self.queue.write_buffer(&self.instances, bytes.len() as u64, far);
 
         let encode = match &self.target {
             Target::Window { config, .. } => config.format.remove_srgb_suffix() == config.format,
@@ -1292,7 +1341,7 @@ impl Renderer {
                 }
             }
             // The baked trees: of each mesh its wood, its leaf cards and its masses, as many times as it stands.
-            for tree in trees.iter().filter(|_| !view.voxels) {
+            for tree in trees.meshes.iter().filter(|_| !view.voxels) {
                 for (which, part) in tree.mesh.parts.iter().enumerate().filter_map(|(which, part)| Some((which, part.as_ref()?))) {
                     pass.set_pipeline([&self.wood_pipeline, &self.cards_pipeline, &self.pipeline][which]);
                     let (slab, from, indices) = (&self.slabs[part.slab].0, part.at as u64, (part.at + part.vertex_bytes) as u64);
@@ -1302,11 +1351,15 @@ impl Renderer {
                 }
             }
             // And those far off, each a square with its picture.
-            if let Some(pictures) = self.far_bind.as_ref().filter(|_| !view.voxels && !far.is_empty()) {
+            if let Some(pictures) = self.far_bind.as_ref().filter(|_| drawn.far > 0) {
                 pass.set_pipeline(&self.far_pipeline);
                 pass.set_bind_group(1, pictures, &[]);
-                pass.set_vertex_buffer(0, self.instances.slice(..));
-                pass.draw(0..4, chunks + far.start..chunks + far.end);
+                pass.set_vertex_buffer(0, self.instances.slice(bytes.len() as u64..));
+                pass.draw(0..4, 0..trees.far.len() as u32);
+                for plants in &trees.squares {
+                    pass.set_vertex_buffer(0, self.slabs[plants.slab].0.slice(plants.at as u64..));
+                    pass.draw(0..4, 0..plants.count);
+                }
             }
         }
         if view.occlusion && !view.voxels {

@@ -67,7 +67,7 @@ fn cell_at(ring: u32, p: vec3<f32>) -> u32 {
         return NO_CELL;
     }
     let chunk = vec3<u32>(p / CHUNK);
-    let root = grid[(ring * WIDTH + chunk.y) * WIDTH * WIDTH + chunk.z * WIDTH + chunk.x];
+    let root = grid[in_grid(ring, chunk)];
     if (root == MISSING || root == EMPTY || root == SOLID) {
         return NO_CELL;
     }
@@ -234,7 +234,7 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
         var root = MISSING;
         let chunk = vec3<u32>(p / CHUNK);
         if (all(p >= vec3<f32>(0.0)) && all(p < vec3<f32>(span))) {
-            root = grid[(hit.ring * WIDTH + chunk.y) * WIDTH * WIDTH + chunk.z * WIDTH + chunk.x];
+            root = grid[in_grid(hit.ring, chunk)];
         }
         if (root == MISSING) {
             // Out of the ring's window, or not loaded yet: the next ring has it, coarser.
@@ -464,7 +464,7 @@ fn leaves_near(start: vec3<f32>, dir: vec3<f32>, upto: f32, inside: u32, coarser
             break;
         }
         let chunk = vec3<u32>(p / CHUNK);
-        let root = grid[(ring * WIDTH + chunk.y) * WIDTH * WIDTH + chunk.z * WIDTH + chunk.x];
+        let root = grid[in_grid(ring, chunk)];
         if (root == MISSING) {
             break;
         }

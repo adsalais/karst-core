@@ -36,7 +36,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
-/// In the grid the rays read (`Streamer::grid`), in place of where a
+/// In the grid the rays read (`Streamer::grids`), in place of where a
 /// chunk's octree is: a chunk with nothing in it, one that is solid all
 /// through, and one that has not been loaded.
 pub const EMPTY: u32 = u32::MAX;
@@ -612,15 +612,21 @@ pub struct Streamer {
     /// The columns asked for and not yet received.
     asked: HashSet<Key>,
     space: Space,
-    /// The rings whose grid no longer says what is loaded, and the grids as they were last made.
+    /// The columns whose places in their ring's grid no longer say what is loaded, the rings whose whole grid does not (their
+    /// window has moved), and the grids as they were last made.
+    changed: HashSet<Key>,
     stale: [bool; RINGS],
     /// The chunks whose surface the graphics card has still to make (mesher.rs).
     meshing: Vec<Place>,
     grids: [Vec<u32>; RINGS],
-    /// What is at each place of each ring's window (`NOTHING`, `NO_CHUNK`, `CHUNK`, `MESH`), from `grids`.
-    there: [Vec<u8>; RINGS],
-    /// What `mark` says of the chunk at each place (`SHOWN`, `UNDER`, `LAGGING`).
-    marks: [Vec<u8>; RINGS],
+    /// What is in each column of each ring's window, x first, then z, from `grids`.
+    there: [Vec<There>; RINGS],
+    /// Of each of those columns, which chunks are drawn, and which are drawn behind their eight (`mark`).
+    marks: [Vec<(Heights, Heights)>; RINGS],
+    /// What `marks` keeps from one time to the next.
+    open: [Vec<Heights>; RINGS],
+    /// The chunks to draw of each ring, a column after another as they are in its window (`mark`).
+    pub drawn: [Vec<Draw>; RINGS],
     /// Octrees that found no room on the graphics card: their chunks cast no shadow.
     pub left_out: usize,
     /// The chunks no ring shows any more that are still on the graphics
@@ -656,20 +662,113 @@ impl Chunk {
     }
 }
 
-/// What is at a place of a ring's window: no chunk yet; none to come (over or under its column); a chunk; a chunk with a mesh.
-const NOTHING: u8 = 0;
-const NO_CHUNK: u8 = 1;
-const CHUNK: u8 = 2;
-const MESH: u8 = 3;
-/// What `Streamer::mark` says of a chunk: drawn; drawn behind its eight; drawn where the level before should be.
-const SHOWN: u8 = 1;
-const UNDER: u8 = 2;
-const LAGGING: u8 = 4;
+/// Some of the chunks of a column of a ring's window: a bit each, the lowest first.
+type Heights = u128;
 
-/// Where cube `c` of ring `l` is in its ring's grid: nowhere if it is not in its window.
-fn place(windows: &[IVec3; RINGS], width: i32, l: usize, c: IVec3) -> Option<usize> {
-    let at = c - windows[l];
-    (at.cmpge(IVec3::ZERO).all() && at.cmplt(IVec3::splat(width)).all()).then(|| (at.x + width * (at.z + width * at.y)) as usize)
+/// How many chunks wide, and high, a ring's window can be at the most: as many as `Heights` has bits.
+pub const WIDEST: i32 = Heights::BITS as i32;
+
+/// What there is of a column in its ring's window.
+#[derive(Clone, Copy, Default)]
+struct There {
+    /// The places that have what they are to have: a chunk, or none to come, over or under the column.
+    all: Heights,
+    /// Those with a chunk that has a mesh.
+    mesh: Heights,
+}
+
+/// `EVENLY[k]`: the bits in runs of 2^k, every other run.
+const EVENLY: [Heights; 7] = {
+    let mut runs = [0; 7];
+    let mut k = 0;
+    while k < 7 {
+        runs[k] = Heights::MAX / ((1 << (1 << k)) + 1);
+        k += 1;
+    }
+    runs
+};
+
+/// Every other bit of `x`, from the first on, next to each other.
+fn halved(x: Heights) -> Heights {
+    (0..6).fold(x & EVENLY[0], |x, k| (x | x >> (1 << k)) & EVENLY[k + 1])
+}
+
+/// Each bit of `x`, of its first 64, twice.
+fn doubled(x: Heights) -> Heights {
+    let apart = (0..6).rev().fold(x & EVENLY[6], |x, k| (x | x << (1 << k)) & EVENLY[k]);
+    apart | apart << 1
+}
+
+/// Which column of ring `l`'s window (cx, cz) is, x first, then z: none if it is not in it.
+fn in_window(windows: &[IVec3; RINGS], width: i32, l: usize, cx: i32, cz: i32) -> Option<usize> {
+    let (x, z) = (cx - windows[l].x, cz - windows[l].z);
+    ((0..width).contains(&x) && (0..width).contains(&z)).then(|| (x + width * z) as usize)
+}
+
+/// Says of every chunk with a mesh whether it is drawn. The levels are
+/// one tree, a cube of a level cut into the eight of the level before: a
+/// cube is drawn whole, or all its eight are in its place once all eight
+/// are there. So no place is drawn twice, and none is left out while a
+/// finer cube is on its way. (Until this, each level was drawn as far as
+/// it reached, and where two met both were drawn through one another,
+/// pixel by pixel.)
+///
+/// For each column of each window: the chunks drawn, then those drawn
+/// behind their eight. A cube that is cut, beside one of its level that
+/// is not: its eight meet a coarser cube there, and the two meshes do
+/// not end on the same points. Through the hairline between them the sky
+/// showed, as bright threads across the ground and the trunks. The cube
+/// itself is drawn behind its eight, to show through there (mesh.wgsl).
+///
+/// A column at a time, all the heights of it in one number. (A chunk at a
+/// time, each place of every window looked at, it took 3.1 ms of nearly
+/// every frame of a run, windows being 44 chunks wide; this takes 0.5.)
+///
+/// `first`: the coarsest ring gone through, those after it being as they
+/// were. `open`, of each ring, kept from one time to the next: the cubes
+/// whose eight are in their place, or that are not there themselves, and
+/// so all the cubes those are in.
+fn marks(windows: &[IVec3; RINGS], width: i32, there: &[Vec<There>; RINGS], first: usize, open: &mut [Vec<Heights>; RINGS]) -> [Vec<(Heights, Heights)>; RINGS] {
+    let mut marks: [Vec<_>; RINGS] = Default::default();
+    let columns = || (0..width).flat_map(|z| (0..width).map(move |x| (x, z)));
+    for l in (0..=first).rev() {
+        let window = windows[l];
+        // Which cubes are cut: their eight are all there.
+        let split = |(x, z): (i32, i32)| {
+            if l == 0 {
+                return 0;
+            }
+            let first = windows[l - 1];
+            let Some(at) = in_window(windows, width, l - 1, 2 * (window.x + x), 2 * (window.z + z)) else { return 0 };
+            if 2 * (window.x + x) + 1 - first.x >= width || 2 * (window.z + z) + 1 - first.z >= width {
+                return 0;
+            }
+            let (next, finer) = (width as usize, &there[l - 1]);
+            let four = finer[at].all & finer[at + 1].all & finer[at + next].all & finer[at + next + 1].all;
+            // (The finer window starts on a whole cube of this ring, and inside this one's.)
+            halved(four & four >> 1) << (first.y / 2 - window.y)
+        };
+        let cut: Vec<Heights> = columns().map(split).collect();
+        // (A cube with all those round it cut too, in its own column.)
+        let within: Vec<Heights> = cut.iter().map(|cut| cut & cut << 1 & cut >> 1).collect();
+        let mut opened = Vec::with_capacity(cut.len());
+        for (i, (x, z)) in columns().enumerate() {
+            let reached = if l + 1 == RINGS {
+                Heights::MAX
+            } else {
+                in_window(windows, width, l + 1, (window.x + x) >> 1, (window.z + z) >> 1).map_or(Heights::MAX, |over| doubled(open[l + 1][over] >> (window.y / 2 - windows[l + 1].y)))
+            };
+            opened.push(reached & (cut[i] | !there[l][i].all));
+            let (drawn, mut behind) = (reached & there[l][i].mesh & !cut[i], reached & there[l][i].mesh & cut[i]);
+            if behind != 0 {
+                let round = (0..9).map(|n| in_window(windows, width, l, window.x + x + n % 3 - 1, window.z + z + n / 3 - 1).map_or(0, |at| within[at]));
+                behind &= !round.fold(Heights::MAX, |all, one| all & one);
+            }
+            marks[l].push((drawn, behind));
+        }
+        open[l] = opened;
+    }
+    marks
 }
 
 impl Streamer {
@@ -691,14 +790,14 @@ impl Streamer {
             std::thread::Builder::new().name("land".into()).spawn(move || work(shared, send)).expect("a thread to make the land");
         }
         // (No window yet: the first `set_camera` asks for everything.)
-        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [(DVec3::INFINITY, 0.0); RINGS], eye: DVec3::ZERO, hand_over: 0.0, columns: HashMap::new(), asked: HashSet::new(), space: Space { free: vec![(0, nodes(width))] }, stale: [true; RINGS], meshing: Vec::new(), grids: Default::default(), there: Default::default(), marks: Default::default(), left_out: 0, parked: HashMap::new(), parked_bytes: 0, parked_room, remade: HashMap::new(), ranges: HashMap::new(), gone: Vec::new(), sent: 0, found: 0 }
+        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [(DVec3::INFINITY, 0.0); RINGS], eye: DVec3::ZERO, hand_over: 0.0, columns: HashMap::new(), asked: HashSet::new(), space: Space { free: vec![(0, nodes(width))] }, changed: HashSet::new(), stale: [true; RINGS], meshing: Vec::new(), grids: Default::default(), there: Default::default(), marks: Default::default(), open: Default::default(), drawn: Default::default(), left_out: 0, parked: HashMap::new(), parked_bytes: 0, parked_room, remade: HashMap::new(), ranges: HashMap::new(), gone: Vec::new(), sent: 0, found: 0 }
     }
 
     /// Brings what is loaded to where the camera is, for rings that hand
     /// over at `hand_over` of their cells: drops the columns no longer
     /// kept and asks for those now wanted.
     pub fn set_camera(&mut self, eye: DVec3, hand_over: f32) {
-        let Streamer { shared, width, windows, last, columns, asked, stale, rings: loaded, parked, parked_bytes, found, remade, gone, .. } = self;
+        let Streamer { shared, width, windows, last, columns, asked, changed, stale, rings: loaded, parked, parked_bytes, found, remade, gone, .. } = self;
         // (A chunk no longer shown is kept on the graphics card, but not one a change by hand has reached.)
         let mut park = |place: Place, chunk: Chunk, parked: &mut HashMap<Place, Chunk>, parked_bytes: &mut u64| {
             if let Some(come) = remade.remove(&place) {
@@ -732,7 +831,7 @@ impl Streamer {
                     for (cy, chunk) in stored.chunks.drain() {
                         park((l, key.1, cy, key.2), chunk, parked, parked_bytes);
                     }
-                    stale[l] = true;
+                    changed.insert(*key);
                 }
                 stays(key)
             });
@@ -745,14 +844,15 @@ impl Streamer {
                 for cy in stored.chunks.keys().copied().filter(|cy| !(kept.0..=kept.1).contains(cy)).collect::<Vec<_>>() {
                     let chunk = stored.chunks.remove(&cy).unwrap();
                     park((l, key.1, cy, key.2), chunk, parked, parked_bytes);
-                    stale[l] = true;
+                    changed.insert(*key);
                 }
                 let wanted = rings::band(l, key.1, key.2, eye, hand_over, 1.0);
                 for cy in stored.lacks(wanted) {
                     if let Some(chunk) = parked.remove(&(l, key.1, cy, key.2)) {
                         *parked_bytes -= chunk.bytes();
                         stored.chunks.insert(cy, chunk);
-                        (*found, stale[l]) = (*found + 1, true);
+                        *found += 1;
+                        changed.insert(*key);
                     }
                 }
                 let lacks = stored.lacks(wanted);
@@ -784,7 +884,7 @@ impl Streamer {
                             let lacks = stored.lacks(wanted);
                             if !stored.chunks.is_empty() || lacks.is_empty() {
                                 columns.insert((l, x, z), stored);
-                                stale[l] = true;
+                                changed.insert((l, x, z));
                                 if !lacks.is_empty() && asked.insert((l, x, z)) {
                                     queue.jobs.push(((l, x, z), lacks));
                                 }
@@ -829,6 +929,14 @@ impl Streamer {
                 (stored.first, stored.count) = (first, count);
             } else if !cache.changed(&version, key.0, reach_of_column(key)) {
                 self.ranges.insert(key, (first, count));
+                // (The chunks it has now and had not, those the change does not reach too, are waited for with the others. A tree that
+                // becomes the land's own makes the columns under its crown as tall as it is, with chunks of nothing but air in them. Nobody
+                // asked for those: each was a place with no chunk yet, and the coarser chunk it is in was drawn instead of the fine
+                // ones, over the hole and as thick roots, until the camera moved.)
+                let band = rings::band(key.0, key.1, key.2, self.eye, self.hand_over, 1.0);
+                for cy in (first.max(band.0)..=(first + count - 1).min(band.1)).filter(|cy| !(stored.first..stored.first + stored.count).contains(cy)) {
+                    self.remade.entry((key.0, key.1, cy, key.2)).or_insert(None);
+                }
             }
             let mut again = Vec::new();
             for (cy, cube, mut finished) in chunks {
@@ -895,10 +1003,10 @@ impl Streamer {
                 self.shared.queue.lock().unwrap().jobs.push((key, lacks));
                 self.shared.wake.notify_one();
             }
-            self.stale[key.0] = true;
+            self.changed.insert(key);
         }
         // The chunks whose surface the graphics card has made since: they are there now.
-        let Streamer { meshing, columns, parked, parked_bytes, stale, remade, ranges, gone, space, asked, shared, eye, hand_over, .. } = self;
+        let Streamer { meshing, columns, parked, parked_bytes, changed, remade, ranges, gone, space, asked, shared, eye, hand_over, .. } = self;
         if !remade.is_empty() {
             // Of the chunks made again, one that was not shown and will
             // not come is no longer waited for: its column is gone, or
@@ -937,7 +1045,7 @@ impl Streamer {
             } else if let Some(chunk) = columns.get_mut(&(l, cx, cz)).and_then(|column| column.chunks.get_mut(&cy)) {
                 let Some(mesh) = chunk.mesh.as_mut().filter(|mesh| mesh.waiting()) else { return false };
                 if r.surface(mesh) {
-                    stale[l] = true;
+                    changed.insert((l, cx, cz));
                 }
                 mesh.waiting()
             } else if let Some(chunk) = parked.get_mut(&(l, cx, cy, cz)) {
@@ -957,14 +1065,15 @@ impl Streamer {
                 match columns.get_mut(&(l, cx, cz)) {
                     Some(stored) => {
                         gone.extend(stored.chunks.insert(cy, chunk.unwrap()));
-                        stale[l] = true;
+                        changed.insert((l, cx, cz));
                     }
                     None => gone.extend(chunk),
                 }
             }
             for (key, (first, count)) in ranges.drain() {
                 if let Some(stored) = columns.get_mut(&key) {
-                    (stored.first, stored.count, stale[key.0]) = (first, count, true);
+                    (stored.first, stored.count) = (first, count);
+                    changed.insert(key);
                 }
             }
         }
@@ -974,11 +1083,9 @@ impl Streamer {
         if self.parked_bytes > self.parked_room {
             release(&mut self.parked, &mut self.parked_bytes, &mut self.space, r, self.eye, self.parked_room / 10 * 9);
         }
-        let changed = self.stale.contains(&true);
-        self.grids(r);
-        if changed {
-            self.mark();
-        }
+        let moved = self.stale;
+        let changed = self.grids(r);
+        self.mark(moved, &changed);
     }
 
     /// A change by hand has been made (`edits::add`, before this). The
@@ -1068,9 +1175,17 @@ impl Streamer {
         })
     }
 
-    /// How many bytes the cache may hold, and the chunks parked on the graphics card.
-    pub fn room(&self) -> (usize, u64) {
-        (self.shared.cache.room, self.parked_room)
+    /// Begins again with nothing loaded: a new game, or another scene.
+    /// What was loaded goes off the graphics card at the next `pump`.
+    /// (It was dropped here alone, and the room of its meshes was never
+    /// given back: 55 MB more for each new game at the start.)
+    pub fn begin_again(&mut self) {
+        let new = Streamer::new(self.width, self.rings, self.shared.cache.room, self.parked_room);
+        let mut old = std::mem::replace(self, new);
+        // (The room in the list of octrees too is as it was, until they are let go of.)
+        std::mem::swap(&mut self.space, &mut old.space);
+        let shown = old.columns.drain().flat_map(|(_, stored)| stored.chunks.into_values());
+        self.gone.extend(shown.chain(old.parked.drain().map(|(_, chunk)| chunk)).chain(old.remade.drain().filter_map(|(_, chunk)| chunk)).chain(old.gone.drain(..)));
     }
 
     /// The bytes the parked chunks take on the graphics card.
@@ -1097,160 +1212,134 @@ impl Streamer {
         self.asked.len() + meshing.iter().filter(|key| !self.asked.contains(key)).count()
     }
 
-    /// Makes again the grids of the rings that have changed, and sends
-    /// them. A ring's grid says, for every chunk of its window, x first,
-    /// then z, then y: where its octree is among the nodes, or `EMPTY`,
-    /// `SOLID`, `MISSING`. With it `there` says what is at each place
-    /// (`NOTHING`, `NO_CHUNK`, `CHUNK`, `MESH`), a byte each, for `mark`.
+    /// Brings the rings' grids up to date, and sends what has changed.
+    /// A ring's grid says, for every chunk of its window, y first, then
+    /// x, then z: where its octree is among the nodes, or `EMPTY`,
+    /// `SOLID`, `MISSING`. With it `there` says the same of each column
+    /// for `mark`.
     ///
-    /// The columns are gone through once and each puts itself in its
-    /// place. (Each place of each window used to ask for its column
-    /// and its chunk: 22 000 searches a ring.)
-    fn grids(&mut self, r: &Renderer) {
-        let Streamer { width, windows, columns, stale, grids, there, .. } = self;
+    /// The places of a column are next to each other, and only those of
+    /// the columns that have changed are written; all of a ring's, when
+    /// its window has moved. (A ring was made again whole, 85 000 places
+    /// in windows 44 chunks wide, for each chunk that came: 1.75 ms a
+    /// frame at a run of 7.2 m/s, for 0.25 ms.)
+    ///
+    /// Gives the columns that have changed in windows that have not
+    /// moved, in order: the ring, and which column of its window.
+    fn grids(&mut self, r: &mut Renderer) -> Vec<(usize, usize)> {
+        let Streamer { width, windows, columns, changed, stale, grids, there, .. } = self;
         let width = *width;
         let cells = (width * width * width) as usize;
         for l in (0..RINGS).filter(|&l| stale[l]) {
             grids[l].clear();
             grids[l].resize(cells, MISSING);
             there[l].clear();
-            there[l].resize(cells, NOTHING);
+            there[l].resize((width * width) as usize, There::default());
         }
-        for (&(l, cx, cz), column) in columns.iter().filter(|(key, _)| stale[key.0]) {
-            let window = windows[l];
-            let (x, z) = (cx - window.x, cz - window.z);
-            if !(0..width).contains(&x) || !(0..width).contains(&z) {
-                continue;
-            }
-            let at = |y: i32| (x + width * (z + width * y)) as usize;
-            // Under the lowest chunk the surface passes through, the column is solid; over the highest, empty.
-            // (Between them, a chunk that is not loaded: not at a height the ring shows, or not yet come.)
-            for y in 0..width {
-                let up = window.y + y - column.first;
-                if up < 0 || up >= column.count {
-                    (grids[l][at(y)], there[l][at(y)]) = (if up < 0 { SOLID } else { EMPTY }, NO_CHUNK);
-                }
-            }
-            for (&cy, chunk) in &column.chunks {
-                if (0..width).contains(&(cy - window.y)) {
-                    // (One whose surface the graphics card has still to make is not there yet.)
-                    if chunk.mesh.as_ref().is_some_and(ChunkMesh::waiting) {
-                        continue;
+        // Writes the places of a column, as none if it is not loaded: which column of its ring's window it is, if it is in it.
+        let mut write = |(l, cx, cz): Key, column: Option<&Stored>| {
+            let (at, low) = (in_window(windows, width, l, cx, cz)?, windows[l].y);
+            let grid = &mut grids[l][at * width as usize..][..width as usize];
+            grid.fill(MISSING);
+            let mut here = There::default();
+            if let Some(column) = column {
+                // Under the lowest chunk the surface passes through, the column is solid; over the highest, empty.
+                // (Between them, a chunk that is not loaded: not at a height the ring shows, or not yet come.)
+                for y in 0..width {
+                    let up = low + y - column.first;
+                    if up < 0 || up >= column.count {
+                        grid[y as usize] = if up < 0 { SOLID } else { EMPTY };
+                        here.all |= 1 << y;
                     }
-                    (grids[l][at(cy - window.y)], there[l][at(cy - window.y)]) = (chunk.voxels, if chunk.mesh.is_some() { MESH } else { CHUNK });
+                }
+                for (&cy, chunk) in &column.chunks {
+                    // (One whose surface the graphics card has still to make is not there yet.)
+                    if (0..width).contains(&(cy - low)) && !chunk.mesh.as_ref().is_some_and(ChunkMesh::waiting) {
+                        grid[(cy - low) as usize] = chunk.voxels;
+                        here.all |= 1 << (cy - low);
+                        here.mesh |= (chunk.mesh.is_some() as Heights) << (cy - low);
+                    }
                 }
             }
+            there[l][at] = here;
+            Some(at)
+        };
+        if stale.contains(&true) {
+            for (&key, column) in columns.iter().filter(|(key, _)| stale[key.0]) {
+                write(key, Some(column));
+            }
+        }
+        let mut written: Vec<(usize, usize)> = changed.drain().filter(|key| !stale[key.0]).filter_map(|key| Some((key.0, write(key, columns.get(&key))?))).collect();
+        written.sort_unstable();
+        for &(l, at) in &written {
+            let start = at * width as usize;
+            r.write_grid(l * cells + start, &grids[l][start..start + width as usize]);
         }
         for l in 0..RINGS {
             if std::mem::take(&mut stale[l]) {
-                r.write_grid(l, &grids[l]);
+                r.write_grid(l * cells, &grids[l]);
             }
         }
+        written
     }
 
-    /// Says of every loaded chunk whether it is drawn. The levels are
-    /// one tree, a cube of a level cut into the eight of the level
-    /// before: a cube is drawn whole, or all its eight are in its place
-    /// once all eight are there. So no place is drawn twice, and none is
-    /// left out while a finer cube is on its way. (Until this, each
-    /// level was drawn as far as it reached, and where two met both
-    /// were drawn through one another, pixel by pixel.)
+    /// Brings the chunks to draw up to date: the windows of the rings
+    /// `moved` have, and the columns `changed` (`grids`).
     ///
-    /// It reads and writes a byte a place of a window (`there`,
-    /// `marks`) and nothing else, 22 000 bytes a level: all of it stays
-    /// in the processor's own cache. When it went through the columns
-    /// and their chunks, it took 1.0 ms alone and 3 to 7 ms while the
-    /// other threads were making chunks, nearly every frame of a run.
-    fn mark(&mut self) {
-        let Streamer { width, windows, there, marks, eye, hand_over, .. } = self;
-        let (width, windows, there, eye, hand_over) = (*width, &*windows, &*there, *eye, *hand_over);
-        let cells = (width * width * width) as usize;
-        let is_there = |l: usize, c: IVec3| place(windows, width, l, c).is_some_and(|i| there[l][i] != NOTHING);
-        // Are a cube's eight all there? Worked out once for each cube (0: not yet; 1: no; 2: yes).
-        let mut cut: [Vec<u8>; RINGS] = std::array::from_fn(|_| vec![0; cells]);
-        let mut is_cut = |l: usize, c: IVec3| {
-            let Some(i) = place(windows, width, l, c) else { return false };
-            if cut[l][i] == 0 {
-                cut[l][i] = 1 + (l > 0 && (0..8).all(|n| is_there(l - 1, c * 2 + IVec3::new(n & 1, n >> 1 & 1, n >> 2)))) as u8;
+    /// Of 8700 chunks drawn at the start a few change in a frame, and
+    /// only those are looked up: a ring is gone through if it changed or
+    /// the one before it did, or the chunks drawn of it have (`marks`),
+    /// and a column of it that is as it was keeps what it had. (All were
+    /// looked up, each frame: 1.7 ms at a run, for 0.3.)
+    fn mark(&mut self, moved: [bool; RINGS], changed: &[(usize, usize)]) {
+        let Streamer { windows, width, there, marks, open, drawn, columns, .. } = self;
+        let width = *width;
+        let Some(coarsest) = (0..RINGS).rev().find(|&l| moved[l] || changed.iter().any(|changed| changed.0 == l)) else { return };
+        let first = (coarsest + 1).min(RINGS - 1);
+        let now = self::marks(windows, width, there, first, open);
+        for (l, now) in now.into_iter().enumerate().take(first + 1) {
+            let of_ring = changed.partition_point(|changed| changed.0 < l)..changed.partition_point(|changed| changed.0 <= l);
+            if !moved[l] && of_ring.is_empty() && now == marks[l] {
+                continue;
             }
-            cut[l][i] == 2
-        };
-        // Is every cube a cube lies in cut, or not there to be drawn in its place? The same way.
-        let mut open: [Vec<u8>; RINGS] = std::array::from_fn(|_| vec![0; cells]);
-        for l in 0..RINGS {
-            marks[l].clear();
-            marks[l].resize(cells, 0);
-            for i in (0..cells).filter(|&i| there[l][i] >= CHUNK) {
-                let cube = windows[l] + IVec3::new(i as i32 % width, i as i32 / (width * width), i as i32 / width % width);
-                // (Up the tree to the first cube whose answer is known, then back down filling them in.)
-                let mut chain = [(0usize, IVec3::ZERO); RINGS];
-                let (mut n, mut reached, mut over) = (0, true, (l, cube));
-                while over.0 + 1 < RINGS {
-                    over = (over.0 + 1, over.1 >> 1);
-                    match place(windows, width, over.0, over.1).map(|i| open[over.0][i]) {
-                        Some(0) => {
-                            chain[n] = over;
-                            n += 1;
-                        }
-                        Some(known) => {
-                            reached = known == 2;
-                            break;
-                        }
-                        None => break,
+            let window = windows[l];
+            let mut changed = changed[of_ring].iter().map(|changed| changed.1).peekable();
+            let mut before = std::mem::take(&mut drawn[l]).into_iter().peekable();
+            for (i, &(shown, behind)) in now.iter().enumerate() {
+                let same = changed.next_if_eq(&i).is_none() && !moved[l] && marks[l][i] == (shown, behind);
+                while let Some(draw) = before.next_if(|d| !moved[l] && (d.chunk.x - window.x + width * (d.chunk.z - window.z)) as usize == i) {
+                    if same {
+                        drawn[l].push(draw);
                     }
                 }
-                // (`open` of a cube: all above it are, and it is cut itself or is not there.)
-                for &(level, c) in chain[..n].iter().rev() {
-                    reached = reached && (is_cut(level, c) || !is_there(level, c));
-                    open[level][place(windows, width, level, c).unwrap()] = 1 + reached as u8;
+                if same || shown | behind == 0 {
+                    continue;
                 }
-                let split = is_cut(l, cube);
-                let (shown, mesh) = (reached && !split, there[l][i] == MESH);
-                // A cube that is cut, beside one of its level that is
-                // not: its eight meet a coarser cube there, and the two
-                // meshes do not end on the same points. Through the
-                // hairline between them the sky showed, as bright
-                // threads across the ground and the trunks. The cube
-                // itself is drawn behind its eight, to show through
-                // there (mesh.wgsl).
-                let under = reached && split && mesh && (0..27).any(|n| !is_cut(l, cube + IVec3::new(n % 3, n / 3 % 3, n / 9) - 1));
-                let size = rings::chunk_size(l) as f64;
-                let corner = (cube.as_dvec3() * size - eye).as_vec3();
-                let lagging = shown && mesh && rings::finer_reaches(l, corner, corner + size as f32, hand_over);
-                marks[l][i] = shown as u8 * SHOWN | under as u8 * UNDER | lagging as u8 * LAGGING;
-            }
-        }
-    }
-
-    /// The meshes to draw (`mark`). `stands_in`: it is drawn where the level before should be, which has not all arrived.
-    pub fn draws(&self) -> Vec<Draw<'_>> {
-        let mut draws = Vec::new();
-        for (&(l, cx, cz), stored) in &self.columns {
-            for (&cy, chunk) in &stored.chunks {
-                let Some(mesh) = &chunk.mesh else { continue };
-                let chunk = IVec3::new(cx, cy, cz);
-                let mark = place(&self.windows, self.width, l, chunk).and_then(|i| self.marks[l].get(i)).copied().unwrap_or(0);
-                if mark & (SHOWN | UNDER) != 0 {
-                    draws.push(Draw { ring: l, chunk, stands_in: mark & LAGGING != 0, under: mark & UNDER != 0, mesh });
+                let chunk = window + IVec3::new(i as i32 % width, 0, i as i32 / width);
+                let (chunks, mut left) = (&columns[&(l, chunk.x, chunk.z)].chunks, shown | behind);
+                while left != 0 {
+                    let y = left.trailing_zeros();
+                    left &= left - 1;
+                    let chunk = chunk + IVec3::Y * y as i32;
+                    let mesh = chunks[&chunk.y].mesh.clone().expect("a chunk drawn has a mesh");
+                    drawn[l].push(Draw { ring: l, chunk, under: behind >> y & 1 == 1, mesh });
                 }
             }
+            marks[l] = now;
         }
-        draws
     }
 
     /// Of each chunk drawn where finer ones should be, which have not all
     /// arrived (`mark`): by how many rings it is too coarse for the nearest
     /// point of it.
     pub fn too_coarse(&self) -> Vec<usize> {
-        let stands_in = self.draws().into_iter().filter(|d| d.stands_in);
-        stands_in
-            .map(|d| {
-                let size = rings::chunk_size(d.ring) as f64;
-                let lo = (d.chunk.as_dvec3() * size - self.eye).as_vec3();
-                let off = lo.max(-(lo + size as f32)).max(glam::Vec3::ZERO).length();
-                d.ring - (0..d.ring).find(|&l| off < self.hand_over * rings::cell(l) as f32).unwrap_or(d.ring)
-            })
-            .collect()
+        let off = |d: &Draw| {
+            let size = rings::chunk_size(d.ring) as f64;
+            let lo = (d.chunk.as_dvec3() * size - self.eye).as_vec3();
+            lo.max(-(lo + size as f32)).max(glam::Vec3::ZERO).length()
+        };
+        let finest = |d: &Draw| (0..d.ring).find(|&l| off(d) < self.hand_over * rings::cell(l) as f32);
+        self.drawn.iter().flatten().filter(|d| !d.under).filter_map(|d| Some(d.ring - finest(d)?)).collect()
     }
 
     /// How much is loaded: columns, chunks with a mesh, their triangles,
@@ -1272,6 +1361,43 @@ impl Drop for Streamer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `marks`, a column at a time, says what is said of one chunk at a
+    /// time by going up and down the tree: a chunk is drawn if all the
+    /// cubes it is in are cut or not there, and it is not cut; and
+    /// behind its eight if it is, and one of those round it is not.
+    #[test]
+    fn a_column_of_marks_is_what_each_chunk_s_would_be() {
+        const WIDTH: i32 = 14;
+        let mut seed = 1u32;
+        let mut one_in = |n: u32| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) % n == 0
+        };
+        let (mut drawn, mut behind) = (0, 0);
+        for eye in [DVec3::new(-9200.0, 1800.0, 46100.0), DVec3::new(123456.0, -777.0, -98765.0)] {
+            let windows: [IVec3; RINGS] = std::array::from_fn(|l| rings::window(l, eye, WIDTH));
+            let there: [Vec<There>; RINGS] = std::array::from_fn(|_| {
+                let mut some = |n| (0..WIDTH).filter(|_| !one_in(n)).fold(0, |bits, y| bits | 1 << y);
+                (0..WIDTH * WIDTH).map(|_| some(40)).collect::<Vec<Heights>>().into_iter().map(|all| There { all, mesh: all & all.rotate_left(3) }).collect()
+            });
+            let at = |l: usize, c: IVec3| in_window(&windows, WIDTH, l, c.x, c.z).filter(|_| (0..WIDTH).contains(&(c.y - windows[l].y))).map(|i| (i, c.y - windows[l].y));
+            let is_there = |l, c| at(l, c).is_some_and(|(i, y)| there[l][i].all >> y & 1 == 1);
+            let is_cut = |l: usize, c: IVec3| l > 0 && at(l, c).is_some() && (0..8).all(|n| is_there(l - 1, 2 * c + IVec3::new(n & 1, n >> 1 & 1, n >> 2)));
+            let marks = marks(&windows, WIDTH, &there, RINGS - 1, &mut Default::default());
+            for l in 0..RINGS {
+                for (i, y) in (0..(WIDTH * WIDTH) as usize).flat_map(|i| (0..WIDTH).map(move |y| (i, y))).filter(|&(i, y)| there[l][i].mesh >> y & 1 == 1) {
+                    let cube = windows[l] + IVec3::new(i as i32 % WIDTH, y, i as i32 / WIDTH);
+                    let reached = (l + 1..RINGS).all(|over| is_cut(over, cube >> (over - l) as i32) || !is_there(over, cube >> (over - l) as i32));
+                    let round = (0..27).all(|n| is_cut(l, cube + IVec3::new(n % 3, n / 3 % 3, n / 9) - 1));
+                    let said = (marks[l][i].0 >> y & 1 == 1, marks[l][i].1 >> y & 1 == 1);
+                    assert_eq!(said, (reached && !is_cut(l, cube), reached && is_cut(l, cube) && !round), "ring {l}, {cube}");
+                    (drawn, behind) = (drawn + said.0 as u32, behind + said.1 as u32);
+                }
+            }
+        }
+        assert!(drawn > 100 && behind > 100, "{drawn} {behind}");
+    }
 
     #[test]
     fn room_given_back_can_be_taken_again() {
