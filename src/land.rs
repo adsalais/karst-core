@@ -323,7 +323,7 @@ impl Column {
         // (With which baked tree each is; none for one the land makes itself, turned as it stood: `Standing::own`.)
         let standing: Vec<(Arc<Skeleton>, glam::DVec3, u8, Option<usize>)> = if baked {
             let shown_as = trees::held_as(l, wooded) as f32;
-            let found = trees::baked_plants(&|layer| layer == 255 || shown_as <= trees::layer_shown_to(layer), s, true, (x0, z0), (x0 + far, z0 + far));
+            let found = trees::baked_plants(&|layer| layer == 255 || shown_as <= trees::layer_shown_to(layer) as f32, s, true, (x0, z0), (x0 + far, z0 + far));
             found.iter().map(|p| if p.own { (p.as_it_stands(), p.foot(), 0, None) } else { (p.grown(), p.foot(), p.turn, Some(crate::bake::id(p.species, p.seed, p.stage))) }).collect()
         } else {
             crate::trees::standing(s, trees::held_as(l, wooded), (x0, z0), (x0 + far, z0 + far)).into_iter().map(|(tree, foot)| (tree, foot, 0, None)).collect()
@@ -369,7 +369,7 @@ impl Column {
             let further = trees::Foliage::reach(s as f32);
             if !baked && tree.foliage.bounds().is_some_and(|(lo, hi)| reaches(lo + foot - further, hi + foot + further)) {
                 let inside = |p: Vec3| p.x >= 0.0 && p.x < far as f32 && p.z >= 0.0 && p.z < far as f32;
-                if (s as f32) <= trees::leaf_cell() && tree.foliage.bounds().is_some_and(|(lo, hi)| reaches(lo + foot, hi + foot)) {
+                if (s as f32) <= trees::FOLIAGE_CELL && tree.foliage.bounds().is_some_and(|(lo, hi)| reaches(lo + foot, hi + foot)) {
                     cards.extend(tree.cards().iter().filter(|c| inside(terrain::exact(c.foot) + foot)).filter_map(|c| c.in_ring(s as f32)).map(|c| trees::Card { foot: terrain::exact(c.foot) + foot, ..c }));
                 }
                 foliage.push((tree, foot));
@@ -597,7 +597,7 @@ impl Column {
     /// of it (`mesh::cells`). (In a picture under some 400 pixels high the
     /// cards would dissolve nearer than that ring, with nothing behind.)
     pub fn draws_foliage(&self) -> bool {
-        rings::cell(self.l) as f32 >= trees::leaf_cell()
+        rings::cell(self.l) as f32 >= trees::FOLIAGE_CELL
     }
 
     /// The leaf cards of one of its chunks (that their feet are in), in the chunk's cells from its corner.
@@ -634,7 +634,7 @@ impl Column {
     pub fn leafy(&self, cy: i32) -> bool {
         let s = rings::cell(self.l) as f32;
         let origin = Vec3::new(0.0, (cy * CHUNK) as f32, 0.0) * s;
-        s >= trees::leaf_cell() && self.foliage.iter().any(|(tree, foot)| tree.foliage.touches(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s))
+        s >= trees::FOLIAGE_CELL && self.foliage.iter().any(|(tree, foot)| tree.foliage.touches(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s))
     }
 
     /// Lays over chunk `cy` (its `points`) the baked trees that are in
@@ -719,7 +719,7 @@ impl Column {
         // (And only in the rings whose cells are as wide as the foliage's own
         // or wider: the rays read it from there, `leaves_near` in rays.wgsl.)
         let touches = |(tree, foot): &(Arc<Skeleton>, Vec3)| tree.foliage.touches(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s);
-        let leafy = leaves && s >= trees::leaf_cell() && self.foliage.iter().any(touches);
+        let leafy = leaves && s >= trees::FOLIAGE_CELL && self.foliage.iter().any(touches);
         // (The wood is known this much further out than it is written, to clear the foliage from round it: below.)
         let sleeve = 2.0 * s;
         let wood = wood(&self.sticks, &self.known, origin, s);

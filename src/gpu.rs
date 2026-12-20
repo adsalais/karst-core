@@ -66,8 +66,8 @@ const METER: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 struct Globals {
     view_proj: [[f32; 4]; 4],
     sun: [f32; 4],
-    rings: [f32; 4],
     eye_in_window: [[f32; 4]; RINGS],
+    crown: [[f32; 4]; RINGS],
     window: [[i32; 4]; RINGS],
     forward: [f32; 4],
     right: [f32; 4],
@@ -78,6 +78,22 @@ struct Globals {
     wx: [[f32; 4]; 8],
     snow: [[f32; 4]; 4],
     meter: [f32; 4],
+}
+
+/// `Globals.crown` of ring `l`. A pixel is taken to widen evenly from
+/// where a ring begins to where it ends (`trees::pixel_at`): by how much
+/// a cm; by how much more past its end, where it goes as the next ring
+/// has it, and before its beginning, as the one before; and where it
+/// begins. `ends`: how far from the camera each ring ends (cm).
+fn crown(l: usize, ends: &dyn Fn(usize) -> f64) -> [f32; 4] {
+    let begins = |l: usize| if l == 0 { 0.0 } else { ends(l - 1) };
+    let widens = |l: usize| {
+        let from = if l == 0 { 0.0 } else { crate::trees::pixel_at(l - 1) };
+        (crate::trees::pixel_at(l) - from) as f64 / (ends(l) - begins(l)).max(1.0)
+    };
+    let own = widens(l);
+    let (after, before) = (widens((l + 1).min(RINGS - 1)), if l == 0 { own } else { widens(l - 1) });
+    [own, after - own, own - before, begins(l)].map(|v| v as f32)
 }
 
 /// What taa.wgsl is told (`Taa` there).
@@ -251,8 +267,6 @@ pub struct View {
     pub forward: Vec3,
     pub up: Vec3,
     pub fov_y: f32,
-    /// How far (in its cells) a ring hands over to the next.
-    pub hand_over: f32,
     /// Toward the main light: the sun, or the moon once the sun has set.
     pub sun: Vec3,
     /// Of it: 1 if it is the moon, the sine of the sun's own height, the sun's strength at this time of year, how far into winter (0 to 1).
@@ -594,9 +608,9 @@ fn over<'a>(encoder: &'a mut wgpu::CommandEncoder, label: &str, views: &[&wgpu::
 
 impl Renderer {
     /// A renderer that draws into `window`, or without one into a picture
-    /// of `width` by `height` (`read_image`). The rings' windows are
-    /// `ring_width` chunks wide.
-    pub fn new(instance: wgpu::Instance, window: Option<Arc<Window>>, width: u32, height: u32, ring_width: i32) -> Renderer {
+    /// of `width` by `height` (`read_image`).
+    pub fn new(instance: wgpu::Instance, window: Option<Arc<Window>>, width: u32, height: u32) -> Renderer {
+        let ring_width = rings::window_width();
         let surface = window.map(|w| instance.create_surface(w).expect("create surface"));
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -687,9 +701,8 @@ impl Renderer {
             ("BAND_CM: f32", format!("{:?}", crate::weather::BAND_CM)),
             ("AXIS_STEPS: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::AXIS_STEPS.0, crate::trees::AXIS_STEPS.1)),
             ("AXIS_IN_PLACE: f32", "512.0".to_string()),
-            // (To the shaders it is the ring the masses begin in and the cards end in, `trees::leaf_cell`.)
-            ("FOLIAGE_CELL: f32", format!("{:?}", crate::trees::leaf_cell())),
-            ("LEAF_SCALE: f32", format!("{:?}", crate::trees::leaf_scale())),
+            ("FOLIAGE_CELL: f32", format!("{:?}", crate::trees::FOLIAGE_CELL)),
+            ("PIXELS: f32", format!("{:?}", crate::trees::PIXELS)),
             ("LEAF_CARD: f32", format!("{:?}", crate::trees::CARD)),
             ("CARD_OUT: f32", format!("{:?}", crate::trees::CARD_OUT)),
             ("RING_OUT: f32", format!("{:?}", crate::trees::RING_OUT)),
@@ -701,7 +714,7 @@ impl Renderer {
             ("GROUND_N: f32", format!("{:?}", crate::ground::N as f32)),
             ("GROUND_CELL: f32", format!("{:?}", crate::ground::CELL as f32)),
             ("GROUND_REACH: f32", format!("{:?}", crate::ground::REACH as f32)),
-            ("GROUND_LEVELS: u32", format!("{}u", crate::ground::levels(ring_width))),
+            ("GROUND_LEVELS: u32", format!("{}u", crate::ground::levels())),
             ("ROCK_LEVEL: f32", format!("{:?}", crate::terrain::ROCK_LEVEL)),
             ("SNOW_LINE: f32", format!("{:?}", crate::terrain::SNOW_LINE)),
             ("SAND_UNDER: f32", format!("{:?}", crate::terrain::WATER + crate::terrain::SAND_OVER)),
@@ -872,7 +885,11 @@ impl Renderer {
         let cards_pipeline = mesh_pipeline("mesh: leaf cards", None, false);
 
         let globals = buffer(&device, "globals", size_of::<Globals>() as u64, wgpu::BufferUsages::UNIFORM);
-        let nodes = buffer(&device, "octrees", stream::nodes(ring_width) as u64 * 4, wgpu::BufferUsages::STORAGE);
+        let most = device.limits().max_storage_buffer_binding_size as u64;
+        if stream::nodes() * 4 > most {
+            crate::refuse(format!("--rings {}: their octrees take {} MB, and the graphics card has {} MB at the most for them", rings::told(","), stream::nodes() * 4 / 1_000_000, most / 1_000_000));
+        }
+        let nodes = buffer(&device, "octrees", stream::nodes() * 4, wgpu::BufferUsages::STORAGE);
         let grid = buffer(&device, "grid", (RINGS as i32 * ring_width * ring_width * ring_width) as u64 * 4, wgpu::BufferUsages::STORAGE);
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("globals"),
@@ -915,7 +932,7 @@ impl Renderer {
         // How level the land is round the camera: a map to a layer, written by the program (ground.rs).
         let ground = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ground"),
-            size: wgpu::Extent3d { width: crate::ground::N as u32, height: crate::ground::N as u32, depth_or_array_layers: crate::ground::levels(ring_width) },
+            size: wgpu::Extent3d { width: crate::ground::N as u32, height: crate::ground::N as u32, depth_or_array_layers: crate::ground::levels() },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -1206,10 +1223,10 @@ impl Renderer {
         let k = self.frame % 1024 + 1;
         let shift = if blended { Vec2::new((halton(k, 2) - 0.5) * 2.0 / self.width as f32, (halton(k, 3) - 0.5) * 2.0 / self.height as f32) } else { Vec2::ZERO };
         let view_proj = Mat4::from_translation(shift.extend(0.0)) * unshifted;
-        // Where the eye is in each ring's window, in the ring's cells.
+        // Where the eye is in each ring's window, in the ring's cells, and how far the ring reaches (cm).
         let eye_in_window = std::array::from_fn(|l| {
             let first = windows[l].as_dvec3() * rings::chunk_size(l) as f64;
-            ((view.eye - first) / rings::cell(l) as f64).as_vec3().extend(0.0).to_array()
+            ((view.eye - first) / rings::cell(l) as f64).as_vec3().extend(rings::reach_cm(l) as f32).to_array()
         });
         // (For the passes that send a ray through each pixel.)
         let half = (view.fov_y * 0.5).tan();
@@ -1217,8 +1234,8 @@ impl Renderer {
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             sun: view.sun.extend(view.every_pixel as u8 as f32).to_array(),
-            rings: [view.hand_over, 0.0, 0.0, view.steps as u8 as f32],
             eye_in_window,
+            crown: std::array::from_fn(|l| crown(l, &rings::reach_cm)),
             window: windows.map(|w| w.extend(0).to_array()),
             forward: view.forward.extend(shift.x).to_array(),
             right: right.extend(shift.y).to_array(),
@@ -1229,7 +1246,7 @@ impl Renderer {
             wx: view.wx,
             snow: view.snow,
             // (At once while the world loads: the picture is not yet the view.)
-            meter: [view.exposure as u32 as f32, screen.loading.as_ref().is_some_and(|l| !l.ready) as u32 as f32, 0.0, 0.0],
+            meter: [view.exposure as u32 as f32, screen.loading.as_ref().is_some_and(|l| !l.ready) as u32 as f32, view.steps as u32 as f32, 0.0],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         // For the blend: where this frame's picture lies against the last one's.
@@ -1479,5 +1496,33 @@ impl Renderer {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where one ring takes over from the next, a while before its end
+    /// and a while past it, both draw a crown for a pixel as wide:
+    /// however wide each ring is asked to be.
+    #[test]
+    fn two_rings_draw_the_same_crown_where_one_takes_over() {
+        for wide in [vec![22; RINGS], vec![8, 24, 40, 22, 60, 31, 16, 24, 40, 22, 60, 31, 16, 24, 40]] {
+            let ends = |l: usize| (wide[l] * rings::CHUNK / 2) as f64 * rings::cell(l) as f64;
+            // (`crown_pixel` in mesh.wgsl.)
+            let pixel = |l: usize, far: f32| {
+                let ([own, after, before, begins], past, end) = (crown(l, &ends), far - ends(l) as f32, crate::trees::pixel_at(l));
+                (end + own * past + after * past.max(0.0) + before * (begins - far).max(0.0)).clamp(0.25 * end, 2.0 * end)
+            };
+            for l in 0..RINGS - 1 {
+                assert!((pixel(l, ends(l) as f32) / crate::trees::pixel_at(l) - 1.0).abs() < 1e-3, "ring {l} ends at another width");
+                // (Between where the first begins and where the second ends: a ring may be so thin that this is little.)
+                let within = if l == 0 { 0.0 } else { ends(l - 1) as f32 }..=ends(l + 1) as f32;
+                for (part, far) in [0.9, 0.95, 1.0, 1.05, 1.1].map(|part| (part, ends(l) as f32 * part)).into_iter().filter(|(_, far)| within.contains(far)) {
+                    assert!((pixel(l, far) / pixel(l + 1, far) - 1.0).abs() < 1e-3, "{wide:?}, rings {l} and {}, at {part} of the first's end", l + 1);
+                }
+            }
+        }
     }
 }

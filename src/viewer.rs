@@ -29,7 +29,7 @@
 //!   F1             readout
 //!   Esc            leave
 //!
-//! Options (and --hour, --month, --weather, --temp, --pixels-per-cell, --screenshot,
+//! Options (and --hour, --month, --weather, --temp, --rings, --screenshot,
 //! --width, --height, --frames, --no-taa, --ui, --overlay as in the game)
 //!   --texture NAME             grass, rock, sand, snow, bark or leaves
 //!   --tree NAME                oak, fir, "tall oak", ginkgo, maple, cherry, birch, pine, bush, juniper or fern
@@ -247,11 +247,10 @@ impl Show {
         let attrs = Window::default_attributes().with_title("karst8 viewer").with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
         let window = Arc::new(el.create_window(attrs).expect("create window"));
         let size = window.inner_size();
-        let screen = window.current_monitor().map_or(size.height, |m| m.size().height).max(size.height);
-        let mut game = start.game(screen);
+        let mut game = start.game();
         (game.clock, game.sliders) = (true, true);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())));
-        let renderer = Renderer::new(instance, Some(window.clone()), size.width.max(1), size.height.max(1), game.streamer.width);
+        let renderer = Renderer::new(instance, Some(window.clone()), size.width.max(1), size.height.max(1));
         let orbit = start.viewer.as_ref().expect("the viewer's start").orbit;
         Show { game, orbit, window, renderer, cursor: None, turning: false, raising: false, flying: [false; 6], drag: None, last_frame: Instant::now() }
     }

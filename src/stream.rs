@@ -43,22 +43,30 @@ pub const EMPTY: u32 = u32::MAX;
 pub const SOLID: u32 = u32::MAX - 1;
 pub const MISSING: u32 = u32::MAX - 2;
 /// How many numbers of octrees the graphics card has room for, all
-/// chunks together, where the rings' windows are `width` chunks wide.
+/// chunks together: for each ring as many as it needs in a thick wood,
+/// by how many columns it keeps. A chunk that finds no room is left
+/// out: it stops no ray, and casts no shadow.
 ///
-/// By the windows' width, squared: a ring has that many columns. It
-/// was 96 M (of 2^20) whatever the width, from when a window was 28
-/// chunks wide (1280 x 720), where the octrees of a view from the
-/// ground are 58 M and those of the thickest forest found 70 M. At
-/// 1920 x 1080 the windows are 36 wide, and the same two are 115 M
-/// and 133 M: 1829 chunks of 12 088 were left out of the first, and
-/// a chunk that is left out stops no ray, and casts no shadow. This
-/// is 173 M there (726 MB), and 104 M at 28 wide.
-pub fn nodes(width: i32) -> u32 {
-    (width * width) as u32 * NODES_A_COLUMN
+/// (It went by the width of the windows, the same for all the rings,
+/// squared: 137 M of 2^20 at 22 chunks wide and 235 M at 32. This is
+/// 136 M and 257 M, and the start takes 117 M and 220 M. Of rings not
+/// all as wide the wider ones need more, those with cells of 16 to 64 cm
+/// most of all.)
+pub fn nodes() -> u64 {
+    (0..RINGS).filter(|&l| rings::wide(l) > 0).map(|l| (rings::wide(l) as u64 + 5).pow(2) * NODES[l]).sum::<u64>().max(LEAST)
 }
 
-/// (That forest, the trees all round, is 108 000 numbers for each column of a ring.)
-const NODES_A_COLUMN: u32 = 140_000;
+/// As many at the least: with narrow rings there is little of the land,
+/// and what is built on it can be more than all of that. (The cluttered
+/// scene, `--scene clutter`, with rings 8 chunks wide: the land would
+/// have 31 M of 2^20, and 527 of its chunks were left out.)
+const LEAST: u64 = 56_000_000;
+
+/// That many for each ring, for each of its columns there would be in a
+/// square five chunks wider than it: a tenth more than the most found at
+/// ten places, with rings 22 and 32 chunks wide. (The trees are in the
+/// first nine rings, and their foliage from the fifth on.)
+const NODES: [u64; RINGS] = [8900, 10_200, 11_700, 11_400, 31_700, 26_800, 20_800, 17_400, 15_100, 7700, 7600, 7600, 7300, 7200, 5500];
 
 /// A column of chunks: its ring, and which it is along x and z.
 type Key = (usize, i32, i32);
@@ -299,9 +307,9 @@ impl Cache {
     /// ever made were, each time the camera had moved an eighth of a
     /// chunk: 2.9 ms a frame as a flight at 30 m/s began, 23 ms after
     /// 2.5 km of it, for 1.5 and 2.1.)
-    fn let_go(&self, l: usize, eye: DVec3, hand_over: f32) {
+    fn let_go(&self, l: usize, eye: DVec3) {
         self.lands.lock().unwrap().retain(|key| {
-            if key.0 != l || (0..4).any(|n| rings::kept(l, key.1 + (n & 1), key.2 + (n >> 1), eye, hand_over)) {
+            if key.0 != l || (0..4).any(|n| rings::kept(l, key.1 + (n & 1), key.2 + (n >> 1), eye)) {
                 return true;
             }
             let column = self.columns.lock().unwrap().get(key).cloned();
@@ -358,35 +366,34 @@ impl Cache {
 
     /// Forgets the cubes furthest from `eye`, if there are more than
     /// there is room for, down to nine tenths of the room. But none
-    /// that its level may be showing or meshing from (rings that hand
-    /// over at `hand_over` cells): with room for less than the view
-    /// takes, what was in view was forgotten and made again, over and
+    /// that its level may be showing or meshing from: with room for less
+    /// than the view takes, what was in view was forgotten and made again, over and
     /// over (among 25 trees with room for 1200 MB, a coarser chunk was
     /// seen in 40 frames of a 40 m walk for 9). The cache then holds
     /// more than its room.
-    fn trim(&self, eye: DVec3, hand_over: f32) {
+    fn trim(&self, eye: DVec3) {
         use std::sync::atomic::Ordering::Relaxed;
         // (Not gone through again until it has grown by a twentieth of its room since it last was.)
         if self.bytes.load(Relaxed) <= self.room.max(self.settled.load(Relaxed) + self.room / 20) {
             return;
         }
-        let near = (hand_over / rings::CHUNK as f32 + 3.0) as f64;
         let mut cubes = self.cubes.lock().unwrap();
+        // (How far past what its ring may be using.)
         let far = |&(l, cx, cy, cz): &Place| {
             let size = rings::chunk_size(l) as f64;
-            ((glam::DVec3::new(cx as f64, cy as f64, cz as f64) + 0.5) * size - eye).length() / size
+            ((glam::DVec3::new(cx as f64, cy as f64, cz as f64) + 0.5) * size - eye).length() / size - (rings::wide(l) as f64 / 2.0 + 3.0)
         };
         let mut all: Vec<(f64, Place)> = cubes.keys().map(|place| (far(place), *place)).collect();
         all.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
         for (far, place) in all {
-            if self.bytes.load(Relaxed) <= self.room / 10 * 9 || far < near {
+            if self.bytes.load(Relaxed) <= self.room / 10 * 9 || far < 0.0 {
                 break;
             }
             self.forget(&cubes.remove(&place).unwrap());
         }
         // (And the columns none of whose cubes are left: what they say is worked out again.)
         let left: HashSet<Key> = cubes.keys().map(|&(l, cx, _, cz)| (l, cx, cz)).collect();
-        self.columns.lock().unwrap().retain(|&(l, cx, cz), _| left.contains(&(l, cx, cz)) || rings::kept(l, cx, cz, eye, hand_over) || rings::kept(l, cx + 1, cz + 1, eye, hand_over));
+        self.columns.lock().unwrap().retain(|&(l, cx, cz), _| left.contains(&(l, cx, cz)) || rings::kept(l, cx, cz, eye) || rings::kept(l, cx + 1, cz + 1, eye));
         self.settled.store(self.bytes.load(Relaxed), Relaxed);
     }
 }
@@ -634,10 +641,9 @@ pub struct Streamer {
     /// How many rings are loaded: all of them (the viewer: the first few).
     pub rings: usize,
     pub windows: [IVec3; RINGS],
-    /// Where the camera was when each ring's columns were last gone through, and the hand-over then.
-    last: [(DVec3, f32); RINGS],
+    /// Where the camera was when each ring's columns were last gone through.
+    last: [DVec3; RINGS],
     eye: DVec3,
-    hand_over: f32,
     columns: HashMap<Key, Stored>,
     /// The columns asked for and not yet received.
     asked: HashSet<Key>,
@@ -804,13 +810,14 @@ fn marks(windows: &[IVec3; RINGS], width: i32, there: &[Vec<There>; RINGS], firs
 impl Streamer {
     /// How many numbers of octrees are on the graphics card.
     pub fn octree_numbers(&self) -> u32 {
-        nodes(self.width) - self.space.free.iter().map(|run| run.1).sum::<u32>()
+        nodes() as u32 - self.space.free.iter().map(|run| run.1).sum::<u32>()
     }
 
-    /// With windows `width` chunks wide (`rings::width_for`), and only
-    /// the first `rings` rings loaded.
+    /// With windows as wide as the rings need, and only the first `rings`
+    /// rings loaded.
     /// The cache may hold `room` bytes, and the chunks kept on the graphics card when no ring shows them `parked_room`.
-    pub fn new(width: i32, rings: usize, room: usize, parked_room: u64) -> Streamer {
+    pub fn new(rings: usize, room: usize, parked_room: u64) -> Streamer {
+        let width = rings::window_width();
         let shared = Arc::new(Shared { queue: Mutex::new(Queue { jobs: Vec::new(), eye: DVec3::ZERO, quit: false }), wake: Condvar::new(), cache: Cache::new(room, false), wooded: Cache::new(room / 8, true) });
         let (send, done) = channel();
         // (One thread is left for drawing.)
@@ -820,13 +827,12 @@ impl Streamer {
             std::thread::Builder::new().name("land".into()).spawn(move || work(shared, send)).expect("a thread to make the land");
         }
         // (No window yet: the first `set_camera` asks for everything.)
-        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [(DVec3::INFINITY, 0.0); RINGS], eye: DVec3::ZERO, hand_over: 0.0, columns: HashMap::new(), asked: HashSet::new(), space: Space { free: vec![(0, nodes(width))] }, changed: HashSet::new(), stale: [true; RINGS], meshing: Vec::new(), grids: Default::default(), there: Default::default(), marks: Default::default(), open: Default::default(), drawn: Default::default(), left_out: 0, parked: HashMap::new(), parked_bytes: 0, parked_room, remade: HashMap::new(), ranges: HashMap::new(), gone: Vec::new(), sent: 0, found: 0 }
+        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [DVec3::INFINITY; RINGS], eye: DVec3::ZERO, columns: HashMap::new(), asked: HashSet::new(), space: Space { free: vec![(0, nodes() as u32)] }, changed: HashSet::new(), stale: [true; RINGS], meshing: Vec::new(), grids: Default::default(), there: Default::default(), marks: Default::default(), open: Default::default(), drawn: Default::default(), left_out: 0, parked: HashMap::new(), parked_bytes: 0, parked_room, remade: HashMap::new(), ranges: HashMap::new(), gone: Vec::new(), sent: 0, found: 0 }
     }
 
-    /// Brings what is loaded to where the camera is, for rings that hand
-    /// over at `hand_over` of their cells: drops the columns no longer
-    /// kept and asks for those now wanted.
-    pub fn set_camera(&mut self, eye: DVec3, hand_over: f32) {
+    /// Brings what is loaded to where the camera is: drops the columns no
+    /// longer kept and asks for those now wanted.
+    pub fn set_camera(&mut self, eye: DVec3) {
         let Streamer { shared, width, windows, last, columns, asked, changed, stale, rings: loaded, parked, parked_bytes, found, remade, gone, .. } = self;
         // (A chunk no longer shown is kept on the graphics card, but not one a change by hand has reached.)
         let mut park = |place: Place, chunk: Chunk, parked: &mut HashMap<Place, Chunk>, parked_bytes: &mut u64| {
@@ -838,8 +844,7 @@ impl Streamer {
                 parked.insert(place, chunk);
             }
         };
-        let hand_over = hand_over.min(rings::most_in(*width));
-        (self.eye, self.hand_over) = (eye, hand_over);
+        self.eye = eye;
         let mut queue = shared.queue.lock().unwrap();
         queue.eye = eye;
         for l in 0..RINGS {
@@ -849,12 +854,12 @@ impl Streamer {
                 stale[l] = true;
             }
             // (Gone through again only when the camera has moved an eighth of a chunk: a column is asked for a whole chunk before the ring reaches it.)
-            let moved = (eye - last[l].0).length() >= rings::chunk_size(l) as f64 / 8.0;
-            if !moved && last[l].1 == hand_over {
+            let moved = (eye - last[l]).length() >= rings::chunk_size(l) as f64 / 8.0;
+            if !moved {
                 continue;
             }
-            last[l] = (eye, hand_over);
-            let stays = |&(ring, cx, cz): &Key| ring != l || rings::kept(l, cx, cz, eye, hand_over);
+            last[l] = eye;
+            let stays = |&(ring, cx, cz): &Key| ring != l || rings::kept(l, cx, cz, eye);
             // (What a ring no longer shows stays on the graphics card: `parked`.)
             columns.retain(|key, stored| {
                 if !stays(key) {
@@ -870,13 +875,13 @@ impl Streamer {
             // loses those that are no longer kept and is asked for those
             // now wanted that it has not.
             for (key, stored) in columns.iter_mut().filter(|(key, _)| key.0 == l) {
-                let kept = rings::band(l, key.1, key.2, eye, hand_over, 2.0);
+                let kept = rings::band(l, key.1, key.2, eye, 2.0);
                 for cy in stored.chunks.keys().copied().filter(|cy| !(kept.0..=kept.1).contains(cy)).collect::<Vec<_>>() {
                     let chunk = stored.chunks.remove(&cy).unwrap();
                     park((l, key.1, cy, key.2), chunk, parked, parked_bytes);
                     changed.insert(*key);
                 }
-                let wanted = rings::band(l, key.1, key.2, eye, hand_over, 1.0);
+                let wanted = rings::band(l, key.1, key.2, eye, 1.0);
                 for cy in stored.lacks(wanted) {
                     if let Some(chunk) = parked.remove(&(l, key.1, cy, key.2)) {
                         *parked_bytes -= chunk.bytes();
@@ -890,12 +895,12 @@ impl Streamer {
                     queue.jobs.push((*key, lacks));
                 }
             }
-            shared.cache.let_go(l, eye, hand_over);
-            shared.wooded.let_go(l, eye, hand_over);
+            shared.cache.let_go(l, eye);
+            shared.wooded.let_go(l, eye);
             for z in window.z..window.z + *width {
                 for x in window.x..window.x + *width {
-                    if l < *loaded && rings::wanted(l, x, z, eye, hand_over) && !columns.contains_key(&(l, x, z)) && !asked.contains(&(l, x, z)) {
-                        let wanted = rings::band(l, x, z, eye, hand_over, 1.0);
+                    if l < *loaded && rings::wanted(l, x, z, eye) && !columns.contains_key(&(l, x, z)) && !asked.contains(&(l, x, z)) {
+                        let wanted = rings::band(l, x, z, eye, 1.0);
                         // (A column that was here before: what is still on the graphics card of it is taken back, and it is asked for only if that is not all.)
                         if let Some((first, count)) = shared.cache.kept((l, x, z)).map(|c| (c.first, c.count)) {
                             let mut stored = Stored { first, count, chunks: HashMap::new() };
@@ -925,8 +930,8 @@ impl Streamer {
         }
         drop(queue);
         shared.wake.notify_all();
-        shared.cache.trim(eye, hand_over);
-        shared.wooded.trim(eye, hand_over);
+        shared.cache.trim(eye);
+        shared.wooded.trim(eye);
     }
 
     /// Takes in the columns the threads have made, for at most `budget`,
@@ -944,11 +949,11 @@ impl Streamer {
                 *cube.finished.lock().unwrap() = Some(finished);
             };
             // (The camera may have gone on since it was asked for.)
-            if !rings::kept(key.0, key.1, key.2, self.eye, self.hand_over) {
+            if !rings::kept(key.0, key.1, key.2, self.eye) {
                 chunks.into_iter().for_each(|(_, cube, finished)| back(&cube, finished));
                 continue;
             }
-            let kept = rings::band(key.0, key.1, key.2, self.eye, self.hand_over, 2.0);
+            let kept = rings::band(key.0, key.1, key.2, self.eye, 2.0);
             let stored = self.columns.entry(key).or_insert(Stored { first, count, chunks: HashMap::new() });
             // (A block built over a column, or a hole dug under it: it has more chunks than it had. Said when the chunks made again are shown.)
             if self.remade.is_empty() {
@@ -959,7 +964,7 @@ impl Streamer {
                 // becomes the land's own makes the columns under its crown as tall as it is, with chunks of nothing but air in them. Nobody
                 // asked for those: each was a place with no chunk yet, and the coarser chunk it is in was drawn instead of the fine
                 // ones, over the hole and as thick roots, until the camera moved.)
-                let band = rings::band(key.0, key.1, key.2, self.eye, self.hand_over, 1.0);
+                let band = rings::band(key.0, key.1, key.2, self.eye, 1.0);
                 for cy in (first.max(band.0)..=(first + count - 1).min(band.1)).filter(|cy| !(stored.first..stored.first + stored.count).contains(cy)) {
                     self.remade.entry((key.0, key.1, cy, key.2)).or_insert(None);
                 }
@@ -1023,7 +1028,7 @@ impl Streamer {
                 }
             }
             // (The camera moved while it was being made: the rest is asked for.)
-            let mut lacks = stored.lacks(rings::band(key.0, key.1, key.2, self.eye, self.hand_over, 1.0));
+            let mut lacks = stored.lacks(rings::band(key.0, key.1, key.2, self.eye, 1.0));
             lacks.extend(again);
             if !lacks.is_empty() && self.asked.insert(key) {
                 self.shared.queue.lock().unwrap().jobs.push((key, lacks));
@@ -1032,7 +1037,7 @@ impl Streamer {
             self.changed.insert(key);
         }
         // The chunks whose surface the graphics card has made since: they are there now.
-        let Streamer { meshing, columns, parked, parked_bytes, changed, remade, ranges, gone, space, asked, shared, eye, hand_over, .. } = self;
+        let Streamer { meshing, columns, parked, parked_bytes, changed, remade, ranges, gone, space, asked, shared, eye, .. } = self;
         if !remade.is_empty() {
             // Of the chunks made again, one that was not shown and will
             // not come is no longer waited for: its column is gone, or
@@ -1043,7 +1048,7 @@ impl Streamer {
                     gone.extend(come.take());
                     return false;
                 };
-                let band = rings::band(l, cx, cz, *eye, *hand_over, 2.0);
+                let band = rings::band(l, cx, cz, *eye, 2.0);
                 let has = ranges.get(&key).is_none_or(|&(first, count)| (first..first + count).contains(&cy));
                 let stays = stored.chunks.contains_key(&cy) || (has && (band.0..=band.1).contains(&cy));
                 if !stays {
@@ -1206,7 +1211,7 @@ impl Streamer {
     /// (It was dropped here alone, and the room of its meshes was never
     /// given back: 55 MB more for each new game at the start.)
     pub fn begin_again(&mut self) {
-        let new = Streamer::new(self.width, self.rings, self.shared.cache.room, self.parked_room);
+        let new = Streamer::new(self.rings, self.shared.cache.room, self.parked_room);
         let mut old = std::mem::replace(self, new);
         // (The room in the list of octrees too is as it was, until they are let go of.)
         std::mem::swap(&mut self.space, &mut old.space);
@@ -1364,8 +1369,22 @@ impl Streamer {
             let lo = (d.chunk.as_dvec3() * size - self.eye).as_vec3();
             lo.max(-(lo + size as f32)).max(glam::Vec3::ZERO).length()
         };
-        let finest = |d: &Draw| (0..d.ring).find(|&l| off(d) < self.hand_over * rings::cell(l) as f32);
+        let finest = |d: &Draw| (0..d.ring).find(|&l| off(d) < rings::reach_cm(l) as f32);
         self.drawn.iter().flatten().filter(|d| !d.under).filter_map(|d| Some(d.ring - finest(d)?)).collect()
+    }
+
+    /// What is loaded of ring `l`: its chunks with a mesh, their triangles and bytes, and the numbers of its octrees.
+    pub fn of_ring(&self, l: usize) -> Cost {
+        let mut cost = Cost { chunks: 0, triangles: 0, bytes: 0, nodes: 0 };
+        for chunk in self.columns.iter().filter(|(key, _)| key.0 == l).flat_map(|(_, column)| column.chunks.values()) {
+            cost.nodes += chunk.nodes as u64;
+            if let Some(mesh) = &chunk.mesh {
+                cost.chunks += 1;
+                cost.triangles += mesh.indices() as usize / 3;
+                cost.bytes += mesh.bytes();
+            }
+        }
+        cost
     }
 
     /// How much is loaded: columns, chunks with a mesh, their triangles,
@@ -1375,6 +1394,16 @@ impl Streamer {
         let nodes: u64 = self.columns.values().flat_map(|s| s.chunks.values()).map(|c| c.nodes as u64).sum();
         (self.columns.len(), meshes().count(), meshes().map(|m| m.indices() as usize / 3).sum(), meshes().map(|m| m.bytes()).sum::<u64>() + nodes * 4)
     }
+}
+
+/// What a ring costs (`Streamer::of_ring`).
+pub struct Cost {
+    pub chunks: usize,
+    pub triangles: usize,
+    /// Of its surfaces, on the graphics card.
+    pub bytes: u64,
+    /// Of its octrees, there.
+    pub nodes: u64,
 }
 
 impl Drop for Streamer {

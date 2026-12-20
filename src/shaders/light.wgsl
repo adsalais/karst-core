@@ -395,7 +395,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // Leaves take what the leaves round them get whatever it is.
         if (globals.sun.w == 0.0 && count >= select(MOST_OF_NINE, 1.0, leaf) && (leaf || high - low < AGREE || high <= LEAF_LEAST * 1.01)) {
             sunlight *= select(0.5 * (low + high) / through_leaves(theirs.y), theirs.x, leaf) * leaf_shade(theirs.y, theirs.z, theirs.w > 0.5, at.xyz);
-            if (globals.rings.w > 0.0) {
+            if (globals.meter.z > 0.0) {
                 // (The steps view: no ray of its own.)
                 return vec4<f32>(0.0, 0.0, 0.25 + 0.25 * low, 1.0);
             }
@@ -417,14 +417,14 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
                 from_them = theirs;
             }
             sunlight *= from_them.x * leaf_shade(from_them.y, from_them.z, from_them.w > 0.5, at.xyz);
-            if (globals.rings.w > 0.0) {
+            if (globals.meter.z > 0.0) {
                 return vec4<f32>(0.25, 0.0, 0.25, 1.0);
             }
         } else {
             // (None of the nine sent a ray, or every pixel is to send its own.)
             let ray = sun_ray(at, n, u32(surface.w));
             sunlight *= sun_reaching(ray) * leaf_shade(ray.leaves, ray.leaf_from, ray.needles > 0.5, at.xyz);
-            if (globals.rings.w > 0.0) {
+            if (globals.meter.z > 0.0) {
                 // The steps view: what the ray cost, in place of the picture.
                 // The darker half of each colour is where the ray was stopped.
                 var colour = vec3<f32>(1.0, 0.0, 0.0);
@@ -440,7 +440,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
                 return vec4<f32>(colour * (0.5 + 0.5 * sunlight / max(dot(n, globals.sun.xyz), 1e-3)), 1.0);
             }
         }
-    } else if (globals.rings.w > 0.0) {
+    } else if (globals.meter.z > 0.0) {
         // (No ray: the ground faces away from the sun.)
         return vec4<f32>(0.1, 0.1, 0.1, 1.0);
     }

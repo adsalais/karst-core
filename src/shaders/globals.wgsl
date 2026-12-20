@@ -6,10 +6,10 @@
 struct Globals {
     view_proj: mat4x4<f32>,
     sun: vec4<f32>,          // xyz: toward the sun, w: not 0 for a ray toward it for every pixel
-    // x: how far (in its cells) a ring hands over to the next, w: not 0 for the steps view.
-    rings: vec4<f32>,
-    // Where the eye is in each ring's window, in the ring's cells.
+    // Where the eye is in each ring's window, in the ring's cells, and how far from it (cm) the ring hands over to the next.
     eye_in_window: array<vec4<f32>, RINGS>,
+    // How fast a crown changes with distance in each ring (`crown_pixel` in mesh.wgsl), and how much faster past the ring's end and before its beginning; w: where it begins (cm).
+    crown: array<vec4<f32>, RINGS>,
     // Each ring's window: its first chunk.
     window: array<vec4<i32>, RINGS>,
     // The way the camera looks, and how far the picture reaches to its right and up at one unit ahead.
@@ -38,7 +38,7 @@ struct Globals {
     wx: array<vec4<f32>, 8>,
     // The snow lying (cm) at sixteen heights above the lake, BAND_CM apart.
     snow: array<vec4<f32>, 4>,
-    // The exposure (meter.wgsl): x: not 0 if it follows the picture, y: not 0 if it does so at once.
+    // The exposure (meter.wgsl): x: not 0 if it follows the picture, y: not 0 if it does so at once. z: not 0 for the steps view.
     meter: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> globals: Globals;

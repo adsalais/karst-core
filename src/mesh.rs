@@ -75,7 +75,7 @@ pub fn vertex(cell: &Cell) -> (Vec3, Vec3) {
 /// processor's mesher, which the graphics card's has replaced.)
 pub const TOLERANCE: f32 = 0.1;
 /// The same for every ring but the finest. A cell of those is one to two
-/// pixels wide where it is seen (`rings::PIXELS`), so this is a quarter
+/// pixels wide where it is seen (`trees::PIXELS`), so this is a quarter
 /// to half a pixel, where a tenth of a cell was a tenth to a fifth: the
 /// start view has 9.4 M triangles for 15.5 M, 505 MB on the graphics
 /// card for 638, a mesh pass of 0.48 ms for 0.75, and loads in 3.45 s
@@ -236,7 +236,7 @@ fn gather(from: &[Taken], last: u32, leaves: bool, far: bool) -> (Vec<u32>, bool
 /// 1920 x 1080, one run each, 23.94 M triangles for 35.31 M, 1229 MB
 /// on the graphics card for 1487 and a mesh pass of 2.64 ms for
 /// 3.00. With that a ring hands over where the next one's cell is 1.5
-/// pixels wide, not 2 (`rings::PIXELS`): what a ring shows is as
+/// pixels wide, not 2 (`trees::PIXELS`): what a ring shows is as
 /// coarse on the screen as what the rule before showed at 3 pixels.
 ///
 /// A ring's plants must be in the cells its surface is made from, and
@@ -322,7 +322,7 @@ pub fn wooded(l: usize) -> bool {
 /// With them, the ground had a hole wherever a mass shared a cell
 /// with it.
 pub fn bare(l: usize) -> bool {
-    (crate::rings::cell(l) as f32) < crate::trees::leaf_cell() && meshed(l) as f32 >= crate::trees::leaf_cell()
+    (crate::rings::cell(l) as f32) < crate::trees::FOLIAGE_CELL && meshed(l) as f32 >= crate::trees::FOLIAGE_CELL
 }
 
 /// How wide the cells are that the surface of ring `l` is made from (cm): its own, or a coarser ring's.
