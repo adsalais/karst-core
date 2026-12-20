@@ -74,7 +74,7 @@ pub struct Forest {
     pictures: Vec<Vec<u8>>,
     /// The plants by how far their layer's tallest is drawn: the level that reaches that far, for each kind. Each kind has its own squares.
     kinds: Vec<usize>,
-    /// By kind (`KINDS`) and square: none while it is being found.
+    /// By kind (its place in `kinds`) and square: none while it is being found.
     tiles: HashMap<(usize, i32, i32), Option<Tile>>,
     tiles_asked: Sender<(usize, i32, i32)>,
     tiles_found: Receiver<((usize, i32, i32), Tile)>,

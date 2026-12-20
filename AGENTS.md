@@ -233,6 +233,10 @@ the next frames, edits above all.
   forward first and says how the streaming kept up. Never start the
   windowed program to check a change. Look at the picture before believing
   anything measured on it.
+- Give it a world of its own, `--world DIR`, the same one from run to run.
+  Without, it opens the player's, as the game does: refused while a game
+  has it open, and its baked trees made again for the program tested,
+  and again for the game after. A new one takes 11 s and 717 MB.
 - Only measured numbers go in comments and commit messages.
 
 To measure performance, build with `cargo build --profile perf` and run
@@ -880,6 +884,17 @@ Tried and dropped:
   work. So: the rows made small, once the grids are compressed. Read
   from the disk for the first time, 137 MB are 128 to 136 ms and 25 MB
   18 to 21 ms: compressed, they are there sooner.
+- Baked trees meshed by the land's own mesher
+  (`feat/trees-baked-by-the-lands-mesher`, not merged): the surface of
+  level l from the cells of ring l + 2, with ring l's normals, as the
+  land's own trees are. A full grown oak's wood and masses: 68 968
+  triangles for 24 999 at cells of 2 cm, 19 828 for 21 358 at 4, 2190
+  for 13 477 at 8, 5310 for 10 619 at 16, 1170 for 4878 at 32. The
+  triangles drawn in winter, clear, from the ground: 3.15 M for 4.66 M,
+  and a mesh pass of 0.76 ms for 1.23. But they are fewer because a ring
+  leaves out wood thinner than three eighths of the cells its surface is
+  from (`Skeleton::sticks`): bare trees lose their twigs from some 10 m
+  and are dark stubs further off, as without baking.
 - A baked tree's leaf cards kept once for all its levels, 16 bytes each,
   their corners made by the shader (each level has its own now, every
   card four corners of 20 bytes and six indices, and every card of a

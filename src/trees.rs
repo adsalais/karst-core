@@ -2127,8 +2127,8 @@ pub enum Wood {
 }
 
 /// A baked tree where it stands: which tree (its species, its seed
-/// and which of `STAGES`), its foot (cm; `y` the ground there), how it
-/// is turned, and its layer of the land's (255: planted by hand).
+/// and which of `STAGES`), its foot (cm; `y` the ground there), and how
+/// it is turned.
 #[derive(Clone, Copy)]
 pub struct Standing {
     pub species: Species,
