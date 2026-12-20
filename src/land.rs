@@ -286,7 +286,7 @@ impl Column {
         let (mut sticks, mut foliage, mut cards) = (Vec::new(), Vec::new(), Vec::new());
         // (Of baked trees, in the land that is lit and in the rings finer than their grids': all their wood for the rays, written
         // from their skeletons as the land's own trees are. A ray goes 10 m in those rings before it comes to the grids'.)
-        let whole = trees::baked() && !wooded && l < crate::bake::grids_from();
+        let whole = trees::baked() && !wooded && l < crate::bake::GRIDS_FROM;
         let mut roots = Vec::new();
         let reaches = |lo: Vec3, hi: Vec3| hi.x >= 0.0 && lo.x <= far as f32 && hi.z >= 0.0 && lo.z <= far as f32;
         // (Where the trees are drawn from what was baked of them, forest.rs, the land holds their roots alone: each turned as its tree is.)

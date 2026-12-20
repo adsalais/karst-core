@@ -135,14 +135,11 @@ pub fn tree_of(id: usize) -> (Species, u32, usize) {
     (Species::ALL[id / stages / trees::VARIANTS as usize], 1 + (id / stages % trees::VARIANTS as usize) as u32, id % stages)
 }
 
-/// The first level the land holds a baked tree at, for the rays: the
-/// one whose cells are as wide as the foliage's own, from which the
-/// rays read all foliage (`leaves_near` in rays.wgsl). Nearer than
-/// that level reaches, a ray meets a baked tree's wood only once it
-/// has gone on into that level.
-pub fn grids_from() -> usize {
-    (1..=LEVELS).find(|&l| rings::cell(l) as f32 >= trees::leaf_cell()).unwrap_or(LEVELS)
-}
+/// The first level a tree's grid is baked for: every ring but the
+/// finest, whose cells are 1 cm, holds a baked tree by its grid. (In
+/// the finest the land writes its wood from its skeleton,
+/// `Column::roots`.)
+pub const GRIDS_FROM: usize = 1;
 
 /// What was baked of the trees for the land's octrees: for each tree
 /// and level, its chunks as they are kept on disk (compact.rs), the
@@ -203,7 +200,7 @@ pub fn open_grids(folder: &std::path::Path) -> Result<(), String> {
         }
         all.extend(grids);
     }
-    println!("baked trees: {:.0} MB of their grids for the land's octrees, from cells of {} cm", bytes as f64 / 1e6, rings::cell(grids_from()));
+    println!("baked trees: {:.0} MB of their grids for the land's octrees, from cells of {} cm", bytes as f64 / 1e6, rings::cell(GRIDS_FROM));
     GRIDS.set(Grids(all)).map_err(|_| "the baked trees' grids were read twice".to_string())
 }
 
@@ -221,42 +218,47 @@ impl Grid {
     fn rows(&self) -> &Rows {
         self.rows.get_or_init(|| {
             use crate::octree::{POINTS, UNIT, at};
-            // All its box first, plain air where no chunk says otherwise. (A point on the side of two chunks is in both, or in the one that has anything.)
-            let wide = (self.hi - self.lo + 1).as_usizevec3();
-            let place = |p: glam::IVec3| (p.x + wide.x as i32 * (p.z + wide.z as i32 * p.y)) as usize;
-            let mut lattice = vec![UNIT as i16; wide.x * wide.y * wide.z];
-            let mut made = vec![(0u8, 0u8); lattice.len()];
+            // Every point of every chunk that is not plain air, with its row and its place along it; then in order.
+            // (Not all the box first: an oak's is 365 M points at cells of 2 cm. A point on the side of two chunks
+            // is in both, or in the one that has anything: the nearer to the tree is kept.)
+            let wide = self.hi - self.lo + 1;
+            let mut points: Vec<(u64, i16, (u8, u8))> = Vec::new();
             for (chunk, bytes) in &self.chunks {
                 let crate::octree::Voxels::Tree(tree) = crate::compact::decode(bytes) else { continue };
                 let (theirs, of) = tree.lattice();
                 let corner = glam::IVec3::from(*chunk) * CHUNK - self.lo;
-                let (lo, hi) = ((-corner).max(glam::IVec3::ZERO), (wide.as_ivec3() - 1 - corner).min(glam::IVec3::splat(POINTS as i32 - 1)));
+                let (lo, hi) = ((-corner).max(glam::IVec3::ZERO), (wide - 1 - corner).min(glam::IVec3::splat(POINTS as i32 - 1)));
                 for y in lo.y..=hi.y {
                     for z in lo.z..=hi.z {
+                        let row = ((z + corner.z) + wide.z * (y + corner.y)) as u64;
                         for x in lo.x..=hi.x {
-                            let (i, j) = (place(glam::IVec3::new(x, y, z) + corner), at(x as usize, y as usize, z as usize));
-                            if theirs[j] < lattice[i] {
-                                (lattice[i], made[i]) = (theirs[j], of[j]);
+                            let j = at(x as usize, y as usize, z as usize);
+                            if theirs[j] < UNIT as i16 {
+                                points.push((row << 20 | (x + corner.x) as u64, theirs[j], of[j]));
                             }
                         }
                     }
                 }
             }
-            let mut rows = Rows { first: Vec::with_capacity(wide.y * wide.z + 1), stretches: Vec::new(), lattice: Vec::new(), made: Vec::new() };
-            for row in lattice.chunks(wide.x).zip(made.chunks(wide.x)) {
-                rows.first.push(rows.stretches.len() as u32);
-                let mut x = 0;
-                while x < wide.x {
-                    let len = row.0[x..].iter().take_while(|&&d| d < UNIT as i16).count();
-                    if len > 0 {
-                        rows.stretches.push((x as u16, len as u16, rows.lattice.len() as u32));
-                        rows.lattice.extend_from_slice(&row.0[x..x + len]);
-                        rows.made.extend_from_slice(&row.1[x..x + len]);
-                    }
-                    x += len + 1;
+            points.sort_unstable();
+            points.dedup_by_key(|point| point.0);
+            let mut rows = Rows { first: Vec::with_capacity((wide.y * wide.z) as usize + 1), stretches: Vec::new(), lattice: Vec::with_capacity(points.len()), made: Vec::with_capacity(points.len()) };
+            let mut last = None;
+            for (key, d, of) in points {
+                let (row, x) = ((key >> 20) as usize, (key & 0xF_FFFF) as u16);
+                while rows.first.len() <= row {
+                    rows.first.push(rows.stretches.len() as u32);
+                    last = None;
                 }
+                match rows.stretches.last_mut().filter(|_| last == Some(x.wrapping_sub(1))) {
+                    Some(stretch) => stretch.1 += 1,
+                    None => rows.stretches.push((x, 1, rows.lattice.len() as u32)),
+                }
+                rows.lattice.push(d);
+                rows.made.push(of);
+                last = Some(x);
             }
-            rows.first.push(rows.stretches.len() as u32);
+            rows.first.resize((wide.y * wide.z) as usize + 1, rows.stretches.len() as u32);
             rows
         })
     }
@@ -875,7 +877,7 @@ pub fn bake(species: Species, seed: u32, stage: usize) -> Baked {
     // Its grids, for the land's octrees. At each level that holds foliage: the level, how many chunks, the box its surface is in;
     // then each chunk's place, how many bytes it is, and it.
     let mut grids: Vec<u8> = Vec::new();
-    for l in grids_from()..=LEVELS {
+    for l in GRIDS_FROM..=LEVELS {
         let (s, sticks) = (rings::cell(l) as f32, tree.wood_on(rings::cell(l) as f32, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk));
         let (mut lo, mut hi) = sticks.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), w| (lo.min(w.a.min(w.b) - w.ra), hi.max(w.a.max(w.b) + w.ra)));
         if let Some((first, last)) = tree.foliage.bounds() {
