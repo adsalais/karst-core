@@ -903,6 +903,12 @@ Tried and dropped:
   for 257 to 260 after 200 m through the crowns at 8 m/s, but 43 MB of
   them are there from the start whatever is near: 52 MB for 33 at the
   foot of one oak. The mesh pass and the load were no shorter.
+- The surface's meshes simplified further, to draw fewer triangles:
+  half a cell off in the rings of 2 and 4 cm for a quarter, and two
+  cells off from the ring of 8 cm out for one. The wood of 100 draws
+  7.19 M and 7.08 M triangles for 7.43 M, the open hillside 2.05 M and
+  1.99 M for 2.06 M, and no pass is shorter. In a wood three triangles
+  in four were leaf cards; the surface is not where they are.
 
 Weighed and not made:
 
