@@ -586,9 +586,10 @@ const SUN: f32 = 0.004625;
 // began, and a built block had dark ragged strips along its edges and
 // dark triangles at its corners, different ones in each ring. Such a ray
 // is let out: nothing stops it until it has come to the air, or has
-// risen this far from the mesh without. The light pass at 1280 x 720,
-// each twice: 6.21 and 6.44 ms for 5.98 and 6.09 at the start, 5.31
-// and 5.44 for 5.20 and 5.30 under the bare trees of winter.
+// risen this far from the mesh without. The light pass at 1920 x 1080,
+// each twice: 7.35 and 7.36 ms for 7.34 and 7.17 at the start, 12.35
+// and 11.75 for 12.24 and 11.66 in autumn from 40 m up, and 10.65 and
+// 10.47 for 9.87 and 9.88 under the bare trees of winter.
 const BURIED: f32 = 3.0;
 
 // The ray toward the sun from a surface the mesh pass drew: `at` is where
