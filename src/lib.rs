@@ -91,6 +91,7 @@
 //!   --back                     with --run: and back again the same way
 
 mod bake;
+mod choose;
 mod clouds;
 mod compact;
 mod detail;
@@ -390,11 +391,13 @@ fn picture(start: Start, args: &[String], file: &str) {
     }
     println!("drew {} chunks, {:.2} M triangles; {} chunks hidden behind nearer ones", drawn.chunks, drawn.triangles as f64 / 1e6, drawn.hidden);
     if let Some(forest) = &game.forest {
-        println!("baked trees: {} drawn as meshes and {} as far pictures, {:.0} MB of their meshes on the graphics card and {:.0} MB of pictures, {:.2} ms a frame to sort them; {:.0} MB of their grids read for the land's octrees", drawn.trees, drawn.far, forest.bytes as f64 / 1e6, (bake::count() * bake::FAR_BYTES) as f64 / 1e6, forest.took, bake::grids_read() as f64 / 1e6);
+        println!("baked trees: {} drawn as meshes and {} as far pictures, {:.0} MB of their meshes on the graphics card and {:.0} MB of pictures, {:.2} ms a frame of the processor's for them; {:.0} MB of their grids read for the land's octrees", drawn.trees, drawn.far, forest.bytes as f64 / 1e6, (bake::count() * bake::FAR_BYTES) as f64 / 1e6, forest.took, bake::grids_read() as f64 / 1e6);
+        let (kept, frame) = r.tree_bytes();
+        println!("the trees' buffers on the graphics card: {:.0} MB kept, {:.0} MB for a frame's", kept as f64 / 1e6, frame as f64 / 1e6);
         println!("by level, trees and thousands of triangles: {}", forest.by_level().iter().map(|(trees, triangles)| format!("{trees}/{}", triangles / 1000)).collect::<Vec<_>>().join(" "));
     }
-    if let Some([mesh, light, display]) = r.pass_ms() {
-        println!("the graphics card's time: mesh pass {mesh:.2} ms, light pass {light:.2} ms, display pass {display:.2} ms");
+    if let Some([mesh, light, display, trees]) = r.pass_ms() {
+        println!("the graphics card's time: mesh pass {mesh:.2} ms, light pass {light:.2} ms, display pass {display:.2} ms, the trees chosen {trees:.2} ms");
     }
     write_png(file, width, height, &r.read_image());
     println!("wrote {file}");

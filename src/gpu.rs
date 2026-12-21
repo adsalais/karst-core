@@ -152,7 +152,7 @@ pub struct Instance {
     pub ring: [f32; 4],
 }
 
-/// What the shader is told of a plant drawn as its far picture, where it stands (`VPlant` in mesh.wgsl).
+/// What the shaders are told of a plant, where it stands (`VPlant` in mesh.wgsl, `PlantIn` in choose.wgsl).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct Plant {
@@ -162,44 +162,7 @@ pub struct Plant {
     pub which: u32,
 }
 
-/// A square's plants on the graphics card, for their far pictures (`Renderer::upload_plants`).
-pub struct Plants {
-    slab: usize,
-    at: u32,
-    pub count: u32,
-}
-
-/// The frame's trees (`Forest::draws`).
-#[derive(Default)]
-pub struct Trees<'a> {
-    /// Those drawn as meshes, each where it stands, and which of them each mesh is drawn for.
-    pub standing: &'a [Instance],
-    pub meshes: Vec<TreeDraw<'a>>,
-    /// Those drawn as their far pictures: these, and all of these squares.
-    pub far: &'a [Plant],
-    pub squares: Vec<&'a Plants>,
-}
-
-/// A level of a baked tree on the graphics card (bake.rs): its wood, its leaf cards and its masses of foliage, each if it has any.
-pub struct TreeMesh {
-    parts: [Option<Part>; 3],
-}
-
-impl TreeMesh {
-    pub fn bytes(&self) -> u64 {
-        self.parts.iter().flatten().map(Part::bytes).sum()
-    }
-
-    pub fn indices(&self) -> u32 {
-        self.parts.iter().flatten().map(|part| part.indices).sum()
-    }
-}
-
-/// One level of a baked tree to draw, and which of the frame's trees stand as it (their numbers among `Trees::standing`).
-pub struct TreeDraw<'a> {
-    pub mesh: &'a TreeMesh,
-    pub standing: std::ops::Range<u32>,
-}
+pub use crate::choose::{Plants, TreeMesh};
 
 /// Bytes on their way to a buffer, gathered so that what follows on in
 /// the buffer goes in one write. The chunks that come in a frame are
@@ -234,6 +197,9 @@ impl ToSend {
 
 /// How many bytes a slab of meshes holds (`Renderer::upload`).
 const SLAB: u32 = 64 << 20;
+
+/// What the baked trees are drawn with: draws told by the graphics card, how many and of which trees among the frame's (choose.rs).
+const TREE_FEATURES: wgpu::Features = wgpu::Features::INDIRECT_FIRST_INSTANCE.union(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT);
 
 /// Vertices, then their indices, from byte `at` of one of the slabs (`Renderer::upload`).
 #[derive(Clone, Copy)]
@@ -362,8 +328,8 @@ struct Timer {
     /// 0: idle, 1: waiting for the times to come back, 2: they are back.
     state: Arc<AtomicU8>,
     ns_per_tick: f32,
-    /// Milliseconds: the mesh pass, the light pass (or the voxel view), the display pass.
-    ms: [f32; 3],
+    /// Milliseconds: the mesh pass, the light pass (or the voxel view), the display pass, and the passes that choose the trees (choose.rs).
+    ms: [f32; 4],
 }
 
 /// Where the frames go.
@@ -439,6 +405,8 @@ pub struct Renderer {
     grid: wgpu::Buffer,
     /// The chunks drawn this frame, as the shader is told of them.
     instances: wgpu::Buffer,
+    /// The baked trees: where they stand, their levels as meshes, and the passes that choose the frame's (choose.rs).
+    choose: crate::choose::Chooser,
     /// The buffers the chunks' meshes are in, and the room left in each (`upload`).
     slabs: Vec<(wgpu::Buffer, stream::Space)>,
     meshes_to_send: ToSend,
@@ -681,7 +649,7 @@ impl Detail {
     }
 }
 
-/// Where a pass writes the time it begins and the time it ends, among the timer's six (two a measure: the mesh pass, the light, the display).
+/// Where a pass writes the time it begins and the time it ends, among the timer's eight (two a measure: the mesh pass, the light, the display, the trees chosen).
 fn timestamps<'a>(timer: &'a Option<Timer>, begins: Option<u32>, ends: Option<u32>) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
     timer.as_ref().filter(|_| begins.is_some() || ends.is_some()).map(|t| wgpu::RenderPassTimestampWrites { query_set: &t.set, beginning_of_pass_write_index: begins, end_of_pass_write_index: ends })
 }
@@ -704,7 +672,10 @@ impl Renderer {
             apply_limit_buckets: false,
         }))
         .expect("no suitable graphics card");
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("device"), required_limits: adapter.limits(), required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY, ..Default::default() })).expect("request device");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("device"), required_limits: adapter.limits(), required_features: adapter.features() & (wgpu::Features::TIMESTAMP_QUERY | TREE_FEATURES), ..Default::default() })).expect("request device");
+        if !device.features().contains(TREE_FEATURES) {
+            crate::refuse(format!("the graphics card cannot draw the trees as it is asked to: it lacks {:?}", TREE_FEATURES - device.features()));
+        }
 
         let target = match surface {
             Some(surface) => {
@@ -828,6 +799,12 @@ impl Renderer {
             ("LEAVES: u32", format!("{}u", crate::terrain::LEAVES)),
             ("NEEDLES: u32", format!("{}u", crate::terrain::NEEDLES)),
             ("JUNIPER: u32", format!("{}u", crate::terrain::JUNIPER)),
+            // (The trees chosen on the graphics card: choose.wgsl.)
+            ("TREES_BAKED: u32", format!("{}u", crate::bake::count())),
+            ("TREE_MESHES: u32", format!("{}u", crate::choose::meshes())),
+            ("TREE_SQUARE: f32", format!("{:?}", crate::forest::TILE as f32)),
+            ("TREE_KEPT: f32", format!("{:?}", crate::forest::KEPT as f32)),
+            ("FAR_PIXELS: f32", format!("{:?}", crate::bake::FAR_PIXELS)),
             ("BIRCH_LEAVES: u32", format!("{}u", crate::terrain::BIRCH_LEAVES)),
             ("GINKGO_LEAVES: u32", format!("{}u", crate::terrain::GINKGO_LEAVES)),
             ("MAPLE_LEAVES: u32", format!("{}u", crate::terrain::MAPLE_LEAVES)),
@@ -839,7 +816,9 @@ impl Renderer {
             ("PINE_BARK: u32", format!("{}u", crate::terrain::PINE_BARK)),
             ("GINKGO_BARK: u32", format!("{}u", crate::terrain::GINKGO_BARK)),
         ];
-        let shared = numbers.iter().map(|(name, value)| format!("const {name} = {value};\n")).collect::<String>() + concat!(include_str!("shaders/globals.wgsl"), include_str!("shaders/seasons.wgsl"), include_str!("shaders/air.wgsl"), include_str!("shaders/leaves.wgsl"), include_str!("shaders/rays.wgsl"));
+        let told = numbers.iter().map(|(name, value)| format!("const {name} = {value};\n")).collect::<String>();
+        let choose = crate::choose::Chooser::new(&device, &told);
+        let shared = told + concat!(include_str!("shaders/globals.wgsl"), include_str!("shaders/seasons.wgsl"), include_str!("shaders/air.wgsl"), include_str!("shaders/leaves.wgsl"), include_str!("shaders/rays.wgsl"));
         let shader = |label, source: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl((shared.clone() + source).into()) });
         let module = shader("mesh", include_str!("shaders/mesh.wgsl"));
         let voxels_module = shader("voxels", include_str!("shaders/voxels.wgsl"));
@@ -1015,15 +994,15 @@ impl Renderer {
         });
         let targets = Targets::new(&device, &first_rays, &light, &blit, &hud, &taa, &taa_told, &meter, &fall, &cover, &crowns, &sky, &layers(&ground), &detail, width, height, SHADOWS[SHADOWS_AT_FIRST].1);
         let timer = device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| Timer {
-            set: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("pass timers"), ty: wgpu::QueryType::Timestamp, count: 6 }),
-            resolve: buffer(&device, "timer resolve", 48, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
-            read: buffer(&device, "timer read", 48, wgpu::BufferUsages::MAP_READ),
+            set: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("pass timers"), ty: wgpu::QueryType::Timestamp, count: 8 }),
+            resolve: buffer(&device, "timer resolve", 64, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
+            read: buffer(&device, "timer read", 64, wgpu::BufferUsages::MAP_READ),
             state: Arc::new(AtomicU8::new(0)),
             ns_per_tick: queue.get_timestamp_period(),
-            ms: [0.0; 3],
+            ms: [0.0; 4],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), width, height }
     }
 
     /// The window has changed size.
@@ -1082,30 +1061,43 @@ impl Renderer {
         self.meshes_to_send.add(&self.queue, &self.slabs[slab].0, at as u64, parts);
     }
 
-    /// Puts a level of a baked tree on the graphics card: its wood, its leaf cards and its masses, each its vertices and its indices as bake.rs wrote them.
-    pub fn upload_tree(&mut self, parts: [(&[u8], &[u8]); 3]) -> TreeMesh {
-        let mut made = TreeMesh { parts: [None; 3] };
-        for (part, (verts, idx)) in made.parts.iter_mut().zip(parts) {
-            if idx.is_empty() {
-                continue;
-            }
-            let (slab, at) = self.room((verts.len() + idx.len()) as u32);
-            self.gather(slab, at, &[verts, idx]);
-            *part = Some(Part { slab, at, vertex_bytes: verts.len() as u32, indices: idx.len() as u32 / 4, place_only: false });
-        }
-        made
+    /// Puts level `which` of a baked tree on the graphics card (choose.rs).
+    pub fn upload_tree(&mut self, which: u32, parts: [(&[u8], &[u8]); 3]) -> TreeMesh {
+        self.choose.upload_tree(&self.device, &self.queue, which, parts)
     }
 
-    /// Puts a square's plants on the graphics card (there is one at the least), in one of the slabs (`upload`).
+    pub fn free_tree(&mut self, which: u32, mesh: TreeMesh) {
+        self.choose.free_tree(&self.queue, which, mesh);
+    }
+
+    /// Puts a square's plants on the graphics card (there is one at the least: choose.rs).
     pub fn upload_plants(&mut self, plants: &[Plant]) -> Plants {
-        let bytes: &[u8] = bytemuck::cast_slice(plants);
-        let (slab, at) = self.room(bytes.len() as u32);
-        self.gather(slab, at, &[bytes]);
-        Plants { slab, at, count: plants.len() as u32 }
+        self.choose.upload_plants(&self.device, &self.queue, plants)
     }
 
     pub fn free_plants(&mut self, plants: Plants) {
-        self.slabs[plants.slab].1.give(plants.at, plants.count * size_of::<Plant>() as u32);
+        self.choose.free_plants(plants);
+    }
+
+    /// The baked trees, as the shader that chooses the frame's is told of them.
+    pub fn tree_heads(&mut self, heads: &[crate::choose::TreeHead]) {
+        self.choose.heads(&self.queue, heads);
+    }
+
+    /// The frame's squares of trees (`Chooser::frame`).
+    pub fn trees(&mut self, told: crate::choose::Frame, jobs: &[crate::choose::Job], squares: &[(u32, u32)], forest_frame: u64) {
+        self.choose.frame(&self.device, &self.queue, told, jobs, squares, forest_frame);
+    }
+
+    /// How many bytes the trees' buffers take (`Chooser::bytes`).
+    pub fn tree_bytes(&self) -> (u64, u64) {
+        self.choose.bytes()
+    }
+
+    /// What the frames' trees came to, the latest that has come back since this was last asked (`Chooser::report`).
+    pub fn tree_report(&mut self) -> Option<crate::choose::Report> {
+        let _ = self.device.poll(wgpu::PollType::Poll);
+        self.choose.report()
     }
 
     /// Takes the baked trees' far pictures (bake.rs, `far`): each tree's, at every size, in the order of `bake::id`.
@@ -1138,12 +1130,6 @@ impl Renderer {
         }
         let view = texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         self.far_bind = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("far trees"), layout: &self.far_bind_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }] }));
-    }
-
-    pub fn free_tree(&mut self, mesh: TreeMesh) {
-        for part in mesh.parts.iter().flatten() {
-            self.slabs[part.slab].1.give(part.at, part.bytes() as u32);
-        }
     }
 
     /// Room for `bytes` in a slab: which, and from which byte.
@@ -1262,7 +1248,7 @@ impl Renderer {
     /// How long the graphics card spent in the mesh pass, the light pass
     /// (or the voxel view) and the display pass of the frame last measured
     /// (ms), if it can tell.
-    pub fn pass_ms(&self) -> Option<[f32; 3]> {
+    pub fn pass_ms(&self) -> Option<[f32; 4]> {
         self.timer.as_ref().map(|t| t.ms)
     }
 
@@ -1284,8 +1270,8 @@ impl Renderer {
     /// Draws those of the chunks that are in view, and `screen` over them.
     /// `windows` is each ring's window, as the grid was written for it.
     ///
-    /// And `trees`, those drawn from what was baked of them.
-    pub fn render(&mut self, view: &View, windows: &[IVec3; RINGS], draws: &[Vec<Draw>], trees: &Trees, screen: &Screen) -> Drawn {
+    /// And the trees drawn from what was baked of them, as the forest last told of them (`trees`).
+    pub fn render(&mut self, view: &View, windows: &[IVec3; RINGS], draws: &[Vec<Draw>], screen: &Screen) -> Drawn {
         let rays_apart = SHADOWS[view.shadows].1;
         if rays_apart != self.rays_apart {
             self.rays_apart = rays_apart;
@@ -1416,22 +1402,12 @@ impl Renderer {
         // mesh.wgsl). In no order, with 100 trees round the start, the
         // mesh pass was 6.8 ms; it is 3.85.
         seen.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-        let (mut instances, seen): (Vec<Instance>, Vec<&ChunkMesh>) = seen.into_iter().map(|(_, instance, mesh)| (instance, mesh)).unzip();
-        // (The trees after the chunks.)
-        let chunks = instances.len() as u32;
-        if !view.voxels {
-            instances.extend_from_slice(trees.standing);
-            drawn.far = trees.far.len() + trees.squares.iter().map(|plants| plants.count as usize).sum::<usize>();
-            drawn.triangles += trees.meshes.iter().map(|tree| tree.mesh.indices() as usize / 3 * tree.standing.len()).sum::<usize>() + 2 * drawn.far;
-            drawn.trees = trees.standing.len();
-        }
-        // (And after those the plants drawn as their far pictures.)
-        let (bytes, far): (&[u8], &[u8]) = (bytemuck::cast_slice(&instances), bytemuck::cast_slice(trees.far));
-        if self.instances.size() < (bytes.len() + far.len()) as u64 {
-            self.instances = buffer(&self.device, "instances", (bytes.len() + far.len()).next_power_of_two() as u64, wgpu::BufferUsages::VERTEX);
+        let (instances, seen): (Vec<Instance>, Vec<&ChunkMesh>) = seen.into_iter().map(|(_, instance, mesh)| (instance, mesh)).unzip();
+        let bytes: &[u8] = bytemuck::cast_slice(&instances);
+        if self.instances.size() < bytes.len() as u64 {
+            self.instances = buffer(&self.device, "instances", bytes.len().next_power_of_two() as u64, wgpu::BufferUsages::VERTEX);
         }
         self.queue.write_buffer(&self.instances, 0, bytes);
-        self.queue.write_buffer(&self.instances, bytes.len() as u64, far);
 
         let encode = match &self.target {
             Target::Window { config, .. } => config.format.remove_srgb_suffix() == config.format,
@@ -1444,6 +1420,9 @@ impl Renderer {
             _ => unreachable!("a window's frame was taken above"),
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        if !view.voxels {
+            self.choose.encode(&self.device, &mut encoder, self.timer.as_ref().map(|t| &t.set));
+        }
         {
             // (Cleared to nothing: the sky.)
             let cleared = |view| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } });
@@ -1472,26 +1451,9 @@ impl Renderer {
                     pass.draw_indexed(0..part.indices, 0, i as u32..i as u32 + 1);
                 }
             }
-            // The baked trees: of each mesh its wood, its leaf cards and its masses, as many times as it stands.
-            for tree in trees.meshes.iter().filter(|_| !view.voxels) {
-                for (which, part) in tree.mesh.parts.iter().enumerate().filter_map(|(which, part)| Some((which, part.as_ref()?))) {
-                    pass.set_pipeline([&self.wood_pipeline, &self.cards_pipeline, &self.pipeline][which]);
-                    let (slab, from, indices) = (&self.slabs[part.slab].0, part.at as u64, (part.at + part.vertex_bytes) as u64);
-                    pass.set_vertex_buffer(0, slab.slice(from..indices));
-                    pass.set_index_buffer(slab.slice(indices..indices + part.indices as u64 * 4), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..part.indices, 0, chunks + tree.standing.start..chunks + tree.standing.end);
-                }
-            }
-            // And those far off, each a square with its picture.
-            if let Some(pictures) = self.far_bind.as_ref().filter(|_| drawn.far > 0) {
-                pass.set_pipeline(&self.far_pipeline);
-                pass.set_bind_group(1, pictures, &[]);
-                pass.set_vertex_buffer(0, self.instances.slice(bytes.len() as u64..));
-                pass.draw(0..4, 0..trees.far.len() as u32);
-                for plants in &trees.squares {
-                    pass.set_vertex_buffer(0, self.slabs[plants.slab].0.slice(plants.at as u64..));
-                    pass.draw(0..4, 0..plants.count);
-                }
+            // The baked trees: as meshes, of all their levels the wood, then the leaf cards, then the masses; and those far off, each a square with its picture.
+            if !view.voxels {
+                self.choose.draw(&mut pass, [&self.wood_pipeline, &self.cards_pipeline, &self.pipeline], &self.far_pipeline, self.far_bind.as_ref());
             }
         }
         if view.occlusion && !view.voxels {
@@ -1571,11 +1533,12 @@ impl Renderer {
         // Ask for this frame's pass times, unless an earlier request is still on its way back.
         let timed = self.timer.as_ref().filter(|t| t.state.load(Ordering::Acquire) == 0);
         if let Some(t) = timed {
-            encoder.resolve_query_set(&t.set, 0..6, &t.resolve, 0);
-            encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.read, 0, 48);
+            encoder.resolve_query_set(&t.set, 0..8, &t.resolve, 0);
+            encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.read, 0, 64);
         }
         self.queue.submit([encoder.finish()]);
         self.reduce.submitted();
+        self.choose.sent();
         if let Some(t) = timed {
             t.state.store(1, Ordering::Release);
             let state = t.state.clone();

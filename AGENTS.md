@@ -321,6 +321,14 @@ makes no surface from a tree but its roots, which it lays on its own
 ground. How far the rings reach (`--rings`) changes nothing of what is
 baked: it only says how far off each level is drawn.
 
+What each plant is drawn as, frame by frame, the graphics card works out
+(`choose.rs`, `choose.wgsl`): the program sends the squares of plants
+once, and each frame says which squares to go through; it reads back
+which levels of which trees were wanted, and reads those from the store.
+Do not bring that back to the processor plant by plant: it was 0.41 ms a
+frame over a wood, and 2.54 ms with every tree a mesh down to 4 pixels,
+against 0.12 and 0.10 ms now.
+
 The rays go through the land's octrees and never through a mesh, so the
 land holds the baked trees in its octrees all the same, and they cast
 their shadows, shelter the ground from the snow and drop their leaves on

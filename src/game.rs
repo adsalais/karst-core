@@ -616,10 +616,16 @@ impl Game {
             }
             let half = (FOV_Y * 0.5).tan();
             let aspect = r.width as f32 / r.height as f32;
-            forest.frame(r, self.eye, forward, (half * (1.0 + aspect * aspect).sqrt()).atan(), r.height as f64 / (2.0 * half as f64));
+            let shown = !(self.bare && self.viewer.is_none()) && !self.voxels;
+            forest.frame(r, self.eye, forward, (half * (1.0 + aspect * aspect).sqrt()).atan(), r.height as f64 / (2.0 * half as f64), shown);
         }
-        let trees = self.forest.as_ref().filter(|_| !(self.bare && self.viewer.is_none())).map_or(Default::default(), |forest| forest.draws());
-        self.drawn = r.render(&view, &self.streamer.windows, draws, &trees, &screen);
+        self.drawn = r.render(&view, &self.streamer.windows, draws, &screen);
+        // (The trees as the graphics card last told of them: a frame or two before.)
+        if let Some(forest) = self.forest.as_ref().filter(|_| !self.voxels) {
+            let (trees, far, triangles) = forest.shown();
+            (self.drawn.trees, self.drawn.far) = (trees, far);
+            self.drawn.triangles += triangles;
+        }
         self.drawn
     }
 }
