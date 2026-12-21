@@ -31,6 +31,41 @@ fn through_leaves(cm: f32) -> f32 {
     return max(pow(1.0 - LEAF_COVER * (1.0 - LEAF_LETS), cm / LEAF_LAYER), LEAF_LEAST);
 }
 
+// A mass of foliage is lit as the leaves it stands for (`fs` in
+// mesh.wgsl), and they face every way, each lit from whichever side
+// the light comes from: of the sun's light, what a leaf gets on
+// average, and as much of the sky's as they get. Over each species'
+// leaf cards, at every height of the sun, 0.45 to 0.54 of the sun and
+// 0.67 to 0.73 of the sky (as `sky_on` in air.wgsl has it). (Lit by
+// the way it faced, a mass got no sun where it faced away from it, and
+// with the sun behind them the crowns past 70 m were dark lumps where
+// nearer ones were lit sprays. Of the crowns 56 to 113 m off, drawn by
+// the ring of 16 cm as their cards alone or as their mass alone, the
+// mean level at 1289 x 721 was 60.6 and 56.1 with the sun behind them,
+// and is 64.3 and 66.2; with the sun behind the camera 87.8 and 88.4,
+// now 86.1 and 86.4. From above at noon, 82.7 and 84.9, now 82.4 and
+// 83.7: there a far crown has lost its lit top and shaded sides, and
+// is flatter than its cards, which show the gaps between them. With a
+// share of the way it faces kept, 1 + 0.25 or 0.5 times its cosine to
+// the sun, it was as far from its cards with the sun behind it, lighter
+// than them from the front and from above, and no less flat. The light
+// pass at 1920 x 1080, A B B A four times: 6.94 to 7.19 ms for 6.95 to
+// 7.38 with the sun ahead, 7.68 to 7.90 for 7.66 to 7.94 from 40 m
+// higher, 6.00 to 6.17 for 5.96 to 6.07 with the sun behind. And the
+// crowns crawl less: the camera going 1 cm aside a frame, 8.2 and 8.8
+// pixels changed by more than 24 levels from one frame to the next from
+// 300 m up, for 13.2 and 13.5, and 62.0 and 62.7 from the ground, for
+// 74.9 and 79.8.)
+const MASS_SUN: f32 = 0.5;
+const MASS_SKY: f32 = 0.7;
+
+// Whether what the mesh pass drew at a pixel is a mass of foliage: foliage
+// that is not a leaf card. `place`: the place's fourth number (after
+// its point, a leaf card's own number: see `Drawn` in mesh.wgsl).
+fn is_mass(place: f32, material: u32) -> bool {
+    return is_foliage(material) && u32(fract(place) * AXIS_IN_PLACE + 0.5) == 0u;
+}
+
 // The leaves on a card, drawn as Karst draws them: mesh.wgsl draws them,
 // and light.wgsl their shadows.
 

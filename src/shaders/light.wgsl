@@ -368,7 +368,9 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         n = found.faces;
     }
     // (No ray where no light would come: the moon under the horizon, a new moon.)
-    var sunlight = max(dot(n, globals.sun.xyz), 0.0) * f32(sun_color().b > 0.0);
+    // (A mass of foliage is lit as the leaves it stands for, facing every way: `MASS_SUN`.)
+    let mass = is_mass(drawn.w, u32(surface.w));
+    var sunlight = select(max(dot(n, globals.sun.xyz), 0.0), MASS_SUN, mass) * f32(sun_color().b > 0.0);
     if (sunlight > 0.0) {
         // The sun's light is known for one pixel in four, or in as many
         // as the shadows' quality says (first.wgsl).
@@ -637,8 +639,9 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         wet = globals.wx[1].y * smoothstep(-1.0, 1.0, cold) * (1.0 - snowy) * rained;
         colour *= 1.0 - 0.38 * wet;
     }
-    // (The ray was sent, or not, by the way the mesh faces; the light it brings falls on the finer relief.)
-    sunlight *= max(dot(relief, globals.sun.xyz), 0.0) / max(dot(n, globals.sun.xyz), 1e-3) * look.sun;
+    // (The ray was sent, or not, by the way the mesh faces; the light it brings falls on the finer relief. A mass's
+    // leaves face every way, and it was sent for it whichever way it faces.)
+    sunlight *= select(max(dot(relief, globals.sun.xyz), 0.0) / max(dot(n, globals.sun.xyz), 1e-3), 1.0, mass) * look.sun;
     // (The clouds' shadows move over the ground.)
     sunlight *= cloud_shadow(at.xz, cam_alt() + at.y);
     let rd = at.xyz / far;
@@ -665,5 +668,5 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         let reaching = sunlight / max(dot(relief, globals.sun.xyz), 1e-3);
         shine += sun_color() * reaching * max(sun_glint(facing, -rd, globals.sun.xyz, rough) - sun_glint(facing, -rd, globals.sun.xyz, DRY_ROUGH), 0.0);
     }
-    return vec4<f32>(struck(shown(exposure() * under_clouds(fogged(lit(colour, n * turned, relief * turned, sunlight, open) + shine, rd, far), rd, far, fc.xy)), rd, far), 1.0);
+    return vec4<f32>(struck(shown(exposure() * under_clouds(fogged(lit_by(colour, sunlight, open * select(sky_on(n * turned, relief * turned), MASS_SKY, mass)) + shine, rd, far), rd, far, fc.xy)), rd, far), 1.0);
 }

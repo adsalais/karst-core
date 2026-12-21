@@ -171,6 +171,12 @@ fn sun_glint(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, rough: f32) -> f32 {
 // `sunlight` of the main light (0 to 1). `relief`: the way its finer
 // relief faces there (`n` where there is none).
 fn lit(colour: vec3<f32>, n: vec3<f32>, relief: vec3<f32>, sunlight: f32, open: f32) -> vec3<f32> {
+    return lit_by(colour, sunlight, open * sky_on(n, relief));
+}
+
+// The light off a surface of colour `colour` that gets `sunlight` of the
+// main light and `sky` of the sky's (`sky_on`, and how open it is).
+fn lit_by(colour: vec3<f32>, sunlight: f32, sky: f32) -> vec3<f32> {
     // The sky's light is a plain tint: the sky overhead and the sky low
     // down away from the sun, half and half, more of it on what faces up.
     let low = normalize(vec3<f32>(-globals.sun.x, 0.3, -globals.sun.z));
@@ -179,6 +185,12 @@ fn lit(colour: vec3<f32>, n: vec3<f32>, relief: vec3<f32>, sunlight: f32, open: 
     // traces: a share of the main light, by how high it stands and how
     // much of it the clouds let through.
     let sent_back = sun_color() * max(globals.sun.y, 0.0) * globals.wx[3].w * SENT_BACK;
+    return colour * (sun_color() * sunlight + (sky_light + sent_back) * sky);
+}
+
+// How much of the sky's light falls on a surface facing `n`, its finer
+// relief facing `relief` (0 to 1.6): more on what faces up.
+fn sky_on(n: vec3<f32>, relief: vec3<f32>) -> f32 {
     // The relief shows in the shade too: the sky is brighter on the
     // sun's side, and so is the land that sends light back, so that
     // light comes more from half way between the zenith and the sun,
@@ -194,7 +206,7 @@ fn lit(colour: vec3<f32>, n: vec3<f32>, relief: vec3<f32>, sunlight: f32, open: 
     let grain = clamp(1.0 + dot(relief - n, lighter), 0.4, 1.6);
     // (And what faces away from there gets less of it: a trunk's far side is darker.)
     let side = mix(0.7, 1.0, smoothstep(-0.3, 0.7, dot(n, lighter)));
-    return colour * (sun_color() * sunlight + (sky_light + sent_back) * open * (0.5 + 0.5 * n.y) * grain * side);
+    return (0.5 + 0.5 * n.y) * grain * side;
 }
 
 // The colour shown of that surface, `far` cm away toward `toward`.

@@ -1323,10 +1323,13 @@ Update this list with each piece.
   and every ring to 16 cm draws some of the same ones (`Card::in_ring`:
   all at 4 cm and finer, half at 8 cm, a quarter at 16 cm, larger by as
   much). The mass is only the room they fill: it is not drawn near, it
-  fades in where the cards dissolve by the size of a pixel (`LEAVES_GO`)
+  fades in as the cards dissolve by the size of a pixel (`LEAVES_GO`),
+  only past where the ring of 16 cm takes a tree over from the ring of
+  8 cm, which has none (`MASS_IN` in mesh.wgsl), and is
   whole (Karst's ragged outline, cut out of it, showed the sky here:
-  back faces are not drawn) and lit as its leaves are, leaning out and
-  up, with their mean tint, and the rings finer than 16 cm make no
+  back faces are not drawn) and lit as its leaves are, which face every
+  way, not by the way it faces (`MASS_SUN` in leaves.wgsl), with their
+  mean tint, and the rings finer than 16 cm make no
   triangles of it (`land::Column::draws_foliage`). To a ray toward the
   sun foliage is not a wall: the light gets through, less with depth
   (`through_leaves` in leaves.wgsl), so the leaves inside a mass are lit
