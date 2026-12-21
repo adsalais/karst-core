@@ -821,10 +821,22 @@ fn in_window(windows: &[IVec3; RINGS], width: i32, l: usize, cx: i32, cz: i32) -
 /// were. `open`, of each ring, kept from one time to the next: the cubes
 /// whose eight are in their place, or that are not there themselves, and
 /// so all the cubes those are in.
-fn marks(windows: &[IVec3; RINGS], width: i32, there: &[Vec<There>; RINGS], first: usize, open: &mut [Vec<Heights>; RINGS]) -> [Vec<(Heights, Heights)>; RINGS] {
-    let mut marks: [Vec<_>; RINGS] = Default::default();
+///
+/// Of the rings before `first`, one is gone through only if what it is
+/// worked out from has changed: its own columns or the next finer ring's
+/// (`changed`: those, or the windows, `moved`), the next coarser ring's
+/// window, or what that ring leaves open. The others are none: as they
+/// were. (All of them, flying over a wood, 0.12 ms a frame.)
+fn marks(windows: &[IVec3; RINGS], width: i32, there: &[Vec<There>; RINGS], first: usize, moved: [bool; RINGS], changed: [bool; RINGS], open: &mut [Vec<Heights>; RINGS]) -> [Option<Vec<(Heights, Heights)>>; RINGS] {
+    let mut marks: [Option<Vec<_>>; RINGS] = Default::default();
     let columns = || (0..width).flat_map(|z| (0..width).map(move |x| (x, z)));
+    // (Whether the ring after this one leaves other cubes open than it did.)
+    let mut opened_anew = false;
     for l in (0..=first).rev() {
+        if !(l == first || opened_anew || changed[l] || (l > 0 && changed[l - 1]) || (l + 1 < RINGS && moved[l + 1])) {
+            opened_anew = false;
+            continue;
+        }
         let window = windows[l];
         // Which cubes are cut: their eight are all there.
         let split = |(x, z): (i32, i32)| {
@@ -844,7 +856,7 @@ fn marks(windows: &[IVec3; RINGS], width: i32, there: &[Vec<There>; RINGS], firs
         let cut: Vec<Heights> = columns().map(split).collect();
         // (A cube with all those round it cut too, in its own column.)
         let within: Vec<Heights> = cut.iter().map(|cut| cut & cut << 1 & cut >> 1).collect();
-        let mut opened = Vec::with_capacity(cut.len());
+        let (mut opened, mut marked) = (Vec::with_capacity(cut.len()), Vec::with_capacity(cut.len()));
         for (i, (x, z)) in columns().enumerate() {
             let reached = if l + 1 == RINGS {
                 Heights::MAX
@@ -857,9 +869,11 @@ fn marks(windows: &[IVec3; RINGS], width: i32, there: &[Vec<There>; RINGS], firs
                 let round = (0..9).map(|n| in_window(windows, width, l, window.x + x + n % 3 - 1, window.z + z + n / 3 - 1).map_or(0, |at| within[at]));
                 behind &= !round.fold(Heights::MAX, |all, one| all & one);
             }
-            marks[l].push((drawn, behind));
+            marked.push((drawn, behind));
         }
+        opened_anew = open[l] != opened;
         open[l] = opened;
+        marks[l] = Some(marked);
     }
     marks
 }
@@ -1433,8 +1447,10 @@ impl Streamer {
         let width = *width;
         let Some(coarsest) = (0..RINGS).rev().find(|&l| moved[l] || changed.iter().any(|changed| changed.0 == l)) else { return };
         let first = (coarsest + 1).min(RINGS - 1);
-        let now = self::marks(windows, width, there, first, open);
+        let of = |l: usize| changed.partition_point(|changed| changed.0 < l)..changed.partition_point(|changed| changed.0 <= l);
+        let now = self::marks(windows, width, there, first, moved, std::array::from_fn(|l| moved[l] || !of(l).is_empty()), open);
         for (l, now) in now.into_iter().enumerate().take(first + 1) {
+            let Some(now) = now else { continue };
             let of_ring = changed.partition_point(|changed| changed.0 < l)..changed.partition_point(|changed| changed.0 <= l);
             if !moved[l] && of_ring.is_empty() && now == marks[l] {
                 continue;
@@ -1545,7 +1561,7 @@ mod tests {
             let at = |l: usize, c: IVec3| in_window(&windows, WIDTH, l, c.x, c.z).filter(|_| (0..WIDTH).contains(&(c.y - windows[l].y))).map(|i| (i, c.y - windows[l].y));
             let is_there = |l, c| at(l, c).is_some_and(|(i, y)| there[l][i].all >> y & 1 == 1);
             let is_cut = |l: usize, c: IVec3| l > 0 && at(l, c).is_some() && (0..8).all(|n| is_there(l - 1, 2 * c + IVec3::new(n & 1, n >> 1 & 1, n >> 2)));
-            let marks = marks(&windows, WIDTH, &there, RINGS - 1, &mut Default::default());
+            let marks = marks(&windows, WIDTH, &there, RINGS - 1, [true; RINGS], [true; RINGS], &mut Default::default()).map(Option::unwrap);
             for l in 0..RINGS {
                 for (i, y) in (0..(WIDTH * WIDTH) as usize).flat_map(|i| (0..WIDTH).map(move |y| (i, y))).filter(|&(i, y)| there[l][i].mesh >> y & 1 == 1) {
                     let cube = windows[l] + IVec3::new(i as i32 % WIDTH, y, i as i32 / WIDTH);
