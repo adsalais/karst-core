@@ -1530,8 +1530,11 @@ impl Renderer {
             let late_args: Vec<[u32; 5]> = late_parts.iter().map(|part| { let mut args = part.2; if a_call_each { args[4] = 0; } args }).collect();
             let bounds: Vec<[[f32; 4]; 2]> = late_parts.iter().map(|part| part.3).collect();
             let (bytes, boxes): (&[u8], &[u8]) = (bytemuck::cast_slice(&late_args), bytemuck::cast_slice(&bounds));
+            // (Each by its own size: rounded up apart, one may have room where the other has not.)
             if self.late_draws.size() < bytes.len() as u64 {
                 self.late_draws = buffer(&self.device, "chunk draws, late", bytes.len().next_power_of_two() as u64, wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::STORAGE);
+            }
+            if self.late_boxes.size() < boxes.len() as u64 {
                 self.late_boxes = buffer(&self.device, "chunks' boxes, late", boxes.len().next_power_of_two() as u64, wgpu::BufferUsages::STORAGE);
             }
             self.queue.write_buffer(&self.late_draws, 0, bytes);
