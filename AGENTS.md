@@ -1119,7 +1119,9 @@ Update this list with each piece.
   be 0 wide): ask `rings::reach` and `rings::wide`. What has to look the
   same on both sides of a hand-over goes by how far a place is between
   the two rings' ends (`crown_pixel` in mesh.wgsl), not by how wide a
-  pixel is there. The rings can change while the game runs (the player's
+  pixel is there: so do the woods drawn on the grass past the last ring
+  of trees, which take over from that ring's trees' shade over the whole
+  of it (`woods_share` in light.wgsl). The rings can change while the game runs (the player's
   detail slider: `Game::set_detail`, `Streamer::refit`), so nothing may
   work out a size from them once and keep it: how wide the windows are is
   sent to the shaders with each frame. What the rings still show stays

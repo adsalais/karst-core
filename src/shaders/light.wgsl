@@ -214,6 +214,26 @@ const SHADE_SHIFT: u32 = 20u;
 const SHADE_GRID: i32 = 1 << SHADE_SHIFT;
 const SHADE_SEAM: f32 = 2000.0;
 
+// How much a place `far` cm from the camera is drawn as the woods on
+// the grass of the land past the trees are (`far_wood` in
+// materials.wgsl), 0 to 1: none of it where the last ring with trees
+// begins, all of it where that ring ends, which is where the woods take
+// over from it; and the trees' shade on the sun's light (`leaf_shade`)
+// goes as much. That ring's crowns, in cells of 2.56 m, are blurred
+// into one another, and the shade of a wood was in blots, darker than
+// the woods on the grass past it: from 1200 m up a dark ring round the
+// camera, ending on a line. (There, at 1280 x 720, the green of that
+// ring was 85.0 on average, and 88.6 drawn as the woods are; now 89.3.
+// The shade alone gone, with no woods for it, 94.1. Both looks are
+// worked out for the grass that has some of each: a light pass of 7.06
+// to 7.18 ms for 6.51 to 6.55 from 1200 m up, 5.34 to 5.40 for 5.06 to
+// 5.16 from 300 m, at 1920 x 1080; from the ground the same.)
+fn woods_share(far: f32) -> f32 {
+    let last = max(WOODS_FROM, 2u) - 1u;
+    let starts = globals.eye_in_window[last - 1u].w;
+    return smoothstep(starts, max(globals.eye_in_window[last].w, starts + 1.0), far);
+}
+
 // The leaves' shadows at a point `at` from the camera.
 //
 // Their pattern is not worked out from the world's origin, where a point
@@ -229,7 +249,9 @@ const SHADE_SEAM: f32 = 2000.0;
 // it is what it was. (Seen with squares of 10 m and a seam of 1.5 m:
 // no edge in the picture, and the picture differs from the one without
 // a seam in bands along the edges only.)
-fn leaf_shade(cm: f32, begins: f32, needles: bool, at: vec3<f32>) -> f32 {
+fn leaf_shade(foliage: f32, begins: f32, needles: bool, at: vec3<f32>) -> f32 {
+    // (Where the woods drawn on the grass take over, less and less of it: see `woods_share`.)
+    let cm = foliage * (1.0 - woods_share(length(at)));
     if (cm <= 0.0) {
         return 1.0;
     }
@@ -519,7 +541,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     if (material == LAND || material == FAR_LAND) {
         material = ground_kind(base, here, at.xz, far * globals.up.w);
     }
-    let look = look_of(material, base, here, n, far, -at.xyz / far, far * globals.up.w, axis, ring >= WOODS_FROM);
+    let look = look_of(material, base, here, n, far, -at.xyz / far, far * globals.up.w, axis, select(woods_share(far), 1.0, ring >= WOODS_FROM));
     // The sky's light: by the foliage over it.
     let here_whole = vec3<i32>(floor(here));
     let open = sky_light(at.xyz, base.xz + here_whole.xz, here.xz - vec2<f32>(here_whole.xz), cam_alt() + at.y);

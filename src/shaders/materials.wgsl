@@ -779,7 +779,9 @@ fn far_grove(base: vec2<i32>, local: vec2<f32>, seed: u32) -> f32 {
 // Where the woods are, how thick and of what, is the rule the trees
 // themselves stand by (`tree_at`, `species_at`, `ground_for_tree` in
 // trees.rs), from the numbers the program sends: where a ring of
-// trees hands over to this, a wood stays where it was.
+// trees hands over to this, a wood stays where it was. And the last
+// ring of trees has them more and more, out to where it ends
+// (`woods_share` in light.wgsl): there it looks as this does.
 //
 // The crowns are the high places of a noise, lumps `CROWN` cm wide in
 // groups four times as wide, as many of them as cover the ground as
@@ -910,13 +912,23 @@ fn far_wood(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, wide: f32
     return Look(mix(grass, foliage / left * mix(CROWN_EDGE, 1.0, top), crown), normalize(n - (tilt - n * dot(tilt, n))), mix(1.0, reached, here));
 }
 
-// (`woods`: the place is too far for the land's trees to be drawn, and its grass has the woods on it.)
-fn look_of(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, eye: vec3<f32>, pixel: f32, axis: u32, woods: bool) -> Look {
+// (`woods`: how much its grass has the woods on it, 1 where the place is too far for the land's trees to be drawn: `woods_share` in light.wgsl.)
+fn look_of(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, eye: vec3<f32>, pixel: f32, axis: u32, woods: f32) -> Look {
     // (A surface seen at a slant: its pixels are longer.)
     let wide = pixel / sqrt(max(dot(n, eye), 0.08));
-    if (m == 1u && woods) {
+    if (m == 1u && woods >= 1.0) {
         return far_wood(base, local, n, far, wide);
     }
+    let own = own_look(m, base, local, n, far, eye, pixel, axis, wide);
+    if (m == 1u && woods > 0.0) {
+        let wood = far_wood(base, local, n, far, wide);
+        return Look(mix(own.colour, wood.colour, woods), normalize(mix(own.normal, wood.normal, woods)), mix(own.sun, wood.sun, woods));
+    }
+    return own;
+}
+
+// The look of what is there, but for the woods on the grass.
+fn own_look(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, eye: vec3<f32>, pixel: f32, axis: u32, wide: f32) -> Look {
     var look = Look(ground_colour(m, base, local, n, far), bumped(m, base, local, n, far, wide), 1.0);
     if (is_wood(m) && far < 6000.0) {
         return bark(m, axis, base, local, n, wide, look);
