@@ -163,8 +163,8 @@ type Place = (usize, i32, i32, i32);
 struct Cache {
     cubes: Mutex<HashMap<Place, Arc<Cube>>>,
     columns: Mutex<HashMap<Key, Arc<Column>>>,
-    /// Those of them whose land is kept (`let_go`).
-    lands: Mutex<HashSet<Key>>,
+    /// Those of them whose land is kept (`let_go`), ring by ring.
+    lands: Mutex<[HashSet<(i32, i32)>; RINGS]>,
     /// The columns being made, each held by the thread that makes it (`column`).
     making: Mutex<HashMap<Key, Arc<Mutex<()>>>>,
     /// The bytes its cubes take, and how many it may hold.
@@ -285,7 +285,7 @@ impl Cache {
             }
             *column.land.lock().unwrap() = None;
         } else {
-            self.lands.lock().unwrap().insert((l, cx, cz));
+            self.lands.lock().unwrap()[l].insert((cx, cz));
         }
         column
     }
@@ -293,7 +293,7 @@ impl Cache {
     /// The land of a column, made again if it was let go.
     fn land(&self, column: &Column, (l, cx, cz): Key) -> Arc<land::Column> {
         let again = || {
-            self.lands.lock().unwrap().insert((l, cx, cz));
+            self.lands.lock().unwrap()[l].insert((cx, cz));
             Arc::new(land::Column::new_as(l, cx, cz, self.wooded))
         };
         column.land.lock().unwrap().get_or_insert_with(again).clone()
@@ -308,11 +308,11 @@ impl Cache {
     /// chunk: 2.9 ms a frame as a flight at 30 m/s began, 23 ms after
     /// 2.5 km of it, for 1.5 and 2.1.)
     fn let_go(&self, l: usize, eye: DVec3) {
-        self.lands.lock().unwrap().retain(|key| {
-            if key.0 != l || (0..4).any(|n| rings::kept(l, key.1 + (n & 1), key.2 + (n >> 1), eye)) {
+        self.lands.lock().unwrap()[l].retain(|&(cx, cz)| {
+            if (0..4).any(|n| rings::kept(l, cx + (n & 1), cz + (n >> 1), eye)) {
                 return true;
             }
-            let column = self.columns.lock().unwrap().get(key).cloned();
+            let column = self.columns.lock().unwrap().get(&(l, cx, cz)).cloned();
             // (Held by a thread that is making it: the next time.)
             column.is_some_and(|column| column.land.try_lock().map(|mut land| *land = None).is_err())
         });
@@ -495,6 +495,51 @@ struct Chunk {
     nodes: u32,
 }
 
+/// The columns loaded, ring by ring: a ring's are gone through
+/// without the others'. (In one map, flying over a wood, going through
+/// those of the rings the camera had moved in took 0.13 ms a frame;
+/// `Streamer::follow`.)
+#[derive(Default)]
+struct Columns([HashMap<(i32, i32), Stored>; RINGS]);
+
+impl Columns {
+    fn get(&self, &(l, cx, cz): &Key) -> Option<&Stored> {
+        self.0[l].get(&(cx, cz))
+    }
+
+    fn get_mut(&mut self, &(l, cx, cz): &Key) -> Option<&mut Stored> {
+        self.0[l].get_mut(&(cx, cz))
+    }
+
+    fn contains_key(&self, &(l, cx, cz): &Key) -> bool {
+        self.0[l].contains_key(&(cx, cz))
+    }
+
+    fn insert(&mut self, (l, cx, cz): Key, stored: Stored) -> Option<Stored> {
+        self.0[l].insert((cx, cz), stored)
+    }
+
+    fn entry(&mut self, (l, cx, cz): Key) -> std::collections::hash_map::Entry<'_, (i32, i32), Stored> {
+        self.0[l].entry((cx, cz))
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (Key, &Stored)> {
+        self.0.iter().enumerate().flat_map(|(l, ring)| ring.iter().map(move |(&(cx, cz), stored)| ((l, cx, cz), stored)))
+    }
+
+    fn values(&self) -> impl Iterator<Item = &Stored> {
+        self.0.iter().flat_map(|ring| ring.values())
+    }
+
+    fn values_mut(&mut self) -> impl Iterator<Item = &mut Stored> {
+        self.0.iter_mut().flat_map(|ring| ring.values_mut())
+    }
+
+    fn len(&self) -> usize {
+        self.0.iter().map(HashMap::len).sum()
+    }
+}
+
 /// What is loaded of a column: its first chunk and how many it has, and those of them that are loaded.
 struct Stored {
     first: i32,
@@ -656,7 +701,7 @@ pub struct Streamer {
     /// Where the camera was when each ring's columns were last gone through.
     last: [DVec3; RINGS],
     eye: DVec3,
-    columns: HashMap<Key, Stored>,
+    columns: Columns,
     /// The columns asked for and not yet received.
     asked: HashSet<Key>,
     space: Space,
@@ -839,7 +884,7 @@ impl Streamer {
             std::thread::Builder::new().name("land".into()).spawn(move || work(shared, send)).expect("a thread to make the land");
         }
         // (No window yet: the first `set_camera` asks for everything.)
-        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [DVec3::INFINITY; RINGS], eye: DVec3::ZERO, columns: HashMap::new(), asked: HashSet::new(), space: Space { free: vec![(0, nodes() as u32)] }, changed: HashSet::new(), stale: [true; RINGS], meshing: Vec::new(), grids: Default::default(), there: Default::default(), marks: Default::default(), open: Default::default(), drawn: Default::default(), left_out: 0, parked: HashMap::new(), parked_bytes: 0, parked_room, remade: HashMap::new(), ranges: HashMap::new(), gone: Vec::new(), sent: 0, found: 0 }
+        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [DVec3::INFINITY; RINGS], eye: DVec3::ZERO, columns: Columns::default(), asked: HashSet::new(), space: Space { free: vec![(0, nodes() as u32)] }, changed: HashSet::new(), stale: [true; RINGS], meshing: Vec::new(), grids: Default::default(), there: Default::default(), marks: Default::default(), open: Default::default(), drawn: Default::default(), left_out: 0, parked: HashMap::new(), parked_bytes: 0, parked_room, remade: HashMap::new(), ranges: HashMap::new(), gone: Vec::new(), sent: 0, found: 0 }
     }
 
     /// Brings what is loaded to where the camera is: drops the columns no
@@ -878,20 +923,22 @@ impl Streamer {
             last[l] = eye;
             let stays = |&(ring, cx, cz): &Key| ring != l || rings::within(l, cx, cz, eye, keep);
             // (What a ring no longer shows stays on the graphics card: `parked`.)
-            columns.retain(|key, stored| {
-                if !stays(key) {
+            columns.0[l].retain(|&(cx, cz), stored| {
+                let stays = stays(&(l, cx, cz));
+                if !stays {
                     for (cy, chunk) in stored.chunks.drain() {
-                        park((l, key.1, cy, key.2), chunk, parked, parked_bytes);
+                        park((l, cx, cy, cz), chunk, parked, parked_bytes);
                     }
-                    changed.insert(*key);
+                    changed.insert((l, cx, cz));
                 }
-                stays(key)
+                stays
             });
             queue.jobs.retain(|(key, _)| stays(key) || !asked.remove(key));
             // Of each column, the chunks the ring can show from here: it
             // loses those that are no longer kept and is asked for those
             // now wanted that it has not.
-            for (key, stored) in columns.iter_mut().filter(|(key, _)| key.0 == l) {
+            for (&(cx, cz), stored) in columns.0[l].iter_mut() {
+                let key = &(l, cx, cz);
                 let kept = rings::band(l, key.1, key.2, eye, keep);
                 for cy in stored.chunks.keys().copied().filter(|cy| !(kept.0..=kept.1).contains(cy)).collect::<Vec<_>>() {
                     let chunk = stored.chunks.remove(&cy).unwrap();
@@ -1232,7 +1279,7 @@ impl Streamer {
         let mut old = std::mem::replace(self, new);
         // (The room in the list of octrees too is as it was, until they are let go of.)
         std::mem::swap(&mut self.space, &mut old.space);
-        let shown = old.columns.drain().flat_map(|(_, stored)| stored.chunks.into_values());
+        let shown = old.columns.0.iter_mut().flat_map(|ring| ring.drain()).flat_map(|(_, stored)| stored.chunks.into_values());
         self.gone.extend(shown.chain(old.parked.drain().map(|(_, chunk)| chunk)).chain(old.remade.drain().filter_map(|(_, chunk)| chunk)).chain(old.gone.drain(..)));
     }
 
@@ -1355,7 +1402,7 @@ impl Streamer {
             Some(at)
         };
         if stale.contains(&true) {
-            for (&key, column) in columns.iter().filter(|(key, _)| stale[key.0]) {
+            for (key, column) in columns.iter().filter(|(key, _)| stale[key.0]) {
                 write(key, Some(column));
             }
         }
@@ -1406,7 +1453,7 @@ impl Streamer {
                     continue;
                 }
                 let chunk = window + IVec3::new(i as i32 % width, 0, i as i32 / width);
-                let (chunks, mut left) = (&columns[&(l, chunk.x, chunk.z)].chunks, shown | behind);
+                let (chunks, mut left) = (&columns.0[l][&(chunk.x, chunk.z)].chunks, shown | behind);
                 while left != 0 {
                     let y = left.trailing_zeros();
                     left &= left - 1;
@@ -1435,7 +1482,7 @@ impl Streamer {
     /// What is loaded of ring `l`: its chunks with a mesh, their triangles and bytes, and the numbers of its octrees.
     pub fn of_ring(&self, l: usize) -> Cost {
         let mut cost = Cost { chunks: 0, triangles: 0, bytes: 0, nodes: 0 };
-        for chunk in self.columns.iter().filter(|(key, _)| key.0 == l).flat_map(|(_, column)| column.chunks.values()) {
+        for chunk in self.columns.0[l].values().flat_map(|column| column.chunks.values()) {
             cost.nodes += chunk.nodes as u64;
             if let Some(mesh) = &chunk.mesh {
                 cost.chunks += 1;
