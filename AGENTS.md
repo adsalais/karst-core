@@ -331,6 +331,20 @@ Do not bring that back to the processor plant by plant: it was 0.41 ms a
 frame over a wood, and 2.54 ms with every tree a mesh down to 4 pixels,
 against 0.12 and 0.10 ms now.
 
+The trees and the chunks are drawn by draws the graphics card is told
+of in a buffer, each saying from which of the things drawn it starts,
+and the trees' also how many there are (`gpu::DRAW_FEATURES`). A card
+without one or both (a browser's, some phones', a Mac's for the second)
+draws them another way, and the picture is the same: the chunks a call
+each, the far squares too; the trees' meshes with the mesh in each draw's
+base vertex, their vertices and places read by the shader
+(`vs_pulled_cards` in mesh.wgsl); and without the count, as many draws
+as there are levels of trees on the card, those past the frame's empty.
+`--without first-instance,draw-count` draws so on any card: try a change
+to how the trees or the chunks are drawn that way too. (At six views,
+each way the same chunks and trees, and no more pixels apart from the
+usual way than two runs of it are.)
+
 The rays go through the land's octrees and never through a mesh, so the
 land holds the baked trees in its octrees all the same, and they cast
 their shadows, shelter the ground from the snow and drop their leaves on

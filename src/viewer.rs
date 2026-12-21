@@ -250,7 +250,7 @@ impl Show {
         let mut game = start.game();
         (game.clock, game.sliders) = (true, true);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())));
-        let renderer = Renderer::new(instance, Some(window.clone()), size.width.max(1), size.height.max(1));
+        let renderer = Renderer::new(instance, Some(window.clone()), size.width.max(1), size.height.max(1), start.without);
         let orbit = start.viewer.as_ref().expect("the viewer's start").orbit;
         Show { game, orbit, window, renderer, cursor: None, turning: false, raising: false, flying: [false; 6], drag: None, last_frame: Instant::now() }
     }

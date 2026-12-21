@@ -122,7 +122,7 @@ impl Play {
             game.set_walk(true);
         }
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())));
-        let mut renderer = Renderer::new(instance, Some(window.clone()), size.width.max(1), size.height.max(1));
+        let mut renderer = Renderer::new(instance, Some(window.clone()), size.width.max(1), size.height.max(1), start.without);
         start.settings(&mut game, &mut renderer);
         game.take_trees();
         println!("{}", title::KEYS.join("\n").to_lowercase());

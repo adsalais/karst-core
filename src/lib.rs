@@ -64,6 +64,8 @@
 //!                              two): a shape to try the world's octrees on
 //!   --cache MB --parked MB     how much the streamer's cache may hold (3000), and the chunks kept on
 //!                              the graphics card when no ring shows them (1000)
+//!   --without FEATURES         drawn as on a graphics card without them (a browser's, a phone's):
+//!                              first-instance, draw-count, or both with a comma between
 //!
 //! Without a window
 //!   --screenshot FILE          load, write a picture and leave
@@ -126,10 +128,10 @@ use std::time::{Duration, Instant};
 
 /// The value after `name` among the arguments.
 /// The options there are: those that are followed by a value, and those that are not.
-const VALUED: [&str; 41] = [
+const VALUED: [&str; 42] = [
     "--cam", "--sun", "--hour", "--month", "--weather", "--temp", "--mist", "--fog", "--rays", "--scene", "--rings", "--change-rings", "--forest", "--spacing", "--cache", "--parked",
     "--screenshot", "--width", "--height", "--frames", "--kept", "--loading", "--page", "--run", "--metres", "--brush", "--save", "--world", "--arch", "--plant",
-    "--texture", "--tree", "--orbit", "--look", "--moved", "--age", "--seed", "--snow", "--scroll", "--creep", "--shadows",
+    "--texture", "--tree", "--orbit", "--look", "--moved", "--age", "--seed", "--snow", "--scroll", "--creep", "--shadows", "--without",
 ];
 const PLAIN: [&str; 12] = ["--voxels", "--steps", "--no-taa", "--fixed-exposure", "--no-occlusion", "--overlay", "--ui", "--back", "--fly", "--dig", "--build", "--edit-world"];
 
@@ -172,6 +174,13 @@ fn numbers(args: &[String], name: &str, count: usize) -> Option<Vec<f64>> {
     Some(values.unwrap_or_else(|| refuse(format!("{name} {text}: it takes {count} numbers with commas between"))))
 }
 
+/// What `--without` names of the graphics card's draw features.
+fn without(args: &[String]) -> wgpu::Features {
+    let Some(names) = arg::<String>(args, "--without") else { return wgpu::Features::empty() };
+    let named = |name: &str| gpu::DRAW_FEATURE_NAMES.iter().find(|(known, _)| *known == name.trim()).map(|(_, feature)| *feature);
+    names.split(',').map(|name| named(name).unwrap_or_else(|| refuse(format!("--without {name}: it is first-instance or draw-count")))).fold(wgpu::Features::empty(), |all, one| all | one)
+}
+
 /// How much the streamer's cache may hold if nothing else is asked, MB.
 const CACHE_MB: usize = 3000;
 /// And how much the chunks it keeps on the graphics card when no ring shows them may take, MB.
@@ -197,6 +206,8 @@ pub struct Start {
     detail: bool,
     /// How many rays the sun's shadows are made of (which of `gpu::SHADOWS`), if it is asked for.
     shadows: Option<usize>,
+    /// What of the graphics card's draw features not to use, as on a card without them (`--without`).
+    pub without: wgpu::Features,
 }
 
 impl Start {
@@ -231,7 +242,7 @@ impl Start {
 fn picture(start: Start, args: &[String], file: &str) {
     let (width, height) = (arg(args, "--width").unwrap_or(1280), arg(args, "--height").unwrap_or(720));
     let mut game = start.game();
-    let mut r = gpu::Renderer::new(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()), None, width, height);
+    let mut r = gpu::Renderer::new(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()), None, width, height, start.without);
     start.settings(&mut game, &mut r);
     game.take_trees();
     let mut started = Instant::now();
@@ -436,7 +447,7 @@ pub fn run(viewer: bool) {
         rings::set(&wide).unwrap_or_else(|said| refuse(format!("--rings {asked}: {said}")));
     }
     let shadows = arg::<String>(&args, "--shadows").map(|asked| gpu::SHADOWS.iter().position(|named| named.0 == asked).unwrap_or_else(|| refuse(format!("--shadows {asked}: not one of {}", gpu::SHADOWS.map(|named| named.0).join(", ")))));
-    let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], cache: (arg::<usize>(&args, "--cache").unwrap_or(CACHE_MB) << 20, arg::<u64>(&args, "--parked").unwrap_or(PARKED_MB) << 20), viewer: None, resume: false, detail: false, shadows };
+    let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], cache: (arg::<usize>(&args, "--cache").unwrap_or(CACHE_MB) << 20, arg::<u64>(&args, "--parked").unwrap_or(PARKED_MB) << 20), viewer: None, resume: false, detail: false, shadows, without: without(&args) };
     if viewer {
         // (Its scene in place of the land; a clock that runs, at ten in
         // the morning, and a clear sky, if nothing else is asked.)
