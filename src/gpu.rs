@@ -364,7 +364,7 @@ pub struct Renderer {
     far_bind_layout: wgpu::BindGroupLayout,
     /// The baked trees' far pictures, once they are given (`far_trees`).
     far_bind: Option<wgpu::BindGroup>,
-    first_rays: wgpu::RenderPipeline,
+    first_rays: wgpu::ComputePipeline,
     meter: wgpu::RenderPipeline,
     /// What is overhead (cover.wgsl, and the picture its two maps are
     /// kept in); and the falling rain and snow: the finished picture
@@ -492,10 +492,9 @@ struct Targets {
     facing: wgpu::TextureView,
     depth: wgpu::TextureView,
     scene: wgpu::TextureView,
-    /// By `Renderer.rays_layer`: the light, and where it is.
-    first: [[wgpu::TextureView; 2]; 2],
-    /// The first rays', to what the mesh pass drew.
-    first_bind: wgpu::BindGroup,
+    /// The first rays', by `Renderer.rays_layer`: to what the mesh pass drew, and the light and where it is that they write; and how many they are across and down.
+    first_binds: [wgpu::BindGroup; 2],
+    first_size: [u32; 2],
     /// The exposure, in two pictures of one pixel: each frame reads one and writes the other.
     /// light_bind[k] and meter_bind[k] read meter[k].
     meter: [wgpu::TextureView; 2],
@@ -518,24 +517,20 @@ struct Targets {
 
 impl Targets {
     #[allow(clippy::too_many_arguments)]
-    fn new(device: &wgpu::Device, first_rays: &wgpu::RenderPipeline, light: &wgpu::RenderPipeline, blit: &wgpu::RenderPipeline, hud: &wgpu::Buffer, taa: &wgpu::RenderPipeline, taa_told: &wgpu::Buffer, meter_pipeline: &wgpu::RenderPipeline, fall: &wgpu::RenderPipeline, cover: &wgpu::TextureView, crowns: &wgpu::TextureView, sky: &wgpu::TextureView, ground: &wgpu::TextureView, detail: &Detail, width: u32, height: u32, rays_apart: [u32; 2]) -> Targets {
+    fn new(device: &wgpu::Device, first_rays: &wgpu::ComputePipeline, light: &wgpu::RenderPipeline, blit: &wgpu::RenderPipeline, hud: &wgpu::Buffer, taa: &wgpu::RenderPipeline, taa_told: &wgpu::Buffer, meter_pipeline: &wgpu::RenderPipeline, fall: &wgpu::RenderPipeline, cover: &wgpu::TextureView, crowns: &wgpu::TextureView, sky: &wgpu::TextureView, ground: &wgpu::TextureView, detail: &Detail, width: u32, height: u32, rays_apart: [u32; 2]) -> Targets {
         let drawn_and_read = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let target = |label, format, usage| texture(device, label, format, usage, width, height).create_view(&Default::default());
         let (place, facing, scene) = (target("place", PLACE, drawn_and_read), target("facing", FACING, drawn_and_read), target("scene", SCENE, drawn_and_read));
         // (As many times less wide and high as its rays are pixels apart, rounded up; with a ray for every pixel it is not used.)
         let (wide, high) = if rays_apart == [1, 1] { (1, 1) } else { (width.div_ceil(rays_apart[0]), height.div_ceil(rays_apart[1])) };
         let [(first_read, first), (first_at_read, first_at)] = [("first", FIRST), ("first at", FIRST_AT)].map(|(label, format)| {
-            let both = layered(device, label, format, drawn_and_read, wide, high, 2);
+            let both = layered(device, label, format, wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING, wide, high, 2);
             let layer = |k| both.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: k, array_layer_count: Some(1), ..Default::default() });
             (both.create_view(&Default::default()), [layer(0), layer(1)])
         });
-        let [first_a, first_b] = first;
-        let [at_a, at_b] = first_at;
-        let first = [[first_a, at_a], [first_b, at_b]];
-        let first_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("first"),
-            layout: &first_rays.get_bind_group_layout(1),
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&place) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&facing) }],
+        let first_binds = [0, 1].map(|k| {
+            let view = |binding, view| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) };
+            device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("first"), layout: &first_rays.get_bind_group_layout(1), entries: &[view(0, &place), view(1, &facing), view(2, &first[k]), view(3, &first_at[k])] })
         });
         let meter = [0, 1].map(|_| texture(device, "meter", METER, drawn_and_read, 1, 1).create_view(&Default::default()));
         let meter_bind = [0, 1].map(|k| device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -595,7 +590,7 @@ impl Targets {
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: hud.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(shown) }],
             })
         });
-        Targets { place, facing, depth: target("depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), scene, first, first_bind, meter, meter_bind, light_bind, kept, taa_bind, blit_bind, wet, fall_bind }
+        Targets { place, facing, depth: target("depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), scene, first_binds, first_size: [wide, high], meter, meter_bind, light_bind, kept, taa_bind, blit_bind, wet, fall_bind }
     }
 }
 
@@ -723,12 +718,12 @@ impl Renderer {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
                     count: None,
                 },
-                storage(1),
-                storage(2),
+                wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE, ..storage(1) },
+                wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE, ..storage(2) },
             ],
         });
         // (The numbers the shaders share with the program are written into them from here.)
@@ -858,7 +853,12 @@ impl Renderer {
             })
         };
         let light = over_the_screen("light", &shader("light", concat!(include_str!("shaders/materials.wgsl"), include_str!("shaders/sky.wgsl"), include_str!("shaders/light.wgsl"))), &light_layout, &[SCENE]);
-        let first_rays = over_the_screen("first", &shader("first", include_str!("shaders/first.wgsl")), &first_layout, &[FIRST, FIRST_AT]);
+        // (What the first rays read, and write: first.wgsl.)
+        let in_compute = |entry: wgpu::BindGroupLayoutEntry| wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::COMPUTE, ..entry };
+        let written = |binding, format| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format, view_dimension: wgpu::TextureViewDimension::D2 }, count: None };
+        let rays_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("first rays"), entries: &[in_compute(read_texture(0)), in_compute(read_texture(1)), written(2, FIRST), written(3, FIRST_AT)] });
+        let rays_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("first rays"), bind_group_layouts: &[Some(&layout), Some(&rays_layout)], immediate_size: 0 });
+        let first_rays = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("first"), layout: Some(&rays_pipeline_layout), module: &shader("first", include_str!("shaders/first.wgsl")), entry_point: Some("rays"), compilation_options: Default::default(), cache: None });
         let meter = over_the_screen("meter", &shader("meter", include_str!("shaders/meter.wgsl")), &first_layout, &[METER]);
         let voxels = over_the_screen("voxels", &voxels_module, &pipeline_layout, &[SCENE]);
         // Where the broadleaf crowns stand, for the fallen leaves.
@@ -1523,11 +1523,13 @@ impl Renderer {
         }
         if first_rays {
             // (Timed with the light pass: it begins the measure, the light pass ends it.)
-            let mut pass = over(&mut encoder, "first", &self.targets.first[self.rays_layer].each_ref(), &self.timer, Some(2), None);
+            let timestamp_writes = self.timer.as_ref().map(|t| wgpu::ComputePassTimestampWrites { query_set: &t.set, beginning_of_pass_write_index: Some(2), end_of_pass_write_index: None });
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("first"), timestamp_writes });
             pass.set_bind_group(0, &self.bind, &[]);
-            pass.set_bind_group(1, &self.targets.first_bind, &[]);
+            pass.set_bind_group(1, &self.targets.first_binds[self.rays_layer], &[]);
             pass.set_pipeline(&self.first_rays);
-            pass.draw(0..3, 0..1);
+            let [wide, high] = self.targets.first_size;
+            pass.dispatch_workgroups(wide.div_ceil(16), high.div_ceil(16), 1);
         }
         {
             let mut pass = over(&mut encoder, "light", &[&self.targets.scene], &self.timer, (!first_rays).then_some(2), Some(3));
