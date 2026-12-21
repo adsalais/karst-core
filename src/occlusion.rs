@@ -116,6 +116,8 @@ pub struct DepthReduce {
     /// The buffer this frame was captured into, until the frame is submitted.
     pending: Cell<Option<usize>>,
     size: (u32, u32),
+    /// The camera the grid on the graphics card was last made with (the trees are tested against it there: choose.rs).
+    last: Cell<Option<Seen>>,
 }
 
 impl DepthReduce {
@@ -146,13 +148,13 @@ impl DepthReduce {
                 wgpu::BindGroupEntry { binding: 2, resource: tiles.as_entire_binding() },
             ],
         });
-        DepthReduce { pipeline, bind, uniform, tiles, read, state: [0, 1].map(|_| Arc::new(AtomicU8::new(0))), views: [Cell::new(None), Cell::new(None)], pending: Cell::new(None), size: (w, h) }
+        DepthReduce { pipeline, bind, uniform, tiles, read, state: [0, 1].map(|_| Arc::new(AtomicU8::new(0))), views: [Cell::new(None), Cell::new(None)], pending: Cell::new(None), size: (w, h), last: Cell::new(None) }
     }
 
     /// Add the reducing pass for the frame being encoded (seen with `view`),
-    /// if a read-back buffer is free.
+    /// and a copy to read back if a read-back buffer is free. (Each frame:
+    /// the trees are tested against it on the graphics card, choose.rs.)
     pub fn encode(&self, enc: &mut wgpu::CommandEncoder, queue: &wgpu::Queue, view: Seen) {
-        let Some(i) = (0..2).find(|&i| self.state[i].load(Ordering::Acquire) == 0) else { return };
         let (w, h) = self.size;
         let (tw, th) = (w.div_ceil(TILE), h.div_ceil(TILE));
         let mut data = [0u8; 32];
@@ -165,9 +167,22 @@ impl DepthReduce {
             pass.set_bind_group(0, &self.bind, &[]);
             pass.dispatch_workgroups(tw, th, 1);
         }
+        self.last.set(Some(view));
+        let Some(i) = (0..2).find(|&i| self.state[i].load(Ordering::Acquire) == 0) else { return };
         enc.copy_buffer_to_buffer(&self.tiles, 0, &self.read[i], 0, self.tiles.size());
         self.views[i].set(Some(view));
         self.pending.set(Some(i));
+    }
+
+    /// The grid as the graphics card has it, and what the trees' shader is told of it for a camera now at `eye` (choose.rs).
+    pub fn on_the_card(&self, eye: DVec3) -> Option<(&wgpu::Buffer, crate::choose::Hidden)> {
+        let (w, h) = self.size;
+        let seen = self.last.get()?;
+        let four = |v: Vec3, w: f32| [v.x, v.y, v.z, w];
+        let from = (seen.pos - eye).as_vec3();
+        // (The box tested is made larger by how far the camera has moved since, as in `Occluders::hides`.)
+        let told = crate::choose::Hidden { eye: four(from, from.length() + 2.0), fwd: four(seen.fwd, seen.tan_x), right: four(seen.right, seen.tan_y), up: four(seen.up, 1.0), dims: [w.div_ceil(TILE), h.div_ceil(TILE), w, h] };
+        Some((&self.tiles, told))
     }
 
     /// Call once the frame has been submitted.

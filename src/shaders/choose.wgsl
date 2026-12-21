@@ -64,11 +64,30 @@ struct MeshInfo {
     parts: array<vec4<u32>, 3>,
 };
 
-// What the frame counted, read back by the program: how many trees stand as each mesh, which meshes were wanted, and the draw of the far pictures (four corners, how many).
+// What a round counted (`Round` in choose.rs), the first's read back by the program: how many trees stand as each mesh, which meshes were wanted,
+// the draw of the far pictures (four corners, how many), how many trees the first round left out as hidden, and how many of them the second drew.
 struct Tally {
     counts: array<atomic<u32>, TREE_MESHES>,
     needed: array<atomic<u32>, TREE_MESHES>,
     far: array<atomic<u32>, 4>,
+    hidden: array<atomic<u32>, 4>,
+};
+
+// The grid of the farthest things seen in each tile of 16 x 16 pixels
+// (occlusion.wgsl), and the camera it was seen with (`Hidden` in
+// choose.rs): in the first round the last frame's, in the second this
+// one's, of all it has drawn but the trees left out.
+struct Hidden {
+    // That camera from this one (cm); w: how far it has moved, and a little more.
+    eye: vec4<f32>,
+    // Which way it looked; w: the tangent of half the angle across.
+    fwd: vec4<f32>,
+    // w: the tangent of half the angle down.
+    right: vec4<f32>,
+    // w: 1 if there is a grid.
+    up: vec4<f32>,
+    // Tiles across and down, pixels across and down.
+    dims: vec4<u32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -88,8 +107,12 @@ struct Tally {
 @group(0) @binding(10) var<storage, read_write> args: array<u32>;
 @group(0) @binding(11) var<storage, read_write> draws: array<u32, 4>;
 @group(0) @binding(12) var<storage, read_write> firsts: array<u32, TREE_MESHES>;
+@group(0) @binding(13) var<uniform> hidden: Hidden;
+@group(0) @binding(14) var<storage, read> tiles: array<f32>;
 
 const NONE: u32 = 0xFFFFFFFFu;
+// In `choice`, under a mesh: the tree left out as hidden, for `retest`.
+const LATER: u32 = 0x1FFFFFu;
 const WIDE: u32 = 64u;
 
 fn end(l: u32) -> f32 {
@@ -106,6 +129,60 @@ fn from_eye(p: PlantIn) -> vec3<f32> {
 fn unseen(middle: vec3<f32>, radius: f32) -> bool {
     let along = dot(middle, frame.forward.xyz);
     return sqrt(max(dot(middle, middle) - along * along, 0.0)) * frame.eye.w - along * frame.forward.w > radius;
+}
+
+// Whether the box `lo` to `hi` (cm from the eye) is hidden behind what
+// the grid saw: on every tile it covers, the farthest thing seen nearer
+// than the nearest of it (`Occluders::hides` in occlusion.rs, the same
+// rule). The box is made larger by how far the camera has moved since.
+// A box partly outside what was seen, or near the camera, or over more
+// than HIDDEN_TILES tiles, is not.
+const HIDDEN_TILES: u32 = 256u;
+
+// A tree, its foot at `rel` from the eye: the box its leaf cards may reach.
+fn tree_hidden(rel: vec3<f32>, head: Head) -> bool {
+    let reach = vec3<f32>(head.far.x + CARD_OUT, 0.0, head.far.x + CARD_OUT);
+    return hidden_box(rel - reach - vec3<f32>(0.0, CARD_OUT, 0.0), rel + reach + vec3<f32>(0.0, head.far.y + CARD_OUT, 0.0));
+}
+
+fn hidden_box(lo: vec3<f32>, hi: vec3<f32>) -> bool {
+    if (hidden.up.w == 0.0) {
+        return false;
+    }
+    let a = lo - hidden.eye.w - hidden.eye.xyz;
+    let b = hi + hidden.eye.w - hidden.eye.xyz;
+    var low = vec2<f32>(1e9);
+    var high = vec2<f32>(-1e9);
+    var near = 1e30;
+    for (var k = 0u; k < 8u; k++) {
+        let c = select(a, b, vec3<bool>((k & 1u) != 0u, (k & 2u) != 0u, (k & 4u) != 0u));
+        let z = dot(c, hidden.fwd.xyz);
+        if (z < 20.0) {
+            return false;
+        }
+        let xy = vec2<f32>(dot(c, hidden.right.xyz) / (z * hidden.fwd.w), dot(c, hidden.up.xyz) / (z * hidden.right.w));
+        low = min(low, xy);
+        high = max(high, xy);
+        near = min(near, z);
+    }
+    if (any(low < vec2<f32>(-1.0)) || any(high > vec2<f32>(1.0))) {
+        return false;
+    }
+    let size = vec2<f32>(hidden.dims.zw);
+    let last = hidden.dims.xy - 1u;
+    let t0 = min(vec2<u32>(vec2<f32>(low.x * 0.5 + 0.5, 0.5 - high.y * 0.5) * size / 16.0), last);
+    let t1 = min(vec2<u32>(vec2<f32>(high.x * 0.5 + 0.5, 0.5 - low.y * 0.5) * size / 16.0), last);
+    if ((t1.x - t0.x + 1u) * (t1.y - t0.y + 1u) > HIDDEN_TILES) {
+        return false;
+    }
+    for (var y = t0.y; y <= t1.y; y++) {
+        for (var x = t0.x; x <= t1.x; x++) {
+            if (tiles[y * hidden.dims.x + x] >= near - 1.0) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 fn job_of(wg: vec3<u32>) -> u32 {
@@ -168,7 +245,11 @@ fn choose(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
                 }
             }
             if (!unseen(rel + vec3<f32>(0.0, head.far.y * 0.5, 0.0), max(head.far.y, head.far.x) + CARD_OUT)) {
-                if (mesh != NONE) {
+                // (A tree drawn as a mesh is left out where what the last frame saw hides all of it: `retest`.)
+                if (mesh != NONE && tree_hidden(rel, head)) {
+                    made = mesh << 21u | LATER;
+                    atomicAdd(&tally.hidden[0], 1u);
+                } else if (mesh != NONE) {
                     made = mesh << 21u | atomicAdd(&tally.counts[mesh], 1u);
                 } else {
                     far_out[atomicAdd(&tally.far[1], 1u)] = p;
@@ -176,6 +257,33 @@ fn choose(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
             }
         }
         choice[job.scratch + k] = made;
+    }
+}
+
+// The second round (`Chooser::encode_late`): each tree `choose` left out
+// as hidden behind what the last frame saw, tested again against what
+// this one has drawn (the grid is now this frame's). Those it does not
+// hide are counted, by mesh, to be drawn after the rest; nothing else is
+// left in `choice` for `place`.
+@compute @workgroup_size(64)
+fn retest(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) first: u32) {
+    let j = job_of(wg);
+    if (j >= frame.jobs) {
+        return;
+    }
+    let job = jobs[j];
+    for (var k = first; k < job.count; k += WIDE) {
+        let made = choice[job.scratch + k];
+        var again = NONE;
+        if (made != NONE && (made & LATER) == LATER) {
+            let p = plants[job.first + k];
+            let m = made >> 21u;
+            if (!tree_hidden(from_eye(p), heads[p.which & 255u])) {
+                again = m << 21u | atomicAdd(&tally.counts[m], 1u);
+                atomicAdd(&tally.hidden[1], 1u);
+            }
+        }
+        choice[job.scratch + k] = again;
     }
 }
 
@@ -262,7 +370,7 @@ fn place(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) 
     let job = jobs[j];
     for (var k = first; k < job.count; k += WIDE) {
         let made = choice[job.scratch + k];
-        if (made == NONE) {
+        if (made == NONE || (made & LATER) == LATER) {
             continue;
         }
         let m = made >> 21u;

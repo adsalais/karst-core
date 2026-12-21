@@ -959,6 +959,13 @@ Tried and dropped:
   pixels a card leaves out that the pass waits for. (Nor its triangles:
   halving them gave nothing. Fewer cards did, 0.5 ms for a quarter
   fewer.)
+- The baked trees hidden by the last frame's grid alone (one round, as
+  the chunks are): at 30 m/s through the wood, flying forward at
+  1280 x 720, two frames of 24 had trees missing, 555 and 237 pixels
+  off by more than 24 levels where two runs of one build differ by 0 to
+  46: the camera had flown through a leaf card, which had filled the
+  last frame's grid near the camera. A second round tests the trees
+  left out against this frame's grid (`Chooser::encode_late`).
 
 Weighed and not made:
 
@@ -1481,6 +1488,22 @@ Update this list with each piece.
   start view, none by more than 8 levels. Not looked at in motion: a
   chunk that comes out from behind something is drawn a frame or two
   late.
+- The baked trees hidden behind nearer things, on the graphics card,
+  in two rounds (choose.rs, `Chooser::encode_late`): a tree that the
+  last frame's grid hides is left out of the mesh pass; the grid is
+  made again of what this frame has drawn, the trees left out are
+  tested against it, and those it does not hide are drawn in a second,
+  short mesh pass. What is seen in a frame is never left out for what
+  was in the last. `--no-occlusion` leaves it out too. At 1920 x 1080,
+  four runs each, A B B A twice, the mesh pass (now with the grid in
+  it, 0.10 ms) for the one with the grid after it: the start 3.10 to
+  3.14 ms for 3.56 to 3.59, the wood 3.17 to 3.20 for 3.64 to 3.70,
+  winter 1.43 to 1.45 for 1.60 to 1.63, autumn the same (7.10 to 7.24,
+  7.06 to 7.24); with nothing to hide, the tower 1.67 to 1.71 for 1.53
+  to 1.57 and from 300 m up 1.33 to 1.36 for 1.14 to 1.22. In the
+  wood 3346 trees of 4396 are left out, and 3.24 M triangles drawn for
+  5.42. The pictures are as far apart as two runs of either, standing
+  and flying, and with each of `--without`'s ways.
 - Which pixels send their own ray toward the sun (light.wgsl): a
   pixel takes the light of those of the nine rays round it that are
   of its own surface, if three at least are and they agree; a leaf

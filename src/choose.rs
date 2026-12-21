@@ -62,6 +62,22 @@ pub struct Frame {
     pub reach: [f32; 12],
 }
 
+/// The grid of the farthest things seen, a frame or more before, and the camera it was seen with (`Hidden` in choose.wgsl; occlusion.rs).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable, Default)]
+pub struct Hidden {
+    /// That camera from this one (cm); w: how far it has moved, and a little more.
+    pub eye: [f32; 4],
+    /// Which way it looked; w: the tangent of half the angle across.
+    pub fwd: [f32; 4],
+    /// w: the tangent of half the angle down.
+    pub right: [f32; 4],
+    /// w: 1 if there is a grid.
+    pub up: [f32; 4],
+    /// Tiles across and down, pixels across and down.
+    pub dims: [u32; 4],
+}
+
 /// A square's plants to go through (`Job` in choose.wgsl).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -80,6 +96,25 @@ pub struct Report {
     pub counts: Vec<u32>,
     pub needed: Vec<u32>,
     pub far: u32,
+    /// How many trees in view were left out as hidden behind nearer things (in the first round, and not drawn in the second either).
+    pub hidden: u32,
+}
+
+/// What a round of the trees drawn as meshes has of its own: the grid
+/// it tests them against (`Hidden`), what it counted (`Tally` in
+/// choose.wgsl), the trees and the draws; and the bind groups over them.
+/// The first round is drawn first in the mesh pass; the second
+/// (`Chooser::encode_late`) is the trees the first left out as hidden
+/// behind what the last frame saw, that this one has not hidden after all.
+struct Round {
+    hidden: wgpu::Buffer,
+    tally: wgpu::Buffer,
+    instances: wgpu::Buffer,
+    args: wgpu::Buffer,
+    draws: wgpu::Buffer,
+    firsts_of: wgpu::Buffer,
+    bind: Option<wgpu::BindGroup>,
+    pulled_bind: Option<[wgpu::BindGroup; 3]>,
 }
 
 /// A buffer that things are given runs of bytes in, made a quarter
@@ -165,10 +200,10 @@ struct Back {
 
 pub struct Chooser {
     choose: wgpu::ComputePipeline,
+    retest: wgpu::ComputePipeline,
     firsts: wgpu::ComputePipeline,
     place: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
-    bind: Option<wgpu::BindGroup>,
     /// The squares' plants (`Plant`, 32 bytes each), and of each the level it was last drawn at (choose.wgsl, `state`).
     plants: Pool,
     state: wgpu::Buffer,
@@ -179,14 +214,14 @@ pub struct Chooser {
     /// Of each level of each tree, what the shader is told (`MeshInfo`): 16 numbers.
     table: wgpu::Buffer,
     frame: wgpu::Buffer,
+    /// The buffer of the grid the trees are tested against (occlusion.rs), or one of nothing.
+    tiles: wgpu::Buffer,
     jobs: wgpu::Buffer,
     choice: wgpu::Buffer,
     far_out: wgpu::Buffer,
-    instances: wgpu::Buffer,
-    tally: wgpu::Buffer,
-    args: wgpu::Buffer,
-    draws: wgpu::Buffer,
-    firsts_of: wgpu::Buffer,
+    rounds: [Round; 2],
+    /// Whether this frame's first round left trees out as hidden, to be tested again (`encode_late`).
+    late: bool,
     /// The squares drawn whole as far pictures, a draw each (`DrawIndirectArgs`); and the first of their plants and how many, for a card without the first of an indirect draw's instances.
     squares: wgpu::Buffer,
     square_list: Vec<(u32, u32)>,
@@ -194,9 +229,8 @@ pub struct Chooser {
     lacks: wgpu::Features,
     /// Of each part (wood, leaf cards, masses), how many levels of trees with it are on the graphics card: the draws there may be.
     resident: [u32; 3],
-    /// Without the first of an indirect draw's instances: what the shader reads the trees' meshes from, and of each part the bind group.
+    /// Without the first of an indirect draw's instances: what the shader reads the trees' meshes from (a bind group of each part in each round).
     pulled: Option<wgpu::BindGroupLayout>,
-    pulled_bind: Option<[wgpu::BindGroup; 3]>,
     backs: Vec<Back>,
     /// The frame's: how many squares to go through and how many plants they have, how many drawn whole, and the forest's frame.
     job_count: u32,
@@ -207,7 +241,7 @@ pub struct Chooser {
 const PLANT: u32 = 32;
 
 fn tally_bytes() -> u64 {
-    (2 * meshes() as u64 + 4) * 4
+    (2 * meshes() as u64 + 8) * 4
 }
 
 /// Where in the tally the far pictures' draw is.
@@ -224,7 +258,7 @@ impl Chooser {
         let write = wgpu::BufferBindingType::Storage { read_only: false };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("choose"),
-            entries: &[entry(0, wgpu::BufferBindingType::Uniform), entry(1, read), entry(2, read), entry(3, write), entry(4, read), entry(5, read), entry(6, write), entry(7, write), entry(8, write), entry(9, write), entry(10, write), entry(11, write), entry(12, write)],
+            entries: &[entry(0, wgpu::BufferBindingType::Uniform), entry(1, read), entry(2, read), entry(3, write), entry(4, read), entry(5, read), entry(6, write), entry(7, write), entry(8, write), entry(9, write), entry(10, write), entry(11, write), entry(12, write), entry(13, wgpu::BufferBindingType::Uniform), entry(14, read)],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("choose"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         let pipeline = |entry: &str| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(entry), layout: Some(&pipeline_layout), module: &module, entry_point: Some(entry), compilation_options: Default::default(), cache: None });
@@ -238,12 +272,22 @@ impl Chooser {
             let entries = [4, 5, 6, 7].map(|binding| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::VERTEX, ty: wgpu::BindingType::Buffer { ty: read, has_dynamic_offset: false, min_binding_size: None }, count: None });
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("trees, read by the shader"), entries: &entries })
         });
+        let round = |late: &str| Round {
+            hidden: buffer(&format!("trees hidden{late}"), size_of::<Hidden>() as u64, U::UNIFORM),
+            tally: buffer(&format!("trees counted{late}"), tally_bytes(), U::STORAGE | U::INDIRECT | U::COPY_SRC),
+            instances: buffer(&format!("trees{late}"), 1 << 12, U::STORAGE | U::VERTEX),
+            args: buffer(&format!("trees' draws{late}"), 3 * n * 20, U::STORAGE | U::INDIRECT),
+            draws: buffer(&format!("how many draws{late}"), 16, U::STORAGE | U::INDIRECT),
+            firsts_of: buffer(&format!("first trees{late}"), n * 4, U::STORAGE),
+            bind: None,
+            pulled_bind: None,
+        };
         Chooser {
             choose: pipeline("choose"),
+            retest: pipeline("retest"),
             firsts: pipeline("firsts_of"),
             place: pipeline("place"),
             layout,
-            bind: None,
             plants: Pool::new(device, "plants", PLANT, 1 << 15, U::STORAGE | U::VERTEX),
             state: buffer("plants' levels", (1 << 20) / PLANT as u64 * 4, U::STORAGE | U::COPY_SRC),
             vertices: [
@@ -255,20 +299,17 @@ impl Chooser {
             heads: buffer("trees", crate::bake::count() as u64 * size_of::<TreeHead>() as u64, U::STORAGE),
             table: buffer("trees' levels", n * 64, U::STORAGE),
             frame: buffer("trees' frame", size_of::<Frame>() as u64, U::UNIFORM),
+            tiles: buffer("no grid", 16, U::STORAGE),
             jobs: buffer("squares of trees", 1 << 12, U::STORAGE),
             choice: buffer("trees chosen", 1 << 12, U::STORAGE),
             far_out: buffer("far trees", 1 << 12, U::STORAGE | U::VERTEX),
-            instances: buffer("trees", 1 << 12, U::STORAGE | U::VERTEX),
-            tally: buffer("trees counted", tally_bytes(), U::STORAGE | U::INDIRECT | U::COPY_SRC),
-            args: buffer("trees' draws", 3 * n * 20, U::STORAGE | U::INDIRECT),
-            draws: buffer("how many draws", 16, U::STORAGE | U::INDIRECT),
-            firsts_of: buffer("first trees", n * 4, U::STORAGE),
+            rounds: [round(""), round(", late")],
+            late: false,
             squares: buffer("squares of far trees", 1 << 12, U::INDIRECT),
             square_list: Vec::new(),
             lacks,
             resident: [0; 3],
             pulled,
-            pulled_bind: None,
             backs: (0..3).map(|_| Back { buffer: device.create_buffer(&wgpu::BufferDescriptor { label: Some("trees counted, read back"), size: tally_bytes(), usage: U::MAP_READ | U::COPY_DST, mapped_at_creation: false }), state: Arc::new(AtomicU8::new(0)), frame: 0 }).collect(),
             job_count: 0,
             square_count: 0,
@@ -279,7 +320,8 @@ impl Chooser {
     /// How many bytes the buffers of the trees take on the graphics card: those the trees are kept in (their places, their levels as meshes), and those of a frame.
     pub fn bytes(&self) -> (u64, u64) {
         let kept = [&self.plants, &self.indices].into_iter().chain(&self.vertices).map(|pool| pool.buffer.size()).sum::<u64>() + self.state.size() + self.heads.size() + self.table.size();
-        let frame = [&self.jobs, &self.choice, &self.far_out, &self.instances, &self.tally, &self.args, &self.draws, &self.firsts_of, &self.squares].iter().map(|buffer| buffer.size()).sum::<u64>() + self.backs.iter().map(|back| back.buffer.size()).sum::<u64>();
+        let rounds = self.rounds.iter().flat_map(|round| [&round.instances, &round.tally, &round.args, &round.draws, &round.firsts_of]);
+        let frame = [&self.jobs, &self.choice, &self.far_out, &self.squares].into_iter().chain(rounds).map(|buffer| buffer.size()).sum::<u64>() + self.backs.iter().map(|back| back.buffer.size()).sum::<u64>();
         (kept, frame)
     }
 
@@ -299,7 +341,7 @@ impl Chooser {
         let (at, grew) = self.plants.take(device, queue, bytes.len() as u32);
         if grew {
             self.state = grown(device, queue, &self.state, "plants' levels", self.plants.buffer.size() / PLANT as u64 * 4, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST);
-            self.bind = None;
+            self.unbind();
         }
         queue.write_buffer(&self.plants.buffer, at as u64, bytes);
         queue.write_buffer(&self.state, (at / PLANT * 4) as u64, &vec![0u8; plants.len() * 4]);
@@ -324,7 +366,7 @@ impl Chooser {
             let (vertices_at, grew) = self.vertices[k].take(device, queue, verts.len() as u32);
             let (indices_at, _) = self.indices.take(device, queue, idx.len() as u32);
             if grew {
-                self.pulled_bind = None;
+                self.unbind();
             }
             self.resident[k] += 1;
             queue.write_buffer(&self.vertices[k].buffer, vertices_at as u64, verts);
@@ -355,9 +397,11 @@ impl Chooser {
         let mut anew = enough(device, &mut self.jobs, "squares of trees", (jobs.len() * size_of::<Job>()) as u64, U::STORAGE | U::COPY_DST);
         anew |= enough(device, &mut self.choice, "trees chosen", plants * 4, U::STORAGE | U::COPY_DST);
         anew |= enough(device, &mut self.far_out, "far trees", plants * PLANT as u64, U::STORAGE | U::VERTEX | U::COPY_DST);
-        anew |= enough(device, &mut self.instances, "trees", plants * size_of::<crate::gpu::Instance>() as u64, U::STORAGE | U::VERTEX | U::COPY_DST);
+        for (round, label) in self.rounds.iter_mut().zip(["trees", "trees, late"]) {
+            anew |= enough(device, &mut round.instances, label, plants * size_of::<crate::gpu::Instance>() as u64, U::STORAGE | U::VERTEX | U::COPY_DST);
+        }
         if anew {
-            (self.bind, self.pulled_bind) = (None, None);
+            self.unbind();
         }
         enough(device, &mut self.squares, "squares of far trees", (squares.len() * 16) as u64, U::INDIRECT | U::COPY_DST);
         queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&told));
@@ -374,44 +418,103 @@ impl Chooser {
         (self.job_count, self.square_count, self.forest_frame) = (jobs.len() as u32, squares.len() as u32, forest_frame);
     }
 
-    /// The passes that choose the frame's trees, before the mesh pass; and a copy of what they counted to read back.
+    /// The bind groups over buffers some of which were made again.
+    fn unbind(&mut self) {
+        for round in &mut self.rounds {
+            (round.bind, round.pulled_bind) = (None, None);
+        }
+    }
+
+    /// Round `r`'s bind groups, made if they are not.
+    fn bound(&mut self, device: &wgpu::Device, r: usize) {
+        let round = &self.rounds[r];
+        let bind = round.bind.is_none().then(|| {
+            let buffers = [&self.frame, &self.jobs, &self.plants.buffer, &self.state, &self.heads, &self.table, &round.tally, &self.choice, &self.far_out, &round.instances, &round.args, &round.draws, &round.firsts_of, &round.hidden, &self.tiles];
+            let entries: Vec<_> = buffers.iter().enumerate().map(|(binding, buffer)| wgpu::BindGroupEntry { binding: binding as u32, resource: buffer.as_entire_binding() }).collect();
+            device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("choose"), layout: &self.layout, entries: &entries })
+        });
+        let pulled = self.pulled.as_ref().filter(|_| round.pulled_bind.is_none()).map(|layout| {
+            [0, 1, 2].map(|k| {
+                let buffers = [&self.vertices[k].buffer, &round.instances, &self.table, &round.firsts_of];
+                let entries: Vec<_> = buffers.iter().enumerate().map(|(b, buffer)| wgpu::BindGroupEntry { binding: 4 + b as u32, resource: buffer.as_entire_binding() }).collect();
+                device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("trees, read by the shader"), layout, entries: &entries })
+            })
+        });
+        let round = &mut self.rounds[r];
+        round.bind = bind.or(round.bind.take());
+        round.pulled_bind = pulled.or(round.pulled_bind.take());
+    }
+
+    /// Round `r`'s passes, after `pick` (`choose` or `retest`).
+    fn passes(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, r: usize, pick: bool, timestamp_writes: Option<wgpu::ComputePassTimestampWrites>) {
+        self.bound(device, r);
+        let round = &self.rounds[r];
+        encoder.clear_buffer(&round.tally, 0, None);
+        if self.lacks.contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT) {
+            // (The draws after the frame's are drawn too, and draw nothing: `draw`.)
+            encoder.clear_buffer(&round.args, 0, None);
+        }
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(if pick { "choose" } else { "trees hidden, again" }), timestamp_writes });
+        pass.set_bind_group(0, round.bind.as_ref(), &[]);
+        let (x, y) = (self.job_count.min(65535), self.job_count.div_ceil(65535));
+        pass.set_pipeline(if pick { &self.choose } else { &self.retest });
+        pass.dispatch_workgroups(x, y, 1);
+        pass.set_pipeline(&self.firsts);
+        pass.dispatch_workgroups(1, 1, 1);
+        pass.set_pipeline(&self.place);
+        pass.dispatch_workgroups(x, y, 1);
+    }
+
+    /// The passes that choose the frame's trees, before the mesh pass.
     /// (Timed by the last two of `timer`'s, there or not.)
-    pub fn encode(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, timer: Option<&wgpu::QuerySet>) {
+    /// `hidden`: the grid of what the last frame saw, on the graphics card, and what the shader is told of it: the trees it hides are left
+    /// out, to be tested again against what this frame has drawn (`encode_late`).
+    pub fn encode(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, timer: Option<&wgpu::QuerySet>, hidden: Option<(&wgpu::Buffer, Hidden)>) {
+        queue.write_buffer(&self.rounds[0].hidden, 0, bytemuck::bytes_of(&hidden.map_or(Hidden::default(), |(_, told)| told)));
+        if let Some((tiles, _)) = hidden.filter(|(tiles, _)| **tiles != self.tiles) {
+            self.tiles = tiles.clone();
+            self.unbind();
+        }
         let timestamp_writes = timer.map(|query_set| wgpu::ComputePassTimestampWrites { query_set, beginning_of_pass_write_index: Some(6), end_of_pass_write_index: Some(7) });
+        self.late = self.job_count > 0 && hidden.is_some();
         if self.job_count == 0 {
             encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("choose"), timestamp_writes });
             return;
         }
-        if self.bind.is_none() {
-            let buffers = [&self.frame, &self.jobs, &self.plants.buffer, &self.state, &self.heads, &self.table, &self.tally, &self.choice, &self.far_out, &self.instances, &self.args, &self.draws, &self.firsts_of];
-            let entries: Vec<_> = buffers.iter().enumerate().map(|(binding, buffer)| wgpu::BindGroupEntry { binding: binding as u32, resource: buffer.as_entire_binding() }).collect();
-            self.bind = Some(device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("choose"), layout: &self.layout, entries: &entries }));
+        self.passes(device, encoder, 0, true, timestamp_writes);
+        if !self.late {
+            self.send_back(encoder);
         }
-        if let Some(layout) = self.pulled.as_ref().filter(|_| self.pulled_bind.is_none()) {
-            self.pulled_bind = Some([0, 1, 2].map(|k| {
-                let buffers = [&self.vertices[k].buffer, &self.instances, &self.table, &self.firsts_of];
-                let entries: Vec<_> = buffers.iter().enumerate().map(|(b, buffer)| wgpu::BindGroupEntry { binding: 4 + b as u32, resource: buffer.as_entire_binding() }).collect();
-                device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("trees, read by the shader"), layout, entries: &entries })
-            }));
+    }
+
+    /// Whether `encode` left trees out, to be tested again by `encode_late` and drawn after the rest.
+    pub fn late(&self) -> bool {
+        self.late
+    }
+
+    /// Once the mesh pass has drawn all else, and the grid has been made of
+    /// that (occlusion.rs, the same buffer `encode` was given): the trees
+    /// `encode` left out as hidden behind what the last frame saw, tested
+    /// again against what this one has drawn, told by `hidden`. Those it
+    /// does not hide are drawn by `draw`, late. (What is drawn in a frame
+    /// is then never left out for what was in the last: a leaf card the
+    /// camera has flown through, a nearer tree gone.)
+    pub fn encode_late(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, hidden: Hidden) {
+        if !self.late {
+            return;
         }
-        encoder.clear_buffer(&self.tally, 0, None);
-        if self.lacks.contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT) {
-            // (The draws after the frame's are drawn too, and draw nothing: `draw`.)
-            encoder.clear_buffer(&self.args, 0, None);
-        }
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("choose"), timestamp_writes });
-            pass.set_bind_group(0, self.bind.as_ref(), &[]);
-            let (x, y) = (self.job_count.min(65535), self.job_count.div_ceil(65535));
-            pass.set_pipeline(&self.choose);
-            pass.dispatch_workgroups(x, y, 1);
-            pass.set_pipeline(&self.firsts);
-            pass.dispatch_workgroups(1, 1, 1);
-            pass.set_pipeline(&self.place);
-            pass.dispatch_workgroups(x, y, 1);
-        }
+        queue.write_buffer(&self.rounds[1].hidden, 0, bytemuck::bytes_of(&hidden));
+        self.passes(device, encoder, 1, false, None);
+        // (How many of them were drawn after all, with the rest of what the frame counted: `Report::hidden`.)
+        let at = (2 * meshes() as u64 + 5) * 4;
+        encoder.copy_buffer_to_buffer(&self.rounds[1].tally, at, &self.rounds[0].tally, at, 4);
+        self.send_back(encoder);
+    }
+
+    /// A copy of what the frame counted, to read back, if a buffer for it is free.
+    fn send_back(&mut self, encoder: &mut wgpu::CommandEncoder) {
         if let Some(back) = self.backs.iter_mut().find(|back| back.state.load(Ordering::Acquire) == 0) {
-            encoder.copy_buffer_to_buffer(&self.tally, 0, &back.buffer, 0, tally_bytes());
+            encoder.copy_buffer_to_buffer(&self.rounds[0].tally, 0, &back.buffer, 0, tally_bytes());
             back.frame = self.forest_frame;
             back.state.store(1, Ordering::Release);
         }
@@ -433,7 +536,7 @@ impl Chooser {
             if latest.as_ref().is_none_or(|l| l.frame < back.frame) && let Ok(data) = back.buffer.slice(..).get_mapped_range() {
                 let numbers: &[u32] = bytemuck::cast_slice(&data);
                 let n = meshes();
-                latest = Some(Report { frame: back.frame, counts: numbers[..n].to_vec(), needed: numbers[n..2 * n].to_vec(), far: numbers[2 * n + 1] });
+                latest = Some(Report { frame: back.frame, counts: numbers[..n].to_vec(), needed: numbers[n..2 * n].to_vec(), far: numbers[2 * n + 1], hidden: numbers[2 * n + 4].saturating_sub(numbers[2 * n + 5]) });
             }
             back.buffer.unmap();
             back.state.store(0, Ordering::Release);
@@ -442,35 +545,37 @@ impl Chooser {
     }
 
     /// Draws the frame's trees in the mesh pass: as meshes, their wood, leaf cards and masses, each by its pipeline; and as their far pictures.
-    pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, pipelines: [&'a wgpu::RenderPipeline; 3], far: &'a wgpu::RenderPipeline, pictures: Option<&'a wgpu::BindGroup>) {
+    /// `late`: only the trees `encode_late` found were not hidden after all, as meshes.
+    pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, pipelines: [&'a wgpu::RenderPipeline; 3], far: &'a wgpu::RenderPipeline, pictures: Option<&'a wgpu::BindGroup>, late: bool) {
         let n = meshes() as u64;
+        let round = &self.rounds[late as usize];
         if self.job_count > 0 {
             pass.set_index_buffer(self.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
-            if self.pulled_bind.is_none() {
-                pass.set_vertex_buffer(1, self.instances.slice(..));
+            if round.pulled_bind.is_none() {
+                pass.set_vertex_buffer(1, round.instances.slice(..));
             }
             for (k, pipeline) in pipelines.into_iter().enumerate() {
                 pass.set_pipeline(pipeline);
                 // Without the first of an indirect draw's instances, a draw's base vertex is its mesh, over the vertex in it
                 // (choose.wgsl, `firsts_of`), and the shader reads the vertex and where the tree stands (`vs_pulled_cards` in mesh.wgsl).
-                match &self.pulled_bind {
+                match &round.pulled_bind {
                     Some(binds) => pass.set_bind_group(1, &binds[k], &[]),
                     None => pass.set_vertex_buffer(0, self.vertices[k].buffer.slice(..)),
                 }
                 if self.lacks.contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT) {
                     // Without the number of draws told by the graphics card: as many as there are levels of trees on it with that part.
-                    pass.multi_draw_indexed_indirect(&self.args, k as u64 * n * 20, self.resident[k]);
+                    pass.multi_draw_indexed_indirect(&round.args, k as u64 * n * 20, self.resident[k]);
                 } else {
-                    pass.multi_draw_indexed_indirect_count(&self.args, k as u64 * n * 20, &self.draws, k as u64 * 4, n as u32);
+                    pass.multi_draw_indexed_indirect_count(&round.args, k as u64 * n * 20, &round.draws, k as u64 * 4, n as u32);
                 }
             }
         }
-        let Some(pictures) = pictures.filter(|_| self.job_count > 0 || self.square_count > 0) else { return };
+        let Some(pictures) = pictures.filter(|_| !late && (self.job_count > 0 || self.square_count > 0)) else { return };
         pass.set_pipeline(far);
         pass.set_bind_group(1, pictures, &[]);
         if self.job_count > 0 {
             pass.set_vertex_buffer(0, self.far_out.slice(..));
-            pass.draw_indirect(&self.tally, tally_far());
+            pass.draw_indirect(&self.rounds[0].tally, tally_far());
         }
         if self.square_count > 0 {
             pass.set_vertex_buffer(0, self.plants.buffer.slice(..));
