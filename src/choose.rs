@@ -252,7 +252,7 @@ fn tally_far() -> u64 {
 impl Chooser {
     /// `lacks`: what of `gpu::DRAW_FEATURES` the graphics card lacks.
     pub fn new(device: &wgpu::Device, numbers: &str, lacks: wgpu::Features) -> Chooser {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("choose"), source: wgpu::ShaderSource::Wgsl((numbers.to_string() + include_str!("shaders/choose.wgsl")).into()) });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("choose"), source: wgpu::ShaderSource::Wgsl((numbers.to_string() + include_str!("shaders/choose.wgsl") + include_str!("shaders/hidden.wgsl")).into()) });
         let entry = |binding: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None }, count: None };
         let read = wgpu::BufferBindingType::Storage { read_only: true };
         let write = wgpu::BufferBindingType::Storage { read_only: false };

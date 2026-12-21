@@ -73,23 +73,6 @@ struct Tally {
     hidden: array<atomic<u32>, 4>,
 };
 
-// The grid of the farthest things seen in each tile of 16 x 16 pixels
-// (occlusion.wgsl), and the camera it was seen with (`Hidden` in
-// choose.rs): in the first round the last frame's, in the second this
-// one's, of all it has drawn but the trees left out.
-struct Hidden {
-    // That camera from this one (cm); w: how far it has moved, and a little more.
-    eye: vec4<f32>,
-    // Which way it looked; w: the tangent of half the angle across.
-    fwd: vec4<f32>,
-    // w: the tangent of half the angle down.
-    right: vec4<f32>,
-    // w: 1 if there is a grid.
-    up: vec4<f32>,
-    // Tiles across and down, pixels across and down.
-    dims: vec4<u32>,
-};
-
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<storage, read> jobs: array<Job>;
 @group(0) @binding(2) var<storage, read> plants: array<PlantIn>;
@@ -107,6 +90,7 @@ struct Hidden {
 @group(0) @binding(10) var<storage, read_write> args: array<u32>;
 @group(0) @binding(11) var<storage, read_write> draws: array<u32, 4>;
 @group(0) @binding(12) var<storage, read_write> firsts: array<u32, TREE_MESHES>;
+// (The grid, and `hidden_box`: hidden.wgsl, after this file.)
 @group(0) @binding(13) var<uniform> hidden: Hidden;
 @group(0) @binding(14) var<storage, read> tiles: array<f32>;
 
@@ -131,58 +115,10 @@ fn unseen(middle: vec3<f32>, radius: f32) -> bool {
     return sqrt(max(dot(middle, middle) - along * along, 0.0)) * frame.eye.w - along * frame.forward.w > radius;
 }
 
-// Whether the box `lo` to `hi` (cm from the eye) is hidden behind what
-// the grid saw: on every tile it covers, the farthest thing seen nearer
-// than the nearest of it (`Occluders::hides` in occlusion.rs, the same
-// rule). The box is made larger by how far the camera has moved since.
-// A box partly outside what was seen, or near the camera, or over more
-// than HIDDEN_TILES tiles, is not.
-const HIDDEN_TILES: u32 = 256u;
-
 // A tree, its foot at `rel` from the eye: the box its leaf cards may reach.
 fn tree_hidden(rel: vec3<f32>, head: Head) -> bool {
     let reach = vec3<f32>(head.far.x + CARD_OUT, 0.0, head.far.x + CARD_OUT);
     return hidden_box(rel - reach - vec3<f32>(0.0, CARD_OUT, 0.0), rel + reach + vec3<f32>(0.0, head.far.y + CARD_OUT, 0.0));
-}
-
-fn hidden_box(lo: vec3<f32>, hi: vec3<f32>) -> bool {
-    if (hidden.up.w == 0.0) {
-        return false;
-    }
-    let a = lo - hidden.eye.w - hidden.eye.xyz;
-    let b = hi + hidden.eye.w - hidden.eye.xyz;
-    var low = vec2<f32>(1e9);
-    var high = vec2<f32>(-1e9);
-    var near = 1e30;
-    for (var k = 0u; k < 8u; k++) {
-        let c = select(a, b, vec3<bool>((k & 1u) != 0u, (k & 2u) != 0u, (k & 4u) != 0u));
-        let z = dot(c, hidden.fwd.xyz);
-        if (z < 20.0) {
-            return false;
-        }
-        let xy = vec2<f32>(dot(c, hidden.right.xyz) / (z * hidden.fwd.w), dot(c, hidden.up.xyz) / (z * hidden.right.w));
-        low = min(low, xy);
-        high = max(high, xy);
-        near = min(near, z);
-    }
-    if (any(low < vec2<f32>(-1.0)) || any(high > vec2<f32>(1.0))) {
-        return false;
-    }
-    let size = vec2<f32>(hidden.dims.zw);
-    let last = hidden.dims.xy - 1u;
-    let t0 = min(vec2<u32>(vec2<f32>(low.x * 0.5 + 0.5, 0.5 - high.y * 0.5) * size / 16.0), last);
-    let t1 = min(vec2<u32>(vec2<f32>(high.x * 0.5 + 0.5, 0.5 - low.y * 0.5) * size / 16.0), last);
-    if ((t1.x - t0.x + 1u) * (t1.y - t0.y + 1u) > HIDDEN_TILES) {
-        return false;
-    }
-    for (var y = t0.y; y <= t1.y; y++) {
-        for (var x = t0.x; x <= t1.x; x++) {
-            if (tiles[y * hidden.dims.x + x] >= near - 1.0) {
-                return false;
-            }
-        }
-    }
-    return true;
 }
 
 fn job_of(wg: vec3<u32>) -> u32 {

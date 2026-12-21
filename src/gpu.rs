@@ -330,7 +330,8 @@ const CLOCK_TURN: f64 = 4096.0;
 pub struct Drawn {
     pub chunks: usize,
     pub triangles: usize,
-    /// Chunks left out for being hidden behind nearer ones (occlusion.rs).
+    /// Chunks left out at first for being hidden behind nearer ones (occlusion.rs): those of them this frame's grid
+    /// does not hide are drawn after the rest (`DepthReduce::again`), and are not in `chunks` either.
     pub hidden: usize,
     /// Baked trees drawn as meshes, and as their far pictures (with those of the squares that are partly out of view, or too far to be drawn).
     pub trees: usize,
@@ -427,6 +428,10 @@ pub struct Renderer {
     instances: wgpu::Buffer,
     /// The frame's draws of chunks, as indirect draws (`render`).
     chunk_draws: wgpu::Buffer,
+    /// The draws of the chunks left out at first as hidden, and of each its chunk's box: given their instance where this frame's grid
+    /// does not hide them (`DepthReduce::again`), and drawn after the rest.
+    late_draws: wgpu::Buffer,
+    late_boxes: wgpu::Buffer,
     /// What of `DRAW_FEATURES` the graphics card lacks, or is to do as if it lacked (`--without`).
     lacks: wgpu::Features,
     /// Without the first of an indirect draw's instances, the trees' pipelines: their wood, leaf cards and masses, read by the shader.
@@ -1002,6 +1007,8 @@ impl Renderer {
         let (nodes, grid, bind) = octrees(&device, &layout, &globals);
         let instances = buffer(&device, "instances", size_of::<Instance>() as u64, wgpu::BufferUsages::VERTEX);
         let chunk_draws = buffer(&device, "chunk draws", 20, wgpu::BufferUsages::INDIRECT);
+        let late_draws = buffer(&device, "chunk draws, late", 20, wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::STORAGE);
+        let late_boxes = buffer(&device, "chunks' boxes, late", 32, wgpu::BufferUsages::STORAGE);
 
         let blit_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("blit"), source: wgpu::ShaderSource::Wgsl((hud::wgsl() + include_str!("shaders/blit.wgsl")).into()) });
         let blit = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1052,7 +1059,7 @@ impl Renderer {
             ms: [0.0; 4],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, chunk_draws, lacks, pulled_pipelines, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, chunk_draws, late_draws, late_boxes, lacks, pulled_pipelines, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), width, height }
     }
 
     /// The window has changed size.
@@ -1428,7 +1435,7 @@ impl Renderer {
         // The widest angle from the way the camera looks at which anything is seen: a corner of the picture.
         let widest = (half * (1.0 + aspect * aspect).sqrt()).atan();
         let (sin, cos) = widest.sin_cos();
-        let (mut seen, mut drawn) = (Vec::new(), Drawn::default());
+        let (mut seen, mut late, mut drawn) = (Vec::new(), Vec::new(), Drawn::default());
         if let Some(grid) = self.reduce.collect() {
             self.occluders = Some(grid);
         }
@@ -1450,13 +1457,17 @@ impl Renderer {
             if from_cone > radius {
                 continue;
             }
-            // (Not what is hidden behind nearer things: its box, with what its leaf cards stand out of it.)
+            // (Not what is hidden behind nearer things: its box, with what its leaf cards stand out of it. Tested
+            // again against this frame's grid, and drawn after the rest where that does not hide it: `late`.)
             let (lo, out) = (d.chunk.as_dvec3() * size as f64, if d.mesh.leaves { crate::trees::CARD_OUT as f64 } else { 0.0 });
+            let instance = Instance { chunk: corner.extend(rings::cell(d.ring) as f32).to_array(), ring: [d.ring as f32, d.under as u8 as f32, d.mesh.wider.max(1) as f32, 0.0] };
             if occluders.is_some_and(|o| o.hides(lo - out, lo + size as f64 + out, view.eye)) {
                 drawn.hidden += 1;
+                let (low, high) = ((lo - out - view.eye).as_vec3(), (lo + size as f64 + out - view.eye).as_vec3());
+                late.push((instance, &d.mesh, [low.extend(0.0).to_array(), high.extend(0.0).to_array()]));
                 continue;
             }
-            seen.push((far, Instance { chunk: corner.extend(rings::cell(d.ring) as f32).to_array(), ring: [d.ring as f32, d.under as u8 as f32, d.mesh.wider.max(1) as f32, 0.0] }, &d.mesh));
+            seen.push((far, instance, &d.mesh));
             drawn.chunks += 1;
             drawn.triangles += d.mesh.indices() as usize / 3;
         }
@@ -1466,7 +1477,10 @@ impl Renderer {
         // mesh.wgsl). In no order, with 100 trees round the start, the
         // mesh pass was 6.8 ms; it is 3.85.
         seen.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-        let (instances, seen): (Vec<Instance>, Vec<&ChunkMesh>) = seen.into_iter().map(|(_, instance, mesh)| (instance, mesh)).unzip();
+        let (mut instances, seen): (Vec<Instance>, Vec<&ChunkMesh>) = seen.into_iter().map(|(_, instance, mesh)| (instance, mesh)).unzip();
+        // (Those left out at first after them.)
+        let late_first = instances.len();
+        instances.extend(late.iter().map(|&(instance, _, _)| instance));
         let bytes: &[u8] = bytemuck::cast_slice(&instances);
         if self.instances.size() < bytes.len() as u64 {
             self.instances = buffer(&self.device, "instances", bytes.len().next_power_of_two() as u64, wgpu::BufferUsages::VERTEX);
@@ -1478,30 +1492,50 @@ impl Renderer {
         // are thrown out by its depth. (A call a chunk, flying over a
         // wood: 0.38 ms a frame of wgpu's encoding of the passes and 0.37
         // in the driver, for 0.20 and 0.30.)
-        let mut parts: Vec<(usize, usize, [u32; 5])> = Vec::with_capacity(2 * seen.len());
-        for (i, mesh) in seen.iter().enumerate() {
-            for (which, part) in mesh.parts.iter().enumerate().filter_map(|(which, part)| Some((which, part.as_ref()?))) {
-                let (first_vertex, first_index) = part.firsts();
-                let order = if which == 0 { 2 } else if part.place_only { 1 } else { 0 };
-                parts.push((order, part.slab, [part.indices, 1, first_index, first_vertex as u32, i as u32]));
-            }
-        }
-        parts.sort_by_key(|&(order, slab, _)| (order, slab));
-        let mut runs: Vec<(usize, usize, u32, u32)> = Vec::new();
-        for (k, &(order, slab, _)) in parts.iter().enumerate() {
-            match runs.last_mut() {
-                Some(run) if (run.0, run.1) == (order, slab) => run.3 += 1,
-                _ => runs.push((order, slab, k as u32, 1)),
-            }
-        }
-        let args: Vec<[u32; 5]> = parts.iter().map(|part| part.2).collect();
         let a_call_each = self.lacks.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE);
+        // Of each chunk (its instance, its mesh and its box): its parts' draws, `instances` of them, and the runs they make.
+        let draws_of = |chunks: &mut dyn Iterator<Item = (usize, &ChunkMesh, [[f32; 4]; 2])>, instances: u32| {
+            let mut parts: Vec<(usize, usize, [u32; 5], [[f32; 4]; 2])> = Vec::new();
+            for (i, mesh, bounds) in chunks {
+                for (which, part) in mesh.parts.iter().enumerate().filter_map(|(which, part)| Some((which, part.as_ref()?))) {
+                    let (first_vertex, first_index) = part.firsts();
+                    let order = if which == 0 { 2 } else if part.place_only { 1 } else { 0 };
+                    parts.push((order, part.slab, [part.indices, instances, first_index, first_vertex as u32, i as u32], bounds));
+                }
+            }
+            parts.sort_by_key(|&(order, slab, _, _)| (order, slab));
+            let mut runs: Vec<(usize, usize, u32, u32)> = Vec::new();
+            for (k, &(order, slab, _, _)) in parts.iter().enumerate() {
+                match runs.last_mut() {
+                    Some(run) if (run.0, run.1) == (order, slab) => run.3 += 1,
+                    _ => runs.push((order, slab, k as u32, 1)),
+                }
+            }
+            (parts, runs)
+        };
+        let (parts, runs) = draws_of(&mut seen.iter().enumerate().map(|(i, &mesh)| (i, mesh, [[0.0; 4]; 2])), 1);
+        let args: Vec<[u32; 5]> = parts.iter().map(|part| part.2).collect();
         if !a_call_each {
             let bytes: &[u8] = bytemuck::cast_slice(&args);
             if self.chunk_draws.size() < bytes.len() as u64 {
                 self.chunk_draws = buffer(&self.device, "chunk draws", bytes.len().next_power_of_two() as u64, wgpu::BufferUsages::INDIRECT);
             }
             self.queue.write_buffer(&self.chunk_draws, 0, bytes);
+        }
+        // Those left out at first: their draws with no instance, given theirs on the graphics card where this frame's grid does not
+        // hide them. (Without the first of an indirect draw's instances, a draw at a time, its chunk the start of the instances.)
+        let (late_parts, late_runs) = draws_of(&mut late.iter().enumerate().map(|(j, &(_, mesh, bounds))| (late_first + j, mesh, bounds)), 0);
+        let late_chunk: Vec<u32> = late_parts.iter().map(|part| part.2[4]).collect();
+        if !late_parts.is_empty() {
+            let late_args: Vec<[u32; 5]> = late_parts.iter().map(|part| { let mut args = part.2; if a_call_each { args[4] = 0; } args }).collect();
+            let bounds: Vec<[[f32; 4]; 2]> = late_parts.iter().map(|part| part.3).collect();
+            let (bytes, boxes): (&[u8], &[u8]) = (bytemuck::cast_slice(&late_args), bytemuck::cast_slice(&bounds));
+            if self.late_draws.size() < bytes.len() as u64 {
+                self.late_draws = buffer(&self.device, "chunk draws, late", bytes.len().next_power_of_two() as u64, wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::STORAGE);
+                self.late_boxes = buffer(&self.device, "chunks' boxes, late", boxes.len().next_power_of_two() as u64, wgpu::BufferUsages::STORAGE);
+            }
+            self.queue.write_buffer(&self.late_draws, 0, bytes);
+            self.queue.write_buffer(&self.late_boxes, 0, boxes);
         }
 
         let encode = match &self.target {
@@ -1520,7 +1554,7 @@ impl Renderer {
             let hidden = self.reduce.on_the_card(view.eye).filter(|_| view.occlusion);
             self.choose.encode(&self.device, &self.queue, &mut encoder, self.timer.as_ref().map(|t| &t.set), hidden);
         }
-        let late = !view.voxels && self.choose.late();
+        let late = !view.voxels && (self.choose.late() || !late_parts.is_empty());
         let trees = match &self.pulled_pipelines {
             Some([wood, cards, masses]) => [wood, cards, masses],
             None => [&self.wood_pipeline, &self.cards_pipeline, &self.pipeline],
@@ -1562,7 +1596,8 @@ impl Renderer {
             self.reduce.encode(&mut encoder, &self.queue, crate::occlusion::Seen { pos: view.eye, fwd: view.forward, right, up: right.cross(view.forward), tan_x: half * aspect, tan_y: half });
         }
         if late && let Some((_, hidden)) = self.reduce.on_the_card(view.eye) {
-            // The trees left out as hidden behind what the last frame saw, that this one has not hidden: drawn after the rest.
+            // The chunks and the trees left out as hidden behind what an earlier frame saw, that this one has not hidden: drawn after the rest.
+            self.reduce.again(&self.device, &self.queue, &mut encoder, view.eye, &self.late_boxes, &self.late_draws, late_parts.len() as u32);
             self.choose.encode_late(&self.device, &self.queue, &mut encoder, hidden);
             let kept = |view| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1574,6 +1609,21 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_vertex_buffer(1, self.instances.slice(..));
+            for &(order, slab, first, count) in &late_runs {
+                pass.set_pipeline([&self.pipeline, &self.place_pipeline, &self.cards_pipeline][order]);
+                let slab = &self.slabs[slab].0;
+                pass.set_vertex_buffer(0, slab.slice(..));
+                pass.set_index_buffer(slab.slice(..), if order == 1 { wgpu::IndexFormat::Uint16 } else { wgpu::IndexFormat::Uint32 });
+                if a_call_each {
+                    for d in first..first + count {
+                        pass.set_vertex_buffer(1, self.instances.slice(late_chunk[d as usize] as u64 * size_of::<Instance>() as u64..));
+                        pass.draw_indexed_indirect(&self.late_draws, d as u64 * 20);
+                    }
+                } else {
+                    pass.multi_draw_indexed_indirect(&self.late_draws, first as u64 * 20, count);
+                }
+            }
             self.choose.draw(&mut pass, trees, &self.far_pipeline, None, true);
         }
         if !view.voxels {

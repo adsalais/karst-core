@@ -960,7 +960,7 @@ Tried and dropped:
   halving them gave nothing. Fewer cards did, 0.5 ms for a quarter
   fewer.)
 - The baked trees hidden by the last frame's grid alone (one round, as
-  the chunks are): at 30 m/s through the wood, flying forward at
+  the chunks were then): at 30 m/s through the wood, flying forward at
   1280 x 720, two frames of 24 had trees missing, 555 and 237 pixels
   off by more than 24 levels where two runs of one build differ by 0 to
   46: the camera had flown through a leaf card, which had filled the
@@ -1485,9 +1485,17 @@ Update this list with each piece.
   14.9 M, a crown being full of holes that show what is far; on the
   start view 10 to 19 chunks of 1389. With frames not blended the
   pictures are the same but for 7 pixels of the wood and 1 of the
-  start view, none by more than 8 levels. Not looked at in motion: a
-  chunk that comes out from behind something is drawn a frame or two
-  late.
+  start view, none by more than 8 levels. The grid it uses is a frame
+  or two old: flying forward through the wood at 30 m/s, two frames of
+  24 had the ground and trunks behind missing, 1535 and 374 pixels off
+  by more than 24 levels from the same flight with none hidden, where
+  two runs differ by 0 to 46 (the camera had flown through a leaf card,
+  which had filled the grid). So the chunks it hides are tested again on
+  the graphics card against this frame's grid once it is made
+  (`DepthReduce::again`): those not hidden are given their instance
+  and drawn after the rest, with the trees drawn late (below). Then 4
+  and 28 pixels. It costs the mesh pass 0.00 to 0.06 ms at 1920 x 1080
+  (four runs each, A B B A twice, six views).
 - The baked trees hidden behind nearer things, on the graphics card,
   in two rounds (choose.rs, `Chooser::encode_late`): a tree that the
   last frame's grid hides is left out of the mesh pass; the grid is
