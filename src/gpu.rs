@@ -199,9 +199,16 @@ impl ToSend {
 const SLAB: u32 = 64 << 20;
 
 /// What the baked trees are drawn with: draws told by the graphics card, how many and of which trees among the frame's (choose.rs).
+/// (The chunks are drawn with the first of them too.)
 const TREE_FEATURES: wgpu::Features = wgpu::Features::INDIRECT_FIRST_INSTANCE.union(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT);
 
-/// Vertices, then their indices, from byte `at` of one of the slabs (`Renderer::upload`).
+/// The bytes of a vertex that is a place only (`Mesh::place_only`).
+const PLACE_BYTES: u32 = 12;
+
+/// Vertices, then their indices, from byte `at` of one of the slabs
+/// (`Renderer::upload`). The vertices start on a whole number of them
+/// from the slab's start, and so do the indices: a chunk is drawn from
+/// the whole slab, from its first vertex and index (`Renderer::render`).
 #[derive(Clone, Copy)]
 struct Part {
     slab: usize,
@@ -220,6 +227,12 @@ impl Part {
 
     fn index_bytes(&self) -> u64 {
         if self.place_only { 2 } else { 4 }
+    }
+
+    /// Where its first vertex and its first index are, counted from the slab's start.
+    fn firsts(&self) -> (i32, u32) {
+        let stride = if self.place_only { PLACE_BYTES } else { size_of::<Vertex>() as u32 };
+        ((self.at / stride) as i32, ((self.at + self.vertex_bytes) as u64 / self.index_bytes()) as u32)
     }
 }
 
@@ -405,6 +418,8 @@ pub struct Renderer {
     grid: wgpu::Buffer,
     /// The chunks drawn this frame, as the shader is told of them.
     instances: wgpu::Buffer,
+    /// The frame's draws of chunks, as indirect draws (`render`).
+    chunk_draws: wgpu::Buffer,
     /// The baked trees: where they stand, their levels as meshes, and the passes that choose the frame's (choose.rs).
     choose: crate::choose::Chooser,
     /// The buffers the chunks' meshes are in, and the room left in each (`upload`).
@@ -884,7 +899,7 @@ impl Renderer {
                 compilation_options: Default::default(),
                 buffers: &[
                     Some(if place_only {
-                        wgpu::VertexBufferLayout { array_stride: 12, step_mode: wgpu::VertexStepMode::Vertex, attributes: &PLACE_ONLY }
+                        wgpu::VertexBufferLayout { array_stride: PLACE_BYTES as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &PLACE_ONLY }
                     } else {
                         wgpu::VertexBufferLayout { array_stride: size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &WHOLE }
                     }),
@@ -952,6 +967,7 @@ impl Renderer {
         }
         let (nodes, grid, bind) = octrees(&device, &layout, &globals);
         let instances = buffer(&device, "instances", size_of::<Instance>() as u64, wgpu::BufferUsages::VERTEX);
+        let chunk_draws = buffer(&device, "chunk draws", 20, wgpu::BufferUsages::INDIRECT);
 
         let blit_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("blit"), source: wgpu::ShaderSource::Wgsl((hud::wgsl() + include_str!("shaders/blit.wgsl")).into()) });
         let blit = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1002,7 +1018,7 @@ impl Renderer {
             ms: [0.0; 4],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, chunk_draws, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), width, height }
     }
 
     /// The window has changed size.
@@ -1041,7 +1057,7 @@ impl Renderer {
         let mut made = ChunkMesh { parts: [None; 2], waiting: None, leaves: mesh.leaves, wider: mesh.wider };
         if !mesh.idx.is_empty() {
             let (verts, idx): (&[u8], &[u8]) = (bytemuck::cast_slice(&mesh.verts), bytemuck::cast_slice(&mesh.idx));
-            let (slab, at) = self.room((verts.len() + idx.len()) as u32);
+            let (slab, at) = self.room((verts.len() + idx.len()) as u32, size_of::<Vertex>() as u32);
             self.gather(slab, at, &[verts, idx]);
             made.parts[0] = Some(Part { slab, at, vertex_bytes: verts.len() as u32, indices: mesh.idx.len() as u32, place_only: false });
         }
@@ -1132,9 +1148,9 @@ impl Renderer {
         self.far_bind = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("far trees"), layout: &self.far_bind_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }] }));
     }
 
-    /// Room for `bytes` in a slab: which, and from which byte.
-    fn room(&mut self, bytes: u32) -> (usize, u32) {
-        let found = self.slabs.iter_mut().enumerate().find_map(|(i, (_, space))| space.take(bytes).map(|at| (i, at)));
+    /// Room for `bytes` in a slab, from a whole number of `stride` bytes (a vertex): which, and from which byte.
+    fn room(&mut self, bytes: u32, stride: u32) -> (usize, u32) {
+        let found = self.slabs.iter_mut().enumerate().find_map(|(i, (_, space))| space.take_on(bytes, stride).map(|at| (i, at)));
         found.unwrap_or_else(|| {
             let size = SLAB.max(bytes);
             self.slabs.push((buffer(&self.device, "meshes", size as u64, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::INDEX), stream::Space { free: vec![(bytes, size - bytes)] }));
@@ -1167,7 +1183,7 @@ impl Renderer {
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("meshes made") });
             for made in made {
                 let part = (made.indices.1 > 0).then(|| {
-                    let (slab, at) = self.room((made.vertices.1 + made.indices.1) as u32);
+                    let (slab, at) = self.room((made.vertices.1 + made.indices.1) as u32, if made.place_only { PLACE_BYTES } else { size_of::<Vertex>() as u32 });
                     encoder.copy_buffer_to_buffer(&self.mesher.vertices, made.vertices.0, &self.slabs[slab].0, at as u64, made.vertices.1);
                     encoder.copy_buffer_to_buffer(&self.mesher.indices, made.indices.0, &self.slabs[slab].0, at as u64 + made.vertices.1, made.indices.1);
                     Part { slab, at, vertex_bytes: made.vertices.1 as u32, indices: made.count, place_only: made.place_only }
@@ -1408,6 +1424,34 @@ impl Renderer {
             self.instances = buffer(&self.device, "instances", bytes.len().next_power_of_two() as u64, wgpu::BufferUsages::VERTEX);
         }
         self.queue.write_buffer(&self.instances, 0, bytes);
+        // The chunks' draws: of each pipeline and slab, all in one call,
+        // nearest first. The surfaces first, then the places only, then
+        // the leaf cards, whose pixels are dear: those behind a surface
+        // are thrown out by its depth. (A call a chunk, flying over a
+        // wood: 0.38 ms a frame of wgpu's encoding of the passes and 0.37
+        // in the driver, for 0.20 and 0.30.)
+        let mut parts: Vec<(usize, usize, [u32; 5])> = Vec::with_capacity(2 * seen.len());
+        for (i, mesh) in seen.iter().enumerate() {
+            for (which, part) in mesh.parts.iter().enumerate().filter_map(|(which, part)| Some((which, part.as_ref()?))) {
+                let (first_vertex, first_index) = part.firsts();
+                let order = if which == 0 { 2 } else if part.place_only { 1 } else { 0 };
+                parts.push((order, part.slab, [part.indices, 1, first_index, first_vertex as u32, i as u32]));
+            }
+        }
+        parts.sort_by_key(|&(order, slab, _)| (order, slab));
+        let mut runs: Vec<(usize, usize, u32, u32)> = Vec::new();
+        for (k, &(order, slab, _)) in parts.iter().enumerate() {
+            match runs.last_mut() {
+                Some(run) if (run.0, run.1) == (order, slab) => run.3 += 1,
+                _ => runs.push((order, slab, k as u32, 1)),
+            }
+        }
+        let args: Vec<[u32; 5]> = parts.iter().map(|part| part.2).collect();
+        let bytes: &[u8] = bytemuck::cast_slice(&args);
+        if self.chunk_draws.size() < bytes.len() as u64 {
+            self.chunk_draws = buffer(&self.device, "chunk draws", bytes.len().next_power_of_two() as u64, wgpu::BufferUsages::INDIRECT);
+        }
+        self.queue.write_buffer(&self.chunk_draws, 0, bytes);
 
         let encode = match &self.target {
             Target::Window { config, .. } => config.format.remove_srgb_suffix() == config.format,
@@ -1436,20 +1480,12 @@ impl Renderer {
             });
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));
-            // (A chunk's leaf cards, then its surface, which may be of places only: each by its own pipeline, set when the last drawn was another's.)
-            let mut set = usize::MAX;
-            for (i, mesh) in seen.iter().enumerate() {
-                for (which, part) in mesh.parts.iter().enumerate().filter_map(|(which, part)| Some((which, part.as_ref()?))) {
-                    let which = if part.place_only { 2 } else { which };
-                    if set != which {
-                        pass.set_pipeline([&self.cards_pipeline, &self.pipeline, &self.place_pipeline][which]);
-                        set = which;
-                    }
-                    let (slab, from, indices) = (&self.slabs[part.slab].0, part.at as u64, (part.at + part.vertex_bytes) as u64);
-                    pass.set_vertex_buffer(0, slab.slice(from..indices));
-                    pass.set_index_buffer(slab.slice(indices..indices + part.indices as u64 * part.index_bytes()), if part.place_only { wgpu::IndexFormat::Uint16 } else { wgpu::IndexFormat::Uint32 });
-                    pass.draw_indexed(0..part.indices, 0, i as u32..i as u32 + 1);
-                }
+            for &(order, slab, first, count) in &runs {
+                pass.set_pipeline([&self.pipeline, &self.place_pipeline, &self.cards_pipeline][order]);
+                let slab = &self.slabs[slab].0;
+                pass.set_vertex_buffer(0, slab.slice(..));
+                pass.set_index_buffer(slab.slice(..), if order == 1 { wgpu::IndexFormat::Uint16 } else { wgpu::IndexFormat::Uint32 });
+                pass.multi_draw_indexed_indirect(&self.chunk_draws, first as u64 * 20, count);
             }
             // The baked trees: as meshes, of all their levels the wood, then the leaf cards, then the masses; and those far off, each a square with its picture.
             if !view.voxels {

@@ -582,13 +582,25 @@ pub struct Space {
 impl Space {
     /// Room for `len`, if there is a run that long.
     pub fn take(&mut self, len: u32) -> Option<u32> {
-        let i = self.free.iter().position(|run| run.1 >= len)?;
-        let start = self.free[i].0;
-        self.free[i] = (start + len, self.free[i].1 - len);
-        if self.free[i].1 == 0 {
-            self.free.remove(i);
+        self.take_on(len, 1)
+    }
+
+    /// The same, from a whole number of `step` (what is left before it stays free).
+    pub fn take_on(&mut self, len: u32, step: u32) -> Option<u32> {
+        let i = self.free.iter().position(|&(start, run)| start.next_multiple_of(step) - start + len <= run)?;
+        let (start, run) = self.free[i];
+        let at = start.next_multiple_of(step);
+        let (before, after) = (at - start, run - (at - start) - len);
+        match (before, after) {
+            (0, 0) => drop(self.free.remove(i)),
+            (0, _) => self.free[i] = (at + len, after),
+            (_, 0) => self.free[i] = (start, before),
+            _ => {
+                self.free[i] = (start, before);
+                self.free.insert(i + 1, (at + len, after));
+            }
         }
-        Some(start)
+        Some(at)
     }
 
     /// Gives back what `take` gave, joining it to the free runs it touches.
@@ -1499,6 +1511,22 @@ mod tests {
             }
         }
         assert!(drawn > 100 && behind > 100, "{drawn} {behind}");
+    }
+
+    #[test]
+    fn room_taken_on_a_step_leaves_what_is_before_it_free() {
+        let mut space = Space { free: vec![(0, 100)] };
+        assert_eq!(space.take(8), Some(0));
+        assert_eq!(space.take_on(40, 20), Some(20));
+        assert_eq!(space.free, vec![(8, 12), (60, 40)]);
+        assert_eq!(space.take_on(40, 20), Some(60));
+        assert_eq!(space.take_on(4, 20), None);
+        assert_eq!(space.take(12), Some(8));
+        space.give(20, 40);
+        space.give(0, 8);
+        space.give(8, 12);
+        space.give(60, 40);
+        assert_eq!(space.free, vec![(0, 100)]);
     }
 
     #[test]
