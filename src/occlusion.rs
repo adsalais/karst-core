@@ -118,13 +118,16 @@ pub struct DepthReduce {
     size: (u32, u32),
     /// The camera the grid on the graphics card was last made with (the trees are tested against it there: choose.rs).
     last: Cell<Option<Seen>>,
+    /// The chunks left out at first, tested again (`again`): the pass, and what it is told of the grid.
+    again: wgpu::ComputePipeline,
+    again_told: wgpu::Buffer,
 }
 
 impl DepthReduce {
     pub fn new(device: &wgpu::Device, place: &wgpu::TextureView, w: u32, h: u32) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("occlusion"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/occlusion.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl((include_str!("shaders/occlusion.wgsl").to_string() + include_str!("shaders/hidden.wgsl")).into()),
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("occlusion"),
@@ -139,6 +142,8 @@ impl DepthReduce {
         let uniform = buffer("occlusion view", 32, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
         let tiles = buffer("occlusion tiles", bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
         let read = [0, 1].map(|_| buffer("occlusion read", bytes, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST));
+        let again = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("chunks hidden, again"), layout: None, module: &module, entry_point: Some("again"), compilation_options: Default::default(), cache: None });
+        let again_told = buffer("chunks hidden, again", size_of::<crate::choose::Hidden>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("occlusion"),
             layout: &pipeline.get_bind_group_layout(0),
@@ -148,7 +153,7 @@ impl DepthReduce {
                 wgpu::BindGroupEntry { binding: 2, resource: tiles.as_entire_binding() },
             ],
         });
-        DepthReduce { pipeline, bind, uniform, tiles, read, state: [0, 1].map(|_| Arc::new(AtomicU8::new(0))), views: [Cell::new(None), Cell::new(None)], pending: Cell::new(None), size: (w, h), last: Cell::new(None) }
+        DepthReduce { pipeline, bind, uniform, tiles, read, state: [0, 1].map(|_| Arc::new(AtomicU8::new(0))), views: [Cell::new(None), Cell::new(None)], pending: Cell::new(None), size: (w, h), last: Cell::new(None), again, again_told }
     }
 
     /// Add the reducing pass for the frame being encoded (seen with `view`),
@@ -183,6 +188,35 @@ impl DepthReduce {
         // (The box tested is made larger by how far the camera has moved since, as in `Occluders::hides`.)
         let told = crate::choose::Hidden { eye: four(from, from.length() + 2.0), fwd: four(seen.fwd, seen.tan_x), right: four(seen.right, seen.tan_y), up: four(seen.up, 1.0), dims: [w.div_ceil(TILE), h.div_ceil(TILE), w, h] };
         Some((&self.tiles, told))
+    }
+
+    /// The chunks the processor left out as hidden behind what an earlier
+    /// frame saw, tested again against this frame's grid once `encode` has
+    /// made it: of each of `count` draws in `draws` (`DrawIndexedIndirectArgs`,
+    /// with no instance), its chunk's box in `boxes` (its low and high corners
+    /// from the eye, cm, a vec4 each); a draw whose box is not hidden is
+    /// given its instance. (A chunk that comes out from behind what hid it
+    /// is drawn in the frame it does: occlusion.wgsl, `again`.)
+    pub fn again(&self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, eye: DVec3, boxes: &wgpu::Buffer, draws: &wgpu::Buffer, count: u32) {
+        let Some((_, told)) = self.on_the_card(eye).filter(|_| count > 0) else { return };
+        queue.write_buffer(&self.again_told, 0, bytemuck::bytes_of(&told));
+        fn slice(buffer: &wgpu::Buffer, bytes: u64) -> wgpu::BindingResource<'_> {
+            wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer, offset: 0, size: std::num::NonZeroU64::new(bytes) })
+        }
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("chunks hidden, again"),
+            layout: &self.again.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 2, resource: self.tiles.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: self.again_told.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: slice(boxes, count as u64 * 32) },
+                wgpu::BindGroupEntry { binding: 5, resource: slice(draws, count as u64 * 20) },
+            ],
+        });
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("chunks hidden, again"), timestamp_writes: None });
+        pass.set_pipeline(&self.again);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
     }
 
     /// Call once the frame has been submitted.
