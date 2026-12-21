@@ -163,7 +163,7 @@ impl DepthReduce {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("occlusion"), timestamp_writes: None });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind, &[]);
-            pass.dispatch_workgroups(tw.div_ceil(8), th.div_ceil(8), 1);
+            pass.dispatch_workgroups(tw, th, 1);
         }
         enc.copy_buffer_to_buffer(&self.tiles, 0, &self.read[i], 0, self.tiles.size());
         self.views[i].set(Some(view));
