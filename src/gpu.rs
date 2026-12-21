@@ -943,7 +943,7 @@ impl Renderer {
         // (A baked tree far off, a picture of it on a square: `vs_far`. The squares are made of the trees' places alone.)
         let far_bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("far trees"),
-            entries: &[wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Uint, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None }],
+            entries: &[0, 1].map(|binding| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Uint, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None }),
         });
         let far_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("far trees"), bind_group_layouts: &[Some(&layout), Some(&far_bind_layout)], immediate_size: 0 });
         let far_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1109,35 +1109,41 @@ impl Renderer {
     }
 
     /// Takes the baked trees' far pictures (bake.rs, `far`): each tree's, at every size, in the order of `bake::id`.
+    /// (Two textures: what each texel shows, four bytes, and how near it is, one.)
     pub fn far_trees(&mut self, pictures: &[Vec<u8>]) {
         use crate::bake::{FAR_MIPS, FAR_TEXELS, FAR_VIEWS};
         let (wide, high) = ((FAR_VIEWS.0 * FAR_TEXELS) as u32, (FAR_VIEWS.1 * FAR_TEXELS) as u32);
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("far trees"),
-            size: wgpu::Extent3d { width: wide, height: high, depth_or_array_layers: pictures.len() as u32 },
-            mip_level_count: FAR_MIPS as u32,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Uint,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        for (tree, picture) in pictures.iter().enumerate() {
-            let mut from = 0;
-            for size in 0..FAR_MIPS as u32 {
-                let (w, h) = (wide >> size, high >> size);
-                self.queue.write_texture(
-                    wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: size, origin: wgpu::Origin3d { x: 0, y: 0, z: tree as u32 }, aspect: wgpu::TextureAspect::All },
-                    &picture[from..from + (w * h * 4) as usize],
-                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
-                    wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-                );
-                from += (w * h * 4) as usize;
+        let views = [(wgpu::TextureFormat::Rgba8Uint, 4), (wgpu::TextureFormat::R8Uint, 1)].map(|(format, bytes)| {
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("far trees"),
+                size: wgpu::Extent3d { width: wide, height: high, depth_or_array_layers: pictures.len() as u32 },
+                mip_level_count: FAR_MIPS as u32,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            for (tree, picture) in pictures.iter().enumerate() {
+                let mut from = 0;
+                for size in 0..FAR_MIPS as u32 {
+                    let (w, h) = (wide >> size, high >> size);
+                    // (At each size the four bytes a texel, then the one.)
+                    let at = from + if bytes == 1 { (w * h * 4) as usize } else { 0 };
+                    self.queue.write_texture(
+                        wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: size, origin: wgpu::Origin3d { x: 0, y: 0, z: tree as u32 }, aspect: wgpu::TextureAspect::All },
+                        &picture[at..at + (w * h * bytes) as usize],
+                        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * bytes), rows_per_image: Some(h) },
+                        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                    );
+                    from += (w * h * 5) as usize;
+                }
             }
-        }
-        let view = texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
-        self.far_bind = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("far trees"), layout: &self.far_bind_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }] }));
+            texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() })
+        });
+        let entries = [0, 1].map(|i| wgpu::BindGroupEntry { binding: i as u32, resource: wgpu::BindingResource::TextureView(&views[i]) });
+        self.far_bind = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("far trees"), layout: &self.far_bind_layout, entries: &entries }));
     }
 
     pub fn free_tree(&mut self, mesh: TreeMesh) {
