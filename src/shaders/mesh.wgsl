@@ -62,6 +62,22 @@ fn crown_pixel(ring: u32, far: f32) -> f32 {
     return clamp(end + line.x * past + line.y * max(past, 0.0) + line.z * max(line.w - far, 0.0), 0.25 * end, 2.0 * end);
 }
 
+// Where the mass of a crown fades in, in the ring whose cells are the
+// foliage's own (`fs`): from where a pixel is this many times as wide
+// as where the ring before it ends, to where it is whole. That ring has
+// no mass, only leaf cards; a tree is drawn by one or the other ring as
+// far as `TREE_KEPT` past where they meet, either way, and its crown
+// reaches further off than its nearest point, by which it is chosen.
+// (The mass faded in from 0.75 times as wide to 1.125, and was three
+// quarters drawn already where the ring took a tree over: a birch 56 m
+// off went at one step from its sprays alone, lit, to dark lumps with
+// the sprays on them, as the camera went back a few centimetres, and
+// back again some metres nearer. The camera going back 12 m through
+// where the rings meet for it, at 1289 x 721, at most 15 and 14 pixels
+// of it, in two runs, changed by more than 24 levels from one frame to
+// the next, for 193 and 166 so.)
+const MASS_IN: vec2<f32> = vec2<f32>(1.25, 1.6);
+
 // One leaf card in how many is drawn where a pixel is that wide (`Card::fewer` in trees.rs, the same).
 fn fewer_at(pixel: f32) -> f32 {
     return clamp(pixel * pixel / 8.0, 1.0, 8.0);
@@ -525,9 +541,8 @@ fn fs(v: VOut) -> Drawn {
     if (foliage) {
         // The mass of foliage is not drawn up close, where its leaves are
         // drawn instead: it is only the room they fill. It fades in over
-        // the distance at which they fade out, a little before, and is
-        // whole from there on (Karst's). (By the cards of the ring of
-        // 16 cm, twice life size, the last to go.)
+        // the distance at which they fade out, and is whole from there
+        // on (Karst's): see `MASS_IN`.
         //
         // Only in the rings that have leaves to draw, those with cells
         // no wider than the foliage's. A coarser ring's chunk is up
@@ -536,9 +551,10 @@ fn fs(v: VOut) -> Drawn {
         // left out too, every crown near the camera was a bare trunk
         // and boughs over the shadow of its leaves (Karst keeps it
         // there as well). Where such a ring is in its own place the
-        // mass is whole already: it begins where a pixel is 16 cm
-        // (`pixel_at`), and the mass is whole from 12.
-        if (v.ring.y <= FOLIAGE_CELL && pattern >= smoothstep(LEAVES_GO.x - 0.5, LEAVES_GO.y - 1.5, crown_pixel(u32(v.ring.x), far) / 2.0)) {
+        // mass is whole already: it begins where a pixel is 21 cm
+        // (`pixel_at`), and the mass is whole from 17.
+        let ring = u32(v.ring.x);
+        if (v.ring.y <= FOLIAGE_CELL && pattern >= smoothstep(MASS_IN.x, MASS_IN.y, crown_pixel(ring, far) / pixel_at(max(ring, 1u) - 1u))) {
             discard;
         }
         // It is lit as the leaves it stands for, which face out of the

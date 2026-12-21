@@ -373,8 +373,8 @@ pub fn pixel_at(l: usize) -> f32 {
 /// How wide the cells of a tree's foliage are (cm): finer than this, the
 /// voxels say nothing of it. The ring with these cells is the last with
 /// leaf cards and the first whose octree holds the masses: it is the one
-/// in which the mass comes to be whole, where a pixel is 12 cm wide
-/// (mesh.wgsl: twice `LEAVES_GO.y` less 1.5).
+/// in which the mass fades in, as a pixel goes from 1.25 to 1.6 times
+/// as wide as where the ring before it ends (`MASS_IN` in mesh.wgsl).
 pub const FOLIAGE_CELL: f32 = 16.0;
 
 /// How far out of a mass, in its radii, what it adds is still counted.
