@@ -285,7 +285,7 @@ fn fs_far(v: VFar) -> Drawn {
         let lit = faces * select(-1.0, 1.0, dot(faces, globals.sun.xyz) >= 0.0);
         return Drawn(vec4<f32>(place, cell + f32(1u + (card * 97u) % 255u) / AXIS_IN_PLACE), vec4<f32>(lit, f32(material)));
     }
-    // (A mass of foliage: lit as the leaves it stands for. See `fs`.)
+    // (A mass of foliage: it faces as the leaves it stands for. See `fs`.)
     if (is_foliage(material)) {
         faces = normalize(faces + vec3<f32>(0.0, 0.6, 0.0));
     }
@@ -557,10 +557,11 @@ fn fs(v: VOut) -> Drawn {
         if (v.ring.y <= FOLIAGE_CELL && pattern >= smoothstep(MASS_IN.x, MASS_IN.y, crown_pixel(ring, far) / pixel_at(max(ring, 1u) - 1u))) {
             discard;
         }
-        // It is lit as the leaves it stands for, which face out of the
-        // crown and up (`Card::normal` in trees.rs, the same lean): a
-        // softer falling-off of the light round each lump than a solid
-        // has, and the crown as light from far as with its leaves.
+        // It faces out of the crown and up, as the leaves it stands for
+        // (`Card::normal` in trees.rs, the same lean): snow and frost lie
+        // on it by how much it faces up. Its light is not by the way it
+        // faces: it is lit as those leaves are, which face every way
+        // (`MASS_SUN` in leaves.wgsl).
         lit_as = normalize(lit_as + vec3<f32>(0.0, 0.6, 0.0));
         // (Not Karst's ragged outline, cut out of the mass in pieces
         // the size of a spray: there a gap shows the inside of the

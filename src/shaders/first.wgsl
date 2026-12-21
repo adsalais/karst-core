@@ -50,8 +50,10 @@ fn rays(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     if (all(mine < size)) {
         // (After the point of the width is the way the wood runs: see mesh.wgsl.)
         let px = ray_pixel(mine);
-        let n = textureLoad(facing, px, 0).xyz;
-        if (floor(textureLoad(place, px, 0).w) == 0.0 || dot(n, globals.sun.xyz) <= 0.0 || sun_color().b <= 0.0) {
+        let faces = textureLoad(facing, px, 0);
+        let drawn = textureLoad(place, px, 0).w;
+        // (A mass of foliage gets the sun whichever way it faces, as its leaves do: `MASS_SUN`.)
+        if (floor(drawn) == 0.0 || (dot(faces.xyz, globals.sun.xyz) <= 0.0 && !is_mass(drawn, u32(faces.w))) || sun_color().b <= 0.0) {
             textureStore(light_out, mine, vec4<f32>(-1.0));
             textureStore(at_out, mine, vec4<f32>(0.0));
         } else {
