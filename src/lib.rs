@@ -400,7 +400,7 @@ fn picture(start: Start, args: &[String], file: &str) {
         game.title.open(page.unwrap_or(title::Page::Start));
         drawn = game.draw(&mut r, 1.0 / 60.0);
     }
-    println!("drew {} chunks, {:.2} M triangles; {} chunks hidden behind nearer ones", drawn.chunks, drawn.triangles as f64 / 1e6, drawn.hidden);
+    println!("drew {} chunks, {:.2} M triangles; {} chunks hidden behind nearer ones, and {} trees", drawn.chunks, drawn.triangles as f64 / 1e6, drawn.hidden, drawn.trees_hidden);
     if let Some(forest) = &game.forest {
         println!("baked trees: {} drawn as meshes and {} as far pictures, {:.0} MB of their meshes on the graphics card and {:.0} MB of pictures, {:.2} ms a frame of the processor's for them; {:.0} MB of their grids read for the land's octrees", drawn.trees, drawn.far, forest.bytes as f64 / 1e6, (bake::count() * bake::FAR_BYTES) as f64 / 1e6, forest.took, bake::grids_read() as f64 / 1e6);
         let (kept, frame) = r.tree_bytes();

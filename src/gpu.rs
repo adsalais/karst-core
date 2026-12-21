@@ -335,6 +335,9 @@ pub struct Drawn {
     /// Baked trees drawn as meshes, and as their far pictures (with those of the squares that are partly out of view, or too far to be drawn).
     pub trees: usize,
     pub far: usize,
+    /// Trees in view left out for being hidden behind nearer things (choose.rs, `Chooser::encode_late`). (`trees` is
+    /// of those drawn first: not the few drawn late, which the last frame hid and this one does not.)
+    pub trees_hidden: usize,
 }
 
 /// Measures how long the graphics card spends in each pass, where it can.
@@ -1513,8 +1516,15 @@ impl Renderer {
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if !view.voxels {
-            self.choose.encode(&self.device, &mut encoder, self.timer.as_ref().map(|t| &t.set));
+            // (The trees hidden behind what the last frame saw are left out, then tested again against this one's: `Chooser::encode_late`.)
+            let hidden = self.reduce.on_the_card(view.eye).filter(|_| view.occlusion);
+            self.choose.encode(&self.device, &self.queue, &mut encoder, self.timer.as_ref().map(|t| &t.set), hidden);
         }
+        let late = !view.voxels && self.choose.late();
+        let trees = match &self.pulled_pipelines {
+            Some([wood, cards, masses]) => [wood, cards, masses],
+            None => [&self.wood_pipeline, &self.cards_pipeline, &self.pipeline],
+        };
         {
             // (Cleared to nothing: the sky.)
             let cleared = |view| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } });
@@ -1522,7 +1532,7 @@ impl Renderer {
                 label: Some("mesh"),
                 color_attachments: &[cleared(&self.targets.place), cleared(&self.targets.facing)],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &self.targets.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
-                timestamp_writes: timestamps(&self.timer, Some(0), Some(1)),
+                timestamp_writes: timestamps(&self.timer, Some(0), (!late).then_some(1)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1544,16 +1554,27 @@ impl Renderer {
             }
             // The baked trees: as meshes, of all their levels the wood, then the leaf cards, then the masses; and those far off, each a square with its picture.
             if !view.voxels {
-                let trees = match &self.pulled_pipelines {
-                    Some([wood, cards, masses]) => [wood, cards, masses],
-                    None => [&self.wood_pipeline, &self.cards_pipeline, &self.pipeline],
-                };
-                self.choose.draw(&mut pass, trees, &self.far_pipeline, self.far_bind.as_ref());
+                self.choose.draw(&mut pass, trees, &self.far_pipeline, self.far_bind.as_ref(), false);
             }
         }
         if view.occlusion && !view.voxels {
             let right = view.forward.cross(view.up).normalize();
             self.reduce.encode(&mut encoder, &self.queue, crate::occlusion::Seen { pos: view.eye, fwd: view.forward, right, up: right.cross(view.forward), tan_x: half * aspect, tan_y: half });
+        }
+        if late && let Some((_, hidden)) = self.reduce.on_the_card(view.eye) {
+            // The trees left out as hidden behind what the last frame saw, that this one has not hidden: drawn after the rest.
+            self.choose.encode_late(&self.device, &self.queue, &mut encoder, hidden);
+            let kept = |view| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("mesh, the trees hidden no more"),
+                color_attachments: &[kept(&self.targets.place), kept(&self.targets.facing)],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &self.targets.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }), stencil_ops: None }),
+                timestamp_writes: timestamps(&self.timer, None, Some(1)),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.bind, &[]);
+            self.choose.draw(&mut pass, trees, &self.far_pipeline, None, true);
         }
         if !view.voxels {
             // A band of each map of the ground is made again; the rest is kept. (crowns.wgsl, cover.wgsl.)

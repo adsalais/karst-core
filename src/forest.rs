@@ -213,6 +213,11 @@ impl Forest {
         self.frame > 0 && self.waiting == 0
     }
 
+    /// How many trees in view were last left out as hidden behind nearer things.
+    pub fn hidden(&self) -> usize {
+        self.report.as_ref().map_or(0, |report| report.hidden as usize)
+    }
+
     /// Of the trees last drawn: how many as meshes, how many as far pictures, and their triangles.
     pub fn shown(&self) -> (usize, usize, usize) {
         let far = self.report.as_ref().map_or(0, |report| report.far as usize) + self.squares.iter().map(|&(_, count)| count as usize).sum::<usize>();

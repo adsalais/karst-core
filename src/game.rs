@@ -623,7 +623,7 @@ impl Game {
         // (The trees as the graphics card last told of them: a frame or two before.)
         if let Some(forest) = self.forest.as_ref().filter(|_| !self.voxels) {
             let (trees, far, triangles) = forest.shown();
-            (self.drawn.trees, self.drawn.far) = (trees, far);
+            (self.drawn.trees, self.drawn.far, self.drawn.trees_hidden) = (trees, far, forest.hidden());
             self.drawn.triangles += triangles;
         }
         self.drawn
