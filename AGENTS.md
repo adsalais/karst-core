@@ -966,6 +966,19 @@ Tried and dropped:
   46: the camera had flown through a leaf card, which had filled the
   last frame's grid near the camera. A second round tests the trees
   left out against this frame's grid (`Chooser::encode_late`).
+- The mesh pass drawn with 4 samples a pixel (a prototype, `--samples
+  4`): the places, the normals and the depth of four samples (232 MB at
+  1920 x 1080, for 58), a leaf card drawn in the samples its leaves
+  cover (the leaves' shape at each), and the light pass lighting each
+  surface among a pixel's samples once, the pixel the mean. The edges of
+  leaves, boughs and trunks were smooth with the frames not blended. In
+  the wood at 1920 x 1080, a run each: mesh pass 9.41 ms for 3.20,
+  light pass 17.50 for 8.85. Of that, the leaves' shape at four samples
+  was 5.1 ms of the mesh pass (4.31 with each card's samples all
+  covered), each surface lit 7.1 ms of the light pass (10.36 with the
+  first sample alone lit), and the samples themselves 1.1 and 1.5 ms. A
+  browser could not have had it either: WebGPU draws no Rgba32Float
+  (the places) at more than one sample.
 
 Weighed and not made:
 
