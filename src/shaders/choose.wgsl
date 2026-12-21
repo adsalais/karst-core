@@ -234,8 +234,10 @@ fn firsts_of(@builtin(local_invocation_index) t: u32) {
                     args[a] = drawn.x;
                     args[a + 1u] = count;
                     args[a + 2u] = drawn.y;
-                    args[a + 3u] = drawn.z;
-                    args[a + 4u] = at.x;
+                    // (Without the first of an indirect draw's instances, `TREES_PULLED`: the mesh in the base
+                    // vertex, over the vertex in it, and the shader finds its trees, `vs_pulled_cards` in mesh.wgsl.)
+                    args[a + 3u] = select(drawn.z, m << MESH_BITS, TREES_PULLED);
+                    args[a + 4u] = select(at.x, 0u, TREES_PULLED);
                     at[part + 1u] += 1u;
                 }
             }

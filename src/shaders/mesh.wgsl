@@ -119,6 +119,10 @@ struct VWood {
 
 @vertex
 fn vs_wood(v: VWood) -> VOut {
+    return wood_out(v);
+}
+
+fn wood_out(v: VWood) -> VOut {
     var o: VOut;
     let on_axis = v.chunk.xyz + turned(v.pos, v.ring.w);
     let out = normalize(turned(v.normal.xyz, v.ring.w));
@@ -274,6 +278,10 @@ fn fs_far(v: VFar) -> Drawn {
 
 @vertex
 fn vs(v: VIn) -> VOut {
+    return vertex_out(v);
+}
+
+fn vertex_out(v: VIn) -> VOut {
     var o: VOut;
     let corner = v.extra.y & 7u;
     // (The surface's cells may be a coarser ring's, up to four times as wide: `mesh::coarser`. A leaf card is always of its own ring's.)
@@ -321,6 +329,61 @@ fn vs(v: VIn) -> VOut {
         o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     }
     return o;
+}
+
+// The baked trees' meshes where the graphics card cannot start an
+// indirect draw at any but the first instance (`TREES_PULLED`; choose.rs,
+// `Chooser::draw`): a draw's base vertex is its mesh, MESH_BITS up, over
+// the vertex in it, and the shader reads the vertex, and where the tree
+// stands, itself. `pulled_meshes`: of each mesh four, whether it is
+// there, then of each part how many indices, the first, and the first
+// vertex (`MeshInfo` in choose.wgsl); `pulled_firsts`: where each mesh's
+// trees begin among the frame's.
+@group(1) @binding(4) var<storage, read> pulled_vertices: array<u32>;
+@group(1) @binding(5) var<storage, read> pulled_trees: array<vec4<f32>>;
+@group(1) @binding(6) var<storage, read> pulled_meshes: array<vec4<u32>>;
+@group(1) @binding(7) var<storage, read> pulled_firsts: array<u32>;
+
+// Of vertex `i` of a draw of `part`, the first of its `words` numbers.
+fn pulled_word(i: u32, part: u32, words: u32) -> u32 {
+    return (pulled_meshes[(i >> MESH_BITS) * 4u + 1u + part].z + (i & ((1u << MESH_BITS) - 1u))) * words;
+}
+
+// Of tree `k` of the draw vertex `i` is of, the first of its two numbers (`Instance` in gpu.rs).
+fn pulled_tree(i: u32, k: u32) -> u32 {
+    return (pulled_firsts[i >> MESH_BITS] + k) * 2u;
+}
+
+// The bytes of a `Uint8x4`, as the vertex buffer gives them.
+fn pulled_bytes(word: u32) -> vec4<u32> {
+    return (vec4<u32>(word) >> vec4<u32>(0u, 8u, 16u, 24u)) & vec4<u32>(255u);
+}
+
+// A leaf card's or a mass's vertex (`Vertex` in mesh.rs: five numbers).
+fn pulled_in(i: u32, k: u32, part: u32) -> VIn {
+    let w = pulled_word(i, part, 5u);
+    let t = pulled_tree(i, k);
+    let pos = bitcast<vec3<f32>>(vec3<u32>(pulled_vertices[w], pulled_vertices[w + 1u], pulled_vertices[w + 2u]));
+    return VIn(pos, unpack4x8snorm(pulled_vertices[w + 3u]), pulled_trees[t], pulled_trees[t + 1u], pulled_bytes(pulled_vertices[w + 4u]));
+}
+
+@vertex
+fn vs_pulled_cards(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> VOut {
+    return vertex_out(pulled_in(i, k, 1u));
+}
+
+@vertex
+fn vs_pulled_masses(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> VOut {
+    return vertex_out(pulled_in(i, k, 2u));
+}
+
+// The wood's (`WoodVertex` in bake.rs: six numbers).
+@vertex
+fn vs_pulled_wood(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> VOut {
+    let w = pulled_word(i, 0u, 6u);
+    let t = pulled_tree(i, k);
+    let pos = bitcast<vec3<f32>>(vec3<u32>(pulled_vertices[w], pulled_vertices[w + 1u], pulled_vertices[w + 2u]));
+    return wood_out(VWood(pos, unpack4x8snorm(pulled_vertices[w + 3u]), pulled_trees[t], pulled_trees[t + 1u], pulled_bytes(pulled_vertices[w + 4u]), bitcast<f32>(pulled_vertices[w + 5u])));
 }
 
 // A mesh of places only, the far land's (`Mesh::place_only` in

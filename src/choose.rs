@@ -28,6 +28,11 @@ use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+/// Without the first of an indirect draw's instances (`Chooser::draw`):
+/// how many bits of a draw's base vertex are the vertex in its mesh,
+/// those over them its mesh.
+pub const MESH_BITS: u32 = 19;
+
 /// How many levels of baked trees there are, each a mesh (`bake::count` times `LEVELS`; the shader's TREE_MESHES).
 pub fn meshes() -> usize {
     crate::bake::count() * LEVELS
@@ -182,8 +187,16 @@ pub struct Chooser {
     args: wgpu::Buffer,
     draws: wgpu::Buffer,
     firsts_of: wgpu::Buffer,
-    /// The squares drawn whole as far pictures, a draw each (`DrawIndirectArgs`).
+    /// The squares drawn whole as far pictures, a draw each (`DrawIndirectArgs`); and the first of their plants and how many, for a card without the first of an indirect draw's instances.
     squares: wgpu::Buffer,
+    square_list: Vec<(u32, u32)>,
+    /// What of `gpu::DRAW_FEATURES` the graphics card lacks.
+    lacks: wgpu::Features,
+    /// Of each part (wood, leaf cards, masses), how many levels of trees with it are on the graphics card: the draws there may be.
+    resident: [u32; 3],
+    /// Without the first of an indirect draw's instances: what the shader reads the trees' meshes from, and of each part the bind group.
+    pulled: Option<wgpu::BindGroupLayout>,
+    pulled_bind: Option<[wgpu::BindGroup; 3]>,
     backs: Vec<Back>,
     /// The frame's: how many squares to go through and how many plants they have, how many drawn whole, and the forest's frame.
     job_count: u32,
@@ -203,7 +216,8 @@ fn tally_far() -> u64 {
 }
 
 impl Chooser {
-    pub fn new(device: &wgpu::Device, numbers: &str) -> Chooser {
+    /// `lacks`: what of `gpu::DRAW_FEATURES` the graphics card lacks.
+    pub fn new(device: &wgpu::Device, numbers: &str, lacks: wgpu::Features) -> Chooser {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("choose"), source: wgpu::ShaderSource::Wgsl((numbers.to_string() + include_str!("shaders/choose.wgsl")).into()) });
         let entry = |binding: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None }, count: None };
         let read = wgpu::BufferBindingType::Storage { read_only: true };
@@ -217,6 +231,13 @@ impl Chooser {
         use wgpu::BufferUsages as U;
         let buffer = |label: &str, size: u64, usage: U| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: usage | U::COPY_DST, mapped_at_creation: false });
         let n = meshes() as u64;
+        let pulls = lacks.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE);
+        assert!(!pulls || n << MESH_BITS <= i32::MAX as u64, "the trees' meshes, MESH_BITS up, are past a base vertex");
+        let vertex = U::VERTEX | if pulls { U::STORAGE } else { U::empty() };
+        let pulled = pulls.then(|| {
+            let entries = [4, 5, 6, 7].map(|binding| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::VERTEX, ty: wgpu::BindingType::Buffer { ty: read, has_dynamic_offset: false, min_binding_size: None }, count: None });
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("trees, read by the shader"), entries: &entries })
+        });
         Chooser {
             choose: pipeline("choose"),
             firsts: pipeline("firsts_of"),
@@ -226,9 +247,9 @@ impl Chooser {
             plants: Pool::new(device, "plants", PLANT, 1 << 15, U::STORAGE | U::VERTEX),
             state: buffer("plants' levels", (1 << 20) / PLANT as u64 * 4, U::STORAGE | U::COPY_SRC),
             vertices: [
-                Pool::new(device, "trees' wood", size_of::<crate::bake::WoodVertex>() as u32, 1 << 14, U::VERTEX),
-                Pool::new(device, "trees' leaf cards", size_of::<crate::mesh::Vertex>() as u32, 1 << 14, U::VERTEX),
-                Pool::new(device, "trees' masses", size_of::<crate::mesh::Vertex>() as u32, 1 << 14, U::VERTEX),
+                Pool::new(device, "trees' wood", size_of::<crate::bake::WoodVertex>() as u32, 1 << 14, vertex),
+                Pool::new(device, "trees' leaf cards", size_of::<crate::mesh::Vertex>() as u32, 1 << 14, vertex),
+                Pool::new(device, "trees' masses", size_of::<crate::mesh::Vertex>() as u32, 1 << 14, vertex),
             ],
             indices: Pool::new(device, "trees' indices", 4, 1 << 16, U::INDEX),
             heads: buffer("trees", crate::bake::count() as u64 * size_of::<TreeHead>() as u64, U::STORAGE),
@@ -243,6 +264,11 @@ impl Chooser {
             draws: buffer("how many draws", 16, U::STORAGE | U::INDIRECT),
             firsts_of: buffer("first trees", n * 4, U::STORAGE),
             squares: buffer("squares of far trees", 1 << 12, U::INDIRECT),
+            square_list: Vec::new(),
+            lacks,
+            resident: [0; 3],
+            pulled,
+            pulled_bind: None,
             backs: (0..3).map(|_| Back { buffer: device.create_buffer(&wgpu::BufferDescriptor { label: Some("trees counted, read back"), size: tally_bytes(), usage: U::MAP_READ | U::COPY_DST, mapped_at_creation: false }), state: Arc::new(AtomicU8::new(0)), frame: 0 }).collect(),
             job_count: 0,
             square_count: 0,
@@ -255,6 +281,11 @@ impl Chooser {
         let kept = [&self.plants, &self.indices].into_iter().chain(&self.vertices).map(|pool| pool.buffer.size()).sum::<u64>() + self.state.size() + self.heads.size() + self.table.size();
         let frame = [&self.jobs, &self.choice, &self.far_out, &self.instances, &self.tally, &self.args, &self.draws, &self.firsts_of, &self.squares].iter().map(|buffer| buffer.size()).sum::<u64>() + self.backs.iter().map(|back| back.buffer.size()).sum::<u64>();
         (kept, frame)
+    }
+
+    /// Without the first of an indirect draw's instances: what the trees' pipelines read their meshes from.
+    pub fn pulled_layout(&self) -> Option<&wgpu::BindGroupLayout> {
+        self.pulled.as_ref()
     }
 
     /// The baked trees, as the shader is told of them, in the order of `bake::id`.
@@ -288,11 +319,16 @@ impl Chooser {
             if idx.is_empty() {
                 continue;
             }
-            let (vertices_at, _) = self.vertices[k].take(device, queue, verts.len() as u32);
+            let stride = if k == 0 { size_of::<crate::bake::WoodVertex>() } else { size_of::<crate::mesh::Vertex>() } as u32;
+            assert!((verts.len() as u32 / stride) < 1 << MESH_BITS, "a tree's mesh of more vertices than MESH_BITS hold");
+            let (vertices_at, grew) = self.vertices[k].take(device, queue, verts.len() as u32);
             let (indices_at, _) = self.indices.take(device, queue, idx.len() as u32);
+            if grew {
+                self.pulled_bind = None;
+            }
+            self.resident[k] += 1;
             queue.write_buffer(&self.vertices[k].buffer, vertices_at as u64, verts);
             queue.write_buffer(&self.indices.buffer, indices_at as u64, idx);
-            let stride = if k == 0 { size_of::<crate::bake::WoodVertex>() } else { size_of::<crate::mesh::Vertex>() } as u32;
             made.parts[k] = Some((vertices_at, verts.len() as u32, indices_at, idx.len() as u32 / 4));
             told[4 + 4 * k..4 + 4 * k + 3].copy_from_slice(&[idx.len() as u32 / 4, indices_at / 4, vertices_at / stride]);
         }
@@ -305,6 +341,7 @@ impl Chooser {
             if let Some(&(vertices_at, vertex_bytes, indices_at, indices)) = part.as_ref() {
                 self.vertices[k].space.give(vertices_at, vertex_bytes);
                 self.indices.space.give(indices_at, indices * 4);
+                self.resident[k] -= 1;
             }
         }
         queue.write_buffer(&self.table, which as u64 * 64, bytemuck::cast_slice(&[0u32; 16]));
@@ -320,7 +357,7 @@ impl Chooser {
         anew |= enough(device, &mut self.far_out, "far trees", plants * PLANT as u64, U::STORAGE | U::VERTEX | U::COPY_DST);
         anew |= enough(device, &mut self.instances, "trees", plants * size_of::<crate::gpu::Instance>() as u64, U::STORAGE | U::VERTEX | U::COPY_DST);
         if anew {
-            self.bind = None;
+            (self.bind, self.pulled_bind) = (None, None);
         }
         enough(device, &mut self.squares, "squares of far trees", (squares.len() * 16) as u64, U::INDIRECT | U::COPY_DST);
         queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&told));
@@ -330,6 +367,9 @@ impl Chooser {
         if !squares.is_empty() {
             let args: Vec<[u32; 4]> = squares.iter().map(|&(first, count)| [4, count, 0, first]).collect();
             queue.write_buffer(&self.squares, 0, bytemuck::cast_slice(&args));
+        }
+        if self.lacks.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) {
+            self.square_list = squares.to_vec();
         }
         (self.job_count, self.square_count, self.forest_frame) = (jobs.len() as u32, squares.len() as u32, forest_frame);
     }
@@ -347,7 +387,18 @@ impl Chooser {
             let entries: Vec<_> = buffers.iter().enumerate().map(|(binding, buffer)| wgpu::BindGroupEntry { binding: binding as u32, resource: buffer.as_entire_binding() }).collect();
             self.bind = Some(device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("choose"), layout: &self.layout, entries: &entries }));
         }
+        if let Some(layout) = self.pulled.as_ref().filter(|_| self.pulled_bind.is_none()) {
+            self.pulled_bind = Some([0, 1, 2].map(|k| {
+                let buffers = [&self.vertices[k].buffer, &self.instances, &self.table, &self.firsts_of];
+                let entries: Vec<_> = buffers.iter().enumerate().map(|(b, buffer)| wgpu::BindGroupEntry { binding: 4 + b as u32, resource: buffer.as_entire_binding() }).collect();
+                device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("trees, read by the shader"), layout, entries: &entries })
+            }));
+        }
         encoder.clear_buffer(&self.tally, 0, None);
+        if self.lacks.contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT) {
+            // (The draws after the frame's are drawn too, and draw nothing: `draw`.)
+            encoder.clear_buffer(&self.args, 0, None);
+        }
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("choose"), timestamp_writes });
             pass.set_bind_group(0, self.bind.as_ref(), &[]);
@@ -394,12 +445,24 @@ impl Chooser {
     pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, pipelines: [&'a wgpu::RenderPipeline; 3], far: &'a wgpu::RenderPipeline, pictures: Option<&'a wgpu::BindGroup>) {
         let n = meshes() as u64;
         if self.job_count > 0 {
-            pass.set_vertex_buffer(1, self.instances.slice(..));
             pass.set_index_buffer(self.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
+            if self.pulled_bind.is_none() {
+                pass.set_vertex_buffer(1, self.instances.slice(..));
+            }
             for (k, pipeline) in pipelines.into_iter().enumerate() {
                 pass.set_pipeline(pipeline);
-                pass.set_vertex_buffer(0, self.vertices[k].buffer.slice(..));
-                pass.multi_draw_indexed_indirect_count(&self.args, k as u64 * n * 20, &self.draws, k as u64 * 4, n as u32);
+                // Without the first of an indirect draw's instances, a draw's base vertex is its mesh, over the vertex in it
+                // (choose.wgsl, `firsts_of`), and the shader reads the vertex and where the tree stands (`vs_pulled_cards` in mesh.wgsl).
+                match &self.pulled_bind {
+                    Some(binds) => pass.set_bind_group(1, &binds[k], &[]),
+                    None => pass.set_vertex_buffer(0, self.vertices[k].buffer.slice(..)),
+                }
+                if self.lacks.contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT) {
+                    // Without the number of draws told by the graphics card: as many as there are levels of trees on it with that part.
+                    pass.multi_draw_indexed_indirect(&self.args, k as u64 * n * 20, self.resident[k]);
+                } else {
+                    pass.multi_draw_indexed_indirect_count(&self.args, k as u64 * n * 20, &self.draws, k as u64 * 4, n as u32);
+                }
             }
         }
         let Some(pictures) = pictures.filter(|_| self.job_count > 0 || self.square_count > 0) else { return };
@@ -411,7 +474,14 @@ impl Chooser {
         }
         if self.square_count > 0 {
             pass.set_vertex_buffer(0, self.plants.buffer.slice(..));
-            pass.multi_draw_indirect(&self.squares, 0, self.square_count);
+            if self.lacks.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) {
+                // (A call a square: an indirect draw could not say from which plant.)
+                for &(first, count) in &self.square_list {
+                    pass.draw(0..4, first..first + count);
+                }
+            } else {
+                pass.multi_draw_indirect(&self.squares, 0, self.square_count);
+            }
         }
     }
 }

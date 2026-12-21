@@ -198,9 +198,13 @@ impl ToSend {
 /// How many bytes a slab of meshes holds (`Renderer::upload`).
 const SLAB: u32 = 64 << 20;
 
-/// What the baked trees are drawn with: draws told by the graphics card, how many and of which trees among the frame's (choose.rs).
-/// (The chunks are drawn with the first of them too.)
-const TREE_FEATURES: wgpu::Features = wgpu::Features::INDIRECT_FIRST_INSTANCE.union(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT);
+/// What the baked trees are drawn with where the graphics card has it: draws told by the graphics card, how many and from which of the frame's trees (choose.rs).
+/// (The chunks are drawn with the second too: a draw says which chunk it is.) A card without them (a browser's, a phone's; or as one, `--without`)
+/// draws them another way (`Renderer::lacks`): the chunks a call each, the trees' meshes as many draws as there are on the card, read by the shader.
+const DRAW_FEATURES: wgpu::Features = wgpu::Features::INDIRECT_FIRST_INSTANCE.union(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT);
+
+/// The names `--without` knows the draw features by.
+pub const DRAW_FEATURE_NAMES: [(&str, wgpu::Features); 2] = [("first-instance", wgpu::Features::INDIRECT_FIRST_INSTANCE), ("draw-count", wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)];
 
 /// The bytes of a vertex that is a place only (`Mesh::place_only`).
 const PLACE_BYTES: u32 = 12;
@@ -420,6 +424,10 @@ pub struct Renderer {
     instances: wgpu::Buffer,
     /// The frame's draws of chunks, as indirect draws (`render`).
     chunk_draws: wgpu::Buffer,
+    /// What of `DRAW_FEATURES` the graphics card lacks, or is to do as if it lacked (`--without`).
+    lacks: wgpu::Features,
+    /// Without the first of an indirect draw's instances, the trees' pipelines: their wood, leaf cards and masses, read by the shader.
+    pulled_pipelines: Option<[wgpu::RenderPipeline; 3]>,
     /// The baked trees: where they stand, their levels as meshes, and the passes that choose the frame's (choose.rs).
     choose: crate::choose::Chooser,
     /// The buffers the chunks' meshes are in, and the room left in each (`upload`).
@@ -678,7 +686,8 @@ fn over<'a>(encoder: &'a mut wgpu::CommandEncoder, label: &str, views: &[&wgpu::
 impl Renderer {
     /// A renderer that draws into `window`, or without one into a picture
     /// of `width` by `height` (`read_image`).
-    pub fn new(instance: wgpu::Instance, window: Option<Arc<Window>>, width: u32, height: u32) -> Renderer {
+    /// `without`: what of `DRAW_FEATURES` not to use, as on a card that lacks it.
+    pub fn new(instance: wgpu::Instance, window: Option<Arc<Window>>, width: u32, height: u32, without: wgpu::Features) -> Renderer {
         let surface = window.map(|w| instance.create_surface(w).expect("create surface"));
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -687,9 +696,11 @@ impl Renderer {
             apply_limit_buckets: false,
         }))
         .expect("no suitable graphics card");
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("device"), required_limits: adapter.limits(), required_features: adapter.features() & (wgpu::Features::TIMESTAMP_QUERY | TREE_FEATURES), ..Default::default() })).expect("request device");
-        if !device.features().contains(TREE_FEATURES) {
-            crate::refuse(format!("the graphics card cannot draw the trees as it is asked to: it lacks {:?}", TREE_FEATURES - device.features()));
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("device"), required_limits: adapter.limits(), required_features: adapter.features() & ((wgpu::Features::TIMESTAMP_QUERY | DRAW_FEATURES) - without), ..Default::default() })).expect("request device");
+        let lacks = DRAW_FEATURES - device.features();
+        if !lacks.is_empty() {
+            let names: Vec<&str> = DRAW_FEATURE_NAMES.iter().filter(|(_, feature)| lacks.contains(*feature)).map(|(name, _)| *name).collect();
+            println!("drawn without {}, as the graphics card has them not", names.join(" and "));
         }
 
         let target = match surface {
@@ -820,6 +831,9 @@ impl Renderer {
             ("TREE_SQUARE: f32", format!("{:?}", crate::forest::TILE as f32)),
             ("TREE_KEPT: f32", format!("{:?}", crate::forest::KEPT as f32)),
             ("FAR_PIXELS: f32", format!("{:?}", crate::bake::FAR_PIXELS)),
+            // (Without the first of an indirect draw's instances: `Chooser::draw`.)
+            ("TREES_PULLED: bool", format!("{}", lacks.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE))),
+            ("MESH_BITS: u32", format!("{}u", crate::choose::MESH_BITS)),
             ("BIRCH_LEAVES: u32", format!("{}u", crate::terrain::BIRCH_LEAVES)),
             ("GINKGO_LEAVES: u32", format!("{}u", crate::terrain::GINKGO_LEAVES)),
             ("MAPLE_LEAVES: u32", format!("{}u", crate::terrain::MAPLE_LEAVES)),
@@ -832,7 +846,7 @@ impl Renderer {
             ("GINKGO_BARK: u32", format!("{}u", crate::terrain::GINKGO_BARK)),
         ];
         let told = numbers.iter().map(|(name, value)| format!("const {name} = {value};\n")).collect::<String>();
-        let choose = crate::choose::Chooser::new(&device, &told);
+        let choose = crate::choose::Chooser::new(&device, &told, lacks);
         let shared = told + concat!(include_str!("shaders/globals.wgsl"), include_str!("shaders/seasons.wgsl"), include_str!("shaders/air.wgsl"), include_str!("shaders/leaves.wgsl"), include_str!("shaders/rays.wgsl"));
         let shader = |label, source: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl((shared.clone() + source).into()) });
         let module = shader("mesh", include_str!("shaders/mesh.wgsl"));
@@ -960,6 +974,23 @@ impl Renderer {
         let place_pipeline = mesh_pipeline("mesh: places only", Some(wgpu::Face::Back), true);
         // A leaf card is seen from both its sides: drawn whichever way it is turned. (Each was two triangles more, turned over.)
         let cards_pipeline = mesh_pipeline("mesh: leaf cards", None, false);
+        // The trees' without the first of an indirect draw's instances: each vertex, and where its tree stands, read by the shader (`vs_pulled_wood` and the others).
+        let pulled_pipelines = choose.pulled_layout().map(|pulled| {
+            let pulled_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("trees, read by the shader"), bind_group_layouts: &[Some(&layout), Some(pulled)], immediate_size: 0 });
+            [("vs_pulled_wood", Some(wgpu::Face::Back)), ("vs_pulled_cards", None), ("vs_pulled_masses", Some(wgpu::Face::Back))].map(|(entry, cull_mode)| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(entry),
+                    layout: Some(&pulled_layout),
+                    vertex: wgpu::VertexState { module: &module, entry_point: Some(entry), compilation_options: Default::default(), buffers: &[] },
+                    fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(PLACE.into()), Some(FACING.into())] }),
+                    primitive: wgpu::PrimitiveState { cull_mode, ..Default::default() },
+                    depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
+                    multisample: Default::default(),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            })
+        });
 
         let globals = buffer(&device, "globals", size_of::<Globals>() as u64, wgpu::BufferUsages::UNIFORM);
         if !holds(&device) {
@@ -1018,7 +1049,7 @@ impl Renderer {
             ms: [0.0; 4],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, chunk_draws, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, chunk_draws, lacks, pulled_pipelines, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), width, height }
     }
 
     /// The window has changed size.
@@ -1461,11 +1492,14 @@ impl Renderer {
             }
         }
         let args: Vec<[u32; 5]> = parts.iter().map(|part| part.2).collect();
-        let bytes: &[u8] = bytemuck::cast_slice(&args);
-        if self.chunk_draws.size() < bytes.len() as u64 {
-            self.chunk_draws = buffer(&self.device, "chunk draws", bytes.len().next_power_of_two() as u64, wgpu::BufferUsages::INDIRECT);
+        let a_call_each = self.lacks.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE);
+        if !a_call_each {
+            let bytes: &[u8] = bytemuck::cast_slice(&args);
+            if self.chunk_draws.size() < bytes.len() as u64 {
+                self.chunk_draws = buffer(&self.device, "chunk draws", bytes.len().next_power_of_two() as u64, wgpu::BufferUsages::INDIRECT);
+            }
+            self.queue.write_buffer(&self.chunk_draws, 0, bytes);
         }
-        self.queue.write_buffer(&self.chunk_draws, 0, bytes);
 
         let encode = match &self.target {
             Target::Window { config, .. } => config.format.remove_srgb_suffix() == config.format,
@@ -1499,11 +1533,22 @@ impl Renderer {
                 let slab = &self.slabs[slab].0;
                 pass.set_vertex_buffer(0, slab.slice(..));
                 pass.set_index_buffer(slab.slice(..), if order == 1 { wgpu::IndexFormat::Uint16 } else { wgpu::IndexFormat::Uint32 });
-                pass.multi_draw_indexed_indirect(&self.chunk_draws, first as u64 * 20, count);
+                if a_call_each {
+                    // (Without the first of an indirect draw's instances, an indirect draw cannot say which chunk it is.)
+                    for draw in &args[first as usize..(first + count) as usize] {
+                        pass.draw_indexed(draw[2]..draw[2] + draw[0], draw[3] as i32, draw[4]..draw[4] + 1);
+                    }
+                } else {
+                    pass.multi_draw_indexed_indirect(&self.chunk_draws, first as u64 * 20, count);
+                }
             }
             // The baked trees: as meshes, of all their levels the wood, then the leaf cards, then the masses; and those far off, each a square with its picture.
             if !view.voxels {
-                self.choose.draw(&mut pass, [&self.wood_pipeline, &self.cards_pipeline, &self.pipeline], &self.far_pipeline, self.far_bind.as_ref());
+                let trees = match &self.pulled_pipelines {
+                    Some([wood, cards, masses]) => [wood, cards, masses],
+                    None => [&self.wood_pipeline, &self.cards_pipeline, &self.pipeline],
+                };
+                self.choose.draw(&mut pass, trees, &self.far_pipeline, self.far_bind.as_ref());
             }
         }
         if view.occlusion && !view.voxels {
