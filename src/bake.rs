@@ -432,7 +432,7 @@ fn pixel_near(l: usize) -> f32 {
 /// that go on one from another, as far as they are `least` thick (the
 /// radius, cm).
 fn limbs(tree: &Skeleton, least: f32) -> (Vec<trees::Stick>, Vec<Vec<usize>>) {
-    let sticks = tree.wood_on(0.0, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk);
+    let sticks = tree.wood_on(0.0, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk, None);
     // (The parts the sticks are of, in their order, and which stick each part is.)
     let parts: Vec<usize> = (0..tree.parts.len()).filter(|&i| tree.parts[i].order != trees::ROOT).collect();
     let mut stick_of = vec![usize::MAX; tree.parts.len()];
@@ -781,7 +781,7 @@ impl Simpler {
 fn reach(tree: &Skeleton) -> [f32; 2] {
     let mut reach = [1.0f32, 1.0];
     let mut add = |p: Vec3, r: f32| reach = [reach[0].max(p.x.hypot(p.z) + r), reach[1].max(p.y + r)];
-    for w in tree.wood_on(0.0, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk) {
+    for w in tree.wood_on(0.0, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk, None) {
         add(w.a, w.ra);
         add(w.b, w.rb);
     }
@@ -818,7 +818,7 @@ fn reach(tree: &Skeleton) -> [f32; 2] {
 /// are by the pixel: a bush without its leaves had no picture at all,
 /// its stems being 2 cm through and a texel 10.)
 fn far(tree: &Skeleton, reach: [f32; 2], cards: &[trees::Card], pos: &[Vec3], normal: &[Vec3], idx: &[u32]) -> Vec<u8> {
-    let sticks = tree.wood_on(0.0, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk);
+    let sticks = tree.wood_on(0.0, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk, None);
     let bark = sticks.first().map_or(0, |w| w.bark);
     let centre = Vec3::new(0.0, reach[1] * 0.5, 0.0);
     let mut bytes = Vec::with_capacity(FAR_BYTES);
@@ -1069,7 +1069,7 @@ pub fn meshes_of(tree: &Arc<Skeleton>, near: bool) -> Vec<Meshes> {
 
 fn bake(species: Species, seed: u32, stage: usize) -> Vec<(u8, Vec<u8>)> {
     let tree = Arc::new(trees::grow(species, seed, trees::STAGES[stage]));
-    let bark = tree.wood_on(0.0, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk).first().map_or(0, |w| w.bark as u32);
+    let bark = tree.wood_on(0.0, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk, None).first().map_or(0, |w| w.bark as u32);
     let mut head = Head { girth: tree.girth, height: tree.height, spread: tree.spread, far: reach(&tree), bark, ..Head::zeroed() };
     let last = mesh_last(size(head.far));
     let (levels, far_mass) = meshes(&tree, last);
@@ -1084,7 +1084,7 @@ fn bake(species: Species, seed: u32, stage: usize) -> Vec<(u8, Vec<u8>)> {
     }
     // Its grids, for the land's octrees.
     for l in GRIDS_FROM..=LEVELS {
-        let (s, sticks) = (rings::cell(l) as f32, tree.wood_on(rings::cell(l) as f32, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk));
+        let (s, sticks) = (rings::cell(l) as f32, tree.wood_on(rings::cell(l) as f32, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk, None));
         let (mut lo, mut hi) = sticks.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), w| (lo.min(w.a.min(w.b) - w.ra), hi.max(w.a.max(w.b) + w.ra)));
         if let Some((first, last)) = tree.foliage.bounds() {
             let further = trees::Foliage::reach(s);

@@ -61,9 +61,11 @@ pub struct Cell {
     pub axis: u8,
 }
 
+#[derive(Clone)]
 pub struct Tree(pub Vec<u32>);
 
 /// What a chunk holds.
+#[derive(Clone)]
 pub enum Voxels {
     Empty,
     Solid,

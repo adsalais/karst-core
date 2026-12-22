@@ -1756,7 +1756,12 @@ Update this list with each piece.
   after 20 s). It leaves the land with the hole that cut it, in the
   same frame that its meshes are first drawn (`Streamer::hold`): 1.4 s
   after the click for the oak of seed 1, of which the land's 9822
-  chunks made again are most. `fall.rs`, `felled.rs`. Not yet: what is
+  chunks made again were most. Fewer are made again since: only those
+  in the rings' reach, at the heights its wood and leaves are at, and
+  in the two finest rings only written over (`Column::written_over`).
+  A hole in the oak at x 16216 m, z -218 m is shown after 1.35 s for
+  2.50 s (rings 22 chunks wide, 2568 chunks for 6060), and 1.58 s for
+  3.16 s (32 wide, 4225 for 7292). `fall.rs`, `felled.rs`. Not yet: what is
   cut is not kept in the save (the game keeps it while it runs), a
   piece is not cut again, the slight pieces and specks go at once
   rather than fading, and the light on a falling piece is as if
