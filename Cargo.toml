@@ -13,6 +13,7 @@ glam = { version = "0.30", features = ["bytemuck"] }
 png = "0.17"
 winit = "0.30"
 fjall = "3.1.13"
+rapier3d = "0.36"
 
 [profile.dev]
 opt-level = 2

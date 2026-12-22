@@ -324,7 +324,13 @@ impl Column {
         let standing: Vec<(Arc<Skeleton>, glam::DVec3, u8, Option<usize>)> = if baked {
             let shown_as = trees::held_as(l, wooded) as f32;
             let found = trees::baked_plants(&|layer| layer == 255 || shown_as <= trees::layer_shown_to(layer) as f32, s, true, (x0, z0), (x0 + far, z0 + far));
-            found.iter().map(|p| if p.own { (p.as_it_stands(), p.foot(), 0, None) } else { (p.grown(), p.foot(), p.turn, Some(crate::bake::id(p.species, p.seed, p.stage))) }).collect()
+            let mut standing: Vec<_> = found.iter().map(|p| if p.own { (crate::felled::standing(p).unwrap_or_else(|| p.as_it_stands()), p.foot(), 0, None) } else { (p.grown(), p.foot(), p.turn, Some(crate::bake::id(p.species, p.seed, p.stage))) }).collect();
+            // (And the pieces of cut trees that lie in it, wherever they grew: felled.rs.)
+            if shown_as <= trees::layer_shown_to(0) as f32 {
+                let out = (4 * s) as f64 + trees::Foliage::reach(s as f32) as f64;
+                standing.extend(crate::felled::lying((x0 as f64 - out, z0 as f64 - out), ((x0 + far) as f64 + out, (z0 + far) as f64 + out)).into_iter().map(|(tree, foot)| (tree, foot, 0, None)));
+            }
+            standing
         } else {
             crate::trees::standing(s, trees::held_as(l, wooded), (x0, z0), (x0 + far, z0 + far)).into_iter().map(|(tree, foot)| (tree, foot, 0, None)).collect()
         };

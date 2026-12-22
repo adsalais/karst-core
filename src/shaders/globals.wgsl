@@ -48,6 +48,9 @@ struct Globals {
     rays: vec4<i32>,
     before: mat4x4<f32>,
     moved: vec4<f32>,
+    // How each piece of a cut tree on its way down is turned about the
+    // foot of the tree it grew on (fall.rs, `turned` in mesh.wgsl).
+    bodies: array<mat3x3<f32>, BODIES>,
 };
 @group(0) @binding(0) var<uniform> globals: Globals;
 // The chunks' octrees (octree.rs), and for every chunk of every ring's

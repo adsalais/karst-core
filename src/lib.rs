@@ -100,6 +100,8 @@ mod clouds;
 mod compact;
 mod detail;
 mod edits;
+mod fall;
+mod felled;
 mod forest;
 mod game;
 mod gpu;

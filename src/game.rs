@@ -2,7 +2,7 @@
 
 use crate::bake;
 use crate::forest::Forest;
-use crate::trees;
+use crate::{felled, trees};
 use crate::edits::{self, Edit, Shape};
 use crate::ground;
 use crate::gpu::{self, Drawn, Renderer, View};
@@ -106,6 +106,8 @@ pub struct Game {
     /// The feet of the baked trees the land is making for the first time, each reached by a change by hand: drawn from what was baked of them until the land shows its own (`Forest::hand`).
     handing: Vec<(f64, f64)>,
     drawn: Drawn,
+    /// The pieces of cut trees on their way down.
+    falls: crate::fall::Falls,
 }
 
 /// How far a click reaches (cm).
@@ -128,7 +130,7 @@ impl Game {
     pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), loaded: usize, cache: (usize, u64)) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
         let eye = DVec3::new(x, ground(x, z) + above * 100.0, z);
-        Game { handing: Vec::new(), making: None, forest: None, title: Title::new(), wished: None, coming: None, bare: true, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, walker: Walker::default(), voxels: false, steps: false, shadows: gpu::SHADOWS_AT_FIRST, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels())), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default() }
+        Game { handing: Vec::new(), making: None, forest: None, title: Title::new(), wished: None, coming: None, bare: true, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, walker: Walker::default(), voxels: false, steps: false, shadows: gpu::SHADOWS_AT_FIRST, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels())), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default(), falls: Default::default() }
     }
 
     /// Takes the land's trees from what was baked of them, in the
@@ -199,6 +201,15 @@ impl Game {
             Vec::new()
         };
         edits::add(edit);
+        // The trees a hole cuts through: what of them no longer holds to the ground comes away (felled.rs) and falls (fall.rs).
+        // (Before the land is made again: it makes what still stands of them.)
+        if edit.material.is_none() && self.forest.is_some() {
+            for plant in trees::baked_plants(&|_| true, 1, true, (lo.x, lo.z), (hi.x, hi.z)).into_iter().filter(|p| p.reached(&edit)) {
+                let (falling, gone) = felled::cut(&plant);
+                let handed = reached.iter().any(|p| (p.x, p.z) == (plant.x, plant.z));
+                self.falls.cut(plant, &falling, &gone, handed, &mut self.streamer);
+            }
+        }
         self.streamer.edited(&edit);
         for plant in reached {
             let (tree, foot) = (plant.as_it_stands(), plant.foot());
@@ -562,6 +573,7 @@ impl Game {
             }
             // (While it loads, nearly all of each frame goes to taking in chunks: the world is not drawn until it is all there.)
             self.streamer.pump(r, Duration::from_millis(if self.loading { 40 } else { 4 }));
+            self.falls.update(dt, &mut self.streamer, r);
         }
         if let Some(ground) = &mut self.ground {
             for patch in ground.follow(self.eye) {
@@ -591,7 +603,8 @@ impl Game {
         self.weather.update(dt, self.month, self.hour, sun_height, self.eye, self.yaw);
         let (wx, snow) = self.weather.uniforms(self.eye, terrain::WATER as f64);
         let above_lake = (self.eye.y - terrain::WATER as f64) as f32;
-        let view = View { eye: self.eye, forward, up, fov_y: FOV_Y, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, shadows: self.shadows, occlusion: self.occlusion, taa: self.taa, exposure: self.exposure, ground: self.viewer.and_then(|line| MENU[line].ground()) };
+        let (loose, bodies, moving) = self.falls.shown(self.eye);
+        let view = View { eye: self.eye, forward, up, fov_y: FOV_Y, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, shadows: self.shadows, occlusion: self.occlusion, taa: self.taa, exposure: self.exposure, ground: self.viewer.and_then(|line| MENU[line].ground()), loose, bodies, moving };
         let draws: &[_] = if self.bare && self.viewer.is_none() { &[] } else { &self.streamer.drawn };
         let playing = loading.is_none() && self.held_at.is_none();
         let size = (r.width, r.height);

@@ -114,6 +114,23 @@ struct Globals {
     rays: [i32; 4],
     before: [[f32; 4]; 4],
     moved: [f32; 4],
+    bodies: [Pose; BODIES],
+}
+
+/// How many pieces of cut trees can be on their way down at once (fall.rs): each has its pose in `Globals.bodies`.
+pub const BODIES: usize = 8;
+
+/// How a piece on its way down is turned about the foot of the tree it
+/// grew on: the columns of the turn (`Globals.bodies`, a `mat3x3` in the
+/// shaders). Where it has got to is in its `Instance`.
+pub type Pose = [[f32; 4]; 3];
+
+/// A piece of a cut tree on its way down (fall.rs), on the graphics
+/// card: of each level as far as it is a mesh (`bake::meshes_of`), its
+/// wood's, its leaf cards' and its masses' vertices and indices, with
+/// how many indices.
+struct Loose {
+    levels: Vec<[Option<(wgpu::Buffer, wgpu::Buffer, u32)>; 3]>,
 }
 
 /// `Globals.crown` of ring `l`. A pixel is taken to widen evenly from
@@ -142,6 +159,7 @@ struct Taa {
     forward: [f32; 4],
     right: [f32; 4],
     up: [f32; 4],
+    moving: [[f32; 4]; BODIES],
 }
 
 /// What the shader is told of a chunk, or of a baked tree where it stands (`VIn` and `VWood` in mesh.wgsl).
@@ -315,6 +333,13 @@ pub struct View {
     pub taa: bool,
     /// (The viewer) every ground is shown as this one.
     pub ground: Option<u8>,
+    /// The pieces of cut trees on their way down: of each its number
+    /// (`Renderer::add_loose`), the level drawn, and where it is (its
+    /// `ring.w` 4 and up: which of `bodies` turns it).
+    pub loose: Vec<(usize, usize, Instance)>,
+    pub bodies: [Pose; BODIES],
+    /// Round each of them: its middle from the eye (cm), and how far it reaches from it (0: none). taa.wgsl.
+    pub moving: [[f32; 4]; BODIES],
 }
 
 /// The shaders' clock starts again from 0 after this many seconds: it is
@@ -449,6 +474,9 @@ pub struct Renderer {
     slab_to_send: usize,
     nodes_to_send: ToSend,
     grid_to_send: ToSend,
+    /// The pieces of cut trees on their way down, by their numbers, and where they are this frame.
+    loose: Vec<Option<Loose>>,
+    loose_instances: wgpu::Buffer,
     pub width: u32,
     pub height: u32,
 }
@@ -787,6 +815,7 @@ impl Renderer {
             ("AXIS_IN_PLACE: f32", "512.0".to_string()),
             ("FOLIAGE_CELL: f32", format!("{:?}", crate::trees::FOLIAGE_CELL)),
             ("NEAR_COARSER: u32", format!("{}u", crate::trees::NEAR_COARSER)),
+            ("BODIES: u32", format!("{BODIES}u")),
             ("PIXELS: f32", format!("{:?}", crate::trees::PIXELS)),
             ("LEAF_CARD: f32", format!("{:?}", crate::trees::CARD)),
             ("CARD_OUT: f32", format!("{:?}", crate::trees::CARD_OUT)),
@@ -1007,6 +1036,7 @@ impl Renderer {
         }
         let (nodes, grid, bind) = octrees(&device, &layout, &globals);
         let instances = buffer(&device, "instances", size_of::<Instance>() as u64, wgpu::BufferUsages::VERTEX);
+        let loose_instances = buffer(&device, "pieces on their way down", (BODIES * size_of::<Instance>()) as u64, wgpu::BufferUsages::VERTEX);
         let chunk_draws = buffer(&device, "chunk draws", 20, wgpu::BufferUsages::INDIRECT);
         let late_draws = buffer(&device, "chunk draws, late", 20, wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::STORAGE);
         let late_boxes = buffer(&device, "chunks' boxes, late", 32, wgpu::BufferUsages::STORAGE);
@@ -1060,7 +1090,7 @@ impl Renderer {
             ms: [0.0; 4],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, chunk_draws, late_draws, late_boxes, lacks, pulled_pipelines, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, chunk_draws, late_draws, late_boxes, lacks, pulled_pipelines, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, width, height }
     }
 
     /// The window has changed size.
@@ -1335,6 +1365,49 @@ impl Renderer {
     /// `windows` is each ring's window, as the grid was written for it.
     ///
     /// And the trees drawn from what was baked of them, as the forest last told of them (`trees`).
+    /// Puts the meshes of a piece of a cut tree on the graphics card (fall.rs): its number.
+    pub fn add_loose(&mut self, meshes: &[crate::bake::Meshes]) -> usize {
+        let made = |label: &str, vertices: &[u8], indices: &[u32]| {
+            (!indices.is_empty()).then(|| {
+                let (v, i) = (buffer(&self.device, label, vertices.len() as u64, wgpu::BufferUsages::VERTEX), buffer(&self.device, label, (indices.len() * 4) as u64, wgpu::BufferUsages::INDEX));
+                self.queue.write_buffer(&v, 0, vertices);
+                self.queue.write_buffer(&i, 0, bytemuck::cast_slice(indices));
+                (v, i, indices.len() as u32)
+            })
+        };
+        let levels = meshes.iter().map(|m| [made("a falling piece's wood", bytemuck::cast_slice(&m.wood.0), &m.wood.1), made("a falling piece's leaf cards", bytemuck::cast_slice(&m.cards.0), &m.cards.1), made("a falling piece's masses", bytemuck::cast_slice(&m.mass.0), &m.mass.1)]).collect();
+        let k = self.loose.iter().position(Option::is_none).unwrap_or(self.loose.len());
+        if k == self.loose.len() {
+            self.loose.push(None);
+        }
+        self.loose[k] = Some(Loose { levels });
+        k
+    }
+
+    /// Takes them off again.
+    pub fn free_loose(&mut self, k: usize) {
+        self.loose[k] = None;
+    }
+
+    /// Draws the pieces on their way down, as the baked trees are drawn (`choose`), each turned by its pose.
+    fn draw_loose<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, shown: &[(usize, usize, Instance)]) {
+        let instances: Vec<Instance> = shown.iter().take(BODIES).map(|&(_, _, instance)| instance).collect();
+        self.queue.write_buffer(&self.loose_instances, 0, bytemuck::cast_slice(&instances));
+        for (i, &(k, level, _)) in shown.iter().take(BODIES).enumerate() {
+            let Some(Some(loose)) = self.loose.get(k) else { continue };
+            let Some(meshes) = loose.levels.get(level.saturating_sub(1)).or(loose.levels.last()) else { continue };
+            pass.set_vertex_buffer(1, self.loose_instances.slice((i * size_of::<Instance>()) as u64..((i + 1) * size_of::<Instance>()) as u64));
+            for (mesh, pipeline) in meshes.iter().zip([&self.wood_pipeline, &self.cards_pipeline, &self.pipeline]) {
+                if let Some((vertices, indices, count)) = mesh {
+                    pass.set_pipeline(pipeline);
+                    pass.set_vertex_buffer(0, vertices.slice(..));
+                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..*count, 0, 0..1);
+                }
+            }
+        }
+    }
+
     pub fn render(&mut self, view: &View, windows: &[IVec3; RINGS], draws: &[Vec<Draw>], screen: &Screen) -> Drawn {
         let rays_apart = SHADOWS[view.shadows].1;
         if rays_apart != self.rays_apart {
@@ -1411,6 +1484,7 @@ impl Renderer {
             rays: [rays_apart[0] as i32, rays_apart[1] as i32, self.rays_layer as i32, 0],
             before: self.rays_before.map_or(Mat4::IDENTITY, |(then, _)| then).to_cols_array_2d(),
             moved: self.rays_before.map_or([0.0; 4], |(_, eye)| (view.eye - eye).as_vec3().extend(1.0).to_array()),
+            bodies: view.bodies,
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.rays_before = first_rays.then_some((view_proj, view.eye));
@@ -1428,6 +1502,7 @@ impl Renderer {
             forward: view.forward.extend(self.blended as f32).to_array(),
             right: right.extend(0.0).to_array(),
             up: (view.up * half).extend(0.0).to_array(),
+            moving: view.moving,
         };
         self.blended = if blended && self.before.is_some() { self.blended + 1 } else { blended as u32 };
         self.queue.write_buffer(&self.taa_told, 0, bytemuck::bytes_of(&told));
@@ -1593,6 +1668,7 @@ impl Renderer {
             // The baked trees: as meshes, of all their levels the wood, then the leaf cards, then the masses; and those far off, each a square with its picture.
             if !view.voxels {
                 self.choose.draw(&mut pass, trees, &self.far_pipeline, self.far_bind.as_ref(), false);
+                self.draw_loose(&mut pass, &view.loose);
             }
         }
         if view.occlusion && !view.voxels {
