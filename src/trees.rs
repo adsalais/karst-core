@@ -377,6 +377,21 @@ pub fn pixel_at(l: usize) -> f32 {
 /// as wide as where the ring before it ends (`MASS_IN` in mesh.wgsl).
 pub const FOLIAGE_CELL: f32 = 16.0;
 
+/// By how many rings coarser than the foliage's own the rays read it near
+/// the camera, where the rings are finer than it (`leaves_near` in
+/// rays.wgsl): with cells of 32 cm it takes half the steps. A wood of
+/// 100, light pass: 7.5 to 7.7 ms for 8.5 to 8.8 in July, 14.8 to 15.0
+/// for 16.4 to 16.7 under the bare oaks of December (A B C C B A). On
+/// shaded ground 413 pixels are more than 24 levels off the ring's own
+/// cells, and two runs of one build 390 off each other. (Two rings
+/// coarser: 6.7 to 6.8 ms and 14.4 to 14.5; 503 pixels, and 20 843 off
+/// by more than 8 for 4 666.)
+pub const NEAR_COARSER: u32 = 1;
+
+/// Those cells (cm). Every plant of the land is held as far as them
+/// (`LAYERS`), or its leaves cast no shadow near the camera.
+pub const NEAR_LEAVES: i32 = (FOLIAGE_CELL as i32) << NEAR_COARSER;
+
 /// How far out of a mass, in its radii, what it adds is still counted.
 const REACH: f32 = 2.0;
 /// How uneven the foliage's surface is made (cm each way), and how wide its unevenness (cm).
@@ -1827,7 +1842,8 @@ struct Layer {
     salt: u32,
     /// The chance of a plant in a cell, from how thick the forest is there (0 to 1).
     chance: fn(f32) -> f32,
-    /// The widest cells of the land (cm) that still show it.
+    /// The widest cells of the land (cm) that still hold it: its roots
+    /// in the ground, and its wood and leaves for the rays.
     shown_to: i32,
     /// The tallest a plant of it gets (cm): none reaches further than that from its foot.
     tallest: f32,
@@ -1835,7 +1851,21 @@ struct Layer {
 
 /// The land's own trees (Karst's layers, with karst8's species).
 ///
-/// The land holds the tall ones as far as the ring with cells of 2.56 m.
+/// The land holds the tall ones as far as the ring with cells of 2.56 m,
+/// and the small ones as far as the cells the rays read the foliage
+/// from near the camera (`NEAR_LEAVES`). (Bushes and junipers were held
+/// to the ring of 8 cm, ferns to the ring of 4 cm, and none of their
+/// leaves was in an octree: only their stems cast a shadow. Held to
+/// 32 cm, a load of the start is 7.84 to 8.16 s for 7.75 to 8.12 with
+/// the bushes alone, 8.16 to 8.36 s for 8.01 to 8.39 with the ferns as
+/// well, three each, and its octrees 118.9 M numbers for 117.5 M. By a
+/// bush at the forest's edge at 1920 x 1080, A B B A four times, a
+/// light pass of 11.52 to 11.94 ms for 11.28 to 11.75, the mesh pass the
+/// same. Where
+/// plants are drawn goes by how tall they are, not by this
+/// (`forest::gone_level`): a bush to the ring of 64 cm, a fern to the
+/// ring of 16 cm. Past that a fern's leaves still shade the ground,
+/// under thick forest, to the ring of 32 cm.)
 /// That was the one of 5.12 m while a ring ended where the next one's
 /// cells are two pixels wide, not 1.5, as far off: a
 /// ring further than Karst's, past which the land was plain green
@@ -1850,11 +1880,11 @@ const LAYERS: [Layer; 6] = [
     // Young trees under and between them, and the maples.
     Layer { cell: 320, salt: 0xA3, chance: |d| d * 0.22, shown_to: 32, tallest: 1300.0 },
     // Bushes, thickest at the forest's edge; junipers on the heights.
-    Layer { cell: 200, salt: 0xA4, chance: |d| 0.02 + 0.22 * (1.0 - (d - 0.35).abs() * 3.0).max(0.0), shown_to: 8, tallest: 260.0 },
+    Layer { cell: 200, salt: 0xA4, chance: |d| 0.02 + 0.22 * (1.0 - (d - 0.35).abs() * 3.0).max(0.0), shown_to: NEAR_LEAVES, tallest: 260.0 },
     // Birch groves: close together, only inside a grove (`grove`).
     Layer { cell: 270, salt: 0xA5, chance: |_| 0.62, shown_to: 256, tallest: 1800.0 },
     // Ferns, under thick forest.
-    Layer { cell: 120, salt: 0xA6, chance: |d| 0.45 * crate::terrain::smoothstep(0.45, 0.75, d), shown_to: 4, tallest: 85.0 },
+    Layer { cell: 120, salt: 0xA6, chance: |d| 0.45 * crate::terrain::smoothstep(0.45, 0.75, d), shown_to: NEAR_LEAVES, tallest: 85.0 },
 ];
 const BUSHES: usize = 3;
 const BIRCHES: usize = 4;
@@ -2297,6 +2327,15 @@ mod tests {
     use super::*;
 
     const ALL: [Species; 11] = Species::ALL;
+
+    /// Every plant of the land is held as far as the cells the rays read
+    /// the foliage from near the camera: or its leaves cast no shadow.
+    #[test]
+    fn every_layer_is_held_where_its_leaves_shade() {
+        for (i, layer) in LAYERS.iter().enumerate() {
+            assert!(layer.shown_to >= NEAR_LEAVES, "layer {i} is held to {} cm only, the rays read the leaves from {NEAR_LEAVES} cm", layer.shown_to);
+        }
+    }
 
     #[test]
     fn every_part_starts_in_the_wood_of_its_parent() {

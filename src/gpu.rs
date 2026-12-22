@@ -786,6 +786,7 @@ impl Renderer {
             ("AXIS_STEPS: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::AXIS_STEPS.0, crate::trees::AXIS_STEPS.1)),
             ("AXIS_IN_PLACE: f32", "512.0".to_string()),
             ("FOLIAGE_CELL: f32", format!("{:?}", crate::trees::FOLIAGE_CELL)),
+            ("NEAR_COARSER: u32", format!("{}u", crate::trees::NEAR_COARSER)),
             ("PIXELS: f32", format!("{:?}", crate::trees::PIXELS)),
             ("LEAF_CARD: f32", format!("{:?}", crate::trees::CARD)),
             ("CARD_OUT: f32", format!("{:?}", crate::trees::CARD_OUT)),
