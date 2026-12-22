@@ -88,6 +88,8 @@
 //!                              still to be made: as it is once F of them are there, and no further
 //!   --dig / --build            a click first, where the middle of the picture looks: a hole, or a block
 //!   --brush CM                 with the brush that size (20 if not said)
+//!   --then " x,y,z,yaw,pitch"  after the click the camera goes there (as --cam): to watch a tree fall
+//!   --every N                  with --kept: of the frames, one in N kept (FILE.0.png the last)
 //!   --run M_PER_S --metres M   first go forward that far at that speed, on
 //!                              foot, in real time, and say how the loading kept up
 //!   --back                     with --run: and back again the same way
@@ -128,9 +130,9 @@ use std::time::{Duration, Instant};
 
 /// The value after `name` among the arguments.
 /// The options there are: those that are followed by a value, and those that are not.
-const VALUED: [&str; 42] = [
+const VALUED: [&str; 44] = [
     "--cam", "--sun", "--hour", "--month", "--weather", "--temp", "--mist", "--fog", "--rays", "--scene", "--rings", "--change-rings", "--forest", "--spacing", "--cache", "--parked",
-    "--screenshot", "--width", "--height", "--frames", "--kept", "--loading", "--page", "--run", "--metres", "--brush", "--save", "--world", "--arch", "--plant",
+    "--screenshot", "--width", "--height", "--frames", "--kept", "--every", "--then", "--loading", "--page", "--run", "--metres", "--brush", "--save", "--world", "--arch", "--plant",
     "--texture", "--tree", "--orbit", "--look", "--moved", "--age", "--seed", "--snow", "--scroll", "--creep", "--shadows", "--without",
 ];
 const PLAIN: [&str; 12] = ["--voxels", "--steps", "--no-taa", "--fixed-exposure", "--no-occlusion", "--overlay", "--ui", "--back", "--fly", "--dig", "--build", "--edit-world"];
@@ -317,6 +319,11 @@ fn picture(start: Start, args: &[String], file: &str) {
             clicked = Some(t);
         }
     }
+    if let Some(cam) = numbers(args, "--then", 5) {
+        let (x, z) = (cam[0] * 100.0, cam[2] * 100.0);
+        (game.eye, game.yaw, game.pitch) = (glam::DVec3::new(x, game::ground(x, z) + cam[1] * 100.0, z), cam[3] as f32, cam[4] as f32);
+    }
+    let every = arg(args, "--every").unwrap_or(1u32).max(1);
     let mut longest = 0f64;
     for frame in 0..frames {
         let began = Instant::now();
@@ -335,8 +342,9 @@ fn picture(start: Start, args: &[String], file: &str) {
             println!("all of them shown {:.0} ms after the click, in frame {}; the longest frame {longest:.1} ms", t.elapsed().as_secs_f64() * 1e3, frame + 1);
         }
         let image = r.read_image();
-        if frame + kept >= frames {
-            write_png(&format!("{file}.{}.png", frames - 1 - frame), width, height, &image);
+        let back = frames - 1 - frame;
+        if back < kept * every && back % every == 0 {
+            write_png(&format!("{file}.{}.png", back / every), width, height, &image);
         }
     }
     let (columns, chunks, triangles, bytes) = game.streamer.loaded();

@@ -117,7 +117,7 @@ const DIG_WIDER: f32 = 2.5;
 /// The land's height as it is generated (cm). Only for placing the camera
 /// before anything is loaded, and for saying where it is in the same
 /// terms: what is in the way is asked of the octrees (walk.rs).
-fn ground(x: f64, z: f64) -> f64 {
+pub fn ground(x: f64, z: f64) -> f64 {
     terrain::height(x.floor() as i32, z.floor() as i32) as f64
 }
 
