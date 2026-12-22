@@ -44,8 +44,8 @@ pub const SOLID: u32 = u32::MAX - 1;
 pub const MISSING: u32 = u32::MAX - 2;
 /// How many numbers of octrees the graphics card has room for, all
 /// chunks together: for each ring as many as it needs in a thick wood,
-/// by how many columns it keeps. A chunk that finds no room is left
-/// out: it stops no ray, and casts no shadow.
+/// by how many columns it keeps. Where they need more there is more
+/// (`Streamer::fit`): this is what they begin with.
 ///
 /// (It went by the width of the windows, the same for all the rings,
 /// squared: 137 M of 2^20 at 22 chunks wide and 235 M at 32. This is
@@ -53,7 +53,15 @@ pub const MISSING: u32 = u32::MAX - 2;
 /// all as wide the wider ones need more, those with cells of 16 to 64 cm
 /// most of all.)
 pub fn nodes() -> u64 {
-    (0..RINGS).filter(|&l| rings::wide(l) > 0).map(|l| (rings::wide(l) as u64 + 5).pow(2) * NODES[l]).sum::<u64>().max(LEAST)
+    (0..RINGS).filter(|&l| rings::wide(l) > 0).map(|l| (rings::wide(l) as u64 + 5).pow(2) * NODES[l]).sum::<u64>().max(LEAST).max(GROWN.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// The room there is since it was made more, with the rings as wide as they are (`Streamer::fit`).
+static GROWN: AtomicU64 = AtomicU64::new(0);
+
+/// `numbers`, and a sixteenth more.
+fn with_some_left(numbers: u64) -> u64 {
+    numbers + numbers / 16
 }
 
 /// As many at the least: with narrow rings there is little of the land,
@@ -493,6 +501,8 @@ struct Chunk {
     mesh: Option<ChunkMesh>,
     voxels: u32,
     nodes: u32,
+    /// Its octree, while there is no room for it on the graphics card: no ray is stopped by it until then (`Streamer::fit`).
+    late: Option<Vec<u32>>,
 }
 
 /// The columns loaded, ring by ring: a ring's are gone through
@@ -720,8 +730,12 @@ pub struct Streamer {
     open: [Vec<Heights>; RINGS],
     /// The chunks to draw of each ring, a column after another as they are in its window (`mark`).
     pub drawn: [Vec<Draw>; RINGS],
-    /// Octrees that found no room on the graphics card: their chunks cast no shadow.
-    pub left_out: usize,
+    /// How many octrees were lost when the rings were changed to some whose octrees are more than the graphics card can have.
+    lost: usize,
+    /// The chunks that wait for room for their octrees (`Chunk::late`): shown, made again and not shown yet, or parked.
+    late: HashSet<Place>,
+    /// When the graphics card last had not the memory for more room (`fit`).
+    refused: Option<Instant>,
     /// The chunks no ring shows any more that are still on the graphics
     /// card, mesh and octree: one that is wanted again is taken from
     /// here, and nothing is sent. They may take `parked_room` bytes; over
@@ -903,7 +917,7 @@ impl Streamer {
             std::thread::Builder::new().name("land".into()).spawn(move || work(shared, send)).expect("a thread to make the land");
         }
         // (No window yet: the first `set_camera` asks for everything.)
-        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [DVec3::INFINITY; RINGS], eye: DVec3::ZERO, columns: Columns::default(), asked: HashSet::new(), space: Space { free: vec![(0, nodes() as u32)] }, changed: HashSet::new(), stale: [true; RINGS], meshing: Vec::new(), grids: Default::default(), there: Default::default(), marks: Default::default(), open: Default::default(), drawn: Default::default(), left_out: 0, parked: HashMap::new(), parked_bytes: 0, parked_room, remade: HashMap::new(), ranges: HashMap::new(), held: 0, gone: Vec::new(), sent: 0, found: 0 }
+        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [DVec3::INFINITY; RINGS], eye: DVec3::ZERO, columns: Columns::default(), asked: HashSet::new(), space: Space { free: vec![(0, nodes() as u32)] }, changed: HashSet::new(), stale: [true; RINGS], meshing: Vec::new(), grids: Default::default(), there: Default::default(), marks: Default::default(), open: Default::default(), drawn: Default::default(), lost: 0, late: HashSet::new(), refused: None, parked: HashMap::new(), parked_bytes: 0, parked_room, remade: HashMap::new(), ranges: HashMap::new(), held: 0, gone: Vec::new(), sent: 0, found: 0 }
     }
 
     /// Brings what is loaded to where the camera is: drops the columns no
@@ -1085,16 +1099,16 @@ impl Streamer {
                     release(&mut self.parked, &mut self.parked_bytes, &mut self.space, r, self.eye, 0);
                     room = finished.rays.as_ref().map(|tree| self.space.take(tree.len() as u32));
                 }
-                let (voxels, nodes) = match &finished.rays {
-                    None => (if matches!(made.voxels, Voxels::Solid) { SOLID } else { EMPTY }, 0),
+                let (voxels, nodes, late) = match finished.rays.take() {
+                    None => (if matches!(made.voxels, Voxels::Solid) { SOLID } else { EMPTY }, 0, None),
                     Some(tree) => match room.flatten() {
                         Some(at) => {
-                            r.write_nodes(at, tree);
-                            (at, tree.len() as u32)
+                            r.write_nodes(at, &tree);
+                            (at, tree.len() as u32, None)
                         }
                         None => {
-                            self.left_out += 1;
-                            (EMPTY, 0)
+                            self.late.insert(place);
+                            (EMPTY, 0, Some(tree))
                         }
                     },
                 };
@@ -1102,7 +1116,7 @@ impl Streamer {
                 if mesh.as_ref().is_some_and(ChunkMesh::waiting) {
                     self.meshing.push((key.0, key.1, cy, key.2));
                 }
-                let chunk = Chunk { mesh, voxels, nodes };
+                let chunk = Chunk { mesh, voxels, nodes, late };
                 if awaited.is_some() {
                     // (Shown with the others made again, once all have come: below.)
                     self.remade.insert(place, Some(chunk));
@@ -1203,6 +1217,7 @@ impl Streamer {
         if self.parked_bytes > self.parked_room {
             release(&mut self.parked, &mut self.parked_bytes, &mut self.space, r, self.eye, self.parked_room / 10 * 9);
         }
+        self.fit(r);
         let moved = self.stale;
         let changed = self.grids(r);
         self.mark(moved, &changed);
@@ -1331,12 +1346,93 @@ impl Streamer {
         for chunk in self.gone.drain(..) {
             let_go(chunk, &mut self.space, r);
         }
-        let room = nodes() as u32;
+        // (What they had grown to was for the rings as they were.)
+        GROWN.store(0, std::sync::atomic::Ordering::Relaxed);
         let takes = |chunk: &Chunk| chunk.nodes as u64;
-        let shown: u64 = self.columns.values().flat_map(|column| column.chunks.values()).map(takes).sum();
-        if shown + self.parked.values().map(takes).sum::<u64>() > room as u64 {
+        let shown: u64 = self.columns.values().flat_map(|column| column.chunks.values()).chain(self.remade.values().flatten()).map(takes).sum();
+        if shown + self.parked.values().map(takes).sum::<u64>() > nodes() {
             release(&mut self.parked, &mut self.parked_bytes, &mut self.space, r, self.eye, 0);
         }
+        if shown > nodes() {
+            GROWN.store(with_some_left(shown).min(r.most_nodes()), std::sync::atomic::Ordering::Relaxed);
+        }
+        self.pack(r);
+    }
+
+    /// Gives the chunks shown that have no room for their octrees that
+    /// room: what others have given back, or else more of it on the
+    /// graphics card. Before the frame is drawn: a chunk without its
+    /// octree lets the sun through.
+    ///
+    /// (An octree that found no room was left out, for good. In a thick
+    /// wood with rings 32 chunks wide, x 16216 m, z -218 m, the land
+    /// takes 256.0 M numbers of the 257 M: a hole in an oak there had
+    /// its 7292 chunks made again while those they were to replace still
+    /// had their room, 2363 of them were left out, and the wood stood in
+    /// the sun from then on.)
+    ///
+    /// Those made again wait until they are shown: the room of the
+    /// chunks they replace is theirs then.
+    fn fit(&mut self, r: &mut Renderer) {
+        loop {
+            let lacks = self.give_room(r);
+            if lacks == 0 {
+                return;
+            }
+            // (By their bytes: a parked chunk of nothing but air has none, and is not let go of for room.)
+            if self.parked_bytes > 0 {
+                release(&mut self.parked, &mut self.parked_bytes, &mut self.space, r, self.eye, 0);
+                continue;
+            }
+            // More room: all that is free next to each other, and a sixteenth more than is needed (not again for the next chunk).
+            let (free, before) = (self.space.free.iter().map(|run| run.1 as u64).sum::<u64>(), nodes());
+            let room = with_some_left(before - free + lacks).clamp(before, r.most_nodes().max(before));
+            // (If the graphics card can bind no more, or has not the memory: they wait for what others give back, and more is asked for again in a while.)
+            if room == before && free < lacks || self.refused.is_some_and(|at| at.elapsed() < Duration::from_secs(10)) {
+                return;
+            }
+            let grown = GROWN.swap(room, std::sync::atomic::Ordering::Relaxed);
+            if !r.has_more_room() {
+                GROWN.store(grown, std::sync::atomic::Ordering::Relaxed);
+                self.refused = Some(Instant::now());
+                return;
+            }
+            self.stale = [true; RINGS];
+            self.pack(r);
+        }
+    }
+
+    /// Gives the chunks shown that wait for it what room there is, and says how much more they need (numbers of octrees).
+    fn give_room(&mut self, r: &mut Renderer) -> u64 {
+        let mut lacks = 0;
+        let Streamer { late, columns, remade, parked, space, changed, .. } = self;
+        late.retain(|place| {
+            let &(l, cx, cy, cz) = place;
+            let shown = columns.get_mut(&(l, cx, cz)).and_then(|column| column.chunks.get_mut(&cy));
+            let Some(chunk) = shown.filter(|chunk| chunk.late.is_some()) else {
+                return remade.get(place).and_then(Option::as_ref).or(parked.get(place)).is_some_and(|chunk| chunk.late.is_some());
+            };
+            let len = chunk.late.as_ref().unwrap().len() as u32;
+            let Some(at) = space.take(len) else {
+                lacks += len as u64;
+                return true;
+            };
+            r.write_nodes(at, &chunk.late.take().unwrap());
+            (chunk.voxels, chunk.nodes) = (at, len);
+            changed.insert((l, cx, cz));
+            false
+        });
+        lacks
+    }
+
+    /// How many chunks have no octree on the graphics card for want of room there: they stop no ray.
+    pub fn left_out(&self) -> usize {
+        self.lost + self.late.len()
+    }
+
+    /// Room for the octrees anew, as much as `nodes` says, with all there are next to each other from its start.
+    fn pack(&mut self, r: &mut Renderer) {
+        let room = nodes() as u32;
         let Streamer { columns, parked, remade, .. } = self;
         let mut all: Vec<&mut Chunk> = columns.values_mut().flat_map(|column| column.chunks.values_mut()).chain(parked.values_mut()).chain(remade.values_mut().flatten()).filter(|chunk| chunk.nodes > 0).collect();
         all.sort_unstable_by_key(|chunk| chunk.voxels);
@@ -1344,7 +1440,7 @@ impl Streamer {
         for chunk in all {
             if at + chunk.nodes > room {
                 (chunk.voxels, chunk.nodes) = (EMPTY, 0);
-                self.left_out += 1;
+                self.lost += 1;
                 continue;
             }
             // (Those that were next to each other go in one piece.)

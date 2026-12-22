@@ -260,8 +260,10 @@ To test what bare land does not show (rays among things, meshes of
 things that stand and hang over), pass `--scene clutter`: the land with
 pillars, lumps in the air and slabs all over it (`terrain::clutter`). It
 is a test scene only: nothing of the world is to depend on it. Run it
-with `--rings 8`: with the usual rings its octrees do not all fit on
-the graphics card, and those left out cast no shadow (see below).
+with `--rings 8`: with the usual rings its octrees need more room on
+the graphics card than there is at first (`stream::nodes`). More is
+made (`Streamer::fit`), if the card has the memory; those that find
+none cast no shadow until they do (see below).
 
 To look at a ground's texture or at a tree, or to change one, use the
 viewer, the second program (`target/release/karst8_viewer`,

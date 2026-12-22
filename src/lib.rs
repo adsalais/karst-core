@@ -304,7 +304,7 @@ fn picture(start: Start, args: &[String], file: &str) {
             longest = longest.max(frame.elapsed().as_secs_f64());
             coarse += !game.streamer.too_coarse().is_empty() as usize;
         }
-        println!("rings changed to {name} in {:.0} ms: all there after {:.2} s, {} chunks sent, the longest frame {:.0} ms; a coarser chunk stood in for finer ones in {coarse} frames; {} MB of meshes in buffers of {} MB; {} octrees left out", changed.as_secs_f64() * 1e3, began.elapsed().as_secs_f64(), game.streamer.sent - sent, longest * 1e3, r.slabs_hold().0 >> 20, r.slabs_hold().1 >> 20, game.streamer.left_out);
+        println!("rings changed to {name} in {:.0} ms: all there after {:.2} s, {} chunks sent, the longest frame {:.0} ms; a coarser chunk stood in for finer ones in {coarse} frames; {} MB of meshes in buffers of {} MB; {} octrees left out", changed.as_secs_f64() * 1e3, began.elapsed().as_secs_f64(), game.streamer.sent - sent, longest * 1e3, r.slabs_hold().0 >> 20, r.slabs_hold().1 >> 20, game.streamer.left_out());
     }
     let mut clicked = None;
     // (A click is made once the title screen has faded: the frames kept after it show what it does.)
@@ -312,6 +312,8 @@ fn picture(start: Start, args: &[String], file: &str) {
         for _ in 0..50 {
             game.draw(&mut r, 1.0 / 60.0);
         }
+        // (Those frames done: the first after the click was timed with all of them, 1.5 s.)
+        r.wait();
     }
     for build in [false, true] {
         if flag(args, if build { "--build" } else { "--dig" }) {
@@ -356,7 +358,7 @@ fn picture(start: Start, args: &[String], file: &str) {
         let cost = game.streamer.of_ring(l);
         println!("  cells of {:>5} cm, {:>3} wide, to {:>8.0} m: {:>5} chunks, {:>5.2} M triangles in {:>4.0} MB, octrees {:>4.0} MB", rings::cell(l), rings::wide(l), rings::reach_cm(l) / 100.0, cost.chunks, cost.triangles as f64 / 1e6, cost.bytes as f64 / 1e6, cost.nodes as f64 * 4e-6);
     }
-    println!("octrees: {:.1} M numbers of the {} M there is room for, {} left out", game.streamer.octree_numbers() as f64 / (1 << 20) as f64, stream::nodes() >> 20, game.streamer.left_out);
+    println!("octrees: {:.1} M numbers of the {} M there is room for, {} left out", game.streamer.octree_numbers() as f64 / (1 << 20) as f64, stream::nodes() >> 20, game.streamer.left_out());
     println!("loaded in {:.2} s: {columns} columns, {chunks} chunks, {:.2} M triangles, {:.0} MB on the graphics card", loading, triangles as f64 / 1e6, bytes as f64 / 1e6);
 
     if let (Some(speed), Some(metres)) = (arg::<f32>(args, "--run"), arg::<f32>(args, "--metres")) {
