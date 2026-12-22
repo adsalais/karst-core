@@ -448,6 +448,8 @@ pub struct Renderer {
     timer: Option<Timer>,
     frame: u32,
     nodes: wgpu::Buffer,
+    /// More room for the octrees, had of the graphics card and not used yet (`has_more_room`).
+    more_room: Option<wgpu::Buffer>,
     grid: wgpu::Buffer,
     /// The chunks drawn this frame, as the shader is told of them.
     instances: wgpu::Buffer,
@@ -514,9 +516,13 @@ fn holds(device: &wgpu::Device) -> bool {
     stream::nodes() * 4 <= device.limits().max_storage_buffer_binding_size
 }
 
-/// The chunks' octrees and the rings' grids on the graphics card, with nothing in them yet, for rings as wide as they are now; and what every pass that draws the world is given.
-fn octrees(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, globals: &wgpu::Buffer) -> (wgpu::Buffer, wgpu::Buffer, wgpu::BindGroup) {
-    let nodes = buffer(device, "octrees", stream::nodes() * 4, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+/// Room for the chunks' octrees on the graphics card (`stream::nodes`), with nothing in it yet.
+fn room_for_octrees(device: &wgpu::Device) -> wgpu::Buffer {
+    buffer(device, "octrees", stream::nodes() * 4, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC)
+}
+
+/// The rings' grids on the graphics card, with nothing in them yet, for rings as wide as they are now; and with the room for the chunks' octrees, `nodes`, what every pass that draws the world is given.
+fn octrees(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, globals: &wgpu::Buffer, nodes: wgpu::Buffer) -> (wgpu::Buffer, wgpu::Buffer, wgpu::BindGroup) {
     let grid = buffer(device, "grid", RINGS as u64 * (rings::window_width() as u64).pow(3) * 4, wgpu::BufferUsages::STORAGE);
     let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("globals"),
@@ -1034,7 +1040,7 @@ impl Renderer {
         if !holds(&device) {
             crate::refuse(format!("--rings {}: their octrees take {} MB, and the graphics card has {} MB at the most for them", rings::told(","), stream::nodes() * 4 / 1_000_000, device.limits().max_storage_buffer_binding_size / 1_000_000));
         }
-        let (nodes, grid, bind) = octrees(&device, &layout, &globals);
+        let (nodes, grid, bind) = octrees(&device, &layout, &globals, room_for_octrees(&device));
         let instances = buffer(&device, "instances", size_of::<Instance>() as u64, wgpu::BufferUsages::VERTEX);
         let loose_instances = buffer(&device, "pieces on their way down", (BODIES * size_of::<Instance>()) as u64, wgpu::BufferUsages::VERTEX);
         let chunk_draws = buffer(&device, "chunk draws", 20, wgpu::BufferUsages::INDIRECT);
@@ -1090,7 +1096,7 @@ impl Renderer {
             ms: [0.0; 4],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, grid, instances, chunk_draws, late_draws, late_boxes, lacks, pulled_pipelines, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, chunk_draws, late_draws, late_boxes, lacks, pulled_pipelines, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, width, height }
     }
 
     /// The window has changed size.
@@ -1295,11 +1301,32 @@ impl Renderer {
         holds(&self.device)
     }
 
-    /// The rings have been made wider or narrower: room for their octrees and their grids anew. Of the octrees those in `moved`
-    /// go with it: from which number, to which, and how many. (The grids are written whole after this.)
+    /// How many numbers of octrees it can have at the most (it binds only so much at once).
+    pub fn most_nodes(&self) -> u64 {
+        self.device.limits().max_storage_buffer_binding_size / 4
+    }
+
+    /// Whether the graphics card has the memory for as much room for
+    /// the octrees as `stream::nodes` now says, with the room there is
+    /// as long as they are moved: that of the next `refit`, if so.
+    ///
+    /// (Asked first, as nobody asked for this memory: with a second
+    /// game on the same 6 GB there was not 1.1 GB more, and the program
+    /// stopped there.)
+    pub fn has_more_room(&mut self) -> bool {
+        let asked = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let room = room_for_octrees(&self.device);
+        self.more_room = pollster::block_on(asked.pop()).is_none().then_some(room);
+        self.more_room.is_some()
+    }
+
+    /// Room for the octrees, as `stream::nodes` now says, and for the rings' grids anew: the rings have been made
+    /// wider or narrower, or the octrees need more. Of the octrees those in `moved` go with it: from which number, to
+    /// which, and how many. (The grids are written whole after this.)
     pub fn refit(&mut self, moved: &[(u32, u32, u32)]) {
         self.send();
-        let (nodes, grid, bind) = octrees(&self.device, &self.layout, &self.globals);
+        let room = self.more_room.take().unwrap_or_else(|| room_for_octrees(&self.device));
+        let (nodes, grid, bind) = octrees(&self.device, &self.layout, &self.globals, room);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("octrees moved") });
         for &(from, to, count) in moved {
             encoder.copy_buffer_to_buffer(&self.nodes, from as u64 * 4, &nodes, to as u64 * 4, count as u64 * 4);
