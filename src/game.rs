@@ -216,7 +216,8 @@ impl Game {
             let half = tree.spread.max(0.5 * tree.height) + trees::CARD_OUT;
             trees::handed();
             let all = Edit { at: (foot + glam::DVec3::Y * 0.5 * tree.height as f64).round().as_ivec3(), size: half, shape: Shape::Block, material: None };
-            self.streamer.again(&all, &|l| tree.chunks(foot, l));
+            // (Whole, if nothing has come away from it.)
+            self.streamer.again(&all, felled::of(&plant).is_none(), &|l| tree.chunks(foot, l));
             self.handing.push((plant.x, plant.z));
         }
         true

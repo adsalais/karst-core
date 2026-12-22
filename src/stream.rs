@@ -109,6 +109,8 @@ struct Finished {
 #[derive(Default)]
 struct Cube {
     made: OnceLock<Made>,
+    /// The cube as it was, if all that has reached it since is a baked tree that is now the land's own (`Change::handed`).
+    was: Mutex<Option<Arc<Cube>>>,
     /// Its octree with no mass of foliage in it, for the meshes of finer rings (`mesh::bare`): none if it has none.
     bare: OnceLock<Option<Voxels>>,
     /// Its mesh and its octree for the rays, while they are not on the
@@ -188,9 +190,19 @@ struct Cache {
     /// not gone through when a change is made: each thing says how
     /// many changes it was made with, and is made again by the first
     /// to want it after a later change has reached it (`changed`).
-    edits: RwLock<Vec<Edit>>,
+    edits: RwLock<Vec<Change>>,
     /// Its land is written with a finer ring's plants, for that ring's surface (`land::Column::new_as`).
     wooded: bool,
+}
+
+/// A change to the land since the program started.
+#[derive(Clone, Copy)]
+struct Change {
+    edit: Edit,
+    /// It is a baked tree that is now the land's own, whole
+    /// (`Game::click`): the land's meshes have it from now on, and what
+    /// its rays go through is as it was (`Cache::made`).
+    handed: bool,
 }
 
 /// The box a chunk's octree is written from (cm): its own, and a cell
@@ -220,11 +232,17 @@ impl Cache {
     fn changed(&self, version: &AtomicU64, l: usize, (lo, hi): (IVec3, IVec3)) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
         let edits = self.edits.read().unwrap();
-        let reached = edits[version.load(Relaxed) as usize..].iter().filter(|edit| edit.shows(rings::cell(l))).any(|edit| edit.reaches(lo, hi));
+        let reached = edits[version.load(Relaxed) as usize..].iter().filter(|change| change.edit.shows(rings::cell(l))).any(|change| change.edit.reaches(lo, hi));
         if !reached {
             version.fetch_max(edits.len() as u64, Relaxed);
         }
         reached
+    }
+
+    /// Whether nothing has reached that box since but baked trees that are now the land's own.
+    fn only_handed(&self, version: &AtomicU64, l: usize, (lo, hi): (IVec3, IVec3)) -> bool {
+        let edits = self.edits.read().unwrap();
+        edits[version.load(std::sync::atomic::Ordering::Relaxed) as usize..].iter().filter(|change| !change.handed && change.edit.shows(rings::cell(l))).all(|change| !change.edit.reaches(lo, hi))
     }
 
     /// A column the cache has that no change by hand has reached since.
@@ -271,7 +289,7 @@ impl Cache {
         let version = self.edits.read().unwrap().len() as u64;
         // (One that a change by hand has reached, its land still kept: the same land with the changes as they are now.)
         let before = self.columns.lock().unwrap().get(&(l, cx, cz)).and_then(|column| column.land.lock().unwrap().clone());
-        let land = Arc::new(before.and_then(|land| land.changed()).unwrap_or_else(|| land::Column::new_as(l, cx, cz, self.wooded)));
+        let land = Arc::new(before.map(|land| land.changed(self.wooded)).unwrap_or_else(|| land::Column::new_as(l, cx, cz, self.wooded)));
         let range = land.chunks();
         let (first, count) = (*range.start(), range.clone().count() as i32);
         // (Two threads may have made it: the first one's is kept, unless it was made with fewer changes.)
@@ -343,11 +361,18 @@ impl Cache {
                 cubes.remove(&(l, cx, cy, cz));
                 self.forget(&cube);
             }
-            cube = cubes.entry((l, cx, cy, cz)).or_default().clone();
+            // (In the rings finer than the baked trees' grids the octrees have a tree's wood whoever draws it. For the
+            // land to make the oak of seed 1, whole, for a hole in it, these were 7000 of 7300 chunks.)
+            let handed = l < crate::bake::GRIDS_FROM && !self.wooded && self.only_handed(&cube.made.get().unwrap().version, l, reach((l, cx, cy, cz), false));
+            cube = cubes.entry((l, cx, cy, cz)).or_insert_with(|| Arc::new(Cube { was: Mutex::new(handed.then_some(cube)), ..Default::default() })).clone();
         }
         cube.made.get_or_init(|| {
             let land = self.land(column, (l, cx, cz));
-            let (voxels, bare) = land.written(cy);
+            let was = cube.was.lock().unwrap().take();
+            let (voxels, bare) = match was.as_ref().and_then(|was| was.made.get()) {
+                Some(was) => land.written_over(cy, &was.voxels),
+                None => land.written(cy),
+            };
             let made = Made { version: column.version.load(std::sync::atomic::Ordering::Relaxed).into(), voxels, bare, leaves: land.draws_foliage(), cards: land.cards(cy) };
             cube.count(self, made.bytes());
             made
@@ -1231,7 +1256,7 @@ impl Streamer {
     /// worked out here.
     pub fn edited(&mut self, edit: &Edit) {
         let (lo, hi) = edit.bounds();
-        self.again(edit, &|l| {
+        self.again(edit, false, &|l| {
             let (size, cell) = (rings::chunk_size(l), mesh::meshed(l));
             let (from, to) = ((lo - cell).div_euclid(IVec3::splat(size)), (hi + cell).div_euclid(IVec3::splat(size)) + 1);
             // (Only the chunks the shape itself reaches: of the box a ball of 4 m is in, at cells of 1 cm, it reaches half.)
@@ -1248,10 +1273,11 @@ impl Streamer {
     /// level that shows it the chunks `chunks` gives are asked for
     /// again now. (For a change by hand, those it reaches. For a baked
     /// tree that becomes the land's own, `Game::click`: the tree's box
-    /// as the edit, and the chunks the tree is in.)
-    pub fn again(&mut self, edit: &Edit, chunks: &dyn Fn(usize) -> Vec<[i32; 3]>) {
-        self.shared.cache.edits.write().unwrap().push(*edit);
-        self.shared.wooded.edits.write().unwrap().push(*edit);
+    /// as the edit, and the chunks the tree is in; `handed` if it is whole: `Change`.)
+    pub fn again(&mut self, edit: &Edit, handed: bool, chunks: &dyn Fn(usize) -> Vec<[i32; 3]>) {
+        for cache in [&self.shared.cache, &self.shared.wooded] {
+            cache.edits.write().unwrap().push(Change { edit: *edit, handed });
+        }
         let mut queue = self.shared.queue.lock().unwrap();
         for l in (0..self.rings).filter(|&l| edit.shows(rings::cell(l))) {
             let mut columns: HashMap<(i32, i32), Vec<i32>> = HashMap::new();
@@ -1268,12 +1294,17 @@ impl Streamer {
                         self.parked_bytes -= chunk.bytes();
                         self.gone.push(chunk);
                     }
-                    // (All of a column that is shown: a chunk it has not yet may hold the bottom of a hole.)
-                    if self.columns.contains_key(&(l, cx, cz)) {
-                        self.gone.extend(self.remade.insert(place, None).flatten());
-                    }
                 }
-                if self.columns.contains_key(&(l, cx, cz)) {
+                if let Some(stored) = self.columns.get(&(l, cx, cz)) {
+                    // (Of a column that is shown, at the heights its ring shows, as `pump` waits for them: a chunk it has not yet may
+                    // hold the bottom of a hole. All a tall tree is in was asked for, and the ring with cells of 1 cm shows 7 m
+                    // of its height: of 4316 chunks for an oak 1748 were made for nothing.)
+                    let band = rings::band(l, cx, cz, self.eye, 2.0);
+                    reached.retain(|cy| stored.chunks.contains_key(cy) || (band.0..=band.1).contains(cy));
+                    for &cy in &reached {
+                        self.gone.extend(self.remade.insert((l, cx, cy, cz), None).flatten());
+                    }
+                    // (Asked for even if that is none of them: it may have more chunks than it had, for when the camera is higher.)
                     self.ranges.remove(&(l, cx, cz));
                     self.asked.insert((l, cx, cz));
                     queue.jobs.push(((l, cx, cz), reached));

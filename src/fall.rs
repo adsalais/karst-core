@@ -112,7 +112,7 @@ fn places(tree: &Skeleton, foot: DVec3) -> Places {
 
 fn remake(st: &mut Streamer, places: &Places) {
     trees::handed();
-    st.again(&places.edit, &|l| places.chunks.get(l).cloned().unwrap_or_default());
+    st.again(&places.edit, false, &|l| places.chunks.get(l).cloned().unwrap_or_default());
 }
 
 /// What the thread that makes a group's meshes sends, in this order.
