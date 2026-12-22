@@ -91,10 +91,15 @@ fn fewer_in(ring: u32, pixel: f32) -> f32 {
 
 // A baked tree stands any of four ways (`trees::turned`, the same):
 // `turn` quarters of a turn about the upright through its foot. (A
-// chunk of the land is not turned: 0.)
+// chunk of the land is not turned: 0.) A piece of a cut tree on its way
+// down (fall.rs) is turned by its pose: `turn` 4 and up, the pose of
+// `Globals.bodies` 4 under it.
 fn turned(p: vec3<f32>, turn: f32) -> vec3<f32> {
     if (turn == 0.0) {
         return p;
+    }
+    if (turn >= 4.0) {
+        return globals.bodies[u32(turn) - 4u] * p;
     }
     let c = cos(turn * 1.5707963);
     let s = sin(turn * 1.5707963);
@@ -109,7 +114,8 @@ fn axis_turned(code: u32, turn: f32) -> u32 {
     let uv = vec2<f32>(f32((code - 1u) % 16u), f32(code / 16u)) / AXIS_STEPS * 2.0 - 1.0;
     let xz = vec2<f32>(uv.x + uv.y, uv.x - uv.y) * 0.5;
     var d = turned(vec3<f32>(xz.x, max(1.0 - abs(xz.x) - abs(xz.y), 0.0), xz.y), turn);
-    d = d / (abs(d.x) + abs(d.y) + abs(d.z));
+    // (Either way round, as `axis_code`: a piece on its way down may be turned over.)
+    d = select(d, -d, d.y < 0.0) / (abs(d.x) + abs(d.y) + abs(d.z));
     let to = round((vec2<f32>(d.x + d.z, d.x - d.z) * 0.5 + 0.5) * AXIS_STEPS);
     return 1u + u32(to.x) + 16u * u32(to.y);
 }

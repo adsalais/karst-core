@@ -13,6 +13,7 @@ struct Taa {
     forward: vec4<f32>,      // the way a pixel looks: forward + right * x + up * y, x and y from -1 to 1 across the picture; w: how many frames the last picture is made of
     right: vec4<f32>,
     up: vec4<f32>,
+    moving: array<vec4<f32>, BODIES>,   // round each piece of a cut tree on its way down (fall.rs): xyz its middle from the camera (cm), w how far it reaches (0: none)
 };
 @group(0) @binding(0) var<uniform> taa: Taa;
 @group(0) @binding(1) var scene: texture_2d<f32>;   // this frame
@@ -70,6 +71,30 @@ fn last_at(fp: vec2<f32>) -> vec3<f32> {
     return max(sum, vec3<f32>(0.0));
 }
 
+// Whether a pixel may show a piece of a cut tree on its way down, or
+// have shown one in the frames before: the surface it shows (`at`, w 1)
+// is near one, or the way it looks (w 0, the sky) passes near one. There
+// the frames are blended as when the camera moves, whether it does or not.
+// (Blended as under a standing camera, a falling crown left a trail of
+// itself on what was behind it, for as long as it fell.)
+fn by_moving(at: vec4<f32>) -> bool {
+    for (var b = 0u; b < BODIES; b++) {
+        let m = taa.moving[b];
+        if (m.w <= 0.0) {
+            continue;
+        }
+        var off = at.xyz - m.xyz;
+        if (at.w == 0.0) {
+            let way = normalize(at.xyz);
+            off = way * max(dot(m.xyz, way), 0.0) - m.xyz;
+        }
+        if (dot(off, off) < m.w * m.w) {
+            return true;
+        }
+    }
+    return false;
+}
+
 @fragment
 fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let p = vec2<i32>(fc.xy);
@@ -77,25 +102,25 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     if (taa.moved.w == 0.0) {
         return vec4<f32>(now, 1.0);
     }
-    let still = taa.moved.w > 1.5;
+    // Where was this spot of the world in the last picture? The ground
+    // by where it is, the sky by the way it lies. Measured from the
+    // pixel's middle in both pictures, not from the shifted point this
+    // frame happened to draw.
+    let res = vec2<f32>(textureDimensions(scene));
+    let here = textureLoad(place, p, 0);
+    var at = vec4<f32>(here.xyz, 1.0);
+    var then = vec4<f32>(here.xyz + taa.moved.xyz, 1.0);
+    if (here.w == 0.0) {
+        let across = fc.xy / res * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+        at = vec4<f32>(taa.forward.xyz + taa.right.xyz * across.x + taa.up.xyz * across.y, 0.0);
+        then = at;
+    }
+    let still = taa.moved.w > 1.5 && !by_moving(at);
     var kept = vec3<f32>(0.0);
     if (still) {
         // (Nothing has moved: the same pixel.)
         kept = last_px(p);
     } else {
-        // Where was this spot of the world in the last picture? The ground
-        // by where it is, the sky by the way it lies. Measured from the
-        // pixel's middle in both pictures, not from the shifted point this
-        // frame happened to draw.
-        let res = vec2<f32>(textureDimensions(scene));
-        let here = textureLoad(place, p, 0);
-        var at = vec4<f32>(here.xyz, 1.0);
-        var then = vec4<f32>(here.xyz + taa.moved.xyz, 1.0);
-        if (here.w == 0.0) {
-            let across = fc.xy / res * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
-            at = vec4<f32>(taa.forward.xyz + taa.right.xyz * across.x + taa.up.xyz * across.y, 0.0);
-            then = at;
-        }
         let a = taa.now * at;
         let b = taa.before * then;
         if (a.w <= 0.0 || b.w <= 0.0) {

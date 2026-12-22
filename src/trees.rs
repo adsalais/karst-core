@@ -1749,6 +1749,66 @@ impl Skeleton {
         Skeleton { parts, foliage, cards: cards.into(), height: self.height, spread: self.spread, girth: self.girth, leaf: self.leaf, bark: self.bark }
     }
 
+    /// Stretches of its parts as a tree of their own (felled.rs): each
+    /// (part, from, to), from and to as shares of the part's length,
+    /// the parts in the order they grew. With the masses of foliage and
+    /// the leaf cards that grow on them: where along its part a mass's
+    /// middle or a card's foot is says which stretch has it. A stretch
+    /// grows from the one of its parent's part where it starts, if that
+    /// is one of them and it was not cut off there.
+    pub fn of(&self, stretches: &[(u32, f32, f32)]) -> Skeleton {
+        let share = |part: &Part, p: Vec3| {
+            let along = part.b - part.a;
+            ((p - part.a).dot(along) / along.length_squared().max(1e-6)).clamp(0.0, 1.0)
+        };
+        // (Of each part of the tree: its stretches here, and their numbers in the new tree.)
+        let mut made: std::collections::HashMap<u32, Vec<(f32, f32, u32)>> = std::collections::HashMap::new();
+        let mut parts = Vec::with_capacity(stretches.len());
+        for &(id, from, to) in stretches {
+            let part = &self.parts[id as usize];
+            let (at, radius) = (|t: f32| part.a + (part.b - part.a) * t, |t: f32| part.ra + (part.rb - part.ra) * t);
+            let parent = part.parent.filter(|_| from == 0.0).and_then(|parent| {
+                let on = share(&self.parts[parent as usize], part.a);
+                made.get(&parent)?.iter().find(|(a, b, _)| (*a..=*b).contains(&on)).map(|made| made.2)
+            });
+            let leaves = part.leaves.filter(|(middle, _)| (from..=to).contains(&share(part, *middle)));
+            made.entry(id).or_default().push((from, to, parts.len() as u32));
+            parts.push(Part { parent, a: at(from), b: at(to), ra: radius(from), rb: radius(to), order: part.order, leaves });
+        }
+        let cards: Vec<Card> = self.cards().iter().filter_map(|c| {
+            let on = share(&self.parts[c.part as usize], c.foot);
+            let new = made.get(&c.part)?.iter().find(|(a, b, _)| (*a..=*b).contains(&on))?.2;
+            Some(Card { part: new, ..*c })
+        }).collect();
+        let foliage = Foliage { turn: self.foliage.turn, ..Foliage::new(parts.iter().filter_map(|p| p.leaves).collect(), self.foliage.seed) };
+        Skeleton::from_parts(parts, foliage, cards, self.leaf, self.bark)
+    }
+
+    /// The tree turned by `rot` about its foot, then moved by `shift`
+    /// (cm): a piece that has come to lie (felled.rs). A mass of
+    /// foliage keeps its upright box, as wide as the turned one's.
+    pub fn posed(&self, rot: glam::Quat, shift: Vec3) -> Skeleton {
+        let (at, turn) = (|p: Vec3| rot * p + shift, glam::Mat3::from_quat(rot));
+        let wide = glam::Mat3::from_cols(turn.x_axis.abs(), turn.y_axis.abs(), turn.z_axis.abs());
+        let mass = |(middle, reach): (Vec3, Vec3)| (at(middle), wide * reach);
+        let parts = self.parts.iter().map(|p| Part { a: at(p.a), b: at(p.b), leaves: p.leaves.map(mass), ..*p }).collect();
+        let cards = self.cards().iter().map(|c| Card { foot: at(c.foot), along: rot * c.along, across: rot * c.across, normal: rot * c.normal, ..*c }).collect();
+        let foliage = Foliage::new(self.foliage.masses.iter().copied().map(mass).collect(), self.foliage.seed);
+        Skeleton::from_parts(parts, foliage, cards, self.leaf, self.bark)
+    }
+
+    /// A tree of these parts, foliage and cards: how tall, wide and
+    /// thick it is worked out from them (`grow`), from its foot.
+    fn from_parts(parts: Vec<Part>, foliage: Foliage, cards: Vec<Card>, leaf: u8, bark: u8) -> Skeleton {
+        let sideways = |p: Vec3| p.x.abs().max(p.z.abs());
+        let wood = parts.iter().map(|p| sideways(p.a).max(sideways(p.b)) + p.ra.max(p.rb)).fold(0.0, f32::max);
+        let spread = foliage.bounds().map_or(wood, |(lo, hi)| wood.max(sideways(lo)).max(sideways(hi)));
+        let top = parts.iter().map(|p| p.a.y.max(p.b.y) + p.ra.max(p.rb)).fold(0.0, f32::max);
+        let height = foliage.bounds().map_or(top, |(_, hi)| top.max(hi.y));
+        let girth = parts.iter().map(|p| p.ra).fold(0.0, f32::max);
+        Skeleton { parts, height, spread, girth, foliage, leaf, bark, cards: cards.into() }
+    }
+
     /// The chunks of ring `l` that the tree is in, its foot at `foot`
     /// (cm), with those whose meshes join theirs: where its wood is,
     /// its leaf cards' feet, and in the rings that hold them its masses

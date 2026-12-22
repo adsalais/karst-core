@@ -1728,7 +1728,37 @@ Update this list with each piece.
   192; by more than 24: 0.8 against 26.4. A headless picture is now the
   mean of its 90 frames: pass `--no-taa` to compare with older ones.
   Not yet: what moves by itself has no place of its own in the last
-  picture (clouds, later a falling tree) and is held by the range alone.
+  picture (clouds, a falling tree) and is held by the range alone. Near
+  a falling piece of a tree the frames are blended as when the camera
+  moves, whether it does or not (`by_moving` in `shaders/taa.wgsl`):
+  blended as under a standing camera, the crown left a trail of itself.
+- Cutting trees, from Karst's `felled.rs` and `fall.rs`: a hole that
+  cuts through a tree's wood (a section all dug, by its middle and
+  rings of points round it) leaves pieces that no longer hold to the
+  ground through the parts they grow from. One under 3 kg is gone; the
+  others fall, as one rigid body each (Rapier): the parts as capsules
+  (cylinders where shorter than thick), the foliage as weight. They
+  fall on the ground as it was made, on the trunks and boughs round
+  them as thick as the weight coming down needs, on what stands of the
+  tree and on pieces that lie there. A piece that stands on its sawn end
+  is pushed over, as Karst's. While it falls it is drawn from meshes made
+  as a baked tree's (`bake::meshes_of`), turned by its pose, at the
+  level its distance asks for, and is in no octree: it casts no
+  shadow. At rest the land makes it where it lies (`felled::lying`).
+  Otherwise than in Karst: it is drawn wherever it goes, not by the
+  chunks of the rings that had it (one that went past them was not
+  drawn); the ground is made again round the pieces as they go (one
+  that rolled out of it fell through the world: a tree cut on a slope
+  was gone after 41 m); it is slowed hard once its crown has struck the
+  ground (it tumbled down a slope of 25 degrees and was still going
+  after 20 s). It leaves the land with the hole that cut it, in the
+  same frame that its meshes are first drawn (`Streamer::hold`): 1.4 s
+  after the click for the oak of seed 1, of which the land's 9822
+  chunks made again are most. `fall.rs`, `felled.rs`. Not yet: what is
+  cut is not kept in the save (the game keeps it while it runs), a
+  piece is not cut again, the slight pieces and specks go at once
+  rather than fading, and the light on a falling piece is as if
+  nothing of it shaded the rest.
 - The seasons, from Karst, as far as there is anything for them to
   change: the grass's colour (straw from autumn, fresh green in spring:
   `season_grass` in `shaders/seasons.wgsl`), with the sun's course and
@@ -1804,4 +1834,4 @@ Update this list with each piece.
   `walk.rs`. Not yet: swimming, the ice.
 
 Not yet: light that bounces and its denoising, trees
-and foliage, water, weather, felling, edits.
+and foliage, water, weather, edits.

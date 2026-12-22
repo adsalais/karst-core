@@ -1012,46 +1012,74 @@ impl Head {
 }
 
 /// One tree baked: each part of it there is to keep, by its number, its head the last.
-fn bake(species: Species, seed: u32, stage: usize) -> Vec<(u8, Vec<u8>)> {
-    let tree = Arc::new(trees::grow(species, seed, trees::STAGES[stage]));
-    let bark = tree.wood_on(0.0, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk).first().map_or(0, |w| w.bark as u32);
-    let mut head = Head { girth: tree.girth, height: tree.height, spread: tree.spread, far: reach(&tree), bark, ..Head::zeroed() };
-    let last = mesh_last(size(head.far));
-    let mut pictures = Vec::new();
+/// What is drawn of a tree at one level: the tubes of its wood, its
+/// leaf cards and its masses of foliage, each vertices and indices.
+#[derive(Default)]
+pub struct Meshes {
+    pub wood: (Vec<WoodVertex>, Vec<u32>),
+    pub cards: (Vec<Vertex>, Vec<u32>),
+    pub mass: (Vec<Vertex>, Vec<u32>),
+}
+
+/// A tree's meshes for the levels 1 to `last`, and the places and the
+/// ways out of the vertices of the last one's masses (cm).
+pub fn meshes(tree: &Arc<Skeleton>, last: usize) -> (Vec<Meshes>, (Vec<Vec3>, Vec<Vec3>)) {
     let mut far_mass: (Vec<Vec3>, Vec<Vec3>) = Default::default();
-    let mut kept: Vec<(u8, Vec<u8>)> = Vec::new();
+    let mut levels = Vec::with_capacity(last);
     // (The masses' surface a level is made from, the level whose cells it is of, and what is left of it.)
     let mut from: Option<(usize, Surface, Simpler)> = None;
     for l in 1..=last {
-        let (wood, wood_idx) = tubes(&tree, l);
-        let (cards, cards_idx) = if l <= MASS_FROM { cards(&tree, l) } else { Default::default() };
-        let (mut mass, mut mass_idx) = (Vec::new(), Vec::new());
+        let wood = tubes(tree, l);
+        let cards = if l <= MASS_FROM { cards(tree, l) } else { Default::default() };
+        let mut mass = (Vec::new(), Vec::new());
         if l >= MASS_FROM {
             let s = rings::cell(l) as f32;
             let of = l.saturating_sub(MASS_FINER).max(MASS_FROM);
             if from.as_ref().is_none_or(|from| from.0 != of) {
-                let surface = masses(&tree, of);
+                let surface = masses(tree, of);
                 from = Some((of, Simpler::new(&surface), surface)).map(|(of, simpler, surface)| (of, surface, simpler));
             }
             let (_, surface, simpler) = from.as_mut().unwrap();
             simpler.to((MASS_ERROR * s) as f64);
             let (kept, idx) = simpler.left();
-            mass = kept.iter().map(|&v| {
+            mass.0 = kept.iter().map(|&v| {
                 let n = (surface.normal[v as usize] * 127.0).round();
                 Vertex { pos: (surface.pos[v as usize] / s).to_array(), normal: [n.x as i8, n.y as i8, n.z as i8, tree.leaf as i8], extra: [0; 4] }
             }).collect();
-            mass_idx = idx;
+            mass.1 = idx;
             if l == last {
                 far_mass = kept.iter().map(|&v| (surface.pos[v as usize], surface.normal[v as usize])).unzip();
             }
         }
-        // Its pictures: of what this last level draws, its leaf cards, its masses and its wood.
-        if l == last {
-            let shown: Vec<trees::Card> = if l <= MASS_FROM { tree.cards().iter().filter_map(|c| c.in_ring(rings::cell(l) as f32)).collect() } else { Vec::new() };
-            pictures = far(&tree, head.far, &shown, &far_mass.0, &far_mass.1, &mass_idx);
-        }
-        head.counts[l - 1] = [wood.len(), wood_idx.len(), cards.len(), cards_idx.len(), mass.len(), mass_idx.len()].map(|count| count as u32);
-        let parts: [&[u8]; 6] = [bytemuck::cast_slice(&wood), bytemuck::cast_slice(&wood_idx), bytemuck::cast_slice(&cards), bytemuck::cast_slice(&cards_idx), bytemuck::cast_slice(&mass), bytemuck::cast_slice(&mass_idx)];
+        levels.push(Meshes { wood, cards, mass });
+    }
+    (levels, far_mass)
+}
+
+/// The meshes of a tree that is not one of those baked (a piece of a
+/// cut one, fall.rs), for as far as it is a mesh: the levels 1 to
+/// `mesh_last`, or only those before its masses of foliage (`near`).
+/// Those are quickly made: 19 ms for the whole of an old oak, where
+/// its masses made simpler take 2.4 s more (measured on the oak of
+/// seed 1, stage 3).
+pub fn meshes_of(tree: &Arc<Skeleton>, near: bool) -> Vec<Meshes> {
+    let last = mesh_last(size(reach(tree)));
+    meshes(tree, if near { last.min(MASS_FROM - 1) } else { last }).0
+}
+
+fn bake(species: Species, seed: u32, stage: usize) -> Vec<(u8, Vec<u8>)> {
+    let tree = Arc::new(trees::grow(species, seed, trees::STAGES[stage]));
+    let bark = tree.wood_on(0.0, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk).first().map_or(0, |w| w.bark as u32);
+    let mut head = Head { girth: tree.girth, height: tree.height, spread: tree.spread, far: reach(&tree), bark, ..Head::zeroed() };
+    let last = mesh_last(size(head.far));
+    let (levels, far_mass) = meshes(&tree, last);
+    let mut kept: Vec<(u8, Vec<u8>)> = Vec::new();
+    // Its pictures: of what the last level draws, its leaf cards, its masses and its wood.
+    let shown: Vec<trees::Card> = if last <= MASS_FROM { tree.cards().iter().filter_map(|c| c.in_ring(rings::cell(last) as f32)).collect() } else { Vec::new() };
+    let pictures = far(&tree, head.far, &shown, &far_mass.0, &far_mass.1, &levels[last - 1].mass.1);
+    for (l, Meshes { wood, cards, mass }) in (1..=last).zip(&levels) {
+        head.counts[l - 1] = [wood.0.len(), wood.1.len(), cards.0.len(), cards.1.len(), mass.0.len(), mass.1.len()].map(|count| count as u32);
+        let parts: [&[u8]; 6] = [bytemuck::cast_slice(&wood.0), bytemuck::cast_slice(&wood.1), bytemuck::cast_slice(&cards.0), bytemuck::cast_slice(&cards.1), bytemuck::cast_slice(&mass.0), bytemuck::cast_slice(&mass.1)];
         kept.push((mesh_part(l), parts.concat()));
     }
     // Its grids, for the land's octrees.

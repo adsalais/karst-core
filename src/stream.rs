@@ -741,6 +741,11 @@ pub struct Streamer {
     remade: HashMap<Place, Option<Chunk>>,
     /// Which chunks a column has now, for those that have come since and until all of `remade` is shown.
     ranges: HashMap<Key, (i32, i32)>,
+    /// While above nought, the chunks made again are not shown, though
+    /// all have come: what a cut tree lets fall leaves the land, and its
+    /// meshes are drawn in its place from the frame that shows the land
+    /// without it, once they are made (fall.rs).
+    held: usize,
     /// Chunks to be taken off the graphics card at the next `pump`.
     gone: Vec<Chunk>,
     /// How many chunks were sent to the graphics card, and how many were found still on it.
@@ -898,7 +903,7 @@ impl Streamer {
             std::thread::Builder::new().name("land".into()).spawn(move || work(shared, send)).expect("a thread to make the land");
         }
         // (No window yet: the first `set_camera` asks for everything.)
-        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [DVec3::INFINITY; RINGS], eye: DVec3::ZERO, columns: Columns::default(), asked: HashSet::new(), space: Space { free: vec![(0, nodes() as u32)] }, changed: HashSet::new(), stale: [true; RINGS], meshing: Vec::new(), grids: Default::default(), there: Default::default(), marks: Default::default(), open: Default::default(), drawn: Default::default(), left_out: 0, parked: HashMap::new(), parked_bytes: 0, parked_room, remade: HashMap::new(), ranges: HashMap::new(), gone: Vec::new(), sent: 0, found: 0 }
+        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [DVec3::INFINITY; RINGS], eye: DVec3::ZERO, columns: Columns::default(), asked: HashSet::new(), space: Space { free: vec![(0, nodes() as u32)] }, changed: HashSet::new(), stale: [true; RINGS], meshing: Vec::new(), grids: Default::default(), there: Default::default(), marks: Default::default(), open: Default::default(), drawn: Default::default(), left_out: 0, parked: HashMap::new(), parked_bytes: 0, parked_room, remade: HashMap::new(), ranges: HashMap::new(), held: 0, gone: Vec::new(), sent: 0, found: 0 }
     }
 
     /// Brings what is loaded to where the camera is: drops the columns no
@@ -1115,11 +1120,15 @@ impl Streamer {
             self.changed.insert(key);
         }
         // The chunks whose surface the graphics card has made since: they are there now.
-        let Streamer { meshing, columns, parked, parked_bytes, changed, remade, ranges, gone, space, asked, shared, eye, .. } = self;
+        let Streamer { meshing, columns, parked, parked_bytes, changed, remade, ranges, gone, space, asked, shared, eye, held, .. } = self;
         if !remade.is_empty() {
-            // Of the chunks made again, one that was not shown and will
-            // not come is no longer waited for: its column is gone, or
-            // has no such chunk, or the camera has left it behind.
+            // Of the chunks made again, one that will not come is no
+            // longer waited for: its column is gone, or has no such chunk
+            // now, or the camera has left it behind. (One the column has
+            // no more, shown: a piece of a cut tree has left the column,
+            // fall.rs, which is lower now. It goes when the others are
+            // shown, below. Waited for, as it was, it never came, and
+            // nothing made again was ever shown.)
             remade.retain(|&(l, cx, cy, cz), come| {
                 let key = (l, cx, cz);
                 let Some(stored) = columns.get(&key) else {
@@ -1128,7 +1137,7 @@ impl Streamer {
                 };
                 let band = rings::band(l, cx, cz, *eye, 2.0);
                 let has = ranges.get(&key).is_none_or(|&(first, count)| (first..first + count).contains(&cy));
-                let stays = stored.chunks.contains_key(&cy) || (has && (band.0..=band.1).contains(&cy));
+                let stays = has && (stored.chunks.contains_key(&cy) || (band.0..=band.1).contains(&cy));
                 if !stays {
                     gone.extend(come.take());
                 }
@@ -1169,7 +1178,7 @@ impl Streamer {
             }
         });
         // The chunks made again are all there, surfaces and all: each takes its place, in this one frame.
-        if !remade.is_empty() && remade.values().all(|come| come.as_ref().is_some_and(|chunk| !chunk.mesh.as_ref().is_some_and(ChunkMesh::waiting))) {
+        if *held == 0 && !remade.is_empty() && remade.values().all(|come| come.as_ref().is_some_and(|chunk| !chunk.mesh.as_ref().is_some_and(ChunkMesh::waiting))) {
             for ((l, cx, cy, cz), chunk) in remade.drain() {
                 match columns.get_mut(&(l, cx, cz)) {
                     Some(stored) => {
@@ -1182,6 +1191,8 @@ impl Streamer {
             for (key, (first, count)) in ranges.drain() {
                 if let Some(stored) = columns.get_mut(&key) {
                     (stored.first, stored.count) = (first, count);
+                    let out: Vec<i32> = stored.chunks.keys().copied().filter(|cy| !(first..first + count).contains(cy)).collect();
+                    gone.extend(out.into_iter().filter_map(|cy| stored.chunks.remove(&cy)));
                     changed.insert(key);
                 }
             }
@@ -1261,6 +1272,15 @@ impl Streamer {
     /// How many chunks shown are still as they were before a change by hand that reached them.
     pub fn remaking(&self) -> usize {
         self.remade.len()
+    }
+
+    /// What is made again is not shown until `release` (`held`).
+    pub fn hold(&mut self) {
+        self.held += 1;
+    }
+
+    pub fn release(&mut self) {
+        self.held -= 1;
     }
 
     /// How far `p` (cm) is from the surface (cm), negative inside, by the
