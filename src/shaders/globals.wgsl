@@ -110,6 +110,10 @@ fn as_grown(frame: i32, at: vec3<f32>) -> vec3<f32> {
 // window where its octree is (`Streamer::grids`; `in_grid`).
 @group(0) @binding(1) var<storage, read> nodes: array<u32>;
 @group(0) @binding(2) var<storage, read> grid: array<u32>;
+// What moves (movers.rs): how many shapes, then from MOVER on each one's
+// MOVER numbers (`tell_movers` in gpu.rs), then their boxes
+// and triangles.
+@group(0) @binding(3) var<storage, read> movers: array<u32>;
 
 // The pixel that has the ray toward the sun, of the `square`th so many
 // across and down. Not the same one in each square: with the first of

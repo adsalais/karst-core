@@ -585,10 +585,130 @@ const SUN: f32 = 0.004625;
 // 10.47 for 9.87 and 9.88 under the bare trees of winter.
 const BURIED: f32 = 3.0;
 
+// What a ray comes to of what moves (movers.rs).
+struct Met {
+    stopped: bool,
+    leaves: f32,         // as `Hit`'s
+    leaf_from: f32,
+    leaf_end: f32,       // how far along it left the last foliage
+    needles: f32,
+};
+
+fn mover_place(i: u32) -> vec3<f32> {
+    return bitcast<vec3<f32>>(vec3<u32>(movers[i], movers[i + 1u], movers[i + 2u]));
+}
+
+// A ray from `start` toward `dir` through all that moves: the ray is
+// turned into each one's frame, and goes through its boxes and their
+// triangles there. A solid is met only where the ray goes in: the
+// surface it starts from may be the thing's own, and a little inside it.
+// `foliage`: only what foliage it comes through is asked.
+fn through_movers(start: vec3<f32>, dir: vec3<f32>, foliage: bool) -> Met {
+    var met = Met(false, 0.0, 0.0, 0.0, 0.0);
+    for (var m = 1u; m <= movers[0]; m++) {
+        let told = m * MOVER;
+        let leaf = movers[told + 3u];
+        if (foliage && leaf == 0u) {
+            continue;
+        }
+        let turn = mat3x3<f32>(mover_place(told), mover_place(told + 4u), mover_place(told + 8u));
+        let boxes = movers[told + 7u];
+        let count = movers[told + 11u];
+        let triangles = boxes + count * BOX;
+        let begin = (start - mover_place(told + 12u)) * turn;
+        var way = dir * turn;
+        way += select(vec3<f32>(0.0), vec3<f32>(1e-6), abs(way) < vec3<f32>(1e-6));
+        // Of foliage, how far it goes between going in and coming out:
+        // the ways out less the ways in, in whatever order they are met
+        // (one more way out than in: it starts inside).
+        var between = 0.0;
+        var inside = 0;
+        var first = 1e9;
+        var last = 0.0;
+        var i = 0u;
+        while (i < count) {
+            let b = boxes + i * BOX;
+            let one = (mover_place(b) - begin) / way;
+            let other = (mover_place(b + 4u) - begin) / way;
+            let comes = min(one, other);
+            let goes = max(one, other);
+            if (max(max(comes.x, max(comes.y, comes.z)), 0.0) > min(goes.x, min(goes.y, goes.z))) {
+                i = movers[b + 3u];
+                continue;
+            }
+            let few = movers[b + 7u];
+            for (var k = 0u; k < (few & 15u); k++) {
+                let t = triangles + ((few >> 4u) + k) * TRIANGLE;
+                let a = mover_place(t);
+                let ab = mover_place(t + 3u) - a;
+                let ac = mover_place(t + 6u) - a;
+                let p = cross(way, ac);
+                let det = dot(ab, p);
+                if (det == 0.0 || (leaf == 0u && det < 0.0)) {
+                    continue;
+                }
+                let s = begin - a;
+                let q = cross(s, ab);
+                let u = dot(s, p) / det;
+                let v = dot(way, q) / det;
+                let far = dot(ac, q) / det;
+                if (u < 0.0 || v < 0.0 || u + v > 1.0 || far <= 0.0) {
+                    continue;
+                }
+                if (leaf == 0u) {
+                    met.stopped = true;
+                    return met;
+                }
+                if (det > 0.0) {
+                    between -= far;
+                    inside -= 1;
+                    first = min(first, far);
+                } else {
+                    between += far;
+                    inside += 1;
+                    last = max(last, far);
+                }
+            }
+            i++;
+        }
+        if (last > 0.0) {
+            let begins = select(first, 0.0, inside > 0);
+            if (met.leaves == 0.0 || begins < met.leaf_from) {
+                met.leaf_from = begins;
+                met.needles = f32(is_needles(leaf));
+            }
+            met.leaf_end = max(met.leaf_end, last);
+            met.leaves += max(between, 0.0) * select(1.0, leaf_left(leaf_cover_of(leaf_kind(leaf))), is_broadleaf(leaf));
+        }
+    }
+    return met;
+}
+
 // The ray toward the sun from a surface the mesh pass drew: `at` is where
 // (cm from the camera) with a cell's width there, `n` the way it faces.
 // `material`: what is there (a leaf's ray starts inside its foliage).
 fn sun_ray(at: vec4<f32>, n: vec3<f32>, material: u32) -> Hit {
+    var ray = land_ray(at, n, material);
+    if (movers[0] == 0u || ray.t >= 0.0) {
+        return ray;
+    }
+    let met = through_movers(ray_start(at, n), globals.sun.xyz, false);
+    if (met.stopped) {
+        ray.t = 0.0;
+        return ray;
+    }
+    if (met.leaves > 0.0) {
+        if (ray.leaves == 0.0 || met.leaf_from < ray.leaf_from) {
+            ray.leaf_from = met.leaf_from;
+            ray.needles = met.needles;
+        }
+        ray.leaves += met.leaves;
+    }
+    return ray;
+}
+
+// The same, through the land alone.
+fn land_ray(at: vec4<f32>, n: vec3<f32>, material: u32) -> Hit {
     // (In the ring whose cells are that wide.)
     let start = ray_start(at, n);
     let ring = u32(log2(at.w) + 0.5);

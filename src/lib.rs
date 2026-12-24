@@ -114,6 +114,7 @@ mod land;
 mod lumber;
 mod mesh;
 mod mesher;
+mod movers;
 mod occlusion;
 mod octree;
 mod rings;
