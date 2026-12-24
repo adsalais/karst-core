@@ -159,6 +159,35 @@ impl Frame {
     }
 }
 
+/// The most shapes that move at once (movers.rs), and how many numbers each is told in, after as many that say how many there are.
+pub const MOVERS: usize = 32;
+const MOVER: usize = 16;
+
+/// Where a shape is, of those `Renderer::add_shape` gave numbers to: where the middle of its own frame is from the eye (cm), and how that is turned.
+pub type Mover = (usize, Vec3, glam::Quat);
+
+/// The shapes that move, on the graphics card: `MOVERS` of them told of, then their numbers.
+struct Shapes {
+    words: wgpu::Buffer,
+    room: crate::stream::Space,
+    /// Each one: where its numbers are, how many, and the rest of it.
+    there: Vec<Option<(u32, u32, crate::movers::Shape)>>,
+}
+
+/// How many numbers there is room for at first: an old oak's are 747 000.
+const SHAPES_ROOM: u32 = 1 << 20;
+const SHAPES_FROM: u32 = ((MOVERS + 1) * MOVER) as u32;
+
+impl Shapes {
+    fn new(device: &wgpu::Device) -> Shapes {
+        Shapes { words: Shapes::of(device, SHAPES_ROOM), room: crate::stream::Space { free: vec![(SHAPES_FROM, SHAPES_ROOM - SHAPES_FROM)] }, there: Vec::new() }
+    }
+
+    fn of(device: &wgpu::Device, room: u32) -> wgpu::Buffer {
+        buffer(device, "what moves", room as u64 * 4, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC)
+    }
+}
+
 /// What is left of a cut tree, drawn from what was baked of it (lumber.rs): an `Instance`, and how it is turned.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -214,6 +243,7 @@ struct Taa {
     right: [f32; 4],
     up: [f32; 4],
     moving: [[f32; 4]; BODIES],
+    sun: [f32; 4],
 }
 
 /// What the shader is told of a chunk, or of a baked tree where it stands (`VIn` and `VWood` in mesh.wgsl).
@@ -398,6 +428,8 @@ pub struct View {
     pub first: [[f32; 4]; 2],
     /// Round each of them: its middle from the eye (cm), and how far it reaches from it (0: none). taa.wgsl.
     pub moving: [[f32; 4]; BODIES],
+    /// What moves and stops the rays.
+    pub movers: Vec<Mover>,
 }
 
 /// The shaders' clock starts again from 0 after this many seconds: it is
@@ -544,6 +576,9 @@ pub struct Renderer {
     /// The pieces of cut trees on their way down, by their numbers, and where they are this frame.
     loose: Vec<Option<Loose>>,
     loose_instances: wgpu::Buffer,
+    /// What moves, for the rays; and the columns of the crowns' map that it was over in the last frame (`over_columns`).
+    movers: Shapes,
+    moved_over: Vec<[i32; 4]>,
     pub width: u32,
     pub height: u32,
 }
@@ -586,19 +621,30 @@ fn room_for_octrees(device: &wgpu::Device) -> wgpu::Buffer {
     buffer(device, "octrees", stream::nodes() * 4, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC)
 }
 
+/// Where the columns of the world from (x0, z0) to (x1, z1) are in the
+/// crowns' map, which comes round (crowns.wgsl): rectangles of it, each
+/// where it begins, how wide it is and how high.
+fn over_columns([x0, z0, x1, z1]: [i32; 4]) -> Vec<(u32, u32, u32, u32)> {
+    let runs = |from: i32, to: i32| -> Vec<(u32, u32)> {
+        let (at, len) = (from.rem_euclid(CROWNS_N as i32) as u32, ((to - from + 1).max(0) as u32).min(CROWNS_N));
+        let first = len.min(CROWNS_N - at);
+        [(at, first), (0, len - first)].into_iter().filter(|run| run.1 > 0).collect()
+    };
+    let down = runs(z0, z1);
+    runs(x0, x1).into_iter().flat_map(|(x, wide)| down.iter().map(move |&(z, high)| (x, z, wide, high)).collect::<Vec<_>>()).collect()
+}
+
 /// The rings' grids on the graphics card, with nothing in them yet, for rings as wide as they are now; and with the room for the chunks' octrees, `nodes`, what every pass that draws the world is given.
-fn octrees(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, globals: &wgpu::Buffer, nodes: wgpu::Buffer) -> (wgpu::Buffer, wgpu::Buffer, wgpu::BindGroup) {
+fn octrees(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, globals: &wgpu::Buffer, nodes: wgpu::Buffer, movers: &wgpu::Buffer) -> (wgpu::Buffer, wgpu::Buffer, wgpu::BindGroup) {
     let grid = buffer(device, "grid", RINGS as u64 * (rings::window_width() as u64).pow(3) * 4, wgpu::BufferUsages::STORAGE);
-    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("globals"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: nodes.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 2, resource: grid.as_entire_binding() },
-        ],
-    });
+    let bind = world(device, layout, globals, &nodes, &grid, movers);
     (nodes, grid, bind)
+}
+
+/// What every pass that draws the world is given.
+fn world(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, globals: &wgpu::Buffer, nodes: &wgpu::Buffer, grid: &wgpu::Buffer, movers: &wgpu::Buffer) -> wgpu::BindGroup {
+    let entries: Vec<_> = (0..).zip([globals, nodes, grid, movers]).map(|(binding, buffer)| wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }).collect();
+    device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("globals"), layout, entries: &entries })
 }
 
 /// What a frame's passes draw into, and their bindings to one another's results.
@@ -842,6 +888,7 @@ impl Renderer {
                 },
                 wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE, ..storage(1) },
                 wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE, ..storage(2) },
+                wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE, ..storage(3) },
             ],
         });
         // (The numbers the shaders share with the program are written into them from here.)
@@ -891,6 +938,10 @@ impl Renderer {
             ("FACING_PIECE: u32", "64u".to_string()),
             ("LUMBER: u32", format!("{LUMBER}u")),
             ("LUMBER_OUTSIDE: u32", format!("{LUMBER_OUTSIDE}u")),
+            ("MOVERS: u32", format!("{MOVERS}u")),
+            ("MOVER: u32", format!("{MOVER}u")),
+            ("BOX: u32", format!("{}u", crate::movers::BOX)),
+            ("TRIANGLE: u32", format!("{}u", crate::movers::TRIANGLE)),
             ("LYING: u32", format!("{LYING}u")),
             ("FRAMES: u32", format!("{}u", crate::terrain::FRAMES)),
             ("GROWS_COUNT: u32", format!("{}u", crate::terrain::GROWS.len())),
@@ -1122,7 +1173,8 @@ impl Renderer {
         if !holds(&device) {
             crate::refuse(format!("--rings {}: their octrees take {} MB, and the graphics card has {} MB at the most for them", rings::told(","), stream::nodes() * 4 / 1_000_000, device.limits().max_storage_buffer_binding_size / 1_000_000));
         }
-        let (nodes, grid, bind) = octrees(&device, &layout, &globals, room_for_octrees(&device));
+        let movers = Shapes::new(&device);
+        let (nodes, grid, bind) = octrees(&device, &layout, &globals, room_for_octrees(&device), &movers.words);
         let instances = buffer(&device, "instances", size_of::<Instance>() as u64, wgpu::BufferUsages::VERTEX);
         let lumber_instances = buffer(&device, "what lies", 64 * size_of::<Lumber>() as u64, wgpu::BufferUsages::VERTEX);
         let loose_instances = buffer(&device, "pieces on their way down", (BODIES * size_of::<Instance>()) as u64, wgpu::BufferUsages::VERTEX);
@@ -1179,7 +1231,7 @@ impl Renderer {
             ms: [0.0; 4],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, loose_pipelines, lumber_pipelines, lumber_instances, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, chunk_draws, late_draws, late_boxes, lacks, pulled_pipelines, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, loose_pipelines, lumber_pipelines, lumber_instances, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, chunk_draws, late_draws, late_boxes, lacks, pulled_pipelines, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, movers, moved_over: Vec::new(), width, height }
     }
 
     /// The window has changed size.
@@ -1409,7 +1461,7 @@ impl Renderer {
     pub fn refit(&mut self, moved: &[(u32, u32, u32)]) {
         self.send();
         let room = self.more_room.take().unwrap_or_else(|| room_for_octrees(&self.device));
-        let (nodes, grid, bind) = octrees(&self.device, &self.layout, &self.globals, room);
+        let (nodes, grid, bind) = octrees(&self.device, &self.layout, &self.globals, room, &self.movers.words);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("octrees moved") });
         for &(from, to, count) in moved {
             encoder.copy_buffer_to_buffer(&self.nodes, from as u64 * 4, &nodes, to as u64 * 4, count as u64 * 4);
@@ -1492,6 +1544,55 @@ impl Renderer {
         }
         self.loose[k] = Some(Loose { levels });
         k
+    }
+
+    /// Puts the triangles of something that moves on the graphics card (movers.rs): its number, for `View::movers`.
+    pub fn add_shape(&mut self, mut shape: crate::movers::Shape) -> usize {
+        let len = shape.words.len() as u32;
+        let at = loop {
+            if let Some(at) = self.movers.room.take(len) {
+                break at;
+            }
+            // (Twice the room, and what is there brought over.)
+            let was = self.movers.words.size();
+            let words = Shapes::of(&self.device, (was / 2) as u32);
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            encoder.copy_buffer_to_buffer(&self.movers.words, 0, &words, 0, was);
+            self.queue.submit([encoder.finish()]);
+            self.movers.room.give((was / 4) as u32, (was / 4) as u32);
+            self.movers.words = words;
+            self.bind = world(&self.device, &self.layout, &self.globals, &self.nodes, &self.grid, &self.movers.words);
+        };
+        self.queue.write_buffer(&self.movers.words, at as u64 * 4, bytemuck::cast_slice(&shape.words));
+        shape.words = Vec::new();
+        let there = &mut self.movers.there;
+        let k = there.iter().position(Option::is_none).unwrap_or(there.len());
+        if k == there.len() {
+            there.push(None);
+        }
+        there[k] = Some((at, len, shape));
+        k
+    }
+
+    /// Takes them off again.
+    pub fn free_shape(&mut self, k: usize) {
+        if let Some((at, len, _)) = self.movers.there[k].take() {
+            self.movers.room.give(at, len);
+        }
+    }
+
+    /// Tells the rays where what moves is.
+    fn tell_movers(&self, shown: &[Mover]) {
+        let mut told = vec![0u32; MOVER];
+        for (shape, at, turn) in shown.iter().filter_map(|&(k, at, turn)| Some((self.movers.there.get(k)?.as_ref()?, at, turn))).take(MOVERS) {
+            let ((from, _, shape), m) = (shape, glam::Mat3::from_quat(turn));
+            for (row, last) in [(m.x_axis, shape.leaf as u32), (m.y_axis, *from), (m.z_axis, shape.boxes), (at, 0)] {
+                told.extend(row.to_array().map(f32::to_bits));
+                told.push(last);
+            }
+        }
+        told[0] = (told.len() / MOVER - 1) as u32;
+        self.queue.write_buffer(&self.movers.words, 0, bytemuck::cast_slice(&told));
     }
 
     /// Takes them off again.
@@ -1643,9 +1744,11 @@ impl Renderer {
             right: right.extend(0.0).to_array(),
             up: (view.up * half).extend(0.0).to_array(),
             moving: view.moving,
+            sun: view.sun.extend(0.0).to_array(),
         };
         self.blended = if blended && self.before.is_some() { self.blended + 1 } else { blended as u32 };
         self.queue.write_buffer(&self.taa_told, 0, bytemuck::bytes_of(&told));
+        self.tell_movers(&view.movers);
         self.before = blended.then_some((unshifted, view.eye, view.forward, view.up));
 
         // The widest angle from the way the camera looks at which anything is seen: a corner of the picture.
@@ -1848,6 +1951,10 @@ impl Renderer {
             }
             self.choose.draw(&mut pass, trees, &self.far_pipeline, None, true);
         }
+        let beneath: Vec<[i32; 4]> = view.moving.iter().filter(|m| m[3] > 0.0).map(|&[x, _, z, far]| {
+            let column = |eye: f64, at: f32| ((eye + at as f64) / (1 << CROWNS_SHIFT) as f64).floor() as i32;
+            [column(view.eye.x, x - far), column(view.eye.z, z - far), column(view.eye.x, x + far), column(view.eye.z, z + far)]
+        }).collect();
         if !view.voxels {
             // A band of each map of the ground is made again; the rest is kept. (crowns.wgsl, cover.wgsl.)
             for (label, maps, pipeline, wide, high, rows) in [("crowns", &[&self.crowns, &self.sky][..], &self.crowns_pipeline, CROWNS_N, CROWNS_N, CROWNS_ROWS), ("cover", &[&self.cover][..], &self.cover_pipeline, 2 * COVER_N, COVER_N, COVER_ROWS)] {
@@ -1857,8 +1964,17 @@ impl Renderer {
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &self.bind, &[]);
                 pass.draw(0..3, 0..1);
+                // (And the columns that something moves over, or did in the last frame: all of them, or a tree that has come to
+                // rest would darken what is under it over the second a round of the bands takes.)
+                if label == "crowns" {
+                    for (x, z, wide, high) in beneath.iter().chain(&self.moved_over).flat_map(|&columns| over_columns(columns)) {
+                        pass.set_scissor_rect(x, z, wide, high);
+                        pass.draw(0..3, 0..1);
+                    }
+                }
             }
         }
+        self.moved_over = beneath;
         if first_rays {
             // (Timed with the light pass: it begins the measure, the light pass ends it.)
             let timestamp_writes = self.timer.as_ref().map(|t| wgpu::ComputePassTimestampWrites { query_set: &t.set, beginning_of_pass_write_index: Some(2), end_of_pass_write_index: None });
@@ -1969,6 +2085,18 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Columns that go over the map's edges come back at its other side, each once.
+    #[test]
+    fn columns_come_round_in_the_map() {
+        let n = CROWNS_N as i32;
+        let runs = over_columns([-3, n - 2, 4, n + 1]);
+        assert_eq!(runs.iter().map(|run| run.2 * run.3).sum::<u32>(), 8 * 4);
+        for (x, z) in (-3..=4i32).flat_map(|x| (n - 2..=n + 1).map(move |z| (x.rem_euclid(n) as u32, z.rem_euclid(n) as u32))) {
+            assert_eq!(runs.iter().filter(|&&(at, down, wide, high)| (at..at + wide).contains(&x) && (down..down + high).contains(&z)).count(), 1);
+        }
+        assert_eq!(over_columns([5, 5, 5 + 3 * n, 5]).iter().map(|run| run.2).sum::<u32>(), CROWNS_N);
+    }
 
     /// Where one ring takes over from the next, a while before its end
     /// and a while past it, both draw a crown for a pixel as wide:

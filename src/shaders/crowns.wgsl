@@ -79,6 +79,15 @@ fn fs(@builtin(position) fc: vec4<f32>) -> Maps {
     let own = crown_over(middle);
     all += leaves_crown;
     whose = (whose + leaves_kinds) / max(all, 1e-3);
+    // (And what moves over it, whose columns are made again each frame: `over_columns` in gpu.rs.)
+    if (movers[0] > 0u) {
+        let met = through_movers(vec3<f32>(middle.x, crown_top(), middle.y), vec3<f32>(0.0, -1.0, 0.0), true);
+        if (met.leaves > 0.0) {
+            crown_found.y = select(min(crown_found.y, met.leaf_from), met.leaf_from, crown_found.x == 0.0);
+            leaves_end = max(leaves_end, met.leaf_end);
+            crown_found.x += met.leaves;
+        }
+    }
     let top = cam_alt() + crown_top();
     return Maps(vec4<f32>(max(own, 0.9 * beside / 4.0), whose), vec4<f32>(crown_found.x, top - crown_found.y, top - leaves_end, 0.0));
 }

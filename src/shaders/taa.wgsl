@@ -14,6 +14,7 @@ struct Taa {
     right: vec4<f32>,
     up: vec4<f32>,
     moving: array<vec4<f32>, BODIES>,   // round each piece of a cut tree on its way down (fall.rs): xyz its middle from the camera (cm), w how far it reaches (0: none)
+    sun: vec4<f32>,          // toward the sun
 };
 @group(0) @binding(0) var<uniform> taa: Taa;
 @group(0) @binding(1) var scene: texture_2d<f32>;   // this frame
@@ -90,6 +91,13 @@ fn by_moving(at: vec4<f32>) -> bool {
         }
         if (dot(off, off) < m.w * m.w) {
             return true;
+        }
+        // (Or it is where its shadow falls: left to the frames before, that trailed behind it.)
+        if (at.w != 0.0) {
+            let aside = off + taa.sun.xyz * max(-dot(off, taa.sun.xyz), 0.0);
+            if (dot(aside, aside) < m.w * m.w) {
+                return true;
+            }
         }
     }
     return false;

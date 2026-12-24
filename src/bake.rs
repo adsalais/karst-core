@@ -1114,6 +1114,20 @@ pub fn meshes_of(tree: &Arc<Skeleton>, near: bool) -> Vec<Meshes> {
     meshes(tree, if near { last.min(MASS_FROM - 1) } else { last }).0
 }
 
+/// The levels a tree's wood and its masses of foliage are told to the
+/// rays in while it moves (movers.rs): the masses in the cells the rays
+/// read the land's in near the camera.
+const RAYS_WOOD: usize = 2;
+const RAYS_MASSES: usize = (trees::NEAR_LEAVES as u32).ilog2() as usize;
+
+/// The triangles of a tree's wood, and those of its masses of foliage, from its foot (cm).
+pub fn for_rays(tree: &Arc<Skeleton>) -> ((Vec<Vec3>, Vec<[u32; 3]>), (Vec<Vec3>, Vec<[u32; 3]>)) {
+    let (verts, idx) = wood_of(tree, RAYS_WOOD, false);
+    let out = |v: &WoodVertex| Vec3::from(v.pos) + Vec3::new(v.normal[0] as f32, v.normal[1] as f32, v.normal[2] as f32).normalize_or_zero() * v.radius;
+    let masses = masses(tree, RAYS_MASSES);
+    ((verts.iter().map(out).collect(), idx.as_chunks().0.to_vec()), (masses.pos, masses.tris))
+}
+
 /// The last level a tree is a mesh at.
 pub fn last_of(tree: &Skeleton) -> usize {
     mesh_last(size(reach(tree)))

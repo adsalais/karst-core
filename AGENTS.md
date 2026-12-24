@@ -118,10 +118,22 @@ reader see the octree differently from another.
 Whatever needs a ray uses the octree: shadows, light that bounces,
 reflections, what is under the crosshair, what the walker stands on, and
 anything of the kind that comes later. A ray is never tested against the
-meshes, and the pass that draws the meshes traces nothing: it only says
+land's meshes, and the pass that draws the meshes traces nothing: it only says
 what is seen in each pixel, and the passes after it send their rays
 through the octrees (`trace` in `shaders/rays.wgsl`; on the program's
-side, the octrees kept in `stream.rs`). The meshes are for the eye only.
+side, the octrees kept in `stream.rs`). The land's meshes are for the eye only.
+
+What moves is the one exception: it is a mesh and in no octree, so the
+rays go through its triangles, in a tree of boxes (`movers.rs`,
+`through_movers` in `shaders/rays.wgsl`). All that is only a mesh is to
+be done so, the same way: a falling tree now, people and creatures when
+they come. They are the same rays from the same places as the land's, and
+give the same kinds of answers (stopped, or so much foliage). There is no
+shadow map. A thing that changes shape each frame keeps its tree of
+boxes and has them fitted again round its triangles: not written yet, but
+tried on 14 509 triangles, 0.18 ms on one thread. When a thing comes to
+rest the octree takes over, and it must then look as it did: compare the
+brightness in the frames before and after.
 
 Collision uses the octree, whenever it can: what the walker stands on,
 what stops it, and later whatever else must not go through the world
@@ -480,6 +492,15 @@ Measurements that misled:
 
 Tried and dropped:
 
+- A falling tree in octrees of its own, in its own frame, the ray turned
+  into them: the same picture and shade as through its triangles, but
+  10.5 ms of light pass for 10.2, and an old oak's wood took 234 ms to
+  write in cells of 4 cm where its triangles and their boxes take 8. Nor
+  would it do for what changes shape.
+- The foliage of what moves over a place found by a ray straight up from
+  each pixel: 13.8 to 14.0 ms of light pass while an oak falls. The
+  columns of the crowns' map it is over are made again each frame
+  instead: 10.5 to 10.7 ms (both with the octrees).
 - Under bare trees and a low sun (a wood of 100 at the end of December,
   ten in the morning), where the light pass is 16.4 to 17.0 ms for 8.4
   in summer. A ray for every pixel is 18.4 ms there: the picture is all
@@ -1746,8 +1767,11 @@ Update this list with each piece.
   tree and on pieces that lie there. A piece that stands on its sawn end
   is pushed over, as Karst's. While it falls it is drawn from meshes made
   as a baked tree's (`bake::meshes_of`), turned by its pose, at the
-  level its distance asks for, and is in no octree: it casts no
-  shadow. At rest the land has it where it lies (`felled::lying`).
+  level its distance asks for, and is in no octree: the rays go
+  through its triangles (`movers.rs`: its wood, and its masses of foliage,
+  which dim the sun and the sky by how far a ray goes inside them). The
+  light pass takes 10.2 to 10.3 ms while an oak falls in three pieces, for
+  9.0 to 9.1. At rest the land has it where it lies (`felled::lying`).
   Otherwise than in Karst: it is drawn wherever it goes, not by the
   chunks of the rings that had it (one that went past them was not
   drawn); the ground is made again round the pieces as they go (one
@@ -1827,8 +1851,8 @@ Update this list with each piece.
   3.67 and 4.51 ms for 5.16, 3.73 and 4.90. The graphics card holds 80
   to 95 MB of their meshes and 78 to 140 MB less of the land. The save
   is 39 MB for 0.2.
-  Not yet: a tree that was only notched is the land's own, and the light
-  on a falling piece is as if nothing of it shaded the rest.
+  Not yet: a tree that was only notched is the land's own, and a piece
+  that fades casts no shadow.
 - The seasons, from Karst, as far as there is anything for them to
   change: the grass's colour (straw from autumn, fresh green in spring:
   `season_grass` in `shaders/seasons.wgsl`), with the sun's course and
