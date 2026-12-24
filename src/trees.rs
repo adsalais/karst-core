@@ -368,6 +368,17 @@ impl Card {
         Some(Card { foot: self.foot - self.along * (larger - 1.0) * 0.5, along: self.along * larger, across: self.across * larger, ..*self })
     }
 
+    /// The card as it is drawn where a pixel is `pixel` cm wide, if it
+    /// is: what the shader makes there of what the ring holds.
+    pub fn seen_at(&self, pixel: f32) -> Option<Card> {
+        let fewer = Self::fewer(pixel);
+        if self.hash as f32 > 255.0 / fewer {
+            return None;
+        }
+        let larger = fewer.sqrt();
+        Some(Card { foot: self.foot - self.along * (larger - 1.0) * 0.5, along: self.along * larger, across: self.across * larger, ..*self })
+    }
+
     /// One card in how many is drawn where a pixel is `pixel` cm wide
     /// (as `pixel_at` has it): all of them to 2.8 cm (14.5 m, at 1280 x
     /// 720), at life size, then fewer as the square of the distance: one
