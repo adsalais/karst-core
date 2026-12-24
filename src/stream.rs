@@ -214,6 +214,14 @@ fn reach((l, cx, cy, cz): Place, before: bool) -> (IVec3, IVec3) {
     ((c - before as i32) * size - cell, (c + 1) * size + cell)
 }
 
+/// Whether a chunk is of those shown first (`Streamer::first`).
+fn first_shown(first: &Option<(usize, IVec3, IVec3)>, (l, cx, cy, cz): Place) -> bool {
+    first.is_some_and(|(ring, lo, hi)| {
+        let (c, size) = (IVec3::new(cx, cy, cz), rings::chunk_size(l));
+        l <= ring && (c * size).cmpge(lo).all() && ((c + 1) * size).cmple(hi).all()
+    })
+}
+
 /// The same for a whole column.
 fn reach_of_column((l, cx, cz): Key) -> (IVec3, IVec3) {
     let ((lo, hi), far) = (reach((l, cx, 0, cz), false), i32::MAX / 2);
@@ -447,6 +455,8 @@ impl Finished {
 /// it has, and each chunk it was asked for, with its mesh and its octree
 /// for the rays: made now, or taken from the cube if they were there.
 struct Loaded {
+    /// The rest is still to come (`Job::part`).
+    part: bool,
     /// How many changes by hand the column was made with.
     version: AtomicU64,
     key: Key,
@@ -517,7 +527,7 @@ fn load(cache: &Cache, wooded: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Load
             (cy, cube, finished)
         })
         .collect();
-    Loaded { version: column.version.load(Relaxed).into(), key: (l, cx, cz), first: column.first, count: column.count, chunks }
+    Loaded { part: false, version: column.version.load(Relaxed).into(), key: (l, cx, cz), first: column.first, count: column.count, chunks }
 }
 
 /// A loaded chunk: its mesh if it has one, and its voxels as the grid has
@@ -590,9 +600,20 @@ impl Stored {
 }
 
 /// The columns waiting to be made, and where the camera is.
+struct Job {
+    key: Key,
+    /// The chunks wanted of it.
+    wanted: Vec<i32>,
+    /// It is made before all others: some of it is to be shown first (`Streamer::first`).
+    first: bool,
+    /// The rest of what is wanted of the column is another job.
+    part: bool,
+}
+
 struct Queue {
-    /// Each with the chunks wanted of it.
-    jobs: Vec<(Key, Vec<i32>)>,
+    jobs: Vec<Job>,
+    /// No job is begun: a change by hand is being told (`Streamer::first`, `all_told`).
+    paused: bool,
     eye: DVec3,
     quit: bool,
 }
@@ -630,23 +651,23 @@ struct Shared {
 /// before any of this, as the camera moves: `Streamer::set_camera`.)
 fn work(shared: Arc<Shared>, done: Sender<Loaded>) {
     loop {
-        let (key, wanted) = {
+        let Job { key, wanted, part, .. } = {
             let mut queue = shared.queue.lock().unwrap();
-            while queue.jobs.is_empty() && !queue.quit {
+            while (queue.jobs.is_empty() || queue.paused) && !queue.quit {
                 queue = shared.wake.wait(queue).unwrap();
             }
             if queue.quit {
                 return;
             }
-            let far = |&((l, cx, cz), _): &(Key, Vec<i32>)| {
+            let far = |&Job { key: (l, cx, cz), .. }: &Job| {
                 let size = rings::chunk_size(l) as f64;
                 ((cx as f64 + 0.5) * size - queue.eye.x).abs().max(((cz as f64 + 0.5) * size - queue.eye.z).abs())
             };
-            let before = |a: &(Key, Vec<i32>), b: &(Key, Vec<i32>)| b.0.0.cmp(&a.0.0).then_with(|| far(a).total_cmp(&far(b)));
+            let before = |a: &Job, b: &Job| b.first.cmp(&a.first).then_with(|| b.key.0.cmp(&a.key.0)).then_with(|| far(a).total_cmp(&far(b)));
             let first = (0..queue.jobs.len()).min_by(|&a, &b| before(&queue.jobs[a], &queue.jobs[b])).unwrap();
             queue.jobs.swap_remove(first)
         };
-        if done.send(load(&shared.cache, &shared.wooded, key, &wanted)).is_err() {
+        if done.send(Loaded { part, ..load(&shared.cache, &shared.wooded, key, &wanted) }).is_err() {
             return;
         }
     }
@@ -785,6 +806,14 @@ pub struct Streamer {
     /// meshes are drawn in its place from the frame that shows the land
     /// without it, once they are made (fall.rs).
     held: usize,
+    /// Where what is made again is shown first, as soon as it has come
+    /// and before all the rest (`first`): in the rings up to the first
+    /// number, the chunks in that box (cm).
+    first: Option<(usize, IVec3, IVec3)>,
+    /// Whether some of that is still to be shown.
+    first_waits: bool,
+    /// How many times it was, and the box it was last, until all the rest is shown too; and how wide the cells of its surfaces are at the most (cm).
+    firsts: (u64, Option<(IVec3, IVec3, i32)>),
     /// Chunks to be taken off the graphics card at the next `pump`.
     gone: Vec<Chunk>,
     /// How many chunks were sent to the graphics card, and how many were found still on it.
@@ -933,7 +962,7 @@ impl Streamer {
     /// The cache may hold `room` bytes, and the chunks kept on the graphics card when no ring shows them `parked_room`.
     pub fn new(rings: usize, room: usize, parked_room: u64) -> Streamer {
         let width = rings::window_width();
-        let shared = Arc::new(Shared { queue: Mutex::new(Queue { jobs: Vec::new(), eye: DVec3::ZERO, quit: false }), wake: Condvar::new(), cache: Cache::new(room, false), wooded: Cache::new(room / 8, true) });
+        let shared = Arc::new(Shared { queue: Mutex::new(Queue { jobs: Vec::new(), paused: false, eye: DVec3::ZERO, quit: false }), wake: Condvar::new(), cache: Cache::new(room, false), wooded: Cache::new(room / 8, true) });
         let (send, done) = channel();
         // (One thread is left for drawing.)
         for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get() - 1).max(1) {
@@ -942,7 +971,7 @@ impl Streamer {
             std::thread::Builder::new().name("land".into()).spawn(move || work(shared, send)).expect("a thread to make the land");
         }
         // (No window yet: the first `set_camera` asks for everything.)
-        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [DVec3::INFINITY; RINGS], eye: DVec3::ZERO, columns: Columns::default(), asked: HashSet::new(), space: Space { free: vec![(0, nodes() as u32)] }, changed: HashSet::new(), stale: [true; RINGS], meshing: Vec::new(), grids: Default::default(), there: Default::default(), marks: Default::default(), open: Default::default(), drawn: Default::default(), lost: 0, late: HashSet::new(), refused: None, parked: HashMap::new(), parked_bytes: 0, parked_room, remade: HashMap::new(), ranges: HashMap::new(), held: 0, gone: Vec::new(), sent: 0, found: 0 }
+        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [DVec3::INFINITY; RINGS], eye: DVec3::ZERO, columns: Columns::default(), asked: HashSet::new(), space: Space { free: vec![(0, nodes() as u32)] }, changed: HashSet::new(), stale: [true; RINGS], meshing: Vec::new(), grids: Default::default(), there: Default::default(), marks: Default::default(), open: Default::default(), drawn: Default::default(), lost: 0, late: HashSet::new(), refused: None, parked: HashMap::new(), parked_bytes: 0, parked_room, remade: HashMap::new(), ranges: HashMap::new(), held: 0, first: None, first_waits: false, firsts: (0, None), gone: Vec::new(), sent: 0, found: 0 }
     }
 
     /// Brings what is loaded to where the camera is: drops the columns no
@@ -991,7 +1020,14 @@ impl Streamer {
                 }
                 stays
             });
-            queue.jobs.retain(|(key, _)| stays(key) || !asked.remove(key));
+            // (A column may have two: `Job::part`.)
+            queue.jobs.retain(|Job { key, .. }| {
+                let stays = stays(key);
+                if !stays {
+                    asked.remove(key);
+                }
+                stays
+            });
             // Of each column, the chunks the ring can show from here: it
             // loses those that are no longer kept and is asked for those
             // now wanted that it has not.
@@ -1014,7 +1050,7 @@ impl Streamer {
                 }
                 let lacks = stored.lacks(wanted);
                 if !lacks.is_empty() && asked.insert(*key) {
-                    queue.jobs.push((*key, lacks));
+                    queue.jobs.push(Job { key: *key, wanted: lacks, first: false, part: false });
                 }
             }
             shared.cache.let_go(l, eye);
@@ -1039,13 +1075,13 @@ impl Streamer {
                                 columns.insert((l, x, z), stored);
                                 changed.insert((l, x, z));
                                 if !lacks.is_empty() && asked.insert((l, x, z)) {
-                                    queue.jobs.push(((l, x, z), lacks));
+                                    queue.jobs.push(Job { key: (l, x, z), wanted: lacks, first: false, part: false });
                                 }
                                 continue;
                             }
                         }
                         asked.insert((l, x, z));
-                        queue.jobs.push(((l, x, z), (wanted.0..=wanted.1).collect()));
+                        queue.jobs.push(Job { key: (l, x, z), wanted: (wanted.0..=wanted.1).collect(), first: false, part: false });
                     }
                 }
             }
@@ -1061,9 +1097,11 @@ impl Streamer {
     pub fn pump(&mut self, r: &mut Renderer, budget: Duration) {
         let until = Instant::now() + budget;
         while Instant::now() < until
-            && let Ok(Loaded { version, key, first, count, chunks }) = self.done.try_recv()
+            && let Ok(Loaded { part, version, key, first, count, chunks }) = self.done.try_recv()
         {
-            self.asked.remove(&key);
+            if !part {
+                self.asked.remove(&key);
+            }
             // (What is not sent after all goes back to its cube, for when it is wanted.)
             let cache = &self.shared.cache;
             let back = |cube: &Cube, finished: Finished| {
@@ -1149,17 +1187,24 @@ impl Streamer {
                     stored.chunks.insert(cy, chunk);
                 }
             }
+            // (Those to be shown first at once, though the rest of the column may be waiting its turn.)
+            let soon: Vec<i32> = again.extract_if(.., |cy| first_shown(&self.first, (key.0, key.1, *cy, key.2))).collect();
+            if !soon.is_empty() {
+                self.shared.queue.lock().unwrap().jobs.push(Job { key, wanted: soon, first: true, part: true });
+                self.shared.wake.notify_one();
+            }
             // (The camera moved while it was being made: the rest is asked for.)
             let mut lacks = stored.lacks(rings::band(key.0, key.1, key.2, self.eye, 1.0));
             lacks.extend(again);
             if !lacks.is_empty() && self.asked.insert(key) {
-                self.shared.queue.lock().unwrap().jobs.push((key, lacks));
+                let first = lacks.iter().any(|&cy| first_shown(&self.first, (key.0, key.1, cy, key.2)));
+                self.shared.queue.lock().unwrap().jobs.push(Job { key, wanted: lacks, first, part: false });
                 self.shared.wake.notify_one();
             }
             self.changed.insert(key);
         }
         // The chunks whose surface the graphics card has made since: they are there now.
-        let Streamer { meshing, columns, parked, parked_bytes, changed, remade, ranges, gone, space, asked, shared, eye, held, .. } = self;
+        let Streamer { meshing, columns, parked, parked_bytes, changed, remade, ranges, gone, space, asked, shared, eye, held, first, first_waits, firsts, .. } = self;
         if !remade.is_empty() {
             // Of the chunks made again, one that will not come is no
             // longer waited for: its column is gone, or has no such chunk
@@ -1189,7 +1234,7 @@ impl Streamer {
             }
             wanted.retain(|key, _| asked.insert(*key));
             if !wanted.is_empty() {
-                shared.queue.lock().unwrap().jobs.extend(wanted);
+                shared.queue.lock().unwrap().jobs.extend(wanted.into_iter().map(|(key, wanted)| Job { key, first: wanted.iter().any(|&cy| first_shown(first, (key.0, key.1, cy, key.2))), wanted, part: false }));
                 shared.wake.notify_all();
             }
         }
@@ -1216,8 +1261,32 @@ impl Streamer {
                 false
             }
         });
+        let whole = |come: &Option<Chunk>| come.as_ref().is_some_and(|chunk| !chunk.mesh.as_ref().is_some_and(ChunkMesh::waiting));
+        // Those round where the change was made are, though the others are not: they are shown (`first`).
+        if *first_waits && *held == 0 && remade.iter().filter(|(place, _)| first_shown(first, **place)).all(|(_, come)| whole(come)) {
+            for (place, chunk) in remade.extract_if(|place, _| first_shown(first, *place)) {
+                let (l, cx, cy, cz) = place;
+                match columns.get_mut(&(l, cx, cz)) {
+                    Some(stored) => {
+                        gone.extend(stored.chunks.insert(cy, chunk.unwrap()));
+                        changed.insert((l, cx, cz));
+                    }
+                    None => gone.extend(chunk),
+                }
+            }
+            // (What a column no longer reaches up to is air until all of it is shown.)
+            for (&(l, cx, cz), &(from, count)) in ranges.iter() {
+                let Some(stored) = columns.get_mut(&(l, cx, cz)) else { continue };
+                for (_, chunk) in stored.chunks.iter_mut().filter(|(cy, _)| !(from..from + count).contains(cy) && first_shown(first, (l, cx, **cy, cz))) {
+                    gone.push(std::mem::replace(chunk, Chunk { mesh: None, voxels: EMPTY, nodes: 0, late: None }));
+                    changed.insert((l, cx, cz));
+                }
+            }
+            *firsts = (firsts.0 + 1, first.map(|(ring, lo, hi)| (lo, hi, mesh::meshed(ring))));
+            *first_waits = false;
+        }
         // The chunks made again are all there, surfaces and all: each takes its place, in this one frame.
-        if *held == 0 && !remade.is_empty() && remade.values().all(|come| come.as_ref().is_some_and(|chunk| !chunk.mesh.as_ref().is_some_and(ChunkMesh::waiting))) {
+        if *held == 0 && !remade.is_empty() && remade.values().all(whole) {
             for ((l, cx, cy, cz), chunk) in remade.drain() {
                 match columns.get_mut(&(l, cx, cz)) {
                     Some(stored) => {
@@ -1235,6 +1304,9 @@ impl Streamer {
                     changed.insert(key);
                 }
             }
+        }
+        if remade.is_empty() && *held == 0 {
+            (*first, *first_waits, firsts.1) = (None, false, None);
         }
         for chunk in gone.drain(..) {
             let_go(chunk, space, r);
@@ -1255,6 +1327,7 @@ impl Streamer {
     /// takes the place of the one shown when it comes. Nothing is
     /// worked out here.
     pub fn edited(&mut self, edit: &Edit) {
+        self.first_waits |= self.first.is_some();
         let (lo, hi) = edit.bounds();
         self.again(edit, false, &|l| {
             let (size, cell) = (rings::chunk_size(l), mesh::meshed(l));
@@ -1307,7 +1380,11 @@ impl Streamer {
                     // (Asked for even if that is none of them: it may have more chunks than it had, for when the camera is higher.)
                     self.ranges.remove(&(l, cx, cz));
                     self.asked.insert((l, cx, cz));
-                    queue.jobs.push(((l, cx, cz), reached));
+                    let (soon, rest): (Vec<i32>, Vec<i32>) = reached.into_iter().partition(|&cy| first_shown(&self.first, (l, cx, cy, cz)));
+                    if !soon.is_empty() {
+                        queue.jobs.push(Job { key: (l, cx, cz), wanted: soon, first: true, part: true });
+                    }
+                    queue.jobs.push(Job { key: (l, cx, cz), wanted: rest, first: false, part: false });
                 }
             }
         }
@@ -1318,6 +1395,61 @@ impl Streamer {
     /// How many chunks shown are still as they were before a change by hand that reached them.
     pub fn remaking(&self) -> usize {
         self.remade.len()
+    }
+
+    /// A change by hand is about to be made (`edited`, `again`): what
+    /// is made again round it is to be shown before the rest of it.
+    ///
+    /// The first hole in a baked tree has all of the tree made again,
+    /// and all was shown at once: 1.2 s after the click for an oak in
+    /// a thick wood (x 16217 m, z -41 m, rings 22 chunks wide), 0.3 s
+    /// this way. And with every hole dug before that was over, there was
+    /// more to wait for: nine, three to a second, showed nothing for 3.8 to 4.7 s. What
+    /// is outside the box is drawn as it was meanwhile, and what the
+    /// land's old chunks had in it is drawn by fall.rs.
+    ///
+    /// Nothing is begun until `all_told`. (A tree is asked for after
+    /// the hole in it: what was begun between the two was made without
+    /// it, and made again after all the rest, 330 ms later.)
+    pub fn first(&mut self, edit: &Edit) {
+        self.shared.queue.lock().unwrap().paused = true;
+        let far = (edit.at.as_dvec3() - self.eye).length();
+        // (The ring that shows it, and the next: a coarser one stands in, or the camera goes back.)
+        let ring = ((0..self.rings).find(|&l| far <= rings::reach_cm(l)).unwrap_or(self.rings - 1) + 1).min(self.rings - 1).max(self.first.map_or(0, |first| first.0));
+        let (size, (lo, hi), out) = (rings::chunk_size(ring), edit.bounds(), mesh::meshed(ring));
+        let (lo, hi) = self.first.map_or((lo - out, hi + out), |(_, a, b)| (a.min(lo - out), b.max(hi + out)));
+        let (lo, hi) = (lo.div_euclid(IVec3::splat(size)) * size, (hi + size - 1).div_euclid(IVec3::splat(size)) * size);
+        // (Holes far apart: the later one with the rest.)
+        if self.first.is_none() || (hi - lo).max_element() <= 6 * size {
+            self.first = Some((ring, lo, hi));
+        }
+    }
+
+    /// All that the change has made again has been asked for: it is begun, each column once.
+    pub fn all_told(&mut self) {
+        let mut queue = self.shared.queue.lock().unwrap();
+        let mut found: HashMap<(Key, bool, bool), Vec<i32>> = HashMap::new();
+        for job in queue.jobs.drain(..) {
+            found.entry((job.key, job.first, job.part)).or_default().extend(job.wanted);
+        }
+        queue.jobs.extend(found.into_iter().map(|((key, first, part), mut wanted)| {
+            wanted.sort_unstable();
+            wanted.dedup();
+            Job { key, wanted, first, part }
+        }));
+        queue.paused = false;
+        drop(queue);
+        self.shared.wake.notify_all();
+    }
+
+    /// Whether some of what is to be shown first is still to come.
+    pub fn first_waits(&self) -> bool {
+        self.first_waits
+    }
+
+    /// How many times what is to be shown first was, and the box it is shown in while the rest is not.
+    pub fn firsts(&self) -> (u64, Option<(IVec3, IVec3, i32)>) {
+        self.firsts
     }
 
     /// What is made again is not shown until `release` (`held`).
