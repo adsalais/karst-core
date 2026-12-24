@@ -857,16 +857,34 @@ fn reach(tree: &Skeleton) -> [f32; 2] {
 /// most it can be behind it (0) to the most in front (255), which
 /// `fs_far` puts it back to, so that it is lit from where the mesh's
 /// surface was. A leaf card is there where
-/// the cards through a texel fill `FAR_FILL` of it together, each
-/// taken to be half leaves (but a fern's: `frond_half`); and so is the wood, all its parts through
-/// the texel together: a limb by itself, and twigs each too thin to
-/// see where they are many. (Each part of the wood by itself, no
-/// thinner than a texel and left out under 0.3 of one, as the tubes
-/// are by the pixel: a bush without its leaves had no picture at all,
-/// its stems being 2 cm through and a texel 10.)
+/// the leaves of the cards through a texel fill `FAR_FILL` of it
+/// together (`on_spray`); and so is the wood, all its parts through
+/// the texel together, each as thick as the mesh is drawn where the
+/// picture takes over, or not there. (Each as thick as it is, all
+/// were counted: under the snow a bush had dark specks and a stump as
+/// a picture, and nothing nearer, as a mesh.)
+///
+/// Nothing may be larger here than the mesh shows it, or a plant grows
+/// at one step as one walks away. From three places over a wood in
+/// July, 1272 x 720, against the same with meshes three times as far:
+/// 5694, 5119 and 3627 pixels more than 24 levels off with cards as
+/// filled squares, all the wood, and masses the mesh did not show;
+/// 2570, 2377 and 1784 now. It flickers about as it did: from two of them,
+/// pixels that change by more than 4 levels from a frame to the next,
+/// standing, 76 and 74 before, 55 and 58 now; by more than 24, the
+/// camera going 1 cm aside a frame, 44 and 65, now 47 and 52.
 fn far(tree: &Skeleton, reach: [f32; 2], cards: &[trees::Card], pos: &[Vec3], normal: &[Vec3], idx: &[u32]) -> Vec<u8> {
-    let sticks = tree.wood_on(0.0, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk, None);
+    // (A pixel where the picture takes over from the meshes: at every size it is drawn as they are there.)
+    let pixel = size(reach) / FAR_PIXELS;
+    // (The wood as `wood_out` in mesh.wgsl draws it there: how thick, or not at all. A bush's thin stems, each as thick as it is,
+    // filled the texels at its foot together, and it stood on a dark trunk that its mesh had nothing of.)
+    let seen_as = |r: f32| r.max(WOOD_LEAST * pixel) * crate::terrain::smoothstep(WOOD_GONE.0, WOOD_GONE.1, r / pixel);
+    let mut sticks = tree.wood_on(0.0, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk, None);
     let bark = sticks.first().map_or(0, |w| w.bark);
+    for w in &mut sticks {
+        (w.ra, w.rb) = (seen_as(w.ra), seen_as(w.rb));
+    }
+    sticks.retain(|w| w.ra.max(w.rb) > 0.0);
     let centre = Vec3::new(0.0, reach[1] * 0.5, 0.0);
     let mut bytes = Vec::with_capacity(FAR_BYTES);
     for mip in 0..FAR_MIPS {
@@ -904,15 +922,13 @@ fn far(tree: &Skeleton, reach: [f32; 2], cards: &[trees::Card], pos: &[Vec3], no
                     if area.abs() < 1e-6 {
                         continue;
                     }
-                    let fern = c.material == crate::terrain::FERN_LEAVES;
+                    let of_card = pixel / c.across.length();
                     let within = |x: f32, y: f32| {
                         // (Where on the card: across it, and from its foot up.)
                         let p = glam::Vec2::new(x, y) - corners[0].truncate();
                         let (u, v) = (p.perp_dot(long) / area, wide.perp_dot(p) / area);
-                        (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) && (!fern || (u - 0.5).abs() <= frond_half(v))
+                        (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) && on_spray(c.material, u, v, of_card)
                     };
-                    // (How much of what is within is leaves.)
-                    let full = if fern { 1.0 } else { 0.5 };
                     let depth = (corners[0].z + corners[2].z) * 0.5;
                     for j in (lo.y.floor().max(0.0) as usize)..(hi.y.ceil().clamp(0.0, n as f32) as usize) {
                         for i in (lo.x.floor().max(0.0) as usize)..(hi.x.ceil().clamp(0.0, n as f32) as usize) {
@@ -921,7 +937,7 @@ fn far(tree: &Skeleton, reach: [f32; 2], cards: &[trees::Card], pos: &[Vec3], no
                             if inside == 0 {
                                 continue;
                             }
-                            leaves[j * n + i] += inside as f32 / 9.0 * full;
+                            leaves[j * n + i] += inside as f32 / 9.0;
                             if depth > card[j * n + i].0 {
                                 card[j * n + i] = (depth, c.material, c.normal, c.hash);
                             }
@@ -1014,13 +1030,64 @@ fn far(tree: &Skeleton, reach: [f32; 2], cards: &[trees::Card], pos: &[Vec3], no
     bytes
 }
 
-/// Half the width of a fern's frond in a picture, `v` of the way up its
-/// card (of the card's width): the outline that `shoot_soft` in
-/// leaves.wgsl gives it, half as wide and whole, for its leaflets and the
-/// gaps between them. A frond is nearly as long as its fern: taken as a
-/// card half full, as the sprays of a tree are, it has no shape.
-fn frond_half(v: f32) -> f32 {
-    0.21 * (v * 5.0).min(1.0) * (1.0 - v).max(0.0).powf(0.8)
+/// Whether there is a leaf at (`u`, `v`) of a leaf card, in a picture:
+/// the spray the mesh pass draws there (`shoot_soft` and
+/// `fir_spray_seen` in leaves.wgsl, written here a second time: what
+/// changes there changes here). `pixel`: of the card's width. A twig
+/// is left out, and the fine edge of a leaf: under a texel, both.
+///
+/// (Each card was taken to be half leaves all over, and a texel to be
+/// leaves from a half on: one card filled its whole square, where an
+/// oak's spray covers 0.22 of it. Bushes and young trees went from
+/// sprays to slabs as they became their pictures.)
+fn on_spray(material: u8, u: f32, v: f32, pixel: f32) -> bool {
+    use crate::terrain as t;
+    let p = glam::Vec2::new(u - 0.5, v);
+    // (A leaf `len` long from its stalk's foot, its half width `half` of the way along it.)
+    let leaf = |foot: glam::Vec2, way: glam::Vec2, len: f32, half: fn(f32) -> f32| {
+        let (d, way) = (p - foot, way.normalize());
+        let a = d.dot(way) / len;
+        a > 0.0 && a < 1.0 && d.perp_dot(way).abs() < len * half(a)
+    };
+    let at = glam::Vec2::new;
+    let side = |k: u32| if k & 1 == 1 { 1.0 } else { -1.0 };
+    let up = glam::Vec2::Y;
+    match material {
+        // A fern's frond: its outline, half as wide and whole, for its leaflets and the gaps between them.
+        t::FERN_LEAVES => p.x.abs() <= 0.21 * (v * 5.0).min(1.0) * (1.0 - v).max(0.0).powf(0.8),
+        t::NEEDLES | t::JUNIPER => {
+            // (`frond_seen`, its needles closed into a strip.)
+            let frond = |q: glam::Vec2, len: f32, from: f32, needle: f32| {
+                let along = q.y - q.x.abs() * 1.1;
+                let shorter = (1.0 - 0.45 * (along - from) / (len - from)) / (1.0f32 + 1.1 * 1.1).sqrt();
+                (q.x.abs() < 0.75 * pixel && q.y > 0.0 && q.y < len) || (along >= from && along <= len && q.x.abs() < (needle * 0.405 * shorter).max(0.75 * pixel))
+            };
+            frond(p, 0.92, 0.04, 0.085) || (0..4).any(|k| {
+                let (q, way) = (p - at(0.0, 0.12 + 0.17 * k as f32), at(side(k) * (0.80 - 0.08 * k as f32), 0.62).normalize());
+                frond(at(q.perp_dot(way), q.dot(way)), 0.46 - 0.07 * k as f32, 0.03, 0.07)
+            })
+        }
+        t::BIRCH_LEAVES => {
+            let half = |a: f32| 0.44 * (a * 5.0).min(1.0) * (1.0 - a).powf(0.75) * 0.9;
+            leaf(at(0.0, 0.84), up, 0.15, half) || (0..6).any(|k| {
+                let way = at(side(k) * 0.90, 0.25 + 0.06 * (k % 3) as f32).normalize();
+                leaf(at(0.0, 0.06 + k as f32 * 0.13) + way * 0.09, way, 0.27, half)
+            })
+        }
+        t::MAPLE_LEAVES => {
+            let half = |a: f32| 0.56 * ((a - 0.12).max(0.0) / 0.15).min(1.0) * (1.0 - a).sqrt() * (0.4 + 0.6 * ((a - 0.3) * 11.0).cos().abs().powf(1.5));
+            leaf(at(0.0, 0.62), up, 0.36, half) || (0..6).any(|k| leaf(at(0.0, 0.06 + (k / 2) as f32 * 0.22), at(side(k) * 0.86, 0.5), 0.40, half))
+        }
+        t::GINKGO_LEAVES => {
+            let half = |a: f32| 0.60 * ((a - 0.3).max(0.0) / 0.7).powf(0.8) * ((1.0 - a) / 0.08).min(1.0).sqrt();
+            leaf(at(0.0, 0.62), up, 0.30, half) || (0..5).any(|k| leaf(at(0.0, 0.05 + k as f32 * 0.125), at(side(k) * 0.74, 0.67), 0.33, half))
+        }
+        _ => {
+            // An oak's, a bush's, and a cherry's in leaf.
+            let half: fn(f32) -> f32 = if material == t::CHERRY_LEAVES { |a| 0.30 * a.powf(0.55) * (1.0 - a).powf(0.8) } else { |a| 0.40 * a.powf(0.7) * (1.0 - a).sqrt() * (0.78 + 0.22 * (a * 25.0).cos()) };
+            leaf(at(0.0, 0.62), up, 0.38, half) || (0..5).any(|k| leaf(at(0.0, 0.04 + k as f32 * 0.125), at(side(k) * 0.80, 0.60), 0.42, half))
+        }
+    }
 }
 
 /// A texel of a far picture, as `fs_far` reads it: the material, the
@@ -1207,8 +1274,14 @@ fn bake(species: Species, seed: u32, stage: usize) -> Vec<(u8, Vec<u8>)> {
     // Its pictures: of what the last level draws, its leaf cards, its masses and its wood.
     // (The cards as they are drawn where the picture takes over. As the level holds them they are as large as at its far
     // side, 2.8 times life size, all but a few of them: a fern's picture was a heap of green slabs.)
-    let shown: Vec<trees::Card> = if last <= MASS_FROM { tree.cards().iter().filter_map(|c| c.seen_at(size(head.far) / FAR_PIXELS)).collect() } else { Vec::new() };
-    let pictures = far(&tree, head.far, &shown, &far_mass.0, &far_mass.1, &levels[last - 1].mass.1);
+    // (And of the cards and the masses, those the shader draws there: each from the middle of where it comes or goes. A plant
+    // 2.6 to 3.6 m high had its masses in its picture, and its mesh none of them where the picture took over.)
+    let pixel = size(head.far) / FAR_PIXELS;
+    let middle = |(from, to): (f32, f32)| (from + to) * 0.5;
+    let with_cards = last <= MASS_FROM && pixel / trees::Card::fewer(pixel).sqrt() < middle(trees::LEAVES_GO);
+    let with_mass = last > MASS_FROM || pixel >= middle(trees::MASS_IN) * trees::pixel_at(MASS_FROM - 1);
+    let shown: Vec<trees::Card> = if with_cards { tree.cards().iter().filter_map(|c| c.seen_at(pixel)).collect() } else { Vec::new() };
+    let pictures = far(&tree, head.far, &shown, &far_mass.0, &far_mass.1, if with_mass { &levels[last - 1].mass.1 } else { &[] });
     for (l, Meshes { wood, cards, mass }) in (1..=last).zip(&levels) {
         head.counts[l - 1] = [wood.0.len(), wood.1.len(), cards.0.len(), cards.1.len(), mass.0.len(), mass.1.len()].map(|count| count as u32);
         let parts: [&[u8]; 6] = [bytemuck::cast_slice(&wood.0), bytemuck::cast_slice(&wood.1), bytemuck::cast_slice(&cards.0), bytemuck::cast_slice(&cards.1), bytemuck::cast_slice(&mass.0), bytemuck::cast_slice(&mass.1)];
@@ -1372,6 +1445,20 @@ mod tests {
             let share = filled as f32 / across.max(1) as f32;
             println!("fern {seed}, stage {stage}: {filled} texels, {share:.2} of their rows");
             assert!(filled > 300 && share < 0.9, "fern {seed}, stage {stage}: {filled} texels, {share:.2} of their rows");
+        }
+    }
+
+    /// A leaf card is not full in a picture: an oak's spray covers 0.22 of it as the mesh pass draws it, and no species' half of it.
+    #[test]
+    fn a_card_in_a_picture_is_its_spray() {
+        use crate::terrain as t;
+        let covers = |material: u8| (0..40_000).filter(|i| on_spray(material, ((i % 200) as f32 + 0.5) / 200.0, ((i / 200) as f32 + 0.5) / 200.0, 0.02)).count() as f32 / 40_000.0;
+        let oak = covers(t::LEAVES);
+        assert!((oak - 0.22).abs() < 0.02, "an oak's spray covers {oak:.3} of its card");
+        for material in [t::BIRCH_LEAVES, t::GINKGO_LEAVES, t::MAPLE_LEAVES, t::CHERRY_LEAVES, t::NEEDLES, t::FERN_LEAVES] {
+            let share = covers(material);
+            println!("material {material}: {share:.3}");
+            assert!(share > 0.05 && share < 0.45, "material {material}: {share:.3} of its card");
         }
     }
 

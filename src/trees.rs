@@ -420,11 +420,33 @@ pub fn pixel_at(l: usize) -> f32 {
     2.0 * crate::rings::cell(l) as f32 / PIXELS
 }
 
+/// The size of a pixel (cm) between which leaf cards dissolve into the
+/// mass of foliage behind them, before their leaves are a pixel wide and
+/// sparkle (Karst's). mesh.wgsl drops the cards, light.wgsl's materials
+/// give the mass its full colour.
+pub const LEAVES_GO: (f32, f32) = (4.5, 7.5);
+
+/// Where the mass of a crown fades in, in the ring whose cells are the
+/// foliage's own (`fs`): from where a pixel is this many times as wide
+/// as where the ring before it ends, to where it is whole. That ring has
+/// no mass, only leaf cards; a tree is drawn by one or the other ring as
+/// far as `TREE_KEPT` past where they meet, either way, and its crown
+/// reaches further off than its nearest point, by which it is chosen.
+/// (The mass faded in from 0.75 times as wide to 1.125, and was three
+/// quarters drawn already where the ring took a tree over: a birch 56 m
+/// off went at one step from its sprays alone, lit, to dark lumps with
+/// the sprays on them, as the camera went back a few centimetres, and
+/// back again some metres nearer. The camera going back 12 m through
+/// where the rings meet for it, at 1289 x 721, at most 15 and 14 pixels
+/// of it, in two runs, changed by more than 24 levels from one frame to
+/// the next, for 193 and 166 so.)
+pub const MASS_IN: (f32, f32) = (1.25, 1.6);
+
 /// How wide the cells of a tree's foliage are (cm): finer than this, the
 /// voxels say nothing of it. The ring with these cells is the last with
 /// leaf cards and the first whose octree holds the masses: it is the one
 /// in which the mass fades in, as a pixel goes from 1.25 to 1.6 times
-/// as wide as where the ring before it ends (`MASS_IN` in mesh.wgsl).
+/// as wide as where the ring before it ends (`MASS_IN`).
 pub const FOLIAGE_CELL: f32 = 16.0;
 
 /// By how many rings coarser than the foliage's own the rays read it near

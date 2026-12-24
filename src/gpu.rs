@@ -968,6 +968,8 @@ impl Renderer {
             ("PIXELS: f32", format!("{:?}", crate::trees::PIXELS)),
             ("LEAF_CARD: f32", format!("{:?}", crate::trees::CARD)),
             ("CARD_OUT: f32", format!("{:?}", crate::trees::CARD_OUT)),
+            ("LEAVES_GO: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::LEAVES_GO.0, crate::trees::LEAVES_GO.1)),
+            ("MASS_IN: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::MASS_IN.0, crate::trees::MASS_IN.1)),
             ("RING_OUT: f32", format!("{:?}", crate::trees::RING_OUT)),
             ("RING_IN: f32", format!("{:?}", crate::trees::RING_IN)),
             ("LAND: u32", format!("{}u", crate::terrain::LAND)),
