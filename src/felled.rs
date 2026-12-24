@@ -95,6 +95,8 @@ pub struct Piece {
     since: u64,
     /// Its shape's number, as it lies (`shape_of`).
     shape: u64,
+    /// What was baked of it as it is (`stamp`), if that is drawn in its place: the land then has it for the rays alone (lumber.rs). 0: the land makes its surface.
+    pub baked: u64,
     /// By which number its cells say whose they are (`terrain::framed`), from 1; 0 if it has none: it lies as it grew, or all are taken round it.
     pub frame: u8,
 }
@@ -156,7 +158,83 @@ pub struct Record {
     held: Vec<Stretch>,
     holes: Vec<(Vec3, f32)>,
     shape: u64,
+    /// As a piece's, of what still stands.
+    pub baked: u64,
     pub pieces: Vec<Piece>,
+}
+
+/// What is left of a cut tree in one place: what still stands of it (`which` is none), or a piece that lies.
+#[derive(Clone)]
+pub struct Thing {
+    pub tree: Standing,
+    pub which: Option<usize>,
+    pub baked: u64,
+    pub pose: Pose,
+    pub frame: u8,
+    /// Its shape's number: another once anything of it has changed.
+    pub shape: u64,
+}
+
+impl Thing {
+    /// As it grew (from its tree's foot), with its leaf cards; none if it has changed since.
+    pub fn grown(&self) -> Option<Arc<Skeleton>> {
+        let record = of(&self.tree)?;
+        match self.which {
+            None => (record.shape == self.shape).then(|| grown(&record.tree, &record.held, &record.holes, true)),
+            Some(k) => record.pieces.get(k).filter(|p| p.shape == self.shape).map(|p| p.grown(&self.tree)),
+        }
+    }
+
+    /// What it is, as one number: its tree, where it was cut, and by
+    /// what it is baked. The same wood baked by another program, or cut
+    /// once more, has another. (FNV-1a; never 0.)
+    pub fn stamp(&self) -> Option<u64> {
+        let record = of(&self.tree)?;
+        let (stretches, holes) = match self.which {
+            None => (&record.held, &record.holes),
+            Some(k) => record.pieces.get(k).map(|p| (&p.stretches, &p.holes))?,
+        };
+        Some(stamp(&self.tree, self.which, stretches, holes))
+    }
+}
+
+/// `Thing::stamp`, of these stretches of a tree with these holes.
+fn stamp(t: &Standing, which: Option<usize>, stretches: &[Stretch], holes: &[(Vec3, f32)]) -> u64 {
+    static VERSION: LazyLock<u64> = LazyLock::new(crate::bake::version);
+    let tree = [*VERSION, t.species as u64, t.seed as u64, t.stage as u64, t.turn as u64, t.x.to_bits(), t.z.to_bits(), which.map_or(0, |k| k as u64 + 1)];
+    let wood = stretches.iter().flat_map(|s| [s.part as u64, s.from.to_bits() as u64, s.to.to_bits() as u64]);
+    let cut = holes.iter().flat_map(|(at, r)| [at.x, at.y, at.z, *r]).map(|v| v.to_bits() as u64);
+    tree.into_iter().chain(wood).chain(cut).fold(0xCBF2_9CE4_8422_2325, |sum: u64, v| (sum ^ v).wrapping_mul(0x0100_0000_01B3).rotate_left(23)).max(1)
+}
+
+/// What is left of the cut trees whose feet are within `far` (cm) of `eye`, of those that have been read.
+pub fn things(eye: DVec3, far: f64) -> Vec<Thing> {
+    let all = ALL.read().unwrap();
+    let mut found = Vec::new();
+    for record in all.values().flat_map(HashMap::values).filter(|record| (record.tree.x - eye.x).hypot(record.tree.z - eye.z) < far) {
+        found.push(Thing { tree: record.tree, which: None, baked: record.baked, pose: Pose::GROWN, frame: 0, shape: record.shape });
+        found.extend(record.pieces.iter().enumerate().filter(|(_, p)| p.state == State::Lying).map(|(k, p)| Thing { tree: record.tree, which: Some(k), baked: p.baked, pose: p.pose, frame: p.frame, shape: p.shape }));
+    }
+    found
+}
+
+/// A thing is drawn from what was baked of it from now on, under `stamp`. Gives whether it still is what it was.
+pub fn baked(thing: &Thing, stamp: u64) -> bool {
+    let Some(old) = of(&thing.tree) else { return false };
+    let (mut pieces, mut stands) = (old.pieces.clone(), old.baked);
+    match thing.which {
+        None if old.shape == thing.shape => stands = stamp,
+        Some(k) if pieces.get(k).is_some_and(|p| p.shape == thing.shape && p.state == State::Lying) => pieces[k].baked = stamp,
+        _ => return false,
+    }
+    keep(Record { tree: old.tree, held: old.held.clone(), holes: old.holes.clone(), shape: old.shape, baked: stands, pieces });
+    true
+}
+
+impl Record {
+    pub fn shape(&self) -> u64 {
+        self.shape
+    }
 }
 
 /// A tree's record is found by where its foot is, to the cm.
@@ -184,6 +262,8 @@ static ALL: LazyLock<RwLock<HashMap<Region, HashMap<Key, Arc<Record>>>>> = LazyL
 static ANY: AtomicU8 = AtomicU8::new(0);
 /// How many records have been made or changed.
 static KEPT: AtomicU64 = AtomicU64::new(0);
+/// How many times records were read from the store.
+static READ: AtomicU64 = AtomicU64::new(0);
 /// The pieces that were falling when the game was left, read since `left_falling` was last asked.
 static FALLING: Mutex<Vec<(Standing, usize)>> = Mutex::new(Vec::new());
 
@@ -226,6 +306,7 @@ fn with<T>(lo: (f64, f64), hi: (f64, f64), ask: impl Fn(&mut dyn Iterator<Item =
             let mut falling = FALLING.lock().unwrap();
             // (In one order: those that find their frames taken are the same each time.)
             let mut read: Vec<(Key, Record)> = read.into_iter().collect();
+            READ.fetch_add(!read.is_empty() as u64, Ordering::Relaxed);
             read.sort_by_key(|read| read.0);
             read.into_iter().map(|(key, mut record)| {
                 for (k, piece) in record.pieces.iter_mut().enumerate().filter(|(_, piece)| piece.state == State::Moving) {
@@ -273,6 +354,11 @@ pub fn left_falling() -> Vec<Lain> {
 /// How many records there are now: for `forget_far`, before it waits for the store.
 pub fn kept() -> u64 {
     KEPT.load(Ordering::Relaxed)
+}
+
+/// Another number once records have been read, or changed.
+pub fn known() -> u64 {
+    READ.load(Ordering::Relaxed) + kept()
 }
 
 /// Takes out of the memory the records further than `far` (cm) from
@@ -421,7 +507,7 @@ pub fn dig(hole: &Edit) -> (Vec<Lain>, bool, Vec<(Arc<Skeleton>, DVec3)>) {
         let mut pieces = old.pieces.clone();
         if let [one] = &sets[..] && *one == piece.stretches {
             // (Not cut through: it lies as it did, and the land makes the hole in it. It has it from when it moves.)
-            pieces[*k] = Piece { mass: weight(&grown(tree, one, &holes, false)), holes, ..piece.clone() };
+            pieces[*k] = Piece { mass: weight(&grown(tree, one, &holes, false)), holes, baked: 0, shape: new_shape(), ..piece.clone() };
         } else {
             cut = true;
             pieces[*k].gone();
@@ -435,17 +521,22 @@ pub fn dig(hole: &Edit) -> (Vec<Lain>, bool, Vec<(Arc<Skeleton>, DVec3)>) {
                 pieces.push(new);
             }
         }
-        keep(Record { tree: old.tree, held: old.held.clone(), holes: old.holes.clone(), shape: old.shape, pieces });
+        keep(Record { tree: old.tree, held: old.held.clone(), holes: old.holes.clone(), shape: old.shape, baked: old.baked, pieces });
     }
     (if near.is_empty() { near } else { lying_in(lo.as_dvec3() - BY, hi.as_dvec3() + BY) }, cut, gone)
 }
 
 impl Piece {
+    /// Whether it lies there still as `thing` has it.
+    pub fn is(&self, thing: &Thing) -> bool {
+        self.state == State::Lying && self.shape == thing.shape
+    }
+
     /// It, and whether it is too slight to lie, or fall.
     fn new(tree: &Standing, stretches: Vec<Stretch>, holes: Vec<(Vec3, f32)>, pose: Pose) -> Piece {
         let mass = weight(&grown(tree, &stretches, &holes, false));
         let state = if mass < LEAST { State::Gone } else { State::Lying };
-        Piece { state, pose, mass, stretches, holes, lo: Vec3::ZERO, hi: Vec3::ZERO, since: 0, shape: new_shape(), frame: 0 }
+        Piece { state, pose, mass, stretches, holes, lo: Vec3::ZERO, hi: Vec3::ZERO, since: 0, shape: new_shape(), baked: 0, frame: 0 }
     }
 
     /// What it is, as it grew (from its tree's foot), with its leaf cards.
@@ -463,7 +554,7 @@ impl Piece {
 
     /// It lies where its pose puts it from now on: as `lying`, if that is made already, with its leaf cards.
     fn lay(&mut self, tree: &Standing, lying: Option<Arc<Skeleton>>) {
-        (self.shape, self.frame) = (new_shape(), 0);
+        (self.shape, self.frame, self.baked) = (new_shape(), 0, 0);
         if let Some(made) = lying {
             shape_of((self.shape, true), || made);
         }
@@ -485,10 +576,10 @@ pub fn set(tree: &Standing, k: usize, state: State, pose: Pose, lying: Option<Ar
     (piece.state, piece.pose) = (state, pose);
     match state {
         State::Lying => piece.lay(tree, lying),
-        State::Moving => {}
+        State::Moving => piece.baked = 0,
         State::Gone => piece.gone(),
     }
-    keep(Record { tree: old.tree, held: old.held.clone(), holes: old.holes.clone(), shape: old.shape, pieces });
+    keep(Record { tree: old.tree, held: old.held.clone(), holes: old.holes.clone(), shape: old.shape, baked: old.baked, pieces });
 }
 
 /// The box all of a tree is in (cm, from its foot): its wood and its foliage.
@@ -516,10 +607,14 @@ pub fn cut(tree: &Standing) -> (Vec<usize>, Vec<usize>) {
     let before: Vec<Stretch> = old.as_ref().map_or_else(|| (0..whole.parts.len() as u32).map(|part| Stretch { part, from: 0.0, to: 1.0 }).collect(), |record| record.held.clone());
     let left = wood_left(&whole, &before, &edits);
     let (held, loose) = holding(&whole, &left, &edits);
+    let holes: Vec<(Vec3, f32)> = edits.iter().filter(|(_, edit)| edit.material.is_none() && edit.shape == Shape::Ball).map(|&(at, edit)| (at, edit.size)).collect();
     if loose.is_empty() {
+        // (Of one that was cut already, a hole more in what still stands.)
+        if let Some(old) = old.filter(|old| old.holes != holes) {
+            keep(Record { tree: *tree, held, holes, shape: new_shape(), baked: 0, pieces: old.pieces.clone() });
+        }
         return Default::default();
     }
-    let holes: Vec<(Vec3, f32)> = edits.iter().filter(|(_, edit)| edit.material.is_none() && edit.shape == Shape::Ball).map(|&(at, edit)| (at, edit.size)).collect();
     let mut pieces = old.as_ref().map_or_else(Vec::new, |record| record.pieces.clone());
     let (mut falling, mut gone) = (Vec::new(), Vec::new());
     for stretches in loose {
@@ -528,7 +623,7 @@ pub fn cut(tree: &Standing) -> (Vec<usize>, Vec<usize>) {
         if piece.state == State::Lying { falling.push(pieces.len()) } else { gone.push(pieces.len()) }
         pieces.push(piece);
     }
-    keep(Record { tree: *tree, held, holes, shape: new_shape(), pieces });
+    keep(Record { tree: *tree, held, holes, shape: new_shape(), baked: 0, pieces });
     (falling, gone)
 }
 
@@ -682,6 +777,7 @@ fn to_bytes(record: &Record) -> Vec<u8> {
     }
     // (Last, and not there in a save from before there were any.)
     out.extend(record.pieces.iter().map(|p| p.frame));
+    [record.baked].into_iter().chain(record.pieces.iter().map(|p| p.baked)).for_each(|stamp| out.extend(stamp.to_le_bytes()));
     out
 }
 
@@ -731,7 +827,7 @@ fn from_bytes(bytes: &[u8]) -> Option<Record> {
         let rot = Quat::from_xyzw(part(rest)?, part(rest)?, part(rest)?, part(rest)?);
         let (shift, lo, hi, mass) = (place(rest)?, place(rest)?, place(rest)?, part(rest)?);
         let (stretches, holes) = wood(rest, parts)?;
-        pieces.push(Piece { state: [State::Lying, State::Moving, State::Gone][(state as usize).min(2)], pose: Pose { rot, shift }, mass, stretches, holes, lo, hi, since, shape: new_shape(), frame: 0 });
+        pieces.push(Piece { state: [State::Lying, State::Moving, State::Gone][(state as usize).min(2)], pose: Pose { rot, shift }, mass, stretches, holes, lo, hi, since, shape: new_shape(), baked: 0, frame: 0 });
     }
     // (None at all in a save from before there were any.)
     if !rest.is_empty() {
@@ -739,7 +835,24 @@ fn from_bytes(bytes: &[u8]) -> Option<Record> {
             p.frame = take::<1>(rest)?[0].min(crate::terrain::FRAMES);
         }
     }
-    Some(Record { tree, held, holes, shape: new_shape(), pieces })
+    let mut stands = 0;
+    if !rest.is_empty() {
+        for baked in std::iter::once(&mut stands).chain(pieces.iter_mut().map(|p| &mut p.baked)) {
+            *baked = u64::from_le_bytes(take(rest)?);
+        }
+    }
+    // (By another program: the land's, and to be baked again.)
+    let right = |baked: &mut u64, now: u64| {
+        if *baked != 0 && *baked != now {
+            (1..=crate::bake::LEVELS).for_each(|l| store::keep_cut_mesh(*baked, l, None));
+            *baked = 0;
+        }
+    };
+    right(&mut stands, stamp(&tree, None, &held, &holes));
+    for (k, p) in pieces.iter_mut().enumerate() {
+        right(&mut p.baked, stamp(&tree, Some(k), &p.stretches, &p.holes));
+    }
+    Some(Record { tree, held, holes, shape: new_shape(), baked: stands, pieces })
 }
 
 #[cfg(test)]
@@ -814,7 +927,7 @@ mod tests {
         let mut piece = Piece::new(&tree, stretches, Vec::new(), pose);
         piece.lay(&tree, None);
         let before = piece.mass;
-        keep(Record { tree, held: Vec::new(), holes: Vec::new(), shape: new_shape(), pieces: vec![piece] });
+        keep(Record { tree, held: Vec::new(), holes: Vec::new(), shape: new_shape(), baked: 0, pieces: vec![piece] });
         // (Where the trunk's middle, a metre up it, is now.)
         let up = trunk.a + (trunk.b - trunk.a) * ((100.0 - trunk.a.y) / (trunk.b.y - trunk.a.y));
         let there = |p: Vec3| (tree.foot() + (pose.rot * p + pose.shift).as_dvec3()).round().as_ivec3();
@@ -837,5 +950,12 @@ mod tests {
         assert_eq!(to_bytes(&read), kept);
         assert!(read.pieces.iter().zip(&record.pieces).all(|(a, b)| (a.state, a.pose, a.mass, a.since, &a.stretches, &a.holes) == (b.state, b.pose, b.mass, b.since, &b.stretches, &b.holes)));
         assert!(from_bytes(&kept[..kept.len() - 1]).is_none());
+        // (What was baked of one: told of what it still is alone, and kept only if it was made from what is read.)
+        let thing = things(tree.foot(), 1.0).pop().unwrap();
+        let (k, stamp) = (thing.which.unwrap(), thing.stamp().unwrap());
+        assert!(baked(&thing, stamp) && !baked(&Thing { shape: 0, ..thing.clone() }, stamp));
+        assert_eq!(from_bytes(&to_bytes(&of(&tree).unwrap())).unwrap().pieces[k].baked, stamp);
+        baked(&thing, stamp ^ 1);
+        assert_eq!(from_bytes(&to_bytes(&of(&tree).unwrap())).unwrap().pieces[k].baked, 0);
     }
 }

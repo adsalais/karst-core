@@ -90,15 +90,22 @@ fn fewer_in(ring: u32, pixel: f32) -> f32 {
     return clamp(fewer_at(pixel), fewer_at(RING_IN * 0.5 * end), fewer_at(RING_OUT * end));
 }
 
+var<private> lumber_turn: vec4<f32>;
+
 // A baked tree stands any of four ways (`trees::turned`, the same):
 // `turn` quarters of a turn about the upright through its foot. (A
 // chunk of the land is not turned: 0.) A piece of a cut tree on its way
 // down (fall.rs) is turned by its pose: `turn` 4 and up, the pose of
 // `Globals.frames` 4 under it, and BODIES more for one drawn only
 // inside the box `first_lo` to `first_hi`, twice that outside it (`fs_loose`).
+// What is left of a cut tree and lies (lumber.rs) has LUMBER there and
+// more, and its own turn beside it: `lumber_turn`, for as long as one vertex is worked out.
 fn turned(p: vec3<f32>, turn: f32) -> vec3<f32> {
     if (turn == 0.0) {
         return p;
+    }
+    if (turn >= f32(LUMBER)) {
+        return p + 2.0 * cross(lumber_turn.xyz, cross(lumber_turn.xyz, p) + lumber_turn.w * p);
     }
     if (turn >= 4.0) {
         return globals.frames[(u32(turn) - 4u) % BODIES].turn * p;
@@ -110,11 +117,17 @@ fn turned(p: vec3<f32>, turn: f32) -> vec3<f32> {
 
 // The piece of a cut tree that a mesh turned so is, as `frame_of` takes it: 0 if it is none.
 fn piece_of(turn: f32) -> u32 {
+    if (turn >= f32(LUMBER)) {
+        return (u32(turn) - LUMBER) % LUMBER_OUTSIDE;
+    }
     return select(0u, 1u + FRAMES + (u32(max(turn, 4.0)) - 4u) % BODIES, turn >= 4.0);
 }
 
 // Of a loose mesh: 1 if only what is inside the box is drawn, 2 if only what is outside.
 fn clipped(turn: f32) -> f32 {
+    if (turn >= f32(LUMBER)) {
+        return select(0.0, 2.0, turn >= f32(LUMBER + LUMBER_OUTSIDE));
+    }
     return floor(max(turn - 4.0, 0.0) / f32(BODIES));
 }
 
@@ -154,6 +167,19 @@ struct VWood {
 @vertex
 fn vs_wood(v: VWood) -> VOut {
     return wood_out(v);
+}
+
+// What is left of a cut tree (`Lumber` in gpu.rs).
+@vertex
+fn vs_wood_lumber(v: VWood, @location(8) turn: vec4<f32>) -> VOut {
+    lumber_turn = turn;
+    return wood_out(v);
+}
+
+@vertex
+fn vs_lumber(v: VIn, @location(8) turn: vec4<f32>) -> VOut {
+    lumber_turn = turn;
+    return vertex_out(v);
 }
 
 fn wood_out(v: VWood) -> VOut {

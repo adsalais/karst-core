@@ -151,6 +151,26 @@ impl Frame {
     }
 }
 
+/// What is left of a cut tree, drawn from what was baked of it (lumber.rs): an `Instance`, and how it is turned.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct Lumber {
+    at: Instance,
+    /// A quaternion.
+    turn: [f32; 4],
+}
+
+/// `ring.w` of one: this, and the number its look goes by (`terrain::framed`), and `LUMBER_OUTSIDE` if only what is outside the box of `Globals.first` is drawn (`turned` in mesh.wgsl).
+const LUMBER: u32 = 64;
+const LUMBER_OUTSIDE: u32 = 32;
+
+impl Lumber {
+    pub fn new(foot: Vec3, level: usize, turn: glam::Quat, frame: u8, outside: bool) -> Lumber {
+        let told = LUMBER + frame as u32 + if outside { LUMBER_OUTSIDE } else { 0 };
+        Lumber { at: Instance { chunk: foot.extend(rings::cell(level) as f32).to_array(), ring: [level as f32, 0.0, 1.0, told as f32] }, turn: turn.to_array() }
+    }
+}
+
 /// A piece of a cut tree on its way down (fall.rs), on the graphics
 /// card: of each level as far as it is a mesh (`bake::meshes_of`), its
 /// wood's, its leaf cards' and its masses' vertices and indices, with
@@ -363,6 +383,8 @@ pub struct View {
     /// (`Renderer::add_loose`), the level drawn, and where it is (its
     /// `ring.w` 4 and up: which of `frames` turns it).
     pub loose: Vec<(usize, usize, Instance)>,
+    /// What lies, and the stumps, drawn from what was baked of them (lumber.rs): the number of a mesh (`Renderer::add_loose`, of one level), and where it is.
+    pub lumber: Vec<(usize, Lumber)>,
     pub frames: [Frame; BODIES + LYING],
     /// The box in which the land already shows what a hole left, from the eye (cm): `fs_loose` in mesh.wgsl.
     pub first: [[f32; 4]; 2],
@@ -381,6 +403,8 @@ const CLOCK_TURN: f64 = 4096.0;
 /// What a frame was drawn of.
 #[derive(Default, Clone, Copy)]
 pub struct Drawn {
+    /// What is left of cut trees that is drawn from what was baked of it (lumber.rs): how many things, their triangles, and the bytes of all such meshes.
+    pub lumber: (usize, u64, u64),
     pub chunks: usize,
     pub triangles: usize,
     /// Chunks left out at first for being hidden behind nearer ones (occlusion.rs): those of them this frame's grid
@@ -423,6 +447,9 @@ pub struct Renderer {
     wood_pipeline: wgpu::RenderPipeline,
     /// The wood, the leaf cards and the masses of what is drawn apart from the land (`draw_loose`).
     loose_pipelines: [wgpu::RenderPipeline; 3],
+    /// The same of what lies (`draw_lumber`).
+    lumber_pipelines: [wgpu::RenderPipeline; 3],
+    lumber_instances: wgpu::Buffer,
     far_pipeline: wgpu::RenderPipeline,
     far_bind_layout: wgpu::BindGroupLayout,
     /// The baked trees' far pictures, once they are given (`far_trees`).
@@ -854,6 +881,8 @@ impl Renderer {
             ("BODIES: u32", format!("{BODIES}u")),
             // (What a pixel says it is made of: the material, and over it the piece it is of. Whole numbers to 2048 are exact there.)
             ("FACING_PIECE: u32", "64u".to_string()),
+            ("LUMBER: u32", format!("{LUMBER}u")),
+            ("LUMBER_OUTSIDE: u32", format!("{LUMBER_OUTSIDE}u")),
             ("LYING: u32", format!("{LYING}u")),
             ("FRAMES: u32", format!("{}u", crate::terrain::FRAMES)),
             ("GROWS_COUNT: u32", format!("{}u", crate::terrain::GROWS.len())),
@@ -984,12 +1013,18 @@ impl Renderer {
         // (`place_only`: for the meshes whose vertices are a place and no more, `Mesh::place_only`.)
         const WHOLE: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 4 => Uint8x4];
         const PLACE_ONLY: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
-        let mesh_pipeline = |label, cull_mode, place_only: bool, seen: &str| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        const INSTANCE: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 8 => Float32x4];
+        let placed = |lumber: bool| Some(if lumber {
+            wgpu::VertexBufferLayout { array_stride: size_of::<Lumber>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &INSTANCE }
+        } else {
+            wgpu::VertexBufferLayout { array_stride: size_of::<Instance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &INSTANCE[..2] }
+        });
+        let mesh_pipeline = |label, cull_mode, place_only: bool, seen: &str, lumber: bool| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &module,
-                entry_point: Some(if place_only { "vs_place" } else { "vs" }),
+                entry_point: Some(if place_only { "vs_place" } else if lumber { "vs_lumber" } else { "vs" }),
                 compilation_options: Default::default(),
                 buffers: &[
                     Some(if place_only {
@@ -997,7 +1032,7 @@ impl Renderer {
                     } else {
                         wgpu::VertexBufferLayout { array_stride: size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &WHOLE }
                     }),
-                    Some(wgpu::VertexBufferLayout { array_stride: size_of::<Instance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4] }),
+                    placed(lumber),
                 ],
             },
             fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(seen), compilation_options: Default::default(), targets: &[Some(PLACE.into()), Some(FACING.into())] }),
@@ -1009,16 +1044,16 @@ impl Renderer {
             cache: None,
         });
         // (A baked tree's wood: bake.rs, `vs_wood`.)
-        let wooden = |seen: &str| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let wooden = |seen: &str, lumber: bool| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("mesh: baked wood"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &module,
-                entry_point: Some("vs_wood"),
+                entry_point: Some(if lumber { "vs_wood_lumber" } else { "vs_wood" }),
                 compilation_options: Default::default(),
                 buffers: &[
                     Some(wgpu::VertexBufferLayout { array_stride: size_of::<crate::bake::WoodVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 4 => Uint8x4, 5 => Float32] }),
-                    Some(wgpu::VertexBufferLayout { array_stride: size_of::<Instance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4] }),
+                    placed(lumber),
                 ],
             },
             fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(seen), compilation_options: Default::default(), targets: &[Some(PLACE.into()), Some(FACING.into())] }),
@@ -1050,12 +1085,13 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
-        let pipeline = mesh_pipeline("mesh", Some(wgpu::Face::Back), false, "fs");
-        let place_pipeline = mesh_pipeline("mesh: places only", Some(wgpu::Face::Back), true, "fs_place");
+        let pipeline = mesh_pipeline("mesh", Some(wgpu::Face::Back), false, "fs", false);
+        let place_pipeline = mesh_pipeline("mesh: places only", Some(wgpu::Face::Back), true, "fs_place", false);
         // A leaf card is seen from both its sides: drawn whichever way it is turned. (Each was two triangles more, turned over.)
-        let cards_pipeline = mesh_pipeline("mesh: leaf cards", None, false, "fs");
-        let wood_pipeline = wooden("fs");
-        let loose_pipelines = [wooden("fs_loose"), mesh_pipeline("mesh: loose leaf cards", None, false, "fs_loose"), mesh_pipeline("mesh: loose masses", Some(wgpu::Face::Back), false, "fs_loose")];
+        let cards_pipeline = mesh_pipeline("mesh: leaf cards", None, false, "fs", false);
+        let wood_pipeline = wooden("fs", false);
+        let loose_pipelines = [wooden("fs_loose", false), mesh_pipeline("mesh: loose leaf cards", None, false, "fs_loose", false), mesh_pipeline("mesh: loose masses", Some(wgpu::Face::Back), false, "fs_loose", false)];
+        let lumber_pipelines = [wooden("fs_loose", true), mesh_pipeline("mesh: cut leaf cards", None, false, "fs_loose", true), mesh_pipeline("mesh: cut masses", Some(wgpu::Face::Back), false, "fs_loose", true)];
         // The trees' without the first of an indirect draw's instances: each vertex, and where its tree stands, read by the shader (`vs_pulled_wood` and the others).
         let pulled_pipelines = choose.pulled_layout().map(|pulled| {
             let pulled_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("trees, read by the shader"), bind_group_layouts: &[Some(&layout), Some(pulled)], immediate_size: 0 });
@@ -1080,6 +1116,7 @@ impl Renderer {
         }
         let (nodes, grid, bind) = octrees(&device, &layout, &globals, room_for_octrees(&device));
         let instances = buffer(&device, "instances", size_of::<Instance>() as u64, wgpu::BufferUsages::VERTEX);
+        let lumber_instances = buffer(&device, "what lies", 64 * size_of::<Lumber>() as u64, wgpu::BufferUsages::VERTEX);
         let loose_instances = buffer(&device, "pieces on their way down", (BODIES * size_of::<Instance>()) as u64, wgpu::BufferUsages::VERTEX);
         let chunk_draws = buffer(&device, "chunk draws", 20, wgpu::BufferUsages::INDIRECT);
         let late_draws = buffer(&device, "chunk draws, late", 20, wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::STORAGE);
@@ -1134,7 +1171,7 @@ impl Renderer {
             ms: [0.0; 4],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, loose_pipelines, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, chunk_draws, late_draws, late_boxes, lacks, pulled_pipelines, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, loose_pipelines, lumber_pipelines, lumber_instances, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, chunk_draws, late_draws, late_boxes, lacks, pulled_pipelines, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, width, height }
     }
 
     /// The window has changed size.
@@ -1454,6 +1491,30 @@ impl Renderer {
         self.loose[k] = None;
     }
 
+    /// Draws what is left of the cut trees: the wood of all of them, then their leaf cards, then their masses.
+    fn draw_lumber<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, shown: &[(usize, Lumber)]) {
+        if shown.is_empty() {
+            return;
+        }
+        pass.set_vertex_buffer(1, self.lumber_instances.slice(..));
+        for (part, pipeline) in self.lumber_pipelines.iter().enumerate() {
+            pass.set_pipeline(pipeline);
+            for (i, (k, _)) in (0..).zip(shown) {
+                let Some((vertices, indices, count)) = self.loose.get(*k).and_then(|loose| loose.as_ref()?.levels.first()?[part].as_ref()) else { continue };
+                pass.set_vertex_buffer(0, vertices.slice(..));
+                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..*count, 0, i..i + 1);
+            }
+        }
+    }
+
+    /// How many triangles they are, and how many bytes of meshes there are of cut trees on the graphics card.
+    pub fn lumber(&self, shown: &[(usize, Lumber)]) -> (u64, u64) {
+        let parts = |loose: &Loose| loose.levels.iter().flatten().flatten().fold((0, 0), |(n, bytes), (v, i, count)| (n + *count as u64 / 3, bytes + v.size() + i.size()));
+        let drawn = shown.iter().filter_map(|(k, _)| self.loose.get(*k)?.as_ref()).map(|loose| parts(loose).0).sum();
+        (drawn, self.loose.iter().flatten().map(|loose| parts(loose).1).sum())
+    }
+
     /// Draws the pieces on their way down, as the baked trees are drawn (`choose`), each turned by its pose.
     fn draw_loose<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, shown: &[(usize, usize, Instance)]) {
         let instances: Vec<Instance> = shown.iter().take(BODIES).map(|&(_, _, instance)| instance).collect();
@@ -1479,6 +1540,11 @@ impl Renderer {
             self.rays_apart = rays_apart;
             self.target_anew();
         }
+        let told: Vec<Lumber> = view.lumber.iter().map(|l| l.1).collect();
+        if (told.len() * size_of::<Lumber>()) as u64 > self.lumber_instances.size() {
+            self.lumber_instances = buffer(&self.device, "what lies", (told.len().next_power_of_two() * size_of::<Lumber>()) as u64, wgpu::BufferUsages::VERTEX);
+        }
+        self.queue.write_buffer(&self.lumber_instances, 0, bytemuck::cast_slice(&told));
         self.send();
         self.collect_times();
         self.mesh_step();
@@ -1733,6 +1799,8 @@ impl Renderer {
             }
             // The baked trees: as meshes, of all their levels the wood, then the leaf cards, then the masses; and those far off, each a square with its picture.
             if !view.voxels {
+                // (Before the trees: a crown that lies near the camera hides most of what is behind it.)
+                self.draw_lumber(&mut pass, &view.lumber);
                 self.choose.draw(&mut pass, trees, &self.far_pipeline, self.far_bind.as_ref(), false);
                 self.draw_loose(&mut pass, &view.loose);
             }

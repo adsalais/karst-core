@@ -105,6 +105,8 @@ pub struct Game {
     frame_ms: f32,
     drawn: Drawn,
     /// The pieces of cut trees on their way down.
+    /// What is left of the cut trees, drawn from what was baked of it.
+    pub lumber: crate::lumber::Lumber,
     falls: crate::fall::Falls,
     /// The changes clicked while one before them is still to be shown (`click`).
     waiting: Vec<Edit>,
@@ -130,7 +132,7 @@ impl Game {
     pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), loaded: usize, cache: (usize, u64)) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
         let eye = DVec3::new(x, ground(x, z) + above * 100.0, z);
-        Game { making: None, forest: None, title: Title::new(), wished: None, coming: None, bare: true, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, walker: Walker::default(), voxels: false, steps: false, shadows: gpu::SHADOWS_AT_FIRST, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels())), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default(), falls: Default::default(), waiting: Vec::new() }
+        Game { making: None, forest: None, title: Title::new(), wished: None, coming: None, bare: true, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, walker: Walker::default(), voxels: false, steps: false, shadows: gpu::SHADOWS_AT_FIRST, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels())), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default(), falls: Default::default(), lumber: Default::default(), waiting: Vec::new() }
     }
 
     /// Takes the land's trees from what was baked of them, in the
@@ -238,6 +240,8 @@ impl Game {
                 came.push((plant, falling));
             }
             self.falls.cut(came, left, by, &mut self.streamer);
+            self.lumber.stir();
+            self.lumber.follow(&mut self.streamer);
         }
         self.streamer.edited(&edit);
         for plant in reached {
@@ -286,6 +290,7 @@ impl Game {
         }
         felled::erase();
         self.falls.begin_again(r);
+        self.lumber.begin_again(r);
         self.waiting.clear();
         self.rescene();
     }
@@ -545,7 +550,7 @@ impl Game {
     fn title_screen(&mut self, dt: f32) -> Option<Loading> {
         let waiting = self.streamer.outstanding();
         self.most_waiting = self.most_waiting.max(waiting);
-        if self.loading && self.making.is_none() && waiting == 0 && self.frames > 2 && self.ground.as_ref().is_none_or(|ground| ground.whole()) && self.forest.as_ref().is_none_or(|forest| forest.whole()) {
+        if self.loading && self.making.is_none() && waiting == 0 && self.frames > 2 && self.ground.as_ref().is_none_or(|ground| ground.whole()) && self.forest.as_ref().is_none_or(|forest| forest.whole() && self.lumber.whole(self.eye)) {
             (self.loading, self.bare) = (false, false);
         }
         let there = 1.0 - waiting as f32 / self.most_waiting.max(1) as f32;
@@ -606,7 +611,11 @@ impl Game {
             }
             // (While it loads, nearly all of each frame goes to taking in chunks: the world is not drawn until it is all there.)
             self.streamer.pump(r, Duration::from_millis(if self.loading { 40 } else { 4 }));
-            self.falls.update(dt, &mut self.streamer, r);
+            self.falls.update(dt, &mut self.lumber, &mut self.streamer, r);
+            if self.forest.is_some() {
+                let busy = self.loading || !self.falls.idle() || !self.waiting.is_empty();
+                self.lumber.update(dt, self.eye, 2.0 * (FOV_Y * 0.5).tan() as f64 / r.height as f64, busy, &mut self.streamer, r);
+            }
             self.make_waiting();
             // (What was falling when the game was left, once the land there is made again.)
             if !self.loading && felled::any() {
@@ -645,8 +654,11 @@ impl Game {
         // (Asked before what is drawn apart from the land is: a tree goes from the one to the other in one frame.)
         let handed = self.falls.handed(&self.streamer);
         let (loose, frames, moving) = self.falls.shown(self.eye, self.streamer.firsts().0);
+        let aspect = r.width as f32 / r.height as f32;
+        let widest = ((FOV_Y * 0.5).tan() * (1.0 + aspect * aspect).sqrt()).atan();
+        let lumber = self.lumber.shown(self.eye, forward, widest, self.streamer.firsts().0);
         let first = self.streamer.firsts().1.map_or([[0.0; 4]; 2], |(lo, hi, cell)| [lo, hi].map(|p| (p.as_dvec3() - self.eye).as_vec3().extend(cell as f32).to_array()));
-        let view = View { first, eye: self.eye, forward, up, fov_y: FOV_Y, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, shadows: self.shadows, occlusion: self.occlusion, taa: self.taa, exposure: self.exposure, ground: self.viewer.and_then(|line| MENU[line].ground()), loose, frames, moving };
+        let view = View { first, eye: self.eye, forward, up, fov_y: FOV_Y, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, shadows: self.shadows, occlusion: self.occlusion, taa: self.taa, exposure: self.exposure, ground: self.viewer.and_then(|line| MENU[line].ground()), loose, lumber, frames, moving };
         let draws: &[_] = if self.bare && self.viewer.is_none() { &[] } else { &self.streamer.drawn };
         let playing = loading.is_none() && self.held_at.is_none();
         let size = (r.width, r.height);
@@ -675,6 +687,9 @@ impl Game {
             forest.frame(r, self.eye, forward, (half * (1.0 + aspect * aspect).sqrt()).atan(), r.height as f64 / (2.0 * half as f64), shown);
         }
         self.drawn = r.render(&view, &self.streamer.windows, draws, &screen);
+        let (triangles, bytes) = r.lumber(&view.lumber);
+        self.drawn.lumber = (view.lumber.len(), triangles, bytes);
+        self.drawn.triangles += triangles as usize;
         // (The trees as the graphics card last told of them: a frame or two before.)
         if let Some(forest) = self.forest.as_ref().filter(|_| !self.voxels) {
             let (trees, far, triangles) = forest.shown();
