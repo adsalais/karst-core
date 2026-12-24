@@ -161,7 +161,7 @@ struct Body {
     tree: Standing,
     foot: DVec3,
     piece: usize,
-    /// Which of `Globals.bodies` is its pose.
+    /// Which of `Globals.frames` is its pose.
     slot: usize,
     /// Its first meshes are still being made: it stays till then.
     waits: bool,
@@ -427,15 +427,18 @@ impl Falls {
     }
 
     /// What the frame draws of the pieces on their way down, the eye
-    /// at `eye`, the bodies' poses and what is round each (`gpu::View::loose`).
-    pub fn shown(&self, eye: DVec3, firsts: u64) -> (Vec<(usize, usize, Instance)>, [gpu::Pose; BODIES], [[f32; 4]; BODIES]) {
-        let mut poses = [[[0.0; 4]; 3]; BODIES];
+    /// at `eye`, where they are and the pieces that lie (`gpu::Frame`), and what is round each (`gpu::View::loose`).
+    pub fn shown(&self, eye: DVec3, firsts: u64) -> (Vec<(usize, usize, Instance)>, [gpu::Frame; BODIES + gpu::LYING], [[f32; 4]; BODIES]) {
+        let mut frames = [gpu::Frame::default(); BODIES + gpu::LYING];
+        for (to, f) in frames[BODIES..].iter_mut().zip(felled::frames(eye, gpu::LYING)) {
+            *to = gpu::Frame::new(eye, f.foot, f.pose, f.number, (f.lo, f.hi));
+        }
         let mut round = [[0.0; 4]; BODIES];
         let mut shown = Vec::new();
         // The trees that are becoming the land's, outside the box round the hole.
         for h in self.handing.iter().filter(|h| h.given) {
             let (Some((k, levels)), Some(slot)) = (h.loose, h.slot) else { continue };
-            poses[slot] = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+            frames[slot] = gpu::Frame::new(eye, h.foot, Pose::GROWN, 0, (eye, eye));
             let level = level_at(eye, h.foot, DVec3::Y * h.grown.height as f64).min(levels);
             shown.push((k, level, instance((h.foot - eye).as_vec3(), level, slot + 2 * BODIES)));
         }
@@ -444,8 +447,7 @@ impl Falls {
             let here = |b: &&Body| match b.stage { Stage::Leaving => firsts > b.since, Stage::Done | Stage::Watched => false, _ => true };
             for b in g.bodies.iter().filter(here) {
                 let Some((k, levels)) = b.loose else { continue };
-                let turn = glam::Mat3::from_quat(b.pose.rot);
-                poses[b.slot] = [turn.x_axis.extend(0.0).to_array(), turn.y_axis.extend(0.0).to_array(), turn.z_axis.extend(0.0).to_array()];
+                frames[b.slot] = gpu::Frame::new(eye, b.foot, b.pose, 0, (eye, eye));
                 let at = b.foot + b.pose.shift.as_dvec3();
                 // (Its level as a baked tree's, choose.wgsl: by how far the nearest point of its axis is, from its foot to as high
                 // as it is, turned as it is; a finer one while that is not made. Measured to its box, the oak was drawn a level
@@ -462,7 +464,7 @@ impl Falls {
                 shown.push((k, level, instance(foot, level, b.slot)));
             }
         }
-        (shown, poses, round)
+        (shown, frames, round)
     }
 }
 

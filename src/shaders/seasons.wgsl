@@ -165,7 +165,11 @@ fn leaf_summer(kind: u32) -> vec3<f32> {
 // `leaf_left`.) `cover`: `leaf_cover` now.
 fn leaf_gone(ring: u32, p: vec3<f32>, cover: f32) -> bool {
     let cell = i32(1u << ring);
-    let cube = globals.window[ring].xyz * (2 * cell) + vec3<i32>(floor(p * f32(cell) / 32.0));
+    return leaf_gone_at(globals.window[ring].xyz * (2 * cell) + vec3<i32>(floor(p * f32(cell) / 32.0)), cover);
+}
+
+// The same of cube `cube`. (Of a piece of a cut tree, the one it was in as it grew.)
+fn leaf_gone_at(cube: vec3<i32>, cover: f32) -> bool {
     var h = bitcast<u32>(cube.x) * 0x9E3779B1u ^ bitcast<u32>(cube.y) * 0x85EBCA77u ^ bitcast<u32>(cube.z) * 0xC2B2AE3Du;
     h = (h ^ (h >> 15u)) * 0x2C1B3C6Du;
     h = (h ^ (h >> 12u)) * 0x297A2D39u;

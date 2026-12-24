@@ -230,8 +230,8 @@ pub struct Column {
     trunks: Arc<(Vec<Stick>, Vec<f32>)>,
     /// How many baked trees had been handed to the land when it was made (`trees::handings`).
     handings: u64,
-    /// The trees whose foliage reaches into it, and where their feet are.
-    foliage: Arc<Vec<(Arc<Skeleton>, Vec3)>>,
+    /// The trees whose foliage reaches into it, where their feet are, and what it is made of (`terrain::framed`).
+    foliage: Arc<Vec<(Arc<Skeleton>, Vec3, u8)>>,
     /// The leaf cards whose feet are in it, as its ring draws them.
     cards: Arc<Vec<trees::Card>>,
     /// The baked trees that reach into it, where they are drawn from
@@ -342,28 +342,31 @@ impl Column {
         // (With which baked tree each is; none for one the land makes itself, turned as it stood: `Standing::own`.)
         // (And of what is left of a cut tree, which is here without its leaf cards, what gives it with them: only the columns near enough to draw them ask.)
         type Leafy = Option<Box<dyn Fn() -> Arc<Skeleton>>>;
-        let standing: Vec<(Arc<Skeleton>, glam::DVec3, u8, Option<usize>, u64, Leafy)> = if baked {
+        let standing: Vec<(Arc<Skeleton>, glam::DVec3, u8, Option<usize>, u64, Leafy, u8)> = if baked {
             let shown_as = trees::held_as(l, wooded) as f32;
             let found = trees::baked_plants(&|layer| layer == 255 || shown_as <= trees::layer_shown_to(layer) as f32, s, true, (x0, z0), (x0 + far, z0 + far));
             let mut standing: Vec<_> = found.into_iter().map(|p| if !p.own {
-                (p.grown(), p.foot(), p.turn, Some(crate::bake::id(p.species, p.seed, p.stage)), 0, None)
+                (p.grown(), p.foot(), p.turn, Some(crate::bake::id(p.species, p.seed, p.stage)), 0, None, 0)
             } else if let Some(stump) = crate::felled::standing(&p, false) {
                 let whole = stump.clone();
-                (stump, p.foot(), 0, None, 0, Some(Box::new(move || crate::felled::standing(&p, true).unwrap_or(whole.clone())) as Box<dyn Fn() -> Arc<Skeleton>>))
+                (stump, p.foot(), 0, None, 0, Some(Box::new(move || crate::felled::standing(&p, true).unwrap_or(whole.clone())) as Box<dyn Fn() -> Arc<Skeleton>>), 0)
             } else {
-                (p.as_it_stands(), p.foot(), 0, None, 0, None)
+                (p.as_it_stands(), p.foot(), 0, None, 0, None, 0)
             }).collect();
             // (And the pieces of cut trees that lie in it, wherever they grew: felled.rs.)
             if shown_as <= trees::layer_shown_to(0) as f32 {
                 let out = (4 * s) as f64 + trees::Foliage::reach(s as f32) as f64;
-                standing.extend(crate::felled::lying((x0 as f64 - out, z0 as f64 - out), ((x0 + far) as f64 + out, (z0 + far) as f64 + out)).into_iter().map(|(tree, foot, since, (of, _, piece))| (tree, foot, 0, None, since, Some(Box::new(move || piece.lying(&of, true)) as Box<dyn Fn() -> Arc<Skeleton>>))));
+                standing.extend(crate::felled::lying((x0 as f64 - out, z0 as f64 - out), ((x0 + far) as f64 + out, (z0 + far) as f64 + out)).into_iter().map(|(tree, foot, since, (of, _, piece))| {
+                    let frame = piece.frame;
+                    (tree, foot, 0, None, since, Some(Box::new(move || piece.lying(&of, true)) as Box<dyn Fn() -> Arc<Skeleton>>), frame)
+                }));
             }
             standing
         } else {
-            crate::trees::standing(s, trees::held_as(l, wooded), (x0, z0), (x0 + far, z0 + far)).into_iter().map(|(tree, foot)| (tree, foot, 0, None, 0, None)).collect()
+            crate::trees::standing(s, trees::held_as(l, wooded), (x0, z0), (x0 + far, z0 + far)).into_iter().map(|(tree, foot)| (tree, foot, 0, None, 0, None, 0)).collect()
         };
         let mut fallen = Vec::new();
-        for (tree, foot, turn, id, since, leafy) in standing {
+        for (tree, foot, turn, id, since, leafy, frame) in standing {
             let foot = Vec3::new((foot.x - x0 as f64) as f32, foot.y as f32, (foot.z - z0 as f64) as f32);
             // (What was baked of it for the rays, in the land that is lit: not in the land a finer ring's surface is made from.)
             if let Some(grid) = id.filter(|_| !wooded).and_then(|id| crate::bake::grid(id, l)) {
@@ -387,7 +390,8 @@ impl Column {
             let on = |x: f32, z: f32| if viewer { foot.y } else { terrain::height((x0 as f64 + x as f64) as i32, (z0 as f64 + z as f64) as i32) };
             // (A baked tree, not one the land makes itself.)
             let baked = id.is_some();
-            let wood = tree.wood_on(s as f32, foot, on, turn, if baked { trees::Wood::Roots } else { trees::Wood::All }, Some(far as f32));
+            let mut wood = tree.wood_on(s as f32, foot, on, turn, if baked { trees::Wood::Roots } else { trees::Wood::All }, Some(far as f32));
+            wood.iter_mut().for_each(|w| w.bark = terrain::framed(w.bark, frame));
             if since > 0 && !wood.is_empty() {
                 let known = known(&wood, s as f32);
                 fallen.push((since, wood, known));
@@ -404,9 +408,10 @@ impl Column {
                     // (Those nowhere near left out first: of an oak's 100 000, all but a few.)
                     let near = |p: Vec3| p.x > -1.0 && p.x < far as f32 + 1.0 && p.z > -1.0 && p.z < far as f32 + 1.0;
                     let with_cards = leafy.map_or_else(|| tree.clone(), |leafy| leafy());
-                    cards.extend(with_cards.cards().iter().filter(|c| near(c.foot + foot) && inside(terrain::exact(c.foot) + foot)).filter_map(|c| c.in_ring(s as f32)).map(|c| trees::Card { foot: terrain::exact(c.foot) + foot, ..c }));
+                    cards.extend(with_cards.cards().iter().filter(|c| near(c.foot + foot) && inside(terrain::exact(c.foot) + foot)).filter_map(|c| c.in_ring(s as f32)).map(|c| trees::Card { foot: terrain::exact(c.foot) + foot, material: terrain::framed(c.material, frame), ..c }));
                 }
-                foliage.push((tree, foot));
+                let leaf = terrain::framed(tree.leaf, frame);
+                foliage.push((tree, foot, leaf));
             }
         }
         let known = known(&sticks, s as f32);
@@ -428,7 +433,7 @@ impl Column {
         // were as tall as the tree, and for a hole in an oak in a thick wood 5083 chunks were made again, 4720 so.)
         if s as f32 >= trees::FOLIAGE_CELL {
             let further = trees::Foliage::reach(crate::mesh::meshed(l) as f32);
-            for (lo, hi) in foliage.iter().filter_map(|(tree, foot)| tree.foliage.bounds().map(|(lo, hi)| (lo.y + foot.y - further, hi.y + foot.y + further))) {
+            for (lo, hi) in foliage.iter().filter_map(|(tree, foot, _)| tree.foliage.bounds().map(|(lo, hi)| (lo.y + foot.y - further, hi.y + foot.y + further))) {
                 (low, top) = (low.min(lo), top.max(hi));
             }
         } else {
@@ -616,7 +621,7 @@ impl Column {
         let (mut sticks, mut foliage) = (Vec::new(), Vec::new());
         let further = trees::Foliage::reach(s as f32);
         if masses && tree.foliage.bounds().is_some_and(|(lo, hi)| reaches(lo + foot - further, hi + foot + further)) {
-            foliage.push((tree.clone(), foot));
+            foliage.push((tree.clone(), foot, tree.leaf));
         }
         if wood {
             let mut wood = tree.wood_on(s as f32, foot, |_, _| foot.y, 0, trees::Wood::Trunk, None);
@@ -632,7 +637,7 @@ impl Column {
         for w in &sticks {
             (low, top) = (low.min(w.a.y.min(w.b.y) - w.ra), top.max(w.a.y.max(w.b.y) + w.ra + w.blend * 0.25));
         }
-        for (lo, hi) in foliage.iter().filter_map(|(tree, foot)| tree.foliage.bounds().map(|(lo, hi)| (lo.y + foot.y - further, hi.y + foot.y + further))) {
+        for (lo, hi) in foliage.iter().filter_map(|(tree, foot, _)| tree.foliage.bounds().map(|(lo, hi)| (lo.y + foot.y - further, hi.y + foot.y + further))) {
             (low, top) = (low.min(lo), top.max(hi));
         }
         let ground = vec![Ground { height: -1.0e7, normal: Vec3::Y }; POINTS * POINTS];
@@ -700,7 +705,7 @@ impl Column {
     pub fn leafy(&self, cy: i32) -> bool {
         let s = rings::cell(self.l) as f32;
         let origin = Vec3::new(0.0, (cy * CHUNK) as f32, 0.0) * s;
-        s >= trees::FOLIAGE_CELL && self.foliage.iter().any(|(tree, foot)| tree.foliage.touches(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s))
+        s >= trees::FOLIAGE_CELL && self.foliage.iter().any(|(tree, foot, _)| tree.foliage.touches(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s))
     }
 
     /// Lays over chunk `cy` (its `points`) the baked trees that are in
@@ -785,7 +790,7 @@ impl Column {
         // materials and the octree: see AGENTS.md for what that cost.)
         // (And only in the rings whose cells are as wide as the foliage's own
         // or wider: the rays read it from there, `leaves_near` in rays.wgsl.)
-        let touches = |(tree, foot): &(Arc<Skeleton>, Vec3)| tree.foliage.touches(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s);
+        let touches = |(tree, foot, _): &(Arc<Skeleton>, Vec3, u8)| tree.foliage.touches(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s);
         let leafy = leaves && s >= trees::FOLIAGE_CELL && self.foliage.iter().any(touches);
         // (The wood is known this much further out than it is written, to clear the foliage from round it: below.)
         let sleeve = 2.0 * s;
@@ -830,18 +835,18 @@ impl Column {
                 }
             }
         }
-        for (tree, foot) in self.foliage.iter().filter(|tree| leafy && touches(tree)) {
+        for (tree, foot, leaf) in self.foliage.iter().filter(|tree| leafy && touches(tree)) {
             tree.foliage.near(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s, s, &mut |[x, y, z], run, d| {
                 // (A row deep in a mass, in a chunk the ground does not reach: nothing to compare.)
                 if run > 1 && over_the_ground {
                     lattice[at(x, y, z)..at(x + run, y, z)].fill(-(UNIT as i16));
-                    made[at(x, y, z)..at(x + run, y, z)].fill((tree.leaf, 0));
+                    made[at(x, y, z)..at(x + run, y, z)].fill((*leaf, 0));
                     return;
                 }
                 for x in x..x + run {
                     if d < s && d < from_ground(&self.ground[x + POINTS * z], y) && kept(d) <= lattice[at(x, y, z)] {
                         lattice[at(x, y, z)] = kept(d);
-                        made[at(x, y, z)] = (tree.leaf, 0);
+                        made[at(x, y, z)] = (*leaf, 0);
                     }
                 }
             });

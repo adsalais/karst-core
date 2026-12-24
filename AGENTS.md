@@ -1802,6 +1802,13 @@ Update this list with each piece.
   them: with a copy for each column that asked, 300 cut trees took
   more than 10 GB and the system ended the program; now 3.7 GB, for 2.6 to
   3.5 with none, and a load of 20 s for 10 to 11 (all 300 within 76 m).
+  The look of its bark and leaves is laid from where each place was as
+  the tree grew (`frame_of` in globals.wgsl), on its way down and where
+  it lies: from the world, it slid over the wood as it moved. Its cells
+  say whose they are in their material's byte (`terrain::framed`), one
+  of 14 numbers shared out so that two pieces whose boxes meet differ;
+  where none is free, or past the 48 pieces nearest, it is laid from
+  the world.
   Not yet: what lies is meshed as the land is, not as a baked tree;
   the slight pieces and specks go at once rather than fading, and the light on a falling piece is as if
   nothing of it shaded the rest.

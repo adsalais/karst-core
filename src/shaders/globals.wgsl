@@ -3,6 +3,15 @@
 // and after it seasons.wgsl, air.wgsl, leaves.wgsl and rays.wgsl: every
 // such pass has them all.)
 
+// Where a piece of a cut tree is against where it grew (gpu.rs, `Frame`).
+struct Frame {
+    turn: mat3x3<f32>,   // about the foot of its tree
+    at: vec4<f32>,       // xyz: where that foot (its whole cm) has got to, from the camera (cm), w: the number its cells tell it by (`told_by`), 0 on its way down
+    foot: vec4<i32>,     // where the foot was in the world, in whole cm
+    lo: vec4<f32>,       // the box it lies in, from the camera (cm)
+    hi: vec4<f32>,
+};
+
 struct Globals {
     view_proj: mat4x4<f32>,
     sun: vec4<f32>,          // xyz: toward the sun, w: 0
@@ -50,12 +59,53 @@ struct Globals {
     moved: vec4<f32>,
     // How each piece of a cut tree on its way down is turned about the
     // foot of the tree it grew on (fall.rs, `turned` in mesh.wgsl).
-    bodies: array<mat3x3<f32>, BODIES>,
+    // And after those, the pieces that lie nearest: `framed` below.
+    frames: array<Frame, BODIES + LYING>,
     // The box in which the land already shows what a hole left of a tree, from the camera (cm): `fs_loose` in mesh.wgsl. w of the first: how much lower along each axis the surface of its chunks may lie.
     first_lo: vec4<f32>,
     first_hi: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> globals: Globals;
+
+// What a cell or a vertex says it is made of (`terrain::framed`): x its
+// material, y the number of the piece of a cut tree it is of, or 0.
+fn told_by(said: u32) -> vec2<u32> {
+    if (said < 64u) {
+        return vec2<u32>(said, 0u);
+    }
+    let n = said - select(64u, 65u, said >= 128u);
+    var grows = GROWS;
+    return vec2<u32>(grows[n % GROWS_COUNT], 1u + n / GROWS_COUNT);
+}
+
+// Which of `Globals.frames` is that of a surface `at` from the camera
+// that is of piece `piece`: one that lies, or past FRAMES one on its way
+// down. -1 if it is of none, or its frame is not told. `cell`: a cell's
+// width there: what is made of coarse cells sticks out of its box.
+fn frame_of(piece: u32, at: vec3<f32>, cell: f32) -> i32 {
+    if (piece == 0u) {
+        return -1;
+    }
+    if (piece > FRAMES) {
+        return i32(piece - FRAMES) - 1;
+    }
+    for (var i = BODIES; i < BODIES + LYING; i++) {
+        let number = u32(globals.frames[i].at.w);
+        if (number == 0u) {
+            break;
+        }
+        if (number == piece && all(at >= globals.frames[i].lo.xyz - 2.0 * cell - CARD_OUT) && all(at <= globals.frames[i].hi.xyz + 2.0 * cell + CARD_OUT)) {
+            return i32(i);
+        }
+    }
+    return -1;
+}
+
+// Where a place was as the tree grew, from `Frame.foot` (cm).
+fn as_grown(frame: i32, at: vec3<f32>) -> vec3<f32> {
+    return (at - globals.frames[frame].at.xyz) * globals.frames[frame].turn;
+}
+
 // The chunks' octrees (octree.rs), and for every chunk of every ring's
 // window where its octree is (`Streamer::grids`; `in_grid`).
 @group(0) @binding(1) var<storage, read> nodes: array<u32>;
