@@ -349,31 +349,33 @@ impl Column {
         // (With which baked tree each is; none for one the land makes itself, turned as it stood: `Standing::own`.)
         // (And of what is left of a cut tree, which is here without its leaf cards, what gives it with them: only the columns near enough to draw them ask.)
         type Leafy = Option<Box<dyn Fn() -> Arc<Skeleton>>>;
-        let standing: Vec<(Arc<Skeleton>, glam::DVec3, u8, Option<usize>, u64, Leafy, u8, bool)> = if baked {
+        // (Of what stands, or lies as it grew: no number, and not turned.)
+        const UPRIGHT: (u8, glam::Quat) = (0, glam::Quat::IDENTITY);
+        let standing: Vec<(Arc<Skeleton>, glam::DVec3, u8, Option<usize>, u64, Leafy, (u8, glam::Quat), bool)> = if baked {
             let shown_as = trees::held_as(l, wooded) as f32;
             let found = trees::baked_plants(&|layer| layer == 255 || shown_as <= trees::layer_shown_to(layer) as f32, s, true, (x0, z0), (x0 + far, z0 + far));
             let mut standing: Vec<_> = found.into_iter().map(|p| if !p.own {
-                (p.grown(), p.foot(), p.turn, Some(crate::bake::id(p.species, p.seed, p.stage)), 0, None, 0, false)
+                (p.grown(), p.foot(), p.turn, Some(crate::bake::id(p.species, p.seed, p.stage)), 0, None, UPRIGHT, false)
             } else if let Some(stump) = crate::felled::standing(&p, false) {
                 let (whole, apart) = (stump.clone(), crate::felled::of(&p).is_some_and(|record| record.baked != 0));
-                (stump, p.foot(), 0, None, 0, Some(Box::new(move || crate::felled::standing(&p, true).unwrap_or(whole.clone())) as Box<dyn Fn() -> Arc<Skeleton>>), 0, apart)
+                (stump, p.foot(), 0, None, 0, Some(Box::new(move || crate::felled::standing(&p, true).unwrap_or(whole.clone())) as Box<dyn Fn() -> Arc<Skeleton>>), UPRIGHT, apart)
             } else {
-                (p.as_it_stands(), p.foot(), 0, None, 0, None, 0, false)
+                (p.as_it_stands(), p.foot(), 0, None, 0, None, UPRIGHT, false)
             }).collect();
             // (And the pieces of cut trees that lie in it, wherever they grew: felled.rs.)
             if shown_as <= trees::layer_shown_to(0) as f32 {
                 let out = (4 * s) as f64 + trees::Foliage::reach(s as f32) as f64;
                 standing.extend(crate::felled::lying((x0 as f64 - out, z0 as f64 - out), ((x0 + far) as f64 + out, (z0 + far) as f64 + out)).into_iter().map(|(tree, foot, since, (of, _, piece))| {
-                    let (frame, apart) = (piece.frame, piece.baked != 0);
+                    let (frame, apart) = ((piece.frame, piece.pose.rot), piece.baked != 0);
                     (tree, foot, 0, None, since, Some(Box::new(move || piece.lying(&of, true)) as Box<dyn Fn() -> Arc<Skeleton>>), frame, apart)
                 }));
             }
             standing
         } else {
-            crate::trees::standing(s, trees::held_as(l, wooded), (x0, z0), (x0 + far, z0 + far)).into_iter().map(|(tree, foot)| (tree, foot, 0, None, 0, None, 0, false)).collect()
+            crate::trees::standing(s, trees::held_as(l, wooded), (x0, z0), (x0 + far, z0 + far)).into_iter().map(|(tree, foot)| (tree, foot, 0, None, 0, None, UPRIGHT, false)).collect()
         };
         let (mut fallen, mut apart_wood, mut apart_leaves) = (Vec::new(), Vec::new(), Vec::new());
-        for (tree, foot, turn, id, since, leafy, frame, apart) in standing {
+        for (tree, foot, turn, id, since, leafy, (frame, lies), apart) in standing {
             let foot = Vec3::new((foot.x - x0 as f64) as f32, foot.y as f32, (foot.z - z0 as f64) as f32);
             // (What was baked of it for the rays, in the land that is lit: not in the land a finer ring's surface is made from.)
             if let Some(grid) = id.filter(|_| !wooded).and_then(|id| crate::bake::grid(id, l)) {
@@ -399,6 +401,11 @@ impl Column {
             let baked = id.is_some();
             let mut wood = tree.wood_on(s as f32, foot, on, turn, if baked || apart { trees::Wood::Roots } else { trees::Wood::All }, Some(far as f32));
             wood.iter_mut().for_each(|w| w.bark = terrain::framed(w.bark, frame));
+            // (Its bark runs as it grew, for the shaders to turn by its frame. One that has none is laid from the world, and its
+            // bark is turned here.)
+            if frame == 0 && lies != glam::Quat::IDENTITY {
+                wood.iter_mut().filter(|w| w.axis != 0).for_each(|w| w.axis = trees::axis_code(lies * trees::axis_of(w.axis)));
+            }
             if since > 0 && !wood.is_empty() {
                 let known = known(&wood, s as f32);
                 fallen.push((since, wood, known));

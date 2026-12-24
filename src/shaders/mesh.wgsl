@@ -133,14 +133,15 @@ fn clipped(turn: f32) -> f32 {
 
 // The way a tree's wood runs (`trees::axis_code`), turned with the tree.
 fn axis_turned(code: u32, turn: f32) -> u32 {
-    // (Of a piece on its way down it is said as it grew: its look is laid there, `as_grown`.)
-    if (turn == 0.0 || turn >= 4.0 || code == 0u) {
+    // (Of a piece on its way down, or one that lies, it is said as it grew: its look is laid there, `as_grown`. But not of
+    // one that lies and has no number: that is laid from the world, and its bark ran up and down whichever way it lay.)
+    if (turn == 0.0 || code == 0u || (turn >= 4.0 && (piece_of(turn) != 0u || all(lumber_turn.xyz == vec3<f32>(0.0))))) {
         return code;
     }
     let uv = vec2<f32>(f32((code - 1u) % 16u), f32(code / 16u)) / AXIS_STEPS * 2.0 - 1.0;
     let xz = vec2<f32>(uv.x + uv.y, uv.x - uv.y) * 0.5;
     var d = turned(vec3<f32>(xz.x, max(1.0 - abs(xz.x) - abs(xz.y), 0.0), xz.y), turn);
-    d = d / (abs(d.x) + abs(d.y) + abs(d.z));
+    d = select(d, -d, d.y < 0.0) / (abs(d.x) + abs(d.y) + abs(d.z));
     let to = round((vec2<f32>(d.x + d.z, d.x - d.z) * 0.5 + 0.5) * AXIS_STEPS);
     return 1u + u32(to.x) + 16u * u32(to.y);
 }

@@ -123,7 +123,7 @@ struct Globals {
 pub const BODIES: usize = 8;
 
 /// How many of the pieces that lie have their frame told (`felled::frames`): the nearest. The look of one further off is laid from the world.
-pub const LYING: usize = 48;
+pub const LYING: usize = 128;
 
 /// Where a piece of a cut tree is against where it grew
 /// (`Globals.frames`), which its look is laid by (`terrain::framed`):
