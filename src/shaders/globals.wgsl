@@ -64,6 +64,8 @@ struct Globals {
     // The box in which the land already shows what a hole left of a tree, from the camera (cm): `fs_loose` in mesh.wgsl. w of the first: how much lower along each axis the surface of its chunks may lie.
     first_lo: vec4<f32>,
     first_hi: vec4<f32>,
+    // What takes a place on each piece on its way down to where it was in the frame before, both from the camera as it then was.
+    was: array<mat4x4<f32>, BODIES>,
 };
 @group(0) @binding(0) var<uniform> globals: Globals;
 

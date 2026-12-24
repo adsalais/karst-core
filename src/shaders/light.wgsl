@@ -437,7 +437,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         let leaf_near = max(LEAF_NEAR, length(at.xyz) * globals.up.w * f32(step.x));
         for (var ago = select(0, 2, every); ago < 2; ago++) {
             var seen = vec2<f32>(px);
-            var moved = vec3<f32>(0.0);
+            var then_at = at.xyz;
             if (ago == 1) {
                 // (Not where all of this frame's nine count and agree, most of
                 // the open ground: as little came and went, and the pass was
@@ -445,8 +445,11 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
                 if (!leaf && count == 9.0 && high - low < AGREE) {
                     break;
                 }
-                moved = globals.moved.xyz;
-                let then = globals.before * vec4<f32>(at.xyz + moved, 1.0);
+                then_at = at.xyz + globals.moved.xyz;
+                if (piece > FRAMES) {
+                    then_at = (globals.was[piece - FRAMES - 1u] * vec4<f32>(at.xyz, 1.0)).xyz;
+                }
+                let then = globals.before * vec4<f32>(then_at, 1.0);
                 seen = (then.xy / then.w * vec2<f32>(0.5, -0.5) + 0.5) * res - 0.5;
                 if (globals.moved.w == 0.0 || then.w <= 0.0 || seen.x < 0.0 || seen.y < 0.0 || seen.x > res.x - 1.0 || seen.y > res.y - 1.0) {
                     break;
@@ -462,7 +465,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
                 }
                 let there = textureLoad(first_at, other, layer, 0);
                 let word = u32(there.w);
-                let away = there.xyz - moved - at.xyz;
+                let away = there.xyz - then_at;
                 let w = 1.0 / (1.0 + dot(away, away) / (at.w * at.w * 64.0));
                 whatever += sent * w;
                 whatever_count += w;

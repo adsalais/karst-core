@@ -116,6 +116,7 @@ struct Globals {
     moved: [f32; 4],
     frames: [Frame; BODIES + LYING],
     first: [[f32; 4]; 2],
+    was: [[[f32; 4]; 4]; BODIES],
 }
 
 /// How many pieces of cut trees can be on their way down at once (fall.rs): each has its pose in `Globals.frames`.
@@ -156,6 +157,20 @@ impl Frame {
     pub fn faded(mut self, gone: f32) -> Frame {
         self.lo[3] = gone;
         self
+    }
+
+    /// What takes a place on this piece, from the eye, to where it was
+    /// in the frame before, from where the eye was then; `moved`: how
+    /// far the eye has come since. `then`: the same piece's frame then.
+    /// As a place that stands, if it was not there or was another's.
+    fn from_before(&self, then: &Frame, moved: Vec3) -> Mat4 {
+        let turn = |f: &Frame| glam::Mat3::from_cols_array_2d(&f.turn.map(|a| [a[0], a[1], a[2]]));
+        let at = |f: &Frame| Vec3::new(f.at[0], f.at[1], f.at[2]);
+        if self.foot != then.foot || turn(self) == glam::Mat3::ZERO || turn(then) == glam::Mat3::ZERO {
+            return Mat4::from_translation(moved);
+        }
+        let turned = turn(then) * turn(self).transpose();
+        Mat4::from_translation(at(then)) * Mat4::from_mat3(turned) * Mat4::from_translation(-at(self))
     }
 }
 
@@ -244,6 +259,7 @@ struct Taa {
     up: [f32; 4],
     moving: [[f32; 4]; BODIES],
     sun: [f32; 4],
+    was: [[[f32; 4]; 4]; BODIES],
 }
 
 /// What the shader is told of a chunk, or of a baked tree where it stands (`VIn` and `VWood` in mesh.wgsl).
@@ -579,6 +595,8 @@ pub struct Renderer {
     /// What moves, for the rays; and the columns of the crowns' map that it was over in the last frame (`over_columns`).
     movers: Shapes,
     moved_over: Vec<[i32; 4]>,
+    /// Where the eye and the pieces on their way down were in the last frame (`Frame::from_before`).
+    frames_before: Option<(DVec3, [Frame; BODIES])>,
     pub width: u32,
     pub height: u32,
 }
@@ -729,6 +747,7 @@ impl Targets {
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&scene) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&place) },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&kept[k]) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&facing) },
                 ],
             })
         });
@@ -1232,7 +1251,7 @@ impl Renderer {
             ms: [0.0; 4],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, loose_pipelines, lumber_pipelines, lumber_instances, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, chunk_draws, late_draws, late_boxes, lacks, pulled_pipelines, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, movers, moved_over: Vec::new(), width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, loose_pipelines, lumber_pipelines, lumber_instances, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, chunk_draws, late_draws, late_boxes, lacks, pulled_pipelines, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, movers, moved_over: Vec::new(), frames_before: None, width, height }
     }
 
     /// The window has changed size.
@@ -1706,6 +1725,11 @@ impl Renderer {
         let right = view.forward.cross(view.up) * half * aspect;
         let first_rays = !view.voxels && rays_apart != [1, 1];
         self.rays_layer = 1 - self.rays_layer;
+        // Where each piece on its way down was in the frame before.
+        let (eye_then, frames_then) = self.frames_before.unwrap_or((view.eye, [Frame::default(); BODIES]));
+        let came = (view.eye - eye_then).as_vec3();
+        let was = std::array::from_fn(|b| view.frames[b].from_before(&frames_then[b], came).to_cols_array_2d());
+        self.frames_before = Some((view.eye, std::array::from_fn(|b| view.frames[b])));
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             sun: view.sun.extend(0.0).to_array(),
@@ -1727,6 +1751,7 @@ impl Renderer {
             moved: self.rays_before.map_or([0.0; 4], |(_, eye)| (view.eye - eye).as_vec3().extend(1.0).to_array()),
             frames: view.frames,
             first: view.first,
+            was,
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.rays_before = first_rays.then_some((view_proj, view.eye));
@@ -1745,7 +1770,8 @@ impl Renderer {
             right: right.extend(0.0).to_array(),
             up: (view.up * half).extend(0.0).to_array(),
             moving: view.moving,
-            sun: view.sun.extend(0.0).to_array(),
+            sun: view.sun.extend(view.moving.iter().any(|m| m[3] > 0.0) as u32 as f32).to_array(),
+            was,
         };
         self.blended = if blended && self.before.is_some() { self.blended + 1 } else { blended as u32 };
         self.queue.write_buffer(&self.taa_told, 0, bytemuck::bytes_of(&told));
@@ -2086,6 +2112,24 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A place on a piece that has turned and moved, seen from an eye that has moved too, was where the piece had it.
+    #[test]
+    fn a_place_on_a_falling_piece_is_found_where_it_was() {
+        use crate::felled::Pose;
+        let foot = DVec3::new(1_630_320.4, 5_712.7, 20_000.2);
+        let (eye, eye_then) = (foot + DVec3::new(900.0, 170.0, -300.0), foot + DVec3::new(905.0, 171.0, -310.0));
+        let pose = |a: f32, shift: Vec3| Pose { rot: glam::Quat::from_rotation_z(a) * glam::Quat::from_rotation_x(0.3 * a), shift };
+        let (now, then) = (pose(0.8, Vec3::new(12.0, -40.0, 3.0)), pose(0.77, Vec3::new(11.0, -36.0, 3.0)));
+        let frame = |eye: DVec3, pose| Frame::new(eye, foot, pose, 0, (eye, eye));
+        let place = |eye: DVec3, pose: Pose| (foot - eye + (pose.rot * Vec3::new(80.0, 1200.0, -200.0) + pose.shift).as_dvec3()).as_vec3();
+        let came = (eye - eye_then).as_vec3();
+        let was = frame(eye, now).from_before(&frame(eye_then, then), came);
+        assert!((was.transform_point3(place(eye, now)) - place(eye_then, then)).length() < 0.05);
+        // (None there in the frame before: as what stands.)
+        let was = frame(eye, now).from_before(&Frame::default(), came);
+        assert_eq!(was.transform_point3(Vec3::ZERO), came);
+    }
 
     /// Columns that go over the map's edges come back at its other side, each once.
     #[test]
