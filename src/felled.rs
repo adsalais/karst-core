@@ -19,7 +19,7 @@
 //! (Karst's, `felled.rs`, told the pieces apart by which of its sticks
 //! touched which: a tree here knows what each part grows from.)
 
-use crate::edits::Edit;
+use crate::edits::{Edit, Shape};
 use crate::trees::{ROOT, Skeleton, Standing};
 use glam::{DVec3, Quat, Vec3};
 use std::collections::HashMap;
@@ -72,7 +72,8 @@ pub struct Piece {
     /// What it is, as it grew (from the tree's foot).
     pub grown: Arc<Skeleton>,
     /// And where it lies, if it does (from the tree's foot), with the box that is in.
-    lying: Option<(Arc<Skeleton>, Vec3, Vec3)>,
+    /// And the number of the next change by hand when it came to lie there (`edits::next`): only those from then on are made in it. 0 where it grew.
+    lying: Option<(Arc<Skeleton>, Vec3, Vec3, u64)>,
 }
 
 /// What is known of one tree that has been cut.
@@ -120,8 +121,9 @@ pub fn standing(tree: &Standing) -> Option<Arc<Skeleton>> {
 }
 
 /// The pieces that lie in the box from (x0, z0) to (x1, z1) (cm), with
-/// all of them they reach of it: each as it lies, from the foot of the tree it came from, and that foot.
-pub fn lying((x0, z0): (f64, f64), (x1, z1): (f64, f64)) -> Vec<(Arc<Skeleton>, DVec3)> {
+/// all of them they reach of it: each as it lies, from the foot of the
+/// tree it came from, that foot, and from which change by hand on they are made in it.
+pub fn lying((x0, z0): (f64, f64), (x1, z1): (f64, f64)) -> Vec<(Arc<Skeleton>, DVec3, u64)> {
     if !any() {
         return Vec::new();
     }
@@ -129,10 +131,10 @@ pub fn lying((x0, z0): (f64, f64), (x1, z1): (f64, f64)) -> Vec<(Arc<Skeleton>, 
     let mut found = Vec::new();
     for record in all.values() {
         let foot = record.tree.foot();
-        for (tree, lo, hi) in record.pieces.iter().filter(|piece| piece.state == State::Lying).filter_map(|piece| piece.lying.as_ref()) {
+        for (tree, lo, hi, since) in record.pieces.iter().filter(|piece| piece.state == State::Lying).filter_map(|piece| piece.lying.as_ref()) {
             let (lo, hi) = (foot + lo.as_dvec3(), foot + hi.as_dvec3());
             if hi.x >= x0 && lo.x <= x1 && hi.z >= z0 && lo.z <= z1 {
-                found.push((tree.clone(), foot));
+                found.push((tree.clone(), foot, *since));
             }
         }
     }
@@ -149,7 +151,7 @@ pub fn set(tree: &Standing, k: usize, state: State, pose: Pose, lying: Option<Ar
     piece.lying = (state == State::Lying).then(|| {
         let tree = lying.unwrap_or_else(|| Arc::new(piece.grown.posed(pose.rot, pose.shift)));
         let (lo, hi) = reach(&tree);
-        (tree, lo, hi)
+        (tree, lo, hi, crate::edits::next())
     });
     keep(Record { tree: old.tree, standing: old.standing.clone(), held: old.held.clone(), pieces });
 }
@@ -182,27 +184,28 @@ pub fn cut(tree: &Standing) -> (Vec<usize>, Vec<usize>) {
     if loose.is_empty() {
         return Default::default();
     }
+    let holes: Vec<(Vec3, f32)> = edits.iter().filter(|(_, edit)| edit.material.is_none() && edit.shape == Shape::Ball).map(|&(at, edit)| (at, edit.size)).collect();
     let mut pieces = old.as_ref().map_or_else(Vec::new, |record| record.pieces.clone());
     let (mut falling, mut gone) = (Vec::new(), Vec::new());
     for stretches in loose {
-        let grown = Arc::new(whole.of(&stretches.iter().map(|s| (s.part, s.from, s.to)).collect::<Vec<_>>()));
+        let grown = Arc::new(whole.of(&stretches.iter().map(|s| (s.part, s.from, s.to)).collect::<Vec<_>>(), &holes));
         let mass = weight(&grown);
         let state = if mass < LEAST { State::Gone } else { State::Lying };
         if state == State::Lying { falling.push(pieces.len()) } else { gone.push(pieces.len()) }
         let lying = (state == State::Lying).then(|| {
             let (lo, hi) = reach(&grown);
-            (grown.clone(), lo, hi)
+            (grown.clone(), lo, hi, 0)
         });
         pieces.push(Piece { state, pose: Pose::GROWN, mass, grown, lying });
     }
-    let standing = Arc::new(whole.of(&held.iter().map(|s| (s.part, s.from, s.to)).collect::<Vec<_>>()));
+    let standing = Arc::new(whole.of(&held.iter().map(|s| (s.part, s.from, s.to)).collect::<Vec<_>>(), &holes));
     keep(Record { tree: *tree, standing, held, pieces });
     (falling, gone)
 }
 
 /// What a tree weighs (kg): its wood, and its foliage.
 pub fn weight(tree: &Skeleton) -> f32 {
-    let wood: f32 = tree.parts.iter().map(|p| std::f32::consts::PI * (0.5 * (p.ra + p.rb)).powi(2) * (p.b - p.a).length() * WOOD).sum();
+    let wood: f32 = tree.parts.iter().enumerate().map(|(i, p)| std::f32::consts::PI * (0.5 * (p.ra + p.rb)).powi(2) * (p.b - p.a).length() * WOOD * if tree.is_cut(i) { tree.left(i).1 } else { 1.0 }).sum();
     let leaves: f32 = tree.parts.iter().filter_map(|p| p.leaves).map(|(_, r)| 4.0 / 3.0 * std::f32::consts::PI * r.x * r.y * r.z * FOLIAGE).sum();
     wood + leaves
 }
@@ -313,7 +316,6 @@ pub(crate) fn holding(tree: &Skeleton, left: &[Stretch], edits: &[(Vec3, Edit)])
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::edits::Shape;
     use crate::trees::Species;
 
     fn oak() -> Standing {
@@ -339,15 +341,32 @@ mod tests {
         let through = hole(high, trunk.ra * 1.5);
         let (held, loose) = holding(&tree, &wood_left(&tree, &all, &through), &through);
         assert_eq!(loose.len(), 1, "{} pieces came away", loose.len());
-        let piece = tree.of(&loose[0].iter().map(|s| (s.part, s.from, s.to)).collect::<Vec<_>>());
-        let standing = tree.of(&held.iter().map(|s| (s.part, s.from, s.to)).collect::<Vec<_>>());
+        let holes = [(high, trunk.ra * 1.5)];
+        let piece = tree.of(&loose[0].iter().map(|s| (s.part, s.from, s.to)).collect::<Vec<_>>(), &holes);
+        let standing = tree.of(&held.iter().map(|s| (s.part, s.from, s.to)).collect::<Vec<_>>(), &holes);
         let (fell, stood, all) = (weight(&piece), weight(&standing), weight(&tree));
+        // (Its roots lie on the ground by how thick the tree is: worked out from what is left of it, they moved when it was cut.)
+        assert!(piece.girth == tree.girth && standing.girth == tree.girth);
         // (An old oak's stump and roots are a quarter of it: 7.4 t of 28.7.)
         assert!(fell > 2.0 * stood, "the piece is {fell} kg, what stands {stood}");
-        // (The hole is at most 3 trunks' radii long along the trunk: that much wood is lost.)
+        // (The wood lost is what was in the hole, the trunk's and that of the roots and boughs that start in it, counted here a cell of a 60th of each part at a time.)
         let lost = all - fell - stood;
-        let most = std::f32::consts::PI * trunk.ra.powi(2) * 3.0 * trunk.ra * WOOD;
-        assert!(lost >= 0.0 && lost < most, "{lost} kg lost, {most} at most");
+        let mut dug = [0.0; 2];
+        for p in &tree.parts {
+            const N: i32 = 60;
+            let (way, r) = (p.b - p.a, 0.5 * (p.ra + p.rb));
+            let side = way.normalize_or(Vec3::Y).any_orthonormal_vector();
+            let other = way.normalize_or(Vec3::Y).cross(side);
+            let cell = way.length() / N as f32 * (2.0 * r / N as f32).powi(2) * WOOD;
+            let at = |k: i32| (k as f32 + 0.5) / N as f32;
+            for (i, j, k) in (0..N).flat_map(|i| (0..N).flat_map(move |j| (0..N).map(move |k| (i, j, k)))) {
+                let (x, y) = (2.0 * at(i) - 1.0, 2.0 * at(j) - 1.0);
+                if x * x + y * y <= 1.0 && high.distance(p.a + way * at(k) + (side * x + other * y) * r) <= trunk.ra * 1.5 {
+                    dug[(p.order != 0) as usize] += cell;
+                }
+            }
+        }
+        assert!((lost - dug[0] - dug[1]).abs() < 0.1 * (dug[0] + dug[1]), "{lost} kg lost, {} in the hole", dug[0] + dug[1]);
         // (The piece has the crown's foliage and leaf cards; what stands has none.)
         assert!(piece.foliage.bounds().is_some() && !piece.cards().is_empty() && standing.cards().is_empty());
     }

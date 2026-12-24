@@ -217,6 +217,12 @@ pub struct Column {
     sticks: Arc<Vec<Stick>>,
     /// How far out of each one's surface its distance counts (cm): see `Column::known`.
     known: Arc<Vec<f32>>,
+    /// The wood of the pieces of cut trees that have come to lie in it,
+    /// with its `known`, each from which change by hand on those are
+    /// made in it (`felled::lying`): the holes dug before it came are
+    /// not. (They were, and a trunk that came down over the hole it was
+    /// cut by had round bites in it, or was in two.)
+    fallen: Arc<Vec<(u64, Vec<Stick>, Vec<f32>)>>,
     /// The wood above the ground of the baked trees (forest.rs), with
     /// its `known`, in the rings finer than those that hold their
     /// grids: for the rays, as the grids are (`lay_baked`). Their
@@ -242,6 +248,8 @@ pub struct Column {
     made: (f32, f32),
     /// What was changed by hand in it (`edits`), in order, each with its middle from the column's corner (cm).
     edits: Vec<(Vec3, Edit)>,
+    /// The number of each (`edits::numbered`).
+    numbers: Vec<u64>,
     /// The lowest and highest the surface gets in it (cm).
     low: f32,
     high: f32,
@@ -332,20 +340,21 @@ impl Column {
         // (Counted before the trees are found: the land has those handings at least.)
         let handings = trees::handings();
         // (With which baked tree each is; none for one the land makes itself, turned as it stood: `Standing::own`.)
-        let standing: Vec<(Arc<Skeleton>, glam::DVec3, u8, Option<usize>)> = if baked {
+        let standing: Vec<(Arc<Skeleton>, glam::DVec3, u8, Option<usize>, u64)> = if baked {
             let shown_as = trees::held_as(l, wooded) as f32;
             let found = trees::baked_plants(&|layer| layer == 255 || shown_as <= trees::layer_shown_to(layer) as f32, s, true, (x0, z0), (x0 + far, z0 + far));
-            let mut standing: Vec<_> = found.iter().map(|p| if p.own { (crate::felled::standing(p).unwrap_or_else(|| p.as_it_stands()), p.foot(), 0, None) } else { (p.grown(), p.foot(), p.turn, Some(crate::bake::id(p.species, p.seed, p.stage))) }).collect();
+            let mut standing: Vec<_> = found.iter().map(|p| if p.own { (crate::felled::standing(p).unwrap_or_else(|| p.as_it_stands()), p.foot(), 0, None, 0) } else { (p.grown(), p.foot(), p.turn, Some(crate::bake::id(p.species, p.seed, p.stage)), 0) }).collect();
             // (And the pieces of cut trees that lie in it, wherever they grew: felled.rs.)
             if shown_as <= trees::layer_shown_to(0) as f32 {
                 let out = (4 * s) as f64 + trees::Foliage::reach(s as f32) as f64;
-                standing.extend(crate::felled::lying((x0 as f64 - out, z0 as f64 - out), ((x0 + far) as f64 + out, (z0 + far) as f64 + out)).into_iter().map(|(tree, foot)| (tree, foot, 0, None)));
+                standing.extend(crate::felled::lying((x0 as f64 - out, z0 as f64 - out), ((x0 + far) as f64 + out, (z0 + far) as f64 + out)).into_iter().map(|(tree, foot, since)| (tree, foot, 0, None, since)));
             }
             standing
         } else {
-            crate::trees::standing(s, trees::held_as(l, wooded), (x0, z0), (x0 + far, z0 + far)).into_iter().map(|(tree, foot)| (tree, foot, 0, None)).collect()
+            crate::trees::standing(s, trees::held_as(l, wooded), (x0, z0), (x0 + far, z0 + far)).into_iter().map(|(tree, foot)| (tree, foot, 0, None, 0)).collect()
         };
-        for (tree, foot, turn, id) in standing {
+        let mut fallen = Vec::new();
+        for (tree, foot, turn, id, since) in standing {
             let foot = Vec3::new((foot.x - x0 as f64) as f32, foot.y as f32, (foot.z - z0 as f64) as f32);
             // (What was baked of it for the rays, in the land that is lit: not in the land a finer ring's surface is made from.)
             if let Some(grid) = id.filter(|_| !wooded).and_then(|id| crate::bake::grid(id, l)) {
@@ -369,7 +378,13 @@ impl Column {
             let on = |x: f32, z: f32| if viewer { foot.y } else { terrain::height((x0 as f64 + x as f64) as i32, (z0 as f64 + z as f64) as i32) };
             // (A baked tree, not one the land makes itself.)
             let baked = id.is_some();
-            sticks.extend(tree.wood_on(s as f32, foot, on, turn, if baked { trees::Wood::Roots } else { trees::Wood::All }, Some(far as f32)));
+            let wood = tree.wood_on(s as f32, foot, on, turn, if baked { trees::Wood::Roots } else { trees::Wood::All }, Some(far as f32));
+            if since > 0 && !wood.is_empty() {
+                let known = known(&wood, s as f32);
+                fallen.push((since, wood, known));
+            } else {
+                sticks.extend(wood);
+            }
             if whole && baked {
                 trunks.extend(tree.wood_on(s as f32, foot, on, turn, trees::Wood::Trunk, Some(far as f32)));
             }
@@ -395,7 +410,8 @@ impl Column {
             low = sticks.iter().map(|w| w.a.y.min(w.b.y) - w.ra).fold(low, f32::min);
         }
         let top = boulders.iter().map(|b| b.centre.y + b.radii.y).fold(high, f32::max);
-        let mut top = sticks.iter().chain(&trunks.0).map(|w| w.a.y.max(w.b.y) + w.ra + w.blend * 0.25).fold(top, f32::max);
+        fallen.sort_by_key(|lot: &(u64, Vec<Stick>, Vec<f32>)| lot.0);
+        let mut top = sticks.iter().chain(&trunks.0).chain(fallen.iter().flat_map(|lot| &lot.1)).map(|w| w.a.y.max(w.b.y) + w.ra + w.blend * 0.25).fold(top, f32::max);
         top = grids.iter().map(|g: &Stands| (g.hi.y * s) as f32).fold(top, f32::max);
         // (As far as the foliage goes in the cells the surface is made from, which may be a coarser ring's: `chunks`. In the
         // rings too fine for its masses, as far as the leaf cards: as far as the masses there too, the columns under a crown
@@ -421,7 +437,7 @@ impl Column {
                 shapes.push((shape, read, chunks));
             }
         }
-        Column { l, shapes: Arc::new(shapes), corner: (x0, z0), ground, boulders, sticks: Arc::new(sticks), known: Arc::new(known), trunks, handings, foliage: Arc::new(foliage), cards: Arc::new(cards), grids: Arc::new(grids), made: (low, top), edits: Vec::new(), low, high: top }.with_changes()
+        Column { l, shapes: Arc::new(shapes), corner: (x0, z0), ground, boulders, sticks: Arc::new(sticks), known: Arc::new(known), fallen: Arc::new(fallen), trunks, handings, foliage: Arc::new(foliage), cards: Arc::new(cards), grids: Arc::new(grids), made: (low, top), edits: Vec::new(), numbers: Vec::new(), low, high: top }.with_changes()
     }
 
     /// The column with the changes by hand as they are now: the land
@@ -467,14 +483,14 @@ impl Column {
         // What was changed by hand: a hole may go under the lowest ground, and a block stand over all the rest.
         // (One cell further out than its shape: a distance is told that far.)
         let reach = IVec3::new(s, 0, s);
-        let edits: Vec<(Vec3, Edit)> = crate::edits::reaching(IVec3::new(x0, i32::MIN, z0) - reach, IVec3::new(x0 + far, i32::MAX, z0 + far) + reach, s).into_iter().map(|edit| ((edit.at - IVec3::new(x0, 0, z0)).as_vec3(), edit)).collect();
+        let (numbers, edits): (Vec<u64>, Vec<(Vec3, Edit)>) = crate::edits::numbered(IVec3::new(x0, i32::MIN, z0) - reach, IVec3::new(x0 + far, i32::MAX, z0 + far) + reach, s).into_iter().map(|(number, edit)| (number, ((edit.at - IVec3::new(x0, 0, z0)).as_vec3(), edit))).unzip();
         for (at, edit) in &edits {
             low = low.min(at.y - edit.size);
             if edit.material.is_some() {
                 top = top.max(at.y + edit.size);
             }
         }
-        Column { edits, low, high: top, ..self.clone() }
+        Column { edits, numbers, low, high: top, ..self.clone() }
     }
 
     /// The world's shapes in chunk `cy`, each as a lattice like the
@@ -610,7 +626,7 @@ impl Column {
             (low, top) = (low.min(lo), top.max(hi));
         }
         let ground = vec![Ground { height: -1.0e7, normal: Vec3::Y }; POINTS * POINTS];
-        Column { l, shapes: Arc::new(Vec::new()), corner: (x0, z0), ground: Arc::new(ground), boulders: Arc::new(Vec::new()), sticks: Arc::new(sticks), known: Arc::new(known), trunks: Default::default(), handings: 0, foliage: Arc::new(foliage), cards: Arc::new(Vec::new()), grids: Arc::new(Vec::new()), made: (low, top), edits: Vec::new(), low, high: top }
+        Column { l, shapes: Arc::new(Vec::new()), corner: (x0, z0), ground: Arc::new(ground), boulders: Arc::new(Vec::new()), sticks: Arc::new(sticks), known: Arc::new(known), fallen: Default::default(), trunks: Default::default(), handings: 0, foliage: Arc::new(foliage), cards: Arc::new(Vec::new()), grids: Arc::new(Vec::new()), made: (low, top), edits: Vec::new(), numbers: Vec::new(), low, high: top }
     }
 
     /// The chunks of the column that the surface may pass through, bottom
@@ -734,7 +750,8 @@ impl Column {
         // in, with nothing built in it since: air, whatever was there.
         let (lo, hi) = (origin - s, origin + (POINTS as f32) * s);
         let dug = self.edits.iter().rposition(|(at, edit)| edit.material.is_none() && edit.holds(lo - *at, hi - *at));
-        if dug.is_some_and(|dug| self.edits[dug + 1..].iter().all(|(at, edit)| edit.material.is_none() || edit.distance(at.clamp(lo, hi) - *at) > 0.0)) {
+        let fallen: Vec<(u64, Vec<WoodBlock>)> = self.fallen.iter().map(|(since, sticks, known)| (*since, self::wood(sticks, known, origin, s))).filter(|lot| !lot.1.is_empty()).collect();
+        if fallen.is_empty() && dug.is_some_and(|dug| self.edits[dug + 1..].iter().all(|(at, edit)| edit.material.is_none() || edit.distance(at.clamp(lo, hi) - *at) > 0.0)) {
             return None;
         }
         let from_ground = |g: &Ground, y: usize| (origin.y + y as f32 * s - g.height) * g.normal.y;
@@ -767,7 +784,7 @@ impl Column {
         let reaches = |lo: Vec3, hi: Vec3| lo.cmple(origin + (POINTS - 1) as f32 * s).all() && hi.cmpge(origin).all();
         let stored = self.stored(cy);
         let built = !stored.is_empty() || self.edits.iter().any(|(at, edit)| edit.material.is_some() && reaches(*at - edit.size - s, *at + edit.size + s));
-        if over_the_ground && !leafy && !built && wood.iter().all(|w| w.2.iter().all(|w| w.0 >= s)) && !self.boulders.iter().any(|b| reaches(b.centre - b.radii, b.centre + b.radii)) {
+        if over_the_ground && !leafy && !built && wood.iter().chain(fallen.iter().flat_map(|lot| &lot.1)).all(|w| w.2.iter().all(|w| w.0 >= s)) && !self.boulders.iter().any(|b| reaches(b.centre - b.radii, b.centre + b.radii)) {
             return None;
         }
         // (Each array is written once, and only if the chunk needs it:
@@ -783,7 +800,7 @@ impl Column {
         };
         // A shape's own material, where it is nearer than the ground, and
         // for wood its direction: none where the chunk is land alone.
-        let shapes = leafy || !wood.is_empty() || !self.boulders.is_empty() || !self.edits.is_empty() || !stored.is_empty();
+        let shapes = leafy || !wood.is_empty() || !fallen.is_empty() || !self.boulders.is_empty() || !self.edits.is_empty() || !stored.is_empty();
         let mut made = vec![(0u8, 0u8); if shapes { lattice.len() } else { 0 }];
         for b in self.boulders.iter() {
             let lo = ((b.centre - b.radii - origin) / s).floor().max(Vec3::ZERO);
@@ -863,7 +880,19 @@ impl Column {
         // a block is one more shape, and a hole takes away whatever is
         // there, the ground, a boulder or a tree's wood. What a hole
         // lays bare of the ground is rock, not the grass that was on it.
-        for (middle, edit) in &self.edits {
+        // (A piece of a cut tree that has come to lie, after those made before it came: see `fallen`.)
+        let lay = |lot: &Vec<WoodBlock>, lattice: &mut Vec<i16>, made: &mut Vec<(u8, u8)>| {
+            for (i, (d, bark)) in self::points(lot).filter(|(_, w)| w.0 < sleeve) {
+                if terrain::foliage(made[i].0) || (d < s && kept(d) <= lattice[i]) {
+                    (lattice[i], made[i]) = (kept(d), if d < s { bark } else { (0, 0) });
+                }
+            }
+        };
+        let mut lying = fallen.iter().peekable();
+        for ((middle, edit), number) in self.edits.iter().zip(&self.numbers) {
+            while let Some((_, lot)) = lying.next_if(|lot| lot.0 <= *number) {
+                lay(lot, &mut lattice, &mut made);
+            }
             let lo = ((*middle - edit.size - origin) / s - 1.0).floor().max(Vec3::ZERO);
             let hi = ((*middle + edit.size - origin) / s + 1.0).ceil().min(Vec3::splat(POINTS as f32 - 1.0));
             if hi.cmplt(lo).any() {
@@ -886,6 +915,9 @@ impl Column {
                     }
                 }
             }
+        }
+        for (_, lot) in lying {
+            lay(lot, &mut lattice, &mut made);
         }
         Some((lattice, made))
     }

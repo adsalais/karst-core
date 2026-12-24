@@ -478,7 +478,11 @@ fn tubes(tree: &Skeleton, l: usize) -> (Vec<WoodVertex>, Vec<u32>) {
     let px = pixel_near(l);
     // (Gone wherever this level is drawn, and a little nearer: a level is kept a little past where it hands over, forest.rs.)
     let least = if l > 1 { WOOD_GONE.0 * px * 0.85 } else { 0.0 };
-    let (sticks, limbs) = limbs(tree, least);
+    let (sticks, mut limbs) = limbs(tree, least);
+    if l <= CARVED_TO && sticks.iter().any(|w| w.cut.is_some()) {
+        // (Without the parts something was cut off, `carved`: a limb is what is left of it on either side.)
+        limbs = limbs.iter().flat_map(|run| run.split(|&n| sticks[n].cut.is_some())).filter(|run| !run.is_empty()).map(|run| run.to_vec()).collect();
+    }
     // A run's skin: a ring round each of its ends, `(where, which way the limb goes there, how thick it is, the stick that starts there)`,
     // and the triangles from each ring to the next.
     let mut skin = |ends: &[(Vec3, Vec3, f32, &trees::Stick)]| {
@@ -588,6 +592,8 @@ fn columns(l: usize, lo: Vec3, hi: Vec3) -> impl Iterator<Item = (i32, i32)> {
 struct Surface {
     pos: Vec<Vec3>,
     normal: Vec<Vec3>,
+    /// Of what each is, and which way it runs if it is wood.
+    of: Vec<(u8, u8)>,
     tris: Vec<[u32; 3]>,
 }
 
@@ -597,12 +603,37 @@ struct Surface {
 /// goes through the surface, a square of the four cells round it.
 fn masses(tree: &Arc<Skeleton>, l: usize) -> Surface {
     let Some((lo, hi)) = tree.foliage.bounds() else { return Surface::default() };
-    let (s, further) = (rings::cell(l) as f32, trees::Foliage::reach(rings::cell(l) as f32) + rings::cell(l) as f32);
+    let further = trees::Foliage::reach(rings::cell(l) as f32) + rings::cell(l) as f32;
+    surface(tree, l, lo - further, hi + further, false)
+}
+
+/// The levels in which a cut is drawn as it is (cells of 2 to 8 cm); further off the wood is whole tubes.
+const CARVED_TO: usize = 3;
+
+/// The wood of the parts of a tree that something was cut off
+/// (`Skeleton::cut_parts`), as it is left: a tube has no holes. Told
+/// as the tubes are, each vertex as a place `UNDER` it and how far out
+/// of that it is.
+fn carved(tree: &Skeleton, l: usize) -> (Vec<WoodVertex>, Vec<u32>) {
+    const UNDER: f32 = 20.0;
+    let Some(cut) = tree.cut_parts().map(Arc::new) else { return Default::default() };
+    let ((lo, hi), out) = (crate::felled::reach(&cut), 2.0 * rings::cell(l) as f32);
+    let surface = surface(&cut, l, lo - out, hi + out, true);
+    let verts = surface.pos.iter().zip(&surface.normal).zip(&surface.of).map(|((&p, &n), &(bark, axis))| {
+        let n = (n * 127.0).round();
+        WoodVertex { pos: (p - n.normalize_or(Vec3::Y) * UNDER).to_array(), normal: [n.x as i8, n.y as i8, n.z as i8, bark as i8], extra: [axis, 0, 0, 0], radius: UNDER }
+    }).collect();
+    (verts, surface.tris.into_iter().flatten().collect())
+}
+
+/// The surface of a tree's wood, or of its masses of foliage, in the cells of level `l`, in the box from `lo` to `hi`: see `masses`.
+fn surface(tree: &Arc<Skeleton>, l: usize, lo: Vec3, hi: Vec3, wood: bool) -> Surface {
+    let s = rings::cell(l) as f32;
     let mut surface = Surface::default();
     // (Each cell: which vertex is its own, and whether its first corner and the next along x, y and z are inside.)
     let mut cells: HashMap<[i32; 3], (u32, u8)> = HashMap::new();
-    for (cx, cz) in columns(l, lo - further, hi + further) {
-        let column = crate::land::Column::alone(l, cx, cz, tree, false, true);
+    for (cx, cz) in columns(l, lo, hi) {
+        let column = crate::land::Column::alone(l, cx, cz, tree, wood, !wood);
         for cy in column.chunks() {
             let voxels = column.voxels(cy);
             let Some(octree) = voxels.tree() else { continue };
@@ -613,6 +644,7 @@ fn masses(tree: &Arc<Skeleton>, l: usize) -> Surface {
                 cells.insert(place, (surface.pos.len() as u32, inside));
                 surface.pos.push((Vec3::new(place[0] as f32, place[1] as f32, place[2] as f32) + within.clamp(Vec3::ZERO, Vec3::ONE)) * s);
                 surface.normal.push(normal);
+                surface.of.push((cell.material, cell.axis));
             });
         }
     }
@@ -1029,7 +1061,13 @@ pub fn meshes(tree: &Arc<Skeleton>, last: usize) -> (Vec<Meshes>, (Vec<Vec3>, Ve
     // (The masses' surface a level is made from, the level whose cells it is of, and what is left of it.)
     let mut from: Option<(usize, Surface, Simpler)> = None;
     for l in 1..=last {
-        let wood = tubes(tree, l);
+        let mut wood = tubes(tree, l);
+        if l <= CARVED_TO {
+            let (verts, idx) = carved(tree, l);
+            let first = wood.0.len() as u32;
+            wood.0.extend(verts);
+            wood.1.extend(idx.into_iter().map(|i| first + i));
+        }
         let cards = if l <= MASS_FROM { cards(tree, l) } else { Default::default() };
         let mut mass = (Vec::new(), Vec::new());
         if l >= MASS_FROM {
