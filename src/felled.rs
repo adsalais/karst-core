@@ -128,13 +128,14 @@ fn frame(record: &mut Record) {
     all.retain(|f| f.left.is_none_or(|left| left.elapsed().as_secs_f32() < LEFT_FOR));
     // (Those it had: they stay a while, and those that lie still are said again.)
     all.iter_mut().filter(|f| f.of == of && f.left.is_none()).for_each(|f| f.left = Some(Instant::now()));
-    for piece in record.pieces.iter_mut().filter(|p| p.state == State::Lying && p.pose != Pose::GROWN) {
+    let mut lying: Vec<&mut Piece> = record.pieces.iter_mut().filter(|p| p.state == State::Lying && p.pose != Pose::GROWN).collect();
+    // (Those that have one first: said again before another looks for one that is free.)
+    lying.sort_by_key(|piece| piece.frame == 0);
+    for piece in lying {
         let (lo, hi) = (foot + piece.lo.as_dvec3(), foot + piece.hi.as_dvec3());
         if piece.frame == 0 {
-            let same = |f: &Frame| f.of == of && f.pose == piece.pose;
-            let by = |f: &Frame| f.lo.cmple(hi).all() && f.hi.cmpge(lo).all();
-            let free = || (1..=crate::terrain::FRAMES).find(|&n| !all.iter().any(|f| f.number == n && by(f)));
-            piece.frame = all.iter().find(|f| same(f)).map(|f| f.number).or_else(free).unwrap_or(0);
+            let same = all.iter().find(|f| f.of == of && f.pose == piece.pose).map(|f| f.number);
+            piece.frame = same.or_else(|| free(&mut all, lo, hi)).unwrap_or(0);
         }
         if piece.frame > 0 {
             all.retain(|f| !(f.of == of && f.number == piece.frame && f.pose == piece.pose && f.lo == lo && f.hi == hi));
@@ -143,10 +144,24 @@ fn frame(record: &mut Record) {
     }
 }
 
-/// The frames of the pieces that lie nearest `eye`, no more than `most`.
+/// A number for a piece in the box from `lo` to `hi` that no other has
+/// whose box meets that; or that only pieces that have left it have,
+/// those that left first, whose frames are then forgotten. (They kept
+/// theirs for all of `LEFT_FOR`: a log cut again and again took a new
+/// one each time it fell, and before long there was none left there.)
+fn free(all: &mut Vec<Frame>, lo: DVec3, hi: DVec3) -> Option<u8> {
+    let meets = |f: &Frame, n: u8| f.number == n && f.lo.cmple(hi).all() && f.hi.cmpge(lo).all();
+    // (Of each number, when the last of those that had it left: none if there were none, and not at all if one is there still.)
+    let last = |n: u8| all.iter().filter(|f| meets(f, n)).try_fold(None, |last: Option<Instant>, f| f.left.map(|left| Some(last.map_or(left, |last| last.max(left)))));
+    let n = (1..=crate::terrain::FRAMES).filter_map(|n| last(n).map(|left| (left, n))).min()?.1;
+    all.retain(|f| !meets(f, n));
+    Some(n)
+}
+
+/// The frames of the pieces that lie nearest `eye`, no more than `most`; those that have left after the others.
 pub fn frames(eye: DVec3, most: usize) -> Vec<Frame> {
     let mut near = FRAMES.lock().unwrap().clone();
-    near.sort_by_cached_key(|f| eye.distance_squared(eye.clamp(f.lo, f.hi)) as u64);
+    near.sort_by_cached_key(|f| (f.left.is_some(), eye.distance_squared(eye.clamp(f.lo, f.hi)) as u64));
     near.truncate(most);
     near
 }
@@ -925,6 +940,26 @@ mod tests {
         assert!((lost - dug[0] - dug[1]).abs() < 0.1 * (dug[0] + dug[1]), "{lost} kg lost, {} in the hole", dug[0] + dug[1]);
         // (The piece has the crown's foliage and leaf cards; what stands has none.)
         assert!(piece.foliage.bounds().is_some() && !piece.cards().is_empty() && standing.cards().is_empty());
+    }
+
+    /// A log cut again and again where others lie has a number each
+    /// time: that of the piece that left first. With none to be had but
+    /// those of pieces that lie there, it has none, and they keep theirs.
+    #[test]
+    fn numbers_of_pieces_that_left_are_used_again() {
+        let (lo, hi) = (DVec3::ZERO, DVec3::splat(100.0));
+        let now = Instant::now();
+        let all = |left: &dyn Fn(u8) -> Option<Instant>| -> Vec<Frame> {
+            (1..=crate::terrain::FRAMES).map(|number| Frame { number, pose: Pose::GROWN, foot: lo, lo, hi, of: key(&oak()), left: left(number) }).collect()
+        };
+        let mut full = all(&|_| None);
+        assert!(free(&mut full, lo, hi).is_none() && full.len() == crate::terrain::FRAMES as usize);
+        assert_eq!(free(&mut full, hi + 1.0, hi + 2.0), Some(1));
+        let mut some = all(&|n| (n == 5 || n == 9).then(|| now - std::time::Duration::from_secs(n as u64)));
+        assert_eq!(free(&mut some, lo, hi), Some(9));
+        assert!(!some.iter().any(|f| f.number == 9) && some.iter().any(|f| f.number == 5));
+        some.retain(|f| f.number != 2);
+        assert_eq!(free(&mut some, lo, hi), Some(2));
     }
 
     /// A piece that lies turned over far from where it grew, and a hole

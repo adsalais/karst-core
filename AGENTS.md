@@ -1837,8 +1837,10 @@ Update this list with each piece.
   it lies: from the world, it slid over the wood as it moved. Its cells
   say whose they are in their material's byte (`terrain::framed`), one
   of 14 numbers shared out so that two pieces whose boxes meet differ;
-  where none is free, or past the 48 pieces nearest, it is laid from
-  the world.
+  a piece that has left lets its own go to the next that needs one.
+  Where none is free it is laid from the world, and the way its bark
+  runs, kept as it grew, is turned as it lies (in land.rs, and
+  `axis_turned` in mesh.wgsl). Past the 128 pieces nearest it is wrong.
   What lies, and what still stands of a cut tree, is drawn from meshes
   baked of it as the baked trees' are, made on two threads once nothing
   has been cut for 2 s, and kept in the save: `lumber.rs`. The land has
