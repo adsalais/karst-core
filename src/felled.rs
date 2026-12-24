@@ -100,6 +100,12 @@ pub fn any() -> bool {
     ANY.load(Ordering::Relaxed)
 }
 
+/// Forgets every tree that was cut: a new game. (Its trunks lay on in the next one.)
+pub fn erase() {
+    ALL.write().unwrap().clear();
+    ANY.store(false, Ordering::Relaxed);
+}
+
 /// The record of a tree, if it has been cut.
 pub fn of(tree: &Standing) -> Option<Arc<Record>> {
     if !any() {
