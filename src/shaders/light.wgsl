@@ -347,7 +347,9 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         let rd = normalize(globals.forward.xyz + globals.right.xyz * across.x + globals.up.xyz * across.y);
         return vec4<f32>(struck(shown(exposure() * under_clouds(hazed(sky_seen(rd), rd, 1.0e9), rd, 1.0e9, fc.xy)), rd, -1.0), 1.0);
     }
-    let surface = textureLoad(facing, vec2<i32>(fc.xy), 0);
+    var surface = textureLoad(facing, vec2<i32>(fc.xy), 0);
+    let piece = u32(surface.w) / FACING_PIECE;
+    surface.w = f32(u32(surface.w) % FACING_PIECE);
     // The far land, whose mesh gives a place and nothing else
     // (`FAR_LAND`: mesh.rs): the way it faces is the octree's own
     // cell's at the place (`ground_under` in rays.wgsl). A mesh is not
@@ -543,7 +545,16 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     if (material == LAND || material == FAR_LAND) {
         material = ground_kind(base, here, at.xz, far * globals.up.w);
     }
-    let look = look_of(material, base, here, n, far, -at.xyz / far, far * globals.up.w, axis, select(woods_share(far), 1.0, ring >= WOODS_FROM));
+    // (Of a piece of a cut tree, from where it was as the tree grew, and turned as it then was: its bark and its leaves go with it.)
+    let frame = frame_of(piece, at.xyz, at.w);
+    var look: Look;
+    if (frame >= 0) {
+        let turn = globals.frames[frame].turn;
+        look = look_of(material, globals.frames[frame].foot.xyz, as_grown(frame, at.xyz), n * turn, far, -at.xyz / far * turn, far * globals.up.w, axis, 0.0);
+        look.normal = turn * look.normal;
+    } else {
+        look = look_of(material, base, here, n, far, -at.xyz / far, far * globals.up.w, axis, select(woods_share(far), 1.0, ring >= WOODS_FROM));
+    }
     // The sky's light: by the foliage over it.
     let here_whole = vec3<i32>(floor(here));
     let open = sky_light(at.xyz, base.xz + here_whole.xz, here.xz - vec2<f32>(here_whole.xz), cam_alt() + at.y);

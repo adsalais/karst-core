@@ -53,7 +53,7 @@ fn rays(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         let faces = textureLoad(facing, px, 0);
         let drawn = textureLoad(place, px, 0).w;
         // (A mass of foliage gets the sun whichever way it faces, as its leaves do: `MASS_SUN`.)
-        if (floor(drawn) == 0.0 || (dot(faces.xyz, globals.sun.xyz) <= 0.0 && !is_mass(drawn, u32(faces.w))) || sun_color().b <= 0.0) {
+        if (floor(drawn) == 0.0 || (dot(faces.xyz, globals.sun.xyz) <= 0.0 && !is_mass(drawn, (u32(faces.w) % FACING_PIECE))) || sun_color().b <= 0.0) {
             textureStore(light_out, mine, vec4<f32>(-1.0));
             textureStore(at_out, mine, vec4<f32>(0.0));
         } else {
@@ -68,8 +68,8 @@ fn rays(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         let drawn = textureLoad(place, px, 0);
         let at = vec4<f32>(drawn.xyz, floor(drawn.w));
         let faces = textureLoad(facing, px, 0);
-        let ray = sun_ray(at, faces.xyz, u32(faces.w));
+        let ray = sun_ray(at, faces.xyz, (u32(faces.w) % FACING_PIECE));
         textureStore(light_out, square, vec4<f32>(sun_reaching(ray), ray.leaves, ray.leaf_from, ray.needles));
-        textureStore(at_out, square, vec4<f32>(at.xyz, facing_word(faces.xyz, is_foliage(u32(faces.w)))));
+        textureStore(at_out, square, vec4<f32>(at.xyz, facing_word(faces.xyz, is_foliage((u32(faces.w) % FACING_PIECE)))));
     }
 }

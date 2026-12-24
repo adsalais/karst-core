@@ -366,7 +366,7 @@ impl Tree {
                 o = (1.0 - glam::Vec2::new(o.y.abs(), o.x.abs())) * glam::Vec2::new(if o.x < 0.0 { -1.0 } else { 1.0 }, if o.y < 0.0 { -1.0 } else { 1.0 });
             }
             let byte = |v: f32| ((v * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u32;
-            byte(middle / PLANE_REACH) | byte(o.x) << 8 | byte(o.y) << 16 | (cell.material as u32) << 24
+            byte(middle / PLANE_REACH) | byte(o.x) << 8 | byte(o.y) << 16 | (crate::terrain::unframed(cell.material) as u32) << 24
         }));
         out
     }

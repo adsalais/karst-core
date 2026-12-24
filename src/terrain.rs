@@ -52,9 +52,40 @@ pub const NEEDLES: u8 = 15;
 /// A juniper's: as `NEEDLES`, blue-grey.
 pub const JUNIPER: u8 = 36;
 
+/// What grows: a tree's bark and its foliage, of each kind.
+pub const GROWS: [u8; 13] = [BARK, BIRCH, PINE_BARK, GINKGO_BARK, CHERRY_BARK, LEAVES, BIRCH_LEAVES, GINKGO_LEAVES, MAPLE_LEAVES, CHERRY_LEAVES, FERN_LEAVES, NEEDLES, JUNIPER];
+
+/// How many frames a piece of a cut tree that lies can be told by (`framed`).
+pub const FRAMES: u8 = 14;
+
+/// `material`, of a piece of a cut tree that lies, whose frame is
+/// `frame` (from 1; 0: none, as it is). The look of bark and leaves is
+/// laid from the place in the world, and that of a piece from where the
+/// place was as the tree grew: laid from the world, it slid over a trunk
+/// that fell, and changed as it came to rest. A cell and a vertex have
+/// room for no more than their material, whose byte says both: from 64
+/// on, but for 128, which a vertex's signed byte does not tell from 129.
+pub fn framed(material: u8, frame: u8) -> u8 {
+    match GROWS.iter().position(|&m| m == material) {
+        Some(i) if frame > 0 => {
+            let n = (frame as usize - 1) * GROWS.len() + i;
+            (if n < 64 { 64 + n } else { 65 + n }) as u8
+        }
+        _ => material,
+    }
+}
+
+/// The material alone, of one that may be `framed`.
+pub fn unframed(material: u8) -> u8 {
+    match material {
+        0..64 => material,
+        _ => GROWS[(material as usize - if material < 128 { 64 } else { 65 }) % GROWS.len()],
+    }
+}
+
 /// Is it a tree's foliage?
 pub fn foliage(material: u8) -> bool {
-    matches!(material, LEAVES | BIRCH_LEAVES | GINKGO_LEAVES | MAPLE_LEAVES | CHERRY_LEAVES | FERN_LEAVES | NEEDLES | JUNIPER)
+    matches!(unframed(material), LEAVES | BIRCH_LEAVES | GINKGO_LEAVES | MAPLE_LEAVES | CHERRY_LEAVES | FERN_LEAVES | NEEDLES | JUNIPER)
 }
 
 pub fn hash3(x: i32, y: i32, z: i32, seed: u32) -> u32 {
@@ -338,4 +369,23 @@ pub fn clutter((x0, z0): (i32, i32), (x1, z1): (i32, i32), least: f32) -> Vec<Bo
 /// Is it needles, a fir's kind of foliage (kept all year, in a fir's sprays)?
 pub fn needles(material: u8) -> bool {
     matches!(material, NEEDLES | JUNIPER)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cell's byte gives back its material, whichever piece it is of, and is one a vertex's signed byte can hold.
+    #[test]
+    fn a_framed_material_is_told_back() {
+        let mut said = std::collections::HashSet::new();
+        for material in GROWS {
+            for frame in 0..=FRAMES {
+                let byte = framed(material, frame);
+                assert_eq!(unframed(byte), material);
+                assert!(byte != 128 && said.insert(byte));
+            }
+        }
+        assert_eq!(framed(ROCK, 3), ROCK);
+    }
 }

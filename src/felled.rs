@@ -39,6 +39,7 @@ use glam::{DVec3, Quat, Vec3};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock, Weak};
+use std::time::Instant;
 
 /// Wood and foliage, kg in a cubic cm: 700 and 4 kg in a cubic metre,
 /// a mass of foliage being mostly air (Karst's).
@@ -94,6 +95,58 @@ pub struct Piece {
     since: u64,
     /// Its shape's number, as it lies (`shape_of`).
     shape: u64,
+    /// By which number its cells say whose they are (`terrain::framed`), from 1; 0 if it has none: it lies as it grew, or all are taken round it.
+    pub frame: u8,
+}
+
+/// Where the look of a piece that lies is laid (`terrain::framed`): the
+/// box that is in and where that puts it. Two pieces whose boxes meet
+/// have two numbers, unless they lie as one piece did before it was cut.
+#[derive(Clone)]
+pub struct Frame {
+    pub number: u8,
+    pub pose: Pose,
+    pub foot: DVec3,
+    pub lo: DVec3,
+    pub hi: DVec3,
+    of: Key,
+    /// When it left, if it has: the land shows it a while yet.
+    left: Option<Instant>,
+}
+
+static FRAMES: Mutex<Vec<Frame>> = Mutex::new(Vec::new());
+
+/// How long the frame of a piece that has left is kept (s): longer than the land takes to be made again.
+const LEFT_FOR: f32 = 30.0;
+
+/// Gives the pieces of a record that lie their frames, those that have none, and says those there are.
+fn frame(record: &mut Record) {
+    let (of, foot) = (key(&record.tree), record.tree.foot());
+    let mut all = FRAMES.lock().unwrap();
+    all.retain(|f| f.left.is_none_or(|left| left.elapsed().as_secs_f32() < LEFT_FOR));
+    // (Those it had: they stay a while, and those that lie still are said again.)
+    all.iter_mut().filter(|f| f.of == of && f.left.is_none()).for_each(|f| f.left = Some(Instant::now()));
+    for piece in record.pieces.iter_mut().filter(|p| p.state == State::Lying && p.pose != Pose::GROWN) {
+        let (lo, hi) = (foot + piece.lo.as_dvec3(), foot + piece.hi.as_dvec3());
+        if piece.frame == 0 {
+            let same = |f: &Frame| f.of == of && f.pose == piece.pose;
+            let by = |f: &Frame| f.lo.cmple(hi).all() && f.hi.cmpge(lo).all();
+            let free = || (1..=crate::terrain::FRAMES).find(|&n| !all.iter().any(|f| f.number == n && by(f)));
+            piece.frame = all.iter().find(|f| same(f)).map(|f| f.number).or_else(free).unwrap_or(0);
+        }
+        if piece.frame > 0 {
+            all.retain(|f| !(f.of == of && f.number == piece.frame && f.pose == piece.pose && f.lo == lo && f.hi == hi));
+            all.push(Frame { number: piece.frame, pose: piece.pose, foot, lo, hi, of, left: None });
+        }
+    }
+}
+
+/// The frames of the pieces that lie nearest `eye`, no more than `most`.
+pub fn frames(eye: DVec3, most: usize) -> Vec<Frame> {
+    let mut near = FRAMES.lock().unwrap().clone();
+    near.sort_by_cached_key(|f| eye.distance_squared(eye.clamp(f.lo, f.hi)) as u64);
+    near.truncate(most);
+    near
 }
 
 /// What is known of one tree that has been cut.
@@ -150,6 +203,7 @@ pub fn any() -> bool {
 /// Forgets every tree that was cut: a new game, the save being erased. (Its trunks lay on in the next one.)
 pub fn erase() {
     ALL.write().unwrap().clear();
+    FRAMES.lock().unwrap().clear();
     FALLING.lock().unwrap().clear();
     ANY.store(0, Ordering::Relaxed);
 }
@@ -170,6 +224,9 @@ fn with<T>(lo: (f64, f64), hi: (f64, f64), ask: impl Fn(&mut dyn Iterator<Item =
             // (The save's after the world's: of a tree in both, the player's.)
             let read: HashMap<Key, Record> = store::cut_trees(region).iter().filter_map(|bytes| from_bytes(bytes)).map(|record| (key(&record.tree), record)).collect();
             let mut falling = FALLING.lock().unwrap();
+            // (In one order: those that find their frames taken are the same each time.)
+            let mut read: Vec<(Key, Record)> = read.into_iter().collect();
+            read.sort_by_key(|read| read.0);
             read.into_iter().map(|(key, mut record)| {
                 for (k, piece) in record.pieces.iter_mut().enumerate().filter(|(_, piece)| piece.state == State::Moving) {
                     // (Where it was let go of, till it falls again.)
@@ -177,6 +234,7 @@ fn with<T>(lo: (f64, f64), hi: (f64, f64), ask: impl Fn(&mut dyn Iterator<Item =
                     piece.lay(&record.tree, None);
                     falling.push((record.tree, k));
                 }
+                frame(&mut record);
                 (key, Arc::new(record))
             }).collect()
         });
@@ -195,10 +253,11 @@ pub fn of(tree: &Standing) -> Option<Arc<Record>> {
     ALL.read().unwrap().get(&region(tree.x, tree.z))?.get(&key).cloned()
 }
 
-fn keep(record: Record) -> Arc<Record> {
-    let record = Arc::new(record);
+fn keep(mut record: Record) -> Arc<Record> {
     let (region, key, foot) = (region(record.tree.x, record.tree.z), key(&record.tree), (record.tree.x, record.tree.z));
-    with(foot, foot, |_| ());
+    with((foot.0 - STRAYS, foot.1 - STRAYS), (foot.0 + STRAYS, foot.1 + STRAYS), |_| ());
+    frame(&mut record);
+    let record = Arc::new(record);
     ALL.write().unwrap().entry(region).or_default().insert(key, record.clone());
     KEPT.fetch_add(1, Ordering::Relaxed);
     ANY.store(2, Ordering::Relaxed);
@@ -224,6 +283,7 @@ pub fn forget_far(eye: DVec3, far: f64, kept: u64) {
     if self::kept() == kept {
         let off = |at: i32, eye: f64| (at as f64 * SIDE - eye).max(eye - (at + 1) as f64 * SIDE);
         all.retain(|&(x, z), _| off(x, eye.x).max(off(z, eye.z)) <= far + STRAYS);
+        FRAMES.lock().unwrap().retain(|f| all.contains_key(&region(f.foot.x, f.foot.z)));
     }
 }
 
@@ -385,7 +445,7 @@ impl Piece {
     fn new(tree: &Standing, stretches: Vec<Stretch>, holes: Vec<(Vec3, f32)>, pose: Pose) -> Piece {
         let mass = weight(&grown(tree, &stretches, &holes, false));
         let state = if mass < LEAST { State::Gone } else { State::Lying };
-        Piece { state, pose, mass, stretches, holes, lo: Vec3::ZERO, hi: Vec3::ZERO, since: 0, shape: new_shape() }
+        Piece { state, pose, mass, stretches, holes, lo: Vec3::ZERO, hi: Vec3::ZERO, since: 0, shape: new_shape(), frame: 0 }
     }
 
     /// What it is, as it grew (from its tree's foot), with its leaf cards.
@@ -403,7 +463,7 @@ impl Piece {
 
     /// It lies where its pose puts it from now on: as `lying`, if that is made already, with its leaf cards.
     fn lay(&mut self, tree: &Standing, lying: Option<Arc<Skeleton>>) {
-        self.shape = new_shape();
+        (self.shape, self.frame) = (new_shape(), 0);
         if let Some(made) = lying {
             shape_of((self.shape, true), || made);
         }
@@ -620,6 +680,8 @@ fn to_bytes(record: &Record) -> Vec<u8> {
         numbers.for_each(|v| out.extend(v.to_le_bytes()));
         wood(&mut out, &p.stretches, &p.holes);
     }
+    // (Last, and not there in a save from before there were any.)
+    out.extend(record.pieces.iter().map(|p| p.frame));
     out
 }
 
@@ -669,7 +731,13 @@ fn from_bytes(bytes: &[u8]) -> Option<Record> {
         let rot = Quat::from_xyzw(part(rest)?, part(rest)?, part(rest)?, part(rest)?);
         let (shift, lo, hi, mass) = (place(rest)?, place(rest)?, place(rest)?, part(rest)?);
         let (stretches, holes) = wood(rest, parts)?;
-        pieces.push(Piece { state: [State::Lying, State::Moving, State::Gone][(state as usize).min(2)], pose: Pose { rot, shift }, mass, stretches, holes, lo, hi, since, shape: new_shape() });
+        pieces.push(Piece { state: [State::Lying, State::Moving, State::Gone][(state as usize).min(2)], pose: Pose { rot, shift }, mass, stretches, holes, lo, hi, since, shape: new_shape(), frame: 0 });
+    }
+    // (None at all in a save from before there were any.)
+    if !rest.is_empty() {
+        for p in &mut pieces {
+            p.frame = take::<1>(rest)?[0].min(crate::terrain::FRAMES);
+        }
     }
     Some(Record { tree, held, holes, shape: new_shape(), pieces })
 }

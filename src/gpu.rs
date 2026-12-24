@@ -114,17 +114,42 @@ struct Globals {
     rays: [i32; 4],
     before: [[f32; 4]; 4],
     moved: [f32; 4],
-    bodies: [Pose; BODIES],
+    frames: [Frame; BODIES + LYING],
     first: [[f32; 4]; 2],
 }
 
-/// How many pieces of cut trees can be on their way down at once (fall.rs): each has its pose in `Globals.bodies`.
+/// How many pieces of cut trees can be on their way down at once (fall.rs): each has its pose in `Globals.frames`.
 pub const BODIES: usize = 8;
 
-/// How a piece on its way down is turned about the foot of the tree it
-/// grew on: the columns of the turn (`Globals.bodies`, a `mat3x3` in the
-/// shaders). Where it has got to is in its `Instance`.
-pub type Pose = [[f32; 4]; 3];
+/// How many of the pieces that lie have their frame told (`felled::frames`): the nearest. The look of one further off is laid from the world.
+pub const LYING: usize = 48;
+
+/// Where a piece of a cut tree is against where it grew
+/// (`Globals.frames`), which its look is laid by (`terrain::framed`):
+/// first those on their way down, each at its slot, then those that lie.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Pod, Zeroable)]
+pub struct Frame {
+    /// How it is turned about the foot of the tree it grew on: a `mat3x3` in the shaders.
+    turn: [[f32; 4]; 3],
+    /// Where that foot's whole cm has got to, from the eye (cm); then the number its cells tell it by, 0 for one on its way down, or none.
+    at: [f32; 4],
+    /// Where the foot was, in whole cm.
+    foot: [i32; 4],
+    /// The box a piece that lies is in, from the eye (cm).
+    lo: [f32; 4],
+    hi: [f32; 4],
+}
+
+impl Frame {
+    pub fn new(eye: DVec3, foot: DVec3, pose: crate::felled::Pose, number: u8, (lo, hi): (DVec3, DVec3)) -> Frame {
+        let (whole, turn) = (foot.floor(), glam::Mat3::from_quat(pose.rot));
+        let at = (foot - eye + pose.shift.as_dvec3()).as_vec3() - turn * (foot - whole).as_vec3();
+        let whole = whole.as_ivec3();
+        let from_eye = |p: DVec3| (p - eye).as_vec3().extend(0.0).to_array();
+        Frame { turn: [turn.x_axis, turn.y_axis, turn.z_axis].map(|a| a.extend(0.0).to_array()), at: at.extend(number as f32).to_array(), foot: [whole.x, whole.y, whole.z, 0], lo: from_eye(lo), hi: from_eye(hi) }
+    }
+}
 
 /// A piece of a cut tree on its way down (fall.rs), on the graphics
 /// card: of each level as far as it is a mesh (`bake::meshes_of`), its
@@ -336,9 +361,9 @@ pub struct View {
     pub ground: Option<u8>,
     /// The pieces of cut trees on their way down: of each its number
     /// (`Renderer::add_loose`), the level drawn, and where it is (its
-    /// `ring.w` 4 and up: which of `bodies` turns it).
+    /// `ring.w` 4 and up: which of `frames` turns it).
     pub loose: Vec<(usize, usize, Instance)>,
-    pub bodies: [Pose; BODIES],
+    pub frames: [Frame; BODIES + LYING],
     /// The box in which the land already shows what a hole left, from the eye (cm): `fs_loose` in mesh.wgsl.
     pub first: [[f32; 4]; 2],
     /// Round each of them: its middle from the eye (cm), and how far it reaches from it (0: none). taa.wgsl.
@@ -827,6 +852,12 @@ impl Renderer {
             ("FOLIAGE_CELL: f32", format!("{:?}", crate::trees::FOLIAGE_CELL)),
             ("NEAR_COARSER: u32", format!("{}u", crate::trees::NEAR_COARSER)),
             ("BODIES: u32", format!("{BODIES}u")),
+            // (What a pixel says it is made of: the material, and over it the piece it is of. Whole numbers to 2048 are exact there.)
+            ("FACING_PIECE: u32", "64u".to_string()),
+            ("LYING: u32", format!("{LYING}u")),
+            ("FRAMES: u32", format!("{}u", crate::terrain::FRAMES)),
+            ("GROWS_COUNT: u32", format!("{}u", crate::terrain::GROWS.len())),
+            ("GROWS: array<u32, GROWS_COUNT>", format!("array<u32, GROWS_COUNT>({})", crate::terrain::GROWS.map(|m| format!("{m}u")).join(", "))),
             ("PIXELS: f32", format!("{:?}", crate::trees::PIXELS)),
             ("LEAF_CARD: f32", format!("{:?}", crate::trees::CARD)),
             ("CARD_OUT: f32", format!("{:?}", crate::trees::CARD_OUT)),
@@ -1518,7 +1549,7 @@ impl Renderer {
             rays: [rays_apart[0] as i32, rays_apart[1] as i32, self.rays_layer as i32, 0],
             before: self.rays_before.map_or(Mat4::IDENTITY, |(then, _)| then).to_cols_array_2d(),
             moved: self.rays_before.map_or([0.0; 4], |(_, eye)| (view.eye - eye).as_vec3().extend(1.0).to_array()),
-            bodies: view.bodies,
+            frames: view.frames,
             first: view.first,
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));

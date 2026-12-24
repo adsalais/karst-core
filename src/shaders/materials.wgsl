@@ -504,7 +504,8 @@ fn surface_detail(r: Recipe, base: vec3<i32>, local: vec3<f32>, pixel: f32) -> v
 // way. A turned place is not exact far from the world's origin, so the
 // world is taken in cubes of BARK_WRAP cm: where a tree crosses a side of
 // one, its bark has a seam, as it has where one part ends and the next
-// begins.
+// begins. (Of a piece of a cut tree, from the place it had as the tree
+// grew: `as_grown`. By where it was, the pattern slid over a trunk that fell.)
 const BARK_WRAP: i32 = 4096;
 const BARK_TILES: vec3<f32> = vec3<f32>(34.0, 272.0, 34.0);
 const BARK_FINE: vec3<f32> = vec3<f32>(9.0, 54.0, 9.0);

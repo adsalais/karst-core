@@ -268,6 +268,11 @@ pub struct Skeleton {
     turns: std::sync::OnceLock<Vec<f32>>,
     /// Where it was cut, if it is what a cut left of a tree (`of`).
     cuts: Cuts,
+    /// The way each part's bark runs (`axis_code`), if it is what
+    /// became of another tree: as that tree has it (`grain`). Worked out
+    /// again from the parts that are left, or as they lie, it was another
+    /// for some, and their bark changed when the tree was cut.
+    grain: Vec<u8>,
 }
 
 /// Where a tree was cut (felled.rs): what is left of it is its parts
@@ -1477,7 +1482,7 @@ pub fn grow(species: Species, seed: u32, age: f32) -> Skeleton {
     let sideways = |p: Vec3| p.x.abs().max(p.z.abs());
     let wood = g.parts.iter().map(|p| sideways(p.a).max(sideways(p.b)) + p.ra.max(p.rb)).fold(0.0, f32::max);
     let spread = foliage.bounds().map_or(wood, |(lo, hi)| wood.max(sideways(lo)).max(sideways(hi)));
-    Skeleton { foliage, parts: g.parts, height, spread, girth, leaf: species.leaf(), bark: species.bark(), cards: std::sync::OnceLock::new(), turns: Default::default(), cuts: Cuts::default() }
+    Skeleton { foliage, parts: g.parts, height, spread, girth, leaf: species.leaf(), bark: species.bark(), cards: std::sync::OnceLock::new(), turns: Default::default(), cuts: Cuts::default(), grain: Vec::new() }
 }
 
 impl Skeleton {
@@ -1736,6 +1741,11 @@ impl Skeleton {
             }
             while let Some(k) = up.pop() {
                 let p = &self.parts[k];
+                // (A root's by how it lies on the ground.)
+                if p.order != ROOT && let Some(&code) = self.grain.get(k) {
+                    bark[k] = code;
+                    continue;
+                }
                 let kept = p.parent.map(|parent| bark[parent as usize]).filter(|&code| axis_of(code).dot(way(p)).abs() > SAME_BARK);
                 bark[k] = kept.unwrap_or_else(|| axis_code(way(p)));
             }
@@ -1842,7 +1852,24 @@ impl Skeleton {
         let parts = self.parts.iter().map(|p| Part { a: turned(p.a, turn), b: turned(p.b, turn), leaves: p.leaves.map(mass), ..*p }).collect();
         let foliage = Foliage { turn, ..Foliage::new(self.foliage.masses.iter().copied().map(mass).collect(), self.foliage.seed) };
         let cards: Vec<Card> = self.cards().iter().map(|c| Card { foot: turned(c.foot, turn), along: turned(c.along, turn), across: turned(c.across, turn), normal: turned(c.normal, turn), ..*c }).collect();
-        Skeleton { parts, foliage, cards: cards.into(), height: self.height, spread: self.spread, girth: self.girth, leaf: self.leaf, bark: self.bark, turns: Default::default(), cuts: Cuts::default() }
+        // (As the shader turns it, `axis_turned` in mesh.wgsl.)
+        let grain = self.grain().into_iter().map(|code| axis_code(turned(axis_of(code), turn))).collect();
+        Skeleton { parts, foliage, cards: cards.into(), height: self.height, spread: self.spread, girth: self.girth, leaf: self.leaf, bark: self.bark, turns: Default::default(), cuts: Cuts::default(), grain }
+    }
+
+    /// The way each part's bark runs: its parent's, while it runs within `SAME_BARK` of that, and else its own (see `sticks`).
+    fn grain(&self) -> Vec<u8> {
+        if !self.grain.is_empty() {
+            return self.grain.clone();
+        }
+        let mut grain: Vec<u8> = Vec::with_capacity(self.parts.len());
+        for p in &self.parts {
+            let way = (p.b - p.a).normalize_or_zero();
+            // (A part comes after the one it grows from.)
+            let kept = p.parent.map(|parent| grain[parent as usize]).filter(|&code| axis_of(code).dot(way).abs() > SAME_BARK);
+            grain.push(kept.unwrap_or_else(|| axis_code(way)));
+        }
+        grain
     }
 
     /// Stretches of its parts as a tree of their own (felled.rs): each
@@ -1861,6 +1888,7 @@ impl Skeleton {
         // (Of each part of the tree: its stretches here, and their numbers in the new tree.)
         let mut made: std::collections::HashMap<u32, Vec<(f32, f32, u32)>> = std::collections::HashMap::new();
         let mut parts = Vec::with_capacity(stretches.len());
+        let (all_grain, mut grain) = (self.grain(), Vec::with_capacity(stretches.len()));
         // (The parts that are here from their start; and of each part, the one that goes on from its end.)
         let started: std::collections::HashSet<u32> = stretches.iter().filter(|s| s.1 == 0.0).map(|s| s.0).collect();
         let mut goes_on = std::collections::HashMap::new();
@@ -1887,6 +1915,7 @@ impl Skeleton {
             }
             made.entry(id).or_default().push((from, to, parts.len() as u32));
             parts.push(Part { parent, a: at(from), b: at(to), ra: radius(from), rb: radius(to), order: part.order, leaves });
+            grain.push(all_grain[id as usize]);
         }
         let all = if leafy { self.cards() } else { &[] };
         let cards: Vec<Card> = all.iter().filter_map(|c| {
@@ -1899,7 +1928,7 @@ impl Skeleton {
         // (As thick at the foot as the whole tree: its roots are laid on the ground by that, `wood_on`. By the thickest part
         // left, every root of a stump moved a little when the tree was cut, and only the chunks near the cut were made
         // again: there were holes in the roots along the chunks' sides, white dots with the sky in them.)
-        Skeleton { girth: self.girth, ..Skeleton::from_parts(parts, foliage, cards, self.leaf, self.bark, Cuts { holes, ends }) }
+        Skeleton { girth: self.girth, grain, ..Skeleton::from_parts(parts, foliage, cards, self.leaf, self.bark, Cuts { holes, ends }) }
     }
 
     /// The tree turned by `rot` about its foot, then moved by `shift`
@@ -1913,7 +1942,8 @@ impl Skeleton {
         let cards = self.cards().iter().map(|c| Card { foot: at(c.foot), along: rot * c.along, across: rot * c.across, normal: rot * c.normal, ..*c }).collect();
         let foliage = Foliage::new(self.foliage.masses.iter().copied().map(mass).collect(), self.foliage.seed);
         let cuts = Cuts { holes: self.cuts.holes.iter().map(|&(p, r)| (at(p), r)).collect(), ends: self.cuts.ends.iter().map(|&(part, p, out)| (part, at(p), rot * out)).collect() };
-        Skeleton::from_parts(parts, foliage, cards, self.leaf, self.bark, cuts)
+        // (Its bark runs the way it grew: that is where its look is laid, `terrain::framed`.)
+        Skeleton { grain: self.grain(), ..Skeleton::from_parts(parts, foliage, cards, self.leaf, self.bark, cuts) }
     }
 
     /// Whether anything was cut off part `i`.
@@ -1926,9 +1956,10 @@ impl Skeleton {
         let which: Vec<usize> = (0..self.parts.len()).filter(|&i| self.parts[i].order != ROOT && self.is_cut(i)).collect();
         let new = |part: u32| which.iter().position(|&i| i == part as usize).map(|new| new as u32);
         let ends = self.cuts.ends.iter().filter_map(|&(part, at, out)| Some((new(part)?, at, out))).collect();
-        // (Each a part of its own: the way its bark runs is worked out from it alone, a hair off its parent's at the most.)
         let parts: Vec<Part> = which.iter().map(|&i| Part { parent: None, leaves: None, ..self.parts[i] }).collect();
-        (!parts.is_empty()).then(|| Skeleton::from_parts(parts, Foliage::new(Vec::new(), self.foliage.seed), Vec::new(), self.leaf, self.bark, Cuts { holes: self.cuts.holes.clone(), ends }))
+        let all = self.grain();
+        let grain = which.iter().map(|&i| all[i]).collect();
+        (!parts.is_empty()).then(|| Skeleton { grain, ..Skeleton::from_parts(parts, Foliage::new(Vec::new(), self.foliage.seed), Vec::new(), self.leaf, self.bark, Cuts { holes: self.cuts.holes.clone(), ends }) })
     }
 
     /// Places in the wood of part `i`, all through it, that no hole has: what is left of it, and how much of it that is.
@@ -1968,7 +1999,7 @@ impl Skeleton {
         let top = parts.iter().map(|p| p.a.y.max(p.b.y) + p.ra.max(p.rb)).fold(0.0, f32::max);
         let height = foliage.bounds().map_or(top, |(_, hi)| top.max(hi.y));
         let girth = parts.iter().map(|p| p.ra).fold(0.0, f32::max);
-        Skeleton { parts, height, spread, girth, foliage, leaf, bark, cards: cards.into(), turns: Default::default(), cuts }
+        Skeleton { parts, height, spread, girth, foliage, leaf, bark, cards: cards.into(), turns: Default::default(), cuts, grain: Vec::new() }
     }
 
     /// The chunks of ring `l` that the tree is in, its foot at `foot`
