@@ -1446,9 +1446,17 @@ Update this list with each piece.
   it. What the streamer wants it takes from the cache, which makes
   what it has not. Leaving a cube behind only takes it off the
   graphics card: walking back, it is sent again and nothing is made.
-  When the cache holds more than its room (`--cache`, MB; 3000) the
-  cubes furthest from the camera are forgotten, never those a level
-  may be showing. The pictures are the same to the pixel (the start
+  When the cache holds more than its room (`--cache`, MB; 1000) the
+  cubes past what their level shows are forgotten, the furthest first,
+  then those shown that nothing is about to read (`idle` in stream.rs):
+  what is shown is on the graphics card, and only what is made next to a
+  cube, or in a finer ring over it, reads it again. What is about to be
+  read stays, and may be more than the room. With rings 40 wide,
+  flying 120 m out and back at 6 m/s, the program takes 3.3 GB at most
+  for 4.9 when those shown were all kept (1.5 to 1.8 GB in the cache
+  for 3.5 to 3.9), and loading there and cutting trees 4.2 GB for 6.2,
+  as fast; on the flight the longest frame 38 and 41 ms for 38 and 35, and no
+  coarser chunk seen in place of finer ones either way. The pictures are the same to the pixel (the start
   view, 25 trees, frames not blended). Walking 40 m at 6 m/s and back
   the same way (`--run 6 --metres 40 --back`): on bare land 12 chunks
   made of 5 464 asked for on the way back, for 5 577 of 5 577 on the

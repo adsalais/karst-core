@@ -182,6 +182,8 @@ struct Cache {
     room: usize,
     /// The bytes it held when it was last trimmed.
     settled: std::sync::atomic::AtomicUsize,
+    /// The rings it then forgot nothing inside of, as they were still loading (a bit each).
+    left_alone: std::sync::atomic::AtomicUsize,
     /// How many cubes were asked for, and how many of them had to be made.
     asked: std::sync::atomic::AtomicUsize,
     made: std::sync::atomic::AtomicUsize,
@@ -214,6 +216,27 @@ fn reach((l, cx, cy, cz): Place, before: bool) -> (IVec3, IVec3) {
     ((c - before as i32) * size - cell, (c + 1) * size + cell)
 }
 
+/// How far from the camera (cm) what the program asks for of what is
+/// where is kept ready (`Streamer::distance`): all round one who walks.
+/// (Where a click is aimed is asked as far as 60 m, and made if need be.)
+const ASKED: f64 = 1000.0;
+
+/// How far from the camera (cm) the cubes of ring `l` are read: where the program asks, and where a finer ring makes its surface from them.
+fn read_within(l: usize) -> f64 {
+    (0..l).filter(|&m| m + mesh::coarser(m) == l).map(rings::reach_cm).fold(ASKED, f64::max)
+}
+
+/// How far the camera has to go (cm) before a cube is read, if it is one
+/// its ring shows: until the cubes read round the camera (`inner`,
+/// `read_within`) reach it, or the ring's edge, where new ones are made
+/// next to it. Three chunks are left on each side: a ring reaches by
+/// pairs of chunks, and loads one further than it shows.
+fn idle(&(l, cx, cy, cz): &Place, eye: DVec3, inner: f64) -> f64 {
+    let size = rings::chunk_size(l) as f64;
+    let far = ((DVec3::new(cx as f64, cy as f64, cz as f64) + 0.5) * size - eye).length();
+    (far - inner).min(rings::reach_cm(l) - far) - 3.0 * size
+}
+
 /// Whether a chunk is of those shown first (`Streamer::first`).
 fn first_shown(first: &Option<(usize, IVec3, IVec3)>, (l, cx, cy, cz): Place) -> bool {
     first.is_some_and(|(ring, lo, hi)| {
@@ -230,7 +253,7 @@ fn reach_of_column((l, cx, cz): Key) -> (IVec3, IVec3) {
 
 impl Cache {
     fn new(room: usize, wooded: bool) -> Cache {
-        Cache { cubes: Mutex::default(), columns: Mutex::default(), lands: Mutex::default(), making: Mutex::default(), bytes: 0.into(), room, settled: 0.into(), asked: 0.into(), made: 0.into(), edits: RwLock::default(), wooded }
+        Cache { cubes: Mutex::default(), columns: Mutex::default(), lands: Mutex::default(), making: Mutex::default(), bytes: 0.into(), room, settled: 0.into(), left_alone: 0.into(), asked: 0.into(), made: 0.into(), edits: RwLock::default(), wooded }
     }
 
     /// Whether a change by hand has reached the box from `lo` to `hi`,
@@ -405,19 +428,36 @@ impl Cache {
         *counted = (0, true);
     }
 
-    /// Forgets the cubes furthest from `eye`, if there are more than
-    /// there is room for, down to nine tenths of the room. But none
-    /// that its level may be showing or meshing from: with room for less
-    /// than the view takes, what was in view was forgotten and made again, over and
-    /// over (among 25 trees with room for 1200 MB, a coarser chunk was
-    /// seen in 40 frames of a 40 m walk for 9). The cache then holds
-    /// more than its room.
-    fn trim(&self, eye: DVec3) {
+    /// Forgets cubes, if there are more than there is room for, down to
+    /// nine tenths of the room: first those past what their level may be
+    /// showing, the furthest from `eye`; then those inside it that
+    /// nothing is about to read (`idle`), the longest idle first.
+    ///
+    /// What is shown is on the graphics card: a cube is read again only
+    /// to make what is next to it, or in a finer ring over it, and is
+    /// made again if it is not there. (Those inside were never forgotten:
+    /// with rings 40 wide they were 4.7 GB, whatever the room, of the
+    /// program's 5.7. And by how far they are alone, what was about to be
+    /// read was forgotten and made again, over and over: among 25 trees
+    /// with room for 1200 MB, a coarser chunk was seen in 40 frames of a
+    /// 40 m walk for 9.)
+    ///
+    /// `asked`: the columns still to come. Inside a ring that waits for
+    /// any, nothing is forgotten until they are there: those next to
+    /// them read it. (A load with rings 40 wide took 34.6 s for 28.5.)
+    fn trim(&self, eye: DVec3, asked: &HashSet<Key>) {
         use std::sync::atomic::Ordering::Relaxed;
         // (Not gone through again until it has grown by a twentieth of its room since it last was.)
-        if self.bytes.load(Relaxed) <= self.room.max(self.settled.load(Relaxed) + self.room / 20) {
+        // (Or a ring that was left alone has all its columns.)
+        let bytes = self.bytes.load(Relaxed);
+        if bytes <= self.room {
             return;
         }
+        let waits = asked.iter().fold(0, |rings: usize, key| rings | 1 << key.0);
+        if bytes <= self.settled.load(Relaxed) + self.room / 20 && self.left_alone.load(Relaxed) & !waits == 0 {
+            return;
+        }
+        let mut left_alone = 0;
         let mut cubes = self.cubes.lock().unwrap();
         // (How far past what its ring may be using.)
         let far = |&(l, cx, cy, cz): &Place| {
@@ -432,10 +472,26 @@ impl Cache {
             }
             self.forget(&cubes.remove(&place).unwrap());
         }
+        if self.bytes.load(Relaxed) > self.room / 10 * 9 {
+            let inner: [f64; RINGS] = std::array::from_fn(read_within);
+            let mut all: Vec<(f64, Place)> = cubes.keys().map(|place| (idle(place, eye, inner[place.0]), *place)).filter(|(idle, _)| *idle > 0.0).collect();
+            all.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+            for (_, place) in all {
+                if waits >> place.0 & 1 != 0 {
+                    left_alone |= 1 << place.0;
+                    continue;
+                }
+                if self.bytes.load(Relaxed) <= self.room / 10 * 9 {
+                    break;
+                }
+                self.forget(&cubes.remove(&place).unwrap());
+            }
+        }
         // (And the columns none of whose cubes are left: what they say is worked out again.)
         let left: HashSet<Key> = cubes.keys().map(|&(l, cx, _, cz)| (l, cx, cz)).collect();
         self.columns.lock().unwrap().retain(|&(l, cx, cz), _| left.contains(&(l, cx, cz)) || rings::kept(l, cx, cz, eye) || rings::kept(l, cx + 1, cz + 1, eye));
         self.settled.store(self.bytes.load(Relaxed), Relaxed);
+        self.left_alone.store(left_alone, Relaxed);
     }
 }
 
@@ -1088,8 +1144,8 @@ impl Streamer {
         }
         drop(queue);
         shared.wake.notify_all();
-        shared.cache.trim(eye);
-        shared.wooded.trim(eye);
+        shared.cache.trim(eye, asked);
+        shared.wooded.trim(eye, asked);
     }
 
     /// Takes in the columns the threads have made, for at most `budget`,
@@ -1476,7 +1532,11 @@ impl Streamer {
             if chunk.y >= column.first + column.count {
                 return Some(rings::cell(l) as f32);
             }
-            let cube = self.shared.cache.cubes.lock().unwrap().get(&(l, chunk.x, chunk.y, chunk.z)).cloned()?;
+            let place = (l, chunk.x, chunk.y, chunk.z);
+            let there = self.shared.cache.cubes.lock().unwrap().get(&place).cloned();
+            // (One that is shown and that the cache has forgotten, `Cache::trim`: made again. A coarser ring's would put a hole some cm off where it is aimed.)
+            let shown = || self.columns.get(&(l, chunk.x, chunk.z)).is_some_and(|stored| stored.chunks.contains_key(&chunk.y));
+            let cube = there.or_else(|| shown().then(|| self.shared.cache.made(&column, place)).flatten())?;
             let in_chunk = ((p - chunk.as_dvec3() * size) / rings::cell(l) as f64).as_vec3();
             Some(cube.made.get()?.voxels.distance(in_chunk) * rings::cell(l) as f32)
         })
@@ -1817,6 +1877,18 @@ impl Drop for Streamer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Inside a ring the cubes halfway out are idle; those round the
+    /// camera, which finer rings are made from, and those at the ring's
+    /// edge, which new ones are made next to, are not.
+    #[test]
+    fn what_is_about_to_be_read_is_not_idle() {
+        let l = RINGS - 1;
+        let (size, inner, edge) = (rings::chunk_size(l) as f64, read_within(l), rings::reach_cm(l));
+        let at = |far: f64| idle(&(l, (far / size).floor() as i32, 0, 0), DVec3::ZERO, inner);
+        assert!(inner < edge && at(0.5 * inner) <= 0.0 && at(inner + size) <= 0.0 && at(edge - size) <= 0.0 && at(edge + size) <= 0.0);
+        assert!(edge - inner < 8.0 * size || at(0.5 * (inner + edge)) > 0.0);
+    }
 
     /// `marks`, a column at a time, says what is said of one chunk at a
     /// time by going up and down the tree: a chunk is drawn if all the
