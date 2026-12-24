@@ -609,21 +609,31 @@ fn masses(tree: &Arc<Skeleton>, l: usize) -> Surface {
 
 /// The levels in which a cut is drawn as it is (cells of 2 to 8 cm); further off the wood is whole tubes.
 const CARVED_TO: usize = 3;
+/// See `carved`.
+const CARVED_ERROR: f32 = 0.1;
 
 /// The wood of the parts of a tree that something was cut off
 /// (`Skeleton::cut_parts`), as it is left: a tube has no holes. Told
 /// as the tubes are, each vertex as a place `UNDER` it and how far out
-/// of that it is.
-fn carved(tree: &Skeleton, l: usize) -> (Vec<WoodVertex>, Vec<u32>) {
+/// of that it is. `simpler`: with fewer triangles, no further from
+/// that than `CARVED_ERROR` of a cell.
+fn carved(tree: &Skeleton, l: usize, simpler: bool) -> (Vec<WoodVertex>, Vec<u32>) {
     const UNDER: f32 = 20.0;
     let Some(cut) = tree.cut_parts().map(Arc::new) else { return Default::default() };
     let ((lo, hi), out) = (crate::felled::reach(&cut), 2.0 * rings::cell(l) as f32);
     let surface = surface(&cut, l, lo - out, hi + out, true);
-    let verts = surface.pos.iter().zip(&surface.normal).zip(&surface.of).map(|((&p, &n), &(bark, axis))| {
+    let (kept, idx) = if simpler {
+        let mut simpler = Simpler::new(&surface);
+        simpler.to((CARVED_ERROR * rings::cell(l) as f32) as f64);
+        simpler.left()
+    } else {
+        ((0..surface.pos.len() as u32).collect(), surface.tris.iter().flatten().copied().collect())
+    };
+    let verts = kept.iter().map(|&v| (surface.pos[v as usize], surface.normal[v as usize], surface.of[v as usize])).map(|(p, n, (bark, axis))| {
         let n = (n * 127.0).round();
         WoodVertex { pos: (p - n.normalize_or(Vec3::Y) * UNDER).to_array(), normal: [n.x as i8, n.y as i8, n.z as i8, bark as i8], extra: [axis, 0, 0, 0], radius: UNDER }
     }).collect();
-    (verts, surface.tris.into_iter().flatten().collect())
+    (verts, idx)
 }
 
 /// The surface of a tree's wood, or of its masses of foliage, in the cells of level `l`, in the box from `lo` to `hi`: see `masses`.
@@ -685,6 +695,8 @@ struct Simpler {
     /// The planes summed (ten numbers of a symmetric matrix of four), and their weights.
     planes: Vec<[f64; 10]>,
     weight: Vec<f64>,
+    /// What each is of: one becomes no other's of something else.
+    made: Vec<u8>,
     tris: Vec<[u32; 3]>,
     /// The triangles each vertex is a corner of (some of them gone: `tris` says).
     of: Vec<Vec<u32>>,
@@ -712,7 +724,7 @@ impl Simpler {
                 of[v as usize].push(t as u32);
             }
         }
-        let mut simpler = Simpler { version: vec![0; pos.len()], gone: vec![false; pos.len()], pos, planes, weight, tris: surface.tris.clone(), of, heap: BinaryHeap::new() };
+        let mut simpler = Simpler { version: vec![0; pos.len()], gone: vec![false; pos.len()], pos, planes, weight, made: surface.of.iter().map(|of| of.0).collect(), tris: surface.tris.clone(), of, heap: BinaryHeap::new() };
         for v in 0..simpler.pos.len() as u32 {
             simpler.weigh(v);
         }
@@ -738,6 +750,9 @@ impl Simpler {
     /// Weighs the joinings of `v` with each vertex beside it, either way.
     fn weigh(&mut self, v: u32) {
         for other in self.beside(v) {
+            if self.made[v as usize] != self.made[other as usize] {
+                continue;
+            }
             for (u, v) in [(v, other), (other, v)] {
                 self.heap.push(std::cmp::Reverse((self.cost(u, v).to_bits(), u, v, self.version[u as usize], self.version[v as usize])));
             }
@@ -1061,13 +1076,7 @@ pub fn meshes(tree: &Arc<Skeleton>, last: usize) -> (Vec<Meshes>, (Vec<Vec3>, Ve
     // (The masses' surface a level is made from, the level whose cells it is of, and what is left of it.)
     let mut from: Option<(usize, Surface, Simpler)> = None;
     for l in 1..=last {
-        let mut wood = tubes(tree, l);
-        if l <= CARVED_TO {
-            let (verts, idx) = carved(tree, l);
-            let first = wood.0.len() as u32;
-            wood.0.extend(verts);
-            wood.1.extend(idx.into_iter().map(|i| first + i));
-        }
+        let wood = wood_of(tree, l, false);
         let cards = if l <= MASS_FROM { cards(tree, l) } else { Default::default() };
         let mut mass = (Vec::new(), Vec::new());
         if l >= MASS_FROM {
@@ -1103,6 +1112,57 @@ pub fn meshes(tree: &Arc<Skeleton>, last: usize) -> (Vec<Meshes>, (Vec<Vec3>, Ve
 pub fn meshes_of(tree: &Arc<Skeleton>, near: bool) -> Vec<Meshes> {
     let last = mesh_last(size(reach(tree)));
     meshes(tree, if near { last.min(MASS_FROM - 1) } else { last }).0
+}
+
+/// The last level a tree is a mesh at.
+pub fn last_of(tree: &Skeleton) -> usize {
+    mesh_last(size(reach(tree)))
+}
+
+/// Of one of the levels before the masses of foliage, what is kept of a
+/// tree that was cut: its wood, with what was cut made simpler
+/// (`carved`). (Its leaf cards are quick to make: `with_cards`.)
+pub fn near_wood(tree: &Skeleton, l: usize) -> Meshes {
+    Meshes { wood: wood_of(tree, l, true), cards: Default::default(), mass: Default::default() }
+}
+
+/// That, with its leaf cards, as it is drawn.
+pub fn with_cards(meshes: Meshes, tree: &Skeleton, l: usize) -> Meshes {
+    Meshes { cards: cards(tree, l), ..meshes }
+}
+
+/// A level's wood: its tubes, and what a cut left of the parts it went into.
+fn wood_of(tree: &Skeleton, l: usize, simpler: bool) -> (Vec<WoodVertex>, Vec<u32>) {
+    let mut wood = tubes(tree, l);
+    if l <= CARVED_TO {
+        let (verts, idx) = carved(tree, l, simpler);
+        let first = wood.0.len() as u32;
+        wood.0.extend(verts);
+        wood.1.extend(idx.into_iter().map(|i| first + i));
+    }
+    wood
+}
+
+impl Meshes {
+    /// As it is kept: how many there are of each, then all of them.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let counts = [self.wood.0.len(), self.wood.1.len(), self.cards.0.len(), self.cards.1.len(), self.mass.0.len(), self.mass.1.len()].map(|count| count as u32);
+        let parts: [&[u8]; 7] = [bytemuck::bytes_of(&counts), bytemuck::cast_slice(&self.wood.0), bytemuck::cast_slice(&self.wood.1), bytemuck::cast_slice(&self.cards.0), bytemuck::cast_slice(&self.cards.1), bytemuck::cast_slice(&self.mass.0), bytemuck::cast_slice(&self.mass.1)];
+        parts.concat()
+    }
+
+    /// None if it is not as long as it says.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Meshes> {
+        fn part<T: Pod>(rest: &mut &[u8], count: u32) -> Option<Vec<T>> {
+            let (first, after) = rest.split_at_checked(count as usize * size_of::<T>())?;
+            *rest = after;
+            Some(bytemuck::pod_collect_to_vec(first))
+        }
+        let rest = &mut &bytes[..];
+        let n: Vec<u32> = part(rest, 6)?;
+        let meshes = Meshes { wood: (part(rest, n[0])?, part(rest, n[1])?), cards: (part(rest, n[2])?, part(rest, n[3])?), mass: (part(rest, n[4])?, part(rest, n[5])?) };
+        rest.is_empty().then_some(meshes)
+    }
 }
 
 fn bake(species: Species, seed: u32, stage: usize) -> Vec<(u8, Vec<u8>)> {
@@ -1161,7 +1221,7 @@ fn bake(species: Species, seed: u32, stage: usize) -> Vec<(u8, Vec<u8>)> {
 /// threads, after any change to these files, a comment as well. (A
 /// number to be changed by hand with the trees would be forgotten, and
 /// the trees drawn as they no longer are.)
-fn version() -> u64 {
+pub fn version() -> u64 {
     let sources = [include_str!("bake.rs"), include_str!("trees.rs"), include_str!("land.rs"), include_str!("octree.rs"), include_str!("mesh.rs"), include_str!("rings.rs"), include_str!("terrain.rs")];
     // (FNV-1a.)
     let bytes = sources.iter().flat_map(|source| source.bytes());
@@ -1259,6 +1319,17 @@ impl Making {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A level's meshes come back from what is kept of them as they were, and not from a part of it.
+    #[test]
+    fn meshes_come_back_as_they_were() {
+        let tree = Arc::new(trees::grow(Species::Oak, 1, trees::STAGES[1]));
+        let meshes = meshes_of(&tree, false).swap_remove(MASS_FROM - 1);
+        assert!(!meshes.wood.0.is_empty() && !meshes.mass.0.is_empty());
+        let bytes = meshes.to_bytes();
+        assert_eq!(Meshes::from_bytes(&bytes).unwrap().to_bytes(), bytes);
+        assert!(Meshes::from_bytes(&bytes[..bytes.len() - 4]).is_none() && Meshes::from_bytes(&bytes[..10]).is_none());
+    }
 
     /// A grid's rows come back from what is kept of them as they were: of a trunk with wood well inside it, and of foliage.
     #[test]

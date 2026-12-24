@@ -42,6 +42,7 @@
 use crate::bake;
 use crate::edits::{Edit, Shape};
 use crate::felled::{self, Lain, Pose, State};
+use crate::lumber::{self, About, Lumber};
 use crate::gpu::{self, BODIES, Instance, Renderer};
 use crate::rings;
 use crate::stream::Streamer;
@@ -118,8 +119,8 @@ enum Stage {
     Falling,
     /// At rest: where it lies is being worked out (on a thread), the
     /// tree it is posed so and the land it is in.
-    Resting(Receiver<(Arc<Skeleton>, Places)>),
-    /// The land is being made again with it lying.
+    Resting(Receiver<(Arc<Skeleton>, Arc<About>)>),
+    /// The land is being made again with it lying. (For the rays: it is drawn from what was baked of it from then on, lumber.rs.)
     Settling,
     Done,
 }
@@ -129,19 +130,19 @@ enum Stage {
 /// and the chunks it is in, at each level. (Worked out on a thread:
 /// for the oak of seed 1, 67 ms of the frame that cut it, and 69 ms of
 /// the one where it came to rest, going through its 100 000 leaf cards.)
-struct Places {
+pub struct Places {
     edit: Edit,
     chunks: Vec<Vec<[i32; 3]>>,
 }
 
-fn places(tree: &Skeleton, foot: DVec3) -> Places {
+pub fn places(tree: &Skeleton, foot: DVec3) -> Places {
     let (lo, hi) = felled::reach(tree);
     let middle = foot + ((lo + hi) * 0.5).as_dvec3();
     let edit = Edit { at: middle.round().as_ivec3(), size: ((hi - lo) * 0.5).max_element() + trees::CARD_OUT, shape: Shape::Block, material: None };
     Places { edit, chunks: (0..rings::RINGS).map(|l| if edit.shows(rings::cell(l)) { tree.chunks(foot, l) } else { Vec::new() }).collect() }
 }
 
-fn remake(st: &mut Streamer, places: &Places) {
+pub fn remake(st: &mut Streamer, places: &Places) {
     trees::handed();
     st.again(&places.edit, false, &|l| places.chunks.get(l).cloned().unwrap_or_default());
 }
@@ -154,6 +155,8 @@ enum Made {
     Near(Vec<Vec<bake::Meshes>>),
     /// All of them.
     All(Vec<Vec<bake::Meshes>>),
+    /// What is kept of those before the masses, for when the piece lies (`bake::near_wood`).
+    Kept(Vec<Vec<bake::Meshes>>),
 }
 
 struct Body {
@@ -165,6 +168,9 @@ struct Body {
     slot: usize,
     /// Its first meshes are still being made: it stays till then.
     waits: bool,
+    /// Its meshes, and whether they are all there, as they are kept once it lies (`Made::Kept`).
+    all: Vec<bake::Meshes>,
+    kept: bool,
     /// Its meshes on the graphics card (`Renderer::add_loose`), and of how many levels.
     loose: Option<(usize, usize)>,
     stage: Stage,
@@ -270,7 +276,7 @@ fn v(p: Vec3) -> Vector {
     Vector::new(p.x, p.y, p.z)
 }
 
-fn start(name: &str, job: impl FnOnce() + Send + 'static) {
+pub fn start(name: &str, job: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new().name(name.into()).spawn(job).expect("start a thread");
 }
 
@@ -349,7 +355,7 @@ impl Falls {
                 let grown = record.pieces[piece].grown(&tree);
                 felled::set(&tree, piece, State::Moving, Pose::GROWN, None);
                 println!("a piece of {:.0} kg comes away from a {:?}", record.pieces[piece].mass, tree.species);
-                bodies.push(Body { tree, foot: tree.foot(), piece, slot, waits: true, loose: None, stage: Stage::Leaving, handle: None, pose: Pose::GROWN, from: Pose::GROWN, still: 0.0, was: (Pose::GROWN, 0.0), age: 0.0, lean: None, down: None, touched: 0.0, sawn: Vec::new(), grown, since: st.firsts().0 });
+                bodies.push(Body { tree, foot: tree.foot(), piece, slot, waits: true, all: Vec::new(), kept: false, loose: None, stage: Stage::Leaving, handle: None, pose: Pose::GROWN, from: Pose::GROWN, still: 0.0, was: (Pose::GROWN, 0.0), age: 0.0, lean: None, down: None, touched: 0.0, sawn: Vec::new(), grown, since: st.firsts().0 });
             }
         }
         let foot = bodies.first().map(|b| b.foot).or(by.first().map(|(tree, ..)| tree.foot())).or(left.first().map(|left| left.1));
@@ -368,7 +374,7 @@ impl Falls {
     }
 
     /// Moves on by `dt` seconds.
-    pub fn update(&mut self, dt: f32, st: &mut Streamer, r: &mut Renderer) {
+    pub fn update(&mut self, dt: f32, lumber: &mut Lumber, st: &mut Streamer, r: &mut Renderer) {
         self.trees(st, r);
         for g in &mut self.groups {
             g.meshes(st, r);
@@ -387,8 +393,8 @@ impl Falls {
                 let (grown, pose, foot) = (b.grown.clone(), b.pose, b.foot);
                 start("a piece of a cut tree at rest", move || {
                     let lying = Arc::new(grown.posed(pose.rot, pose.shift));
-                    let at = places(&lying, foot);
-                    let _ = tx.send((lying, at));
+                    let about = Arc::new(About::new(&grown, &lying, foot));
+                    let _ = tx.send((lying, about));
                 });
                 println!("a piece of a {:?} came to rest after {:.1} s, {:.1} m from where it was", b.tree.species, b.age, (b.pose.shift - b.from.shift).length() / 100.0);
                 b.stage = Stage::Resting(rx);
@@ -406,9 +412,14 @@ impl Falls {
                         }
                     }
                     Stage::Resting(ref rx) => {
-                        if let Ok((lying, at)) = rx.try_recv() {
+                        if let Ok((lying, about)) = rx.try_recv() {
                             felled::set(&b.tree, b.piece, State::Lying, b.pose, Some(lying));
-                            remake(st, &at);
+                            // (If they are not all made yet, the land shows it, and lumber.rs bakes it in its turn.)
+                            let thing = b.kept.then(|| lumber::settled(&b.tree, b.piece, &std::mem::take(&mut b.all))).flatten();
+                            remake(st, about.places());
+                            if let Some(thing) = thing {
+                                lumber.rests(thing, about, st);
+                            }
                             b.stage = Stage::Settling;
                         }
                     }
@@ -424,6 +435,11 @@ impl Falls {
             }
         }
         self.groups.retain(|g| !g.making.is_empty() || g.set_up.is_some() || g.moves());
+    }
+
+    /// Whether nothing falls, or may.
+    pub fn idle(&self) -> bool {
+        self.groups.is_empty() && self.handing.is_empty()
     }
 
     /// What the frame draws of the pieces on their way down, the eye
@@ -469,7 +485,7 @@ impl Falls {
 }
 
 /// The level a tree with its foot at `at`, its top `top` from that, is drawn at (`shown`).
-fn level_at(eye: DVec3, at: DVec3, top: DVec3) -> usize {
+pub fn level_at(eye: DVec3, at: DVec3, top: DVec3) -> usize {
     let near = (eye - at - top * ((eye - at).dot(top) / top.length_squared().max(1.0)).clamp(0.0, 1.0)).length();
     (1..rings::RINGS).find(|&l| near <= rings::reach_cm(l)).unwrap_or(rings::RINGS - 1)
 }
@@ -498,6 +514,7 @@ impl Falling {
             if held {
                 let _ = tx.send(Made::Near(grown.iter().map(|tree| bake::meshes_of(tree, true)).collect()));
                 let _ = tx.send(Made::All(grown.iter().map(|tree| bake::meshes_of(tree, false)).collect()));
+                let _ = tx.send(Made::Kept(grown.iter().map(|tree| (1..=bake::last_of(tree).min(bake::MASS_FROM - 1)).map(|l| bake::near_wood(tree, l)).collect()).collect()));
             }
         });
         self.making.push(Making { made, bodies, held });
@@ -516,6 +533,12 @@ impl Falling {
             loop {
                 match m.made.try_recv() {
                     Ok(Made::Places(all)) => all.iter().for_each(|at| remake(st, at)),
+                    Ok(Made::Kept(near)) => {
+                        for (&i, near) in m.bodies.iter().zip(near) {
+                            near.into_iter().zip(&mut bodies[i].all).for_each(|(near, all)| *all = near);
+                            bodies[i].kept = true;
+                        }
+                    }
                     Ok(Made::Near(all) | Made::All(all)) => {
                         for (&i, meshes) in m.bodies.iter().zip(all) {
                             // (It may be at rest already, and the land's again.)
@@ -524,6 +547,7 @@ impl Falling {
                             }
                             if !matches!(bodies[i].stage, Stage::Done) {
                                 bodies[i].loose = Some((r.add_loose(&meshes), meshes.len()));
+                                bodies[i].all = meshes;
                             }
                         }
                         there(m, bodies, st);
@@ -545,7 +569,7 @@ impl Falling {
         let asked = self.bodies.len();
         for (i, (f, handle, lean, sawn)) in bodies.into_iter().enumerate() {
             if i >= asked {
-                self.bodies.push(Body { tree: f.tree, foot: f.tree.foot(), piece: f.piece, slot: 0, waits: false, loose: None, stage: Stage::Watched, handle: None, pose: f.pose, from: f.pose, still: 0.0, was: (Pose::GROWN, 0.0), age: 0.0, lean: None, down: None, touched: 0.0, sawn: Vec::new(), grown: f.grown, since: 0 });
+                self.bodies.push(Body { tree: f.tree, foot: f.tree.foot(), piece: f.piece, slot: 0, waits: false, all: Vec::new(), kept: false, loose: None, stage: Stage::Watched, handle: None, pose: f.pose, from: f.pose, still: 0.0, was: (Pose::GROWN, 0.0), age: 0.0, lean: None, down: None, touched: 0.0, sawn: Vec::new(), grown: f.grown, since: 0 });
             }
             let b = &mut self.bodies[i];
             (b.handle, b.lean, b.sawn) = (Some(handle), lean, sawn);
@@ -949,7 +973,7 @@ mod tests {
         let mut set_up = physics(tree.foot(), vec![Faller { tree, piece: 0, grown: piece.clone(), pose: Pose::GROWN, asleep: false }]);
         // (Those another test has lying about.)
         set_up.bodies.truncate(1);
-        let body = Body { tree, foot: tree.foot(), since: 0, piece: 0, slot: 0, waits: false, loose: None, stage: Stage::Falling, handle: None, pose: Pose::GROWN, from: Pose::GROWN, still: 0.0, was: (Pose::GROWN, 0.0), age: 0.0, lean: None, down: None, touched: 0.0, sawn: Vec::new(), grown: piece };
+        let body = Body { tree, foot: tree.foot(), since: 0, piece: 0, slot: 0, waits: false, all: Vec::new(), kept: false, loose: None, stage: Stage::Falling, handle: None, pose: Pose::GROWN, from: Pose::GROWN, still: 0.0, was: (Pose::GROWN, 0.0), age: 0.0, lean: None, down: None, touched: 0.0, sawn: Vec::new(), grown: piece };
         let mut g = Falling { foot: tree.foot(), bodies: vec![body], making: Vec::new(), world: None, set_up: None, ground: Default::default(), next_ground: None, holds: Vec::new(), owed: 0.0, cut_at: Instant::now() };
         g.begin(set_up);
         g
@@ -958,7 +982,7 @@ mod tests {
     /// The world these pieces fall in, each of a tree at a pose, asleep or not, as `cut` and `begin` make it. (Without what another test has lying about.)
     fn falling(pieces: Vec<(Standing, Arc<Skeleton>, Pose, bool)>) -> Falling {
         let foot = pieces[0].0.foot();
-        let bodies: Vec<Body> = pieces.iter().map(|(tree, grown, pose, asleep)| Body { tree: *tree, foot: tree.foot(), since: 0, piece: 0, slot: 0, waits: false, loose: None, stage: if *asleep { Stage::Watched } else { Stage::Falling }, handle: None, pose: *pose, from: *pose, still: 0.0, was: (Pose::GROWN, 0.0), age: 0.0, lean: None, down: None, touched: 0.0, sawn: Vec::new(), grown: grown.clone() }).collect();
+        let bodies: Vec<Body> = pieces.iter().map(|(tree, grown, pose, asleep)| Body { tree: *tree, foot: tree.foot(), since: 0, piece: 0, slot: 0, waits: false, all: Vec::new(), kept: false, loose: None, stage: if *asleep { Stage::Watched } else { Stage::Falling }, handle: None, pose: *pose, from: *pose, still: 0.0, was: (Pose::GROWN, 0.0), age: 0.0, lean: None, down: None, touched: 0.0, sawn: Vec::new(), grown: grown.clone() }).collect();
         let n = bodies.len();
         let mut set_up = physics(foot, pieces.into_iter().map(|(tree, grown, pose, asleep)| Faller { tree, piece: 0, grown, pose, asleep }).collect());
         set_up.bodies.truncate(n);

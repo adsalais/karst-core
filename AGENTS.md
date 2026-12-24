@@ -1746,7 +1746,7 @@ Update this list with each piece.
   is pushed over, as Karst's. While it falls it is drawn from meshes made
   as a baked tree's (`bake::meshes_of`), turned by its pose, at the
   level its distance asks for, and is in no octree: it casts no
-  shadow. At rest the land makes it where it lies (`felled::lying`).
+  shadow. At rest the land has it where it lies (`felled::lying`).
   Otherwise than in Karst: it is drawn wherever it goes, not by the
   chunks of the rings that had it (one that went past them was not
   drawn); the ground is made again round the pieces as they go (one
@@ -1809,9 +1809,26 @@ Update this list with each piece.
   of 14 numbers shared out so that two pieces whose boxes meet differ;
   where none is free, or past the 48 pieces nearest, it is laid from
   the world.
-  Not yet: what lies is meshed as the land is, not as a baked tree;
-  the slight pieces and specks go at once rather than fading, and the light on a falling piece is as if
-  nothing of it shaded the rest.
+  What lies, and what still stands of a cut tree, is drawn from meshes
+  baked of it as the baked trees' are, made on two threads once nothing
+  has been cut for 2 s, and kept in the save: `lumber.rs`. The land has
+  it for the rays alone then (`Column::apart`). A piece that comes to
+  rest is drawn from the meshes it fell with. A hole in one gives it
+  back to the land, as a hole in a baked tree does. What was cut of its
+  wood is made simpler (`bake::carved`): of an old oak's trunk with a
+  hole through it, 3462 triangles for 194 032 in cells of 2 cm, no
+  further off than 2 mm, in 2.0 s on a thread. They are drawn before the
+  trees: after them, a view from in a crown that lay there was 1 ms
+  slower. With 40 trees felled within 20 m (102 things, rings 22 wide),
+  against the land drawing them: 9177 to 10466 chunks for 11865 to
+  15618, 2.79 to 3.06 M triangles of land for 4.66 to 5.91, the load
+  9.9 to 11.6 s for 10.9 to 12.9, and in three views the mesh pass 3.96,
+  3.67 and 4.51 ms for 5.16, 3.73 and 4.90. The graphics card holds 80
+  to 95 MB of their meshes and 78 to 140 MB less of the land. The save
+  is 39 MB for 0.2.
+  Not yet: a tree that was only notched is the land's own; the slight
+  pieces and specks go at once rather than fading, and the light on a
+  falling piece is as if nothing of it shaded the rest.
 - The seasons, from Karst, as far as there is anything for them to
   change: the grass's colour (straw from autumn, fresh green in spring:
   `season_grass` in `shaders/seasons.wgsl`), with the sun's course and

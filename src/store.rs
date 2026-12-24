@@ -92,6 +92,8 @@ enum Write {
     Planted(u64, Planted),
     /// A tree that was cut (felled.rs): under its square and its foot, as that one writes it.
     Cut([u8; 24], Vec<u8>),
+    /// What was baked of what is left of a cut tree (lumber.rs), of one level, or (none) no longer kept.
+    CutMesh([u8; 9], Option<Vec<u8>>),
     /// (And says when it is done.)
     Erase(Sender<()>),
     /// Says when all before it is written.
@@ -105,8 +107,9 @@ struct Store {
     listed: RwLock<Vec<Stored>>,
     /// The trees planted by hand, under the squares their feet are in (`PLOT` wide), and how many there are.
     planted: RwLock<(HashMap<(i32, i32), Vec<Planted>>, u64)>,
-    /// The trees that were cut.
+    /// The trees that were cut, and what was baked of them.
     cut: Keyspace,
+    cut_meshes: Keyspace,
     state: Keyspace,
     write: Sender<Write>,
 }
@@ -216,7 +219,7 @@ fn player_from(bytes: &[u8]) -> Option<Player> {
 }
 
 /// The thread that writes: each thing as it comes, and all of it put on the disk for good when nothing more is waiting.
-fn write(db: Database, edits: Keyspace, shapes: Keyspace, list: Keyspace, trees: Keyspace, cut: Keyspace, state: Keyspace, waiting: std::sync::mpsc::Receiver<Write>) {
+fn write(db: Database, edits: Keyspace, shapes: Keyspace, list: Keyspace, trees: Keyspace, cut: Keyspace, cut_meshes: Keyspace, state: Keyspace, waiting: std::sync::mpsc::Receiver<Write>) {
     let one = |what: Write| match what {
         Write::Edit(square, number, Some(edit)) => edits.insert(key(square, number), edit_bytes(&edit)),
         Write::Edit(square, number, None) => edits.remove(key(square, number)),
@@ -227,7 +230,9 @@ fn write(db: Database, edits: Keyspace, shapes: Keyspace, list: Keyspace, trees:
         Write::Listed(shape) => list.insert(shape.id.to_be_bytes(), stored_bytes(&shape)),
         Write::Planted(number, tree) => trees.insert(number.to_be_bytes(), planted_bytes(&tree)),
         Write::Cut(key, bytes) => cut.insert(key, bytes),
-        Write::Erase(done) => edits.clear().and_then(|()| cut.clear()).and_then(|()| state.remove("edits made")).and_then(|()| state.remove("player")).map(|()| {
+        Write::CutMesh(key, Some(bytes)) => cut_meshes.insert(key, bytes),
+        Write::CutMesh(key, None) => cut_meshes.remove(key),
+        Write::Erase(done) => edits.clear().and_then(|()| cut.clear()).and_then(|()| cut_meshes.clear()).and_then(|()| state.remove("edits made")).and_then(|()| state.remove("player")).map(|()| {
             let _ = done.send(());
         }),
         Write::Done(done) => {
@@ -268,9 +273,9 @@ pub fn open(dir: &std::path::Path, world: bool) -> Result<(), String> {
         if world {
             let _ = WORLD_DISK.set(db.clone());
         }
-        Ok((edits, keyspace("shapes")?, keyspace("shape list")?, keyspace("trees")?, keyspace("cut trees")?, keyspace("state")?, db))
+        Ok((edits, keyspace("shapes")?, keyspace("shape list")?, keyspace("trees")?, keyspace("cut trees")?, keyspace("cut meshes")?, keyspace("state")?, db))
     });
-    let (edits, shapes, list, trees, cut, state, db) = opened.map_err(|error| match error {
+    let (edits, shapes, list, trees, cut, cut_meshes, state, db) = opened.map_err(|error| match error {
         fjall::Error::Locked => format!("{} is open in another karst8", dir.display()),
         error => format!("{} cannot be opened: {error}", dir.display()),
     })?;
@@ -281,9 +286,9 @@ pub fn open(dir: &std::path::Path, world: bool) -> Result<(), String> {
         planted.1 += 1;
     }
     let (write_to, waiting) = channel();
-    let (e, sh, c, st) = (edits.clone(), shapes.clone(), cut.clone(), state.clone());
-    std::thread::Builder::new().name("store".into()).spawn(move || write(db, e, sh, list, trees, c, st, waiting)).expect("a thread to write a store");
-    let _ = if world { &WORLD } else { &SAVE }.set(Store { edits, shapes, listed: RwLock::new(listed), planted: RwLock::new(planted), cut, state, write: write_to });
+    let (e, sh, c, cm, st) = (edits.clone(), shapes.clone(), cut.clone(), cut_meshes.clone(), state.clone());
+    std::thread::Builder::new().name("store".into()).spawn(move || write(db, e, sh, list, trees, c, cm, st, waiting)).expect("a thread to write a store");
+    let _ = if world { &WORLD } else { &SAVE }.set(Store { edits, shapes, listed: RwLock::new(listed), planted: RwLock::new(planted), cut, cut_meshes, state, write: write_to });
     Ok(())
 }
 
@@ -546,6 +551,22 @@ pub fn keep_cut((x, z): (i32, i32), foot: (i64, i64), bytes: Vec<u8>) {
     key[8..16].copy_from_slice(&foot.0.to_be_bytes());
     key[16..].copy_from_slice(&foot.1.to_be_bytes());
     send(players(), Write::Cut(key, bytes));
+}
+
+/// What was baked of what is left of a cut tree, of one level: under its stamp (`felled::stamp`).
+pub fn cut_mesh(stamp: u64, level: usize) -> Option<Vec<u8>> {
+    let key = mesh_key(stamp, level);
+    [true, false].into_iter().filter_map(store).find_map(|store| store.cut_meshes.get(key).ok().flatten()).map(|bytes| bytes.to_vec())
+}
+
+pub fn keep_cut_mesh(stamp: u64, level: usize, bytes: Option<Vec<u8>>) {
+    send(players(), Write::CutMesh(mesh_key(stamp, level), bytes));
+}
+
+fn mesh_key(stamp: u64, level: usize) -> [u8; 9] {
+    let mut key = [level as u8; 9];
+    key[..8].copy_from_slice(&stamp.to_be_bytes());
+    key
 }
 
 /// Whether the changes made now are kept in a store: it can be asked for them again.
