@@ -858,7 +858,7 @@ fn reach(tree: &Skeleton) -> [f32; 2] {
 /// `fs_far` puts it back to, so that it is lit from where the mesh's
 /// surface was. A leaf card is there where
 /// the cards through a texel fill `FAR_FILL` of it together, each
-/// taken to be half leaves; and so is the wood, all its parts through
+/// taken to be half leaves (but a fern's: `frond_half`); and so is the wood, all its parts through
 /// the texel together: a limb by itself, and twigs each too thin to
 /// see where they are many. (Each part of the wood by itself, no
 /// thinner than a texel and left out under 0.3 of one, as the tubes
@@ -899,11 +899,20 @@ fn far(tree: &Skeleton, reach: [f32; 2], cards: &[trees::Card], pos: &[Vec3], no
                 for c in cards {
                     let corners = [c.foot - c.across * 0.5, c.foot + c.across * 0.5, c.foot + c.along + c.across * 0.5, c.foot + c.along - c.across * 0.5].map(seen);
                     let (lo, hi) = (corners[0].min(corners[1]).min(corners[2]).min(corners[3]), corners[0].max(corners[1]).max(corners[2]).max(corners[3]));
+                    let (wide, long) = ((corners[1] - corners[0]).truncate(), (corners[3] - corners[0]).truncate());
+                    let area = wide.perp_dot(long);
+                    if area.abs() < 1e-6 {
+                        continue;
+                    }
+                    let fern = c.material == crate::terrain::FERN_LEAVES;
                     let within = |x: f32, y: f32| {
-                        let side = |k: usize| (corners[(k + 1) % 4].x - corners[k].x) * (y - corners[k].y) - (corners[(k + 1) % 4].y - corners[k].y) * (x - corners[k].x);
-                        let sides = [side(0), side(1), side(2), side(3)];
-                        sides.iter().all(|&s| s >= 0.0) || sides.iter().all(|&s| s <= 0.0)
+                        // (Where on the card: across it, and from its foot up.)
+                        let p = glam::Vec2::new(x, y) - corners[0].truncate();
+                        let (u, v) = (p.perp_dot(long) / area, wide.perp_dot(p) / area);
+                        (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) && (!fern || (u - 0.5).abs() <= frond_half(v))
                     };
+                    // (How much of what is within is leaves.)
+                    let full = if fern { 1.0 } else { 0.5 };
                     let depth = (corners[0].z + corners[2].z) * 0.5;
                     for j in (lo.y.floor().max(0.0) as usize)..(hi.y.ceil().clamp(0.0, n as f32) as usize) {
                         for i in (lo.x.floor().max(0.0) as usize)..(hi.x.ceil().clamp(0.0, n as f32) as usize) {
@@ -912,7 +921,7 @@ fn far(tree: &Skeleton, reach: [f32; 2], cards: &[trees::Card], pos: &[Vec3], no
                             if inside == 0 {
                                 continue;
                             }
-                            leaves[j * n + i] += inside as f32 / 9.0 * 0.5;
+                            leaves[j * n + i] += inside as f32 / 9.0 * full;
                             if depth > card[j * n + i].0 {
                                 card[j * n + i] = (depth, c.material, c.normal, c.hash);
                             }
@@ -1003,6 +1012,15 @@ fn far(tree: &Skeleton, reach: [f32; 2], cards: &[trees::Card], pos: &[Vec3], no
         bytes.extend(nearness);
     }
     bytes
+}
+
+/// Half the width of a fern's frond in a picture, `v` of the way up its
+/// card (of the card's width): the outline that `shoot_soft` in
+/// leaves.wgsl gives it, half as wide and whole, for its leaflets and the
+/// gaps between them. A frond is nearly as long as its fern: taken as a
+/// card half full, as the sprays of a tree are, it has no shape.
+fn frond_half(v: f32) -> f32 {
+    0.21 * (v * 5.0).min(1.0) * (1.0 - v).max(0.0).powf(0.8)
 }
 
 /// A texel of a far picture, as `fs_far` reads it: the material, the
@@ -1187,7 +1205,9 @@ fn bake(species: Species, seed: u32, stage: usize) -> Vec<(u8, Vec<u8>)> {
     let (levels, far_mass) = meshes(&tree, last);
     let mut kept: Vec<(u8, Vec<u8>)> = Vec::new();
     // Its pictures: of what the last level draws, its leaf cards, its masses and its wood.
-    let shown: Vec<trees::Card> = if last <= MASS_FROM { tree.cards().iter().filter_map(|c| c.in_ring(rings::cell(last) as f32)).collect() } else { Vec::new() };
+    // (The cards as they are drawn where the picture takes over. As the level holds them they are as large as at its far
+    // side, 2.8 times life size, all but a few of them: a fern's picture was a heap of green slabs.)
+    let shown: Vec<trees::Card> = if last <= MASS_FROM { tree.cards().iter().filter_map(|c| c.seen_at(size(head.far) / FAR_PIXELS)).collect() } else { Vec::new() };
     let pictures = far(&tree, head.far, &shown, &far_mass.0, &far_mass.1, &levels[last - 1].mass.1);
     for (l, Meshes { wood, cards, mass }) in (1..=last).zip(&levels) {
         head.counts[l - 1] = [wood.0.len(), wood.1.len(), cards.0.len(), cards.1.len(), mass.0.len(), mass.1.len()].map(|count| count as u32);
@@ -1333,6 +1353,27 @@ impl Making {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fern's picture is of fronds with room between them, and not one filled lump.
+    #[test]
+    fn a_ferns_picture_has_fronds() {
+        for (seed, stage) in [(1, 3), (2, 3), (3, 2)] {
+            let kept = bake(Species::Fern, seed, stage);
+            let pictures = &kept.iter().find(|(part, _)| *part == HEAD).unwrap().1[size_of::<Head>()..];
+            // (The first size, from the side: how much of each picture's width is something, row by row, between the first of it and the last.)
+            let (wide, mut filled, mut across) = (FAR_VIEWS.0 * FAR_TEXELS, 0, 0);
+            for view in 0..FAR_VIEWS.0 {
+                for row in 0..FAR_TEXELS {
+                    let there: Vec<usize> = (0..FAR_TEXELS).filter(|i| pictures[(row * wide + view * FAR_TEXELS + i) * 4] != 0).collect();
+                    let (Some(first), Some(last)) = (there.first(), there.last()) else { continue };
+                    (filled, across) = (filled + there.len(), across + last - first + 1);
+                }
+            }
+            let share = filled as f32 / across.max(1) as f32;
+            println!("fern {seed}, stage {stage}: {filled} texels, {share:.2} of their rows");
+            assert!(filled > 300 && share < 0.9, "fern {seed}, stage {stage}: {filled} texels, {share:.2} of their rows");
+        }
+    }
 
     /// A level's meshes come back from what is kept of them as they were, and not from a part of it.
     #[test]
