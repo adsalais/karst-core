@@ -252,6 +252,16 @@ pub fn reaching(lo: IVec3, hi: IVec3, cell: i32) -> Vec<Edit> {
     with(lo, hi, cell, |log| log.reaching(lo, hi, cell))
 }
 
+/// The same, each with its number: a later one has a larger one.
+pub fn numbered(lo: IVec3, hi: IVec3, cell: i32) -> Vec<(u64, Edit)> {
+    with(lo, hi, cell, |log| log.numbered(lo, hi, cell).into_iter().map(|(_, number, edit)| (number, edit)).collect())
+}
+
+/// The number the next change will have.
+pub fn next() -> u64 {
+    LOG.write().unwrap().get_or_insert_with(Log::open).next
+}
+
 /// How far the camera goes between two calls of `forget_far` (cm).
 pub const FORGET_EACH: f64 = 100_000.0;
 

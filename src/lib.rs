@@ -88,6 +88,9 @@
 //!                              still to be made: as it is once F of them are there, and no further
 //!   --dig / --build            a click first, where the middle of the picture looks: a hole, or a block
 //!   --brush CM                 with the brush that size (20 if not said)
+//!   --clicks " yaw,pitch,frames;..."  after that click, more holes, each aimed so far aside (radians) of where the
+//!                              camera looks, so many frames after the one before (0: once that one is shown):
+//!                              to cut a trunk through with a small brush
 //!   --then " x,y,z,yaw,pitch"  after the click the camera goes there (as --cam): to watch a tree fall
 //!   --every N                  with --kept: of the frames, one in N kept (FILE.0.png the last)
 //!   --run M_PER_S --metres M   first go forward that far at that speed, on
@@ -132,9 +135,9 @@ use std::time::{Duration, Instant};
 
 /// The value after `name` among the arguments.
 /// The options there are: those that are followed by a value, and those that are not.
-const VALUED: [&str; 44] = [
+const VALUED: [&str; 45] = [
     "--cam", "--sun", "--hour", "--month", "--weather", "--temp", "--mist", "--fog", "--rays", "--scene", "--rings", "--change-rings", "--forest", "--spacing", "--cache", "--parked",
-    "--screenshot", "--width", "--height", "--frames", "--kept", "--every", "--then", "--loading", "--page", "--run", "--metres", "--brush", "--save", "--world", "--arch", "--plant",
+    "--screenshot", "--width", "--height", "--frames", "--kept", "--every", "--then", "--clicks", "--loading", "--page", "--run", "--metres", "--brush", "--save", "--world", "--arch", "--plant",
     "--texture", "--tree", "--orbit", "--look", "--moved", "--age", "--seed", "--snow", "--scroll", "--creep", "--shadows", "--without",
 ];
 const PLAIN: [&str; 12] = ["--voxels", "--steps", "--no-taa", "--fixed-exposure", "--no-occlusion", "--overlay", "--ui", "--back", "--fly", "--dig", "--build", "--edit-world"];
@@ -322,6 +325,26 @@ fn picture(start: Start, args: &[String], file: &str) {
             println!("{}: {} in {:.2} ms, {} chunks to make again", if build { "a block" } else { "a hole" }, if reached { "made" } else { "nothing in reach" }, t.elapsed().as_secs_f64() * 1e3, game.streamer.remaking());
             clicked = Some(t);
         }
+    }
+    for click in arg::<String>(args, "--clicks").iter().flat_map(|all| all.split(';')) {
+        let told: Vec<f64> = click.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+        let &[yaw, pitch, wait] = &told[..] else { refuse(format!("--clicks {click}: it takes three numbers with commas between for each")) };
+        let mut gone = 0;
+        while if wait > 0.0 { gone < wait as u32 } else { game.streamer.remaking() > 0 } {
+            game.draw(&mut r, 1.0 / 60.0);
+            r.wait();
+            gone += 1;
+            if game.streamer.remaking() == 0 && let Some(t) = clicked.take() {
+                println!("all of them shown {:.0} ms after the click, in frame {gone}", t.elapsed().as_secs_f64() * 1e3);
+            }
+        }
+        let was = (game.yaw, game.pitch);
+        (game.yaw, game.pitch) = (was.0 + yaw as f32, was.1 + pitch as f32);
+        let t = Instant::now();
+        let reached = game.click(false);
+        println!("a hole: {} in {:.2} ms, {} chunks to make again", if reached { "made" } else { "nothing in reach" }, t.elapsed().as_secs_f64() * 1e3, game.streamer.remaking());
+        clicked = clicked.or(Some(t));
+        (game.yaw, game.pitch) = was;
     }
     if let Some(cam) = numbers(args, "--then", 5) {
         let (x, z) = (cam[0] * 100.0, cam[2] * 100.0);

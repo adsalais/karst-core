@@ -1761,7 +1761,17 @@ Update this list with each piece.
   in the two finest rings only written over (`Column::written_over`).
   A hole in the oak at x 16216 m, z -218 m is shown after 1.35 s for
   2.50 s (rings 22 chunks wide, 2568 chunks for 6060), and 1.58 s for
-  3.16 s (32 wide, 4225 for 7292). `fall.rs`, `felled.rs`. Not yet: what is
+  3.16 s (32 wide, 4225 for 7292). A piece keeps the shape the holes
+  left it, falling and at rest (`Skeleton::cuts`, `bake::carved`: its
+  sawn part is a surface made from the distances, as the land's, the
+  rest of it tubes): it was drawn whole, with a round end like a dome,
+  until the land made it at rest. A hole is made in the trees that lay
+  there when it was dug, not in one that falls there after
+  (`Column::fallen`): the trunk came to rest with the holes that had cut
+  it bitten into it again, in two parts. And what is left of a tree
+  keeps the girth it had: its roots are laid on the ground by it, and
+  moved when the trunk was gone, with white dots of sky where the chunks
+  made again met the others. `fall.rs`, `felled.rs`. Not yet: what is
   cut is not kept in the save (the game keeps it while it runs), a
   piece is not cut again, the slight pieces and specks go at once
   rather than fading, and the light on a falling piece is as if

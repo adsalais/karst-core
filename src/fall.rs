@@ -467,8 +467,9 @@ fn physics(tree: Standing, pieces: &[Arc<Skeleton>], holds: f32) -> SetUp {
         let least = radii.get(500).copied().unwrap_or(0.0).max(if radii.first().is_some_and(|&r| r >= 3.0) { 3.0 } else { 0.0 });
         let handle = world.bodies.insert(RigidBodyBuilder::dynamic().linear_damping(DAMPED.0).angular_damping(DAMPED.1).ccd_enabled(true));
         let mut sawn = Vec::new();
-        for p in piece.parts.iter().filter(|p| p.ra >= least) {
-            let c = world.colliders.insert_with_parent(stick(p.a, p.b, 0.5 * (p.ra + p.rb)).density(felled::WOOD * 1e6).friction(0.8).restitution(0.0), handle, &mut world.bodies);
+        for (i, p) in piece.parts.iter().enumerate().filter(|(_, p)| p.ra >= least) {
+            let Some(shape) = shape(piece, i, 0.5 * (p.ra + p.rb), Vec3::ZERO) else { continue };
+            let c = world.colliders.insert_with_parent(shape.density(felled::WOOD * 1e6).friction(0.8).restitution(0.0), handle, &mut world.bodies);
             if p.parent.is_none() {
                 sawn.push(c);
             }
@@ -513,11 +514,11 @@ fn around(tree: Standing, lo: Vec3, hi: Vec3, holds: f32) -> Ground {
     let mut colliders = vec![ColliderBuilder::heightfield(heights, Vector::new((hi.x - lo.x) * 0.01, 1.0, (hi.z - lo.z) * 0.01)).translation(Vector::new(middle.x, 0.0, middle.z)).friction(0.9).build()];
     let (x0, z0, x1, z1) = (origin.x + lo.x as f64, origin.z + lo.z as f64, origin.x + hi.x as f64, origin.z + hi.z as f64);
     let standing = trees::baked_plants(&|_| true, rings::cell(0), true, (x0 as i32, z0 as i32), (x1 as i32, z1 as i32)).into_iter().map(|plant| (felled::standing(&plant).unwrap_or_else(|| plant.as_it_stands()), plant.foot()));
-    let lying = felled::lying((x0, z0), (x1, z1));
+    let lying = felled::lying((x0, z0), (x1, z1)).into_iter().map(|(tree, foot, _)| (tree, foot));
     for (stands, foot) in standing.chain(lying) {
         let at = (foot - origin).as_vec3();
-        for p in stands.parts.iter().filter(|p| p.order != trees::ROOT && p.ra.max(p.rb) >= holds) {
-            colliders.push(stick(p.a + at, p.b + at, p.ra.max(p.rb)).friction(0.8).build());
+        for (i, p) in stands.parts.iter().enumerate().filter(|(_, p)| p.order != trees::ROOT && p.ra.max(p.rb) >= holds) {
+            colliders.extend(shape(&stands, i, p.ra.max(p.rb), at).map(|shape| shape.friction(0.8).build()));
         }
     }
     Ground { colliders, lo, hi }
@@ -553,6 +554,18 @@ fn fit(world: &mut PhysicsWorld, ground: Vec<Collider>) -> Vec<ColliderHandle> {
         }
     }
     handles
+}
+
+/// Part `i` of a tree as something that is struck, moved by `at` (cm):
+/// a stick `r` thick, or, where something was cut off it, the hull of
+/// what is left (nothing if next to nothing is).
+fn shape(tree: &Skeleton, i: usize, r: f32, at: Vec3) -> Option<ColliderBuilder> {
+    let p = &tree.parts[i];
+    if !tree.is_cut(i) {
+        return Some(stick(p.a + at, p.b + at, r));
+    }
+    let left: Vec<Vector> = tree.left(i).0.into_iter().map(|p| v((p + at) * 0.01)).collect();
+    if left.len() < 8 { None } else { ColliderBuilder::convex_hull(&left) }
 }
 
 /// A part, from `a` to `b` (cm, from the tree's foot), `r` thick: a
@@ -608,7 +621,7 @@ mod tests {
         let high = trunk.a + (trunk.b - trunk.a) * ((100.0 - trunk.a.y) / (trunk.b.y - trunk.a.y));
         let hole = vec![(high, Edit { at: high.as_ivec3(), size: trunk.ra * 1.5, shape: Shape::Ball, material: None })];
         let (_, loose) = felled::holding(&whole, &felled::wood_left(&whole, &all, &hole), &hole);
-        let piece = Arc::new(whole.of(&loose[0].iter().map(|s| (s.part, s.from, s.to)).collect::<Vec<_>>()));
+        let piece = Arc::new(whole.of(&loose[0].iter().map(|s| (s.part, s.from, s.to)).collect::<Vec<_>>(), &[(high, trunk.ra * 1.5)]));
         let holds = (1.6 * felled::weight(&piece).cbrt()).clamp(6.0, 40.0);
         let (world, set, ground, round) = physics(tree, std::slice::from_ref(&piece), holds);
         let (handle, lean, sawn) = set.into_iter().next().unwrap();

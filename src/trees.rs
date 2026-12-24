@@ -205,6 +205,15 @@ pub struct Part {
     pub leaves: Option<(Vec3, Vec3)>,
 }
 
+impl Part {
+    /// Roughly how far a place is from its wood, negative inside.
+    fn away(&self, p: Vec3) -> f32 {
+        let along = self.b - self.a;
+        let t = ((p - self.a).dot(along) / along.length_squared().max(1e-6)).clamp(0.0, 1.0);
+        (p - self.a - along * t).length() - (self.ra + (self.rb - self.ra) * t)
+    }
+}
+
 /// What a root's `order` is.
 pub const ROOT: u8 = 4;
 
@@ -257,6 +266,29 @@ pub struct Skeleton {
     cards: std::sync::OnceLock<Vec<Card>>,
     /// By how much each part turns from the one it grows from (the sine), worked out when first asked for (`sticks`).
     turns: std::sync::OnceLock<Vec<f32>>,
+    /// Where it was cut, if it is what a cut left of a tree (`of`).
+    cuts: Cuts,
+}
+
+/// Where a tree was cut (felled.rs): what is left of it is its parts
+/// less this. A part is round at its ends, for the next to join it:
+/// one sawn through ended in half a ball as wide as the trunk, on the
+/// stump and under the piece that fell. And the holes that cut it are
+/// the piece's own, wherever it goes: they were the land's alone, and a
+/// falling trunk was drawn whole where it had been dug.
+#[derive(Clone, Default)]
+struct Cuts {
+    /// The holes: the middle and the radius of each (cm).
+    holes: Vec<(Vec3, f32)>,
+    /// The ends that are sawn flat: of which part, where, and the way out of the wood.
+    ends: Vec<(u32, Vec3, Vec3)>,
+}
+
+/// What was cut off a stick: see `Cuts`.
+#[derive(Default)]
+pub struct Cut {
+    holes: Vec<(Vec3, f32)>,
+    ends: Vec<(Vec3, Vec3)>,
 }
 
 /// A leaf card: a flat square that mesh.wgsl draws a sprig of leaves on.
@@ -696,6 +728,7 @@ pub struct Stick {
     pub bark: u8,
     /// How far round where it meets the wood written before it the two run into each other (cm): nothing along a limb, most where one leaves another at a wide angle.
     pub blend: f32,
+    pub cut: Option<Arc<Cut>>,
 }
 
 impl Stick {
@@ -703,7 +736,16 @@ impl Stick {
     pub fn distance(&self, p: Vec3) -> f32 {
         let ab = self.b - self.a;
         let t = ((p - self.a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0);
-        (p - self.a - ab * t).length() - (self.ra + (self.rb - self.ra) * t)
+        let round = (p - self.a - ab * t).length() - (self.ra + (self.rb - self.ra) * t);
+        self.cut.as_ref().map_or(round, |cut| cut.distance(p).max(round))
+    }
+}
+
+impl Cut {
+    /// How far `p` is into what was cut away, negative where it is wood still.
+    fn distance(&self, p: Vec3) -> f32 {
+        let holes = self.holes.iter().map(|&(at, r)| r - (p - at).length());
+        self.ends.iter().map(|&(at, out)| (p - at).dot(out)).chain(holes).fold(f32::MIN, f32::max)
     }
 }
 
@@ -1435,7 +1477,7 @@ pub fn grow(species: Species, seed: u32, age: f32) -> Skeleton {
     let sideways = |p: Vec3| p.x.abs().max(p.z.abs());
     let wood = g.parts.iter().map(|p| sideways(p.a).max(sideways(p.b)) + p.ra.max(p.rb)).fold(0.0, f32::max);
     let spread = foliage.bounds().map_or(wood, |(lo, hi)| wood.max(sideways(lo)).max(sideways(hi)));
-    Skeleton { foliage, parts: g.parts, height, spread, girth, leaf: species.leaf(), bark: species.bark(), cards: std::sync::OnceLock::new(), turns: Default::default() }
+    Skeleton { foliage, parts: g.parts, height, spread, girth, leaf: species.leaf(), bark: species.bark(), cards: std::sync::OnceLock::new(), turns: Default::default(), cuts: Cuts::default() }
 }
 
 impl Skeleton {
@@ -1708,7 +1750,13 @@ impl Skeleton {
                 // (A baked tree's trunk and limbs do not swell where they join. They are in the octrees for the rays alone, and what
                 // is seen of them, the tubes of bake.rs, does not: the swelling, some cm on a trunk, held the tube inside
                 // it, and the rays to the sun started in the wood. The sunlit side of every trunk near by was in the dark.)
-                Stick { a, b, ra: p.ra.max(least), rb: p.rb.max(least), axis, bark, blend: if which == Wood::Trunk { 0.0 } else { blend(p, turn(p)) } }
+                // (What was cut off it. Such a part does not swell: it would, over the edge of the hole.)
+                let cut = (!self.cuts.ends.is_empty() && self.is_cut(i)).then(|| {
+                    let holes = self.cuts.holes.iter().filter(|&&(at, r)| p.away(at) < r + 3.0 * cell && 2.0 * r >= cell).map(|&(at, r)| (place(at, false), r)).collect();
+                    let ends = self.cuts.ends.iter().filter(|end| end.0 == i as u32).map(|&(_, at, out)| (place(at, false), place(at + out * 64.0, false) - place(at, false))).map(|(at, out)| (at, out.normalize())).collect();
+                    Arc::new(Cut { holes, ends })
+                });
+                Stick { a, b, ra: p.ra.max(least), rb: p.rb.max(least), axis, bark, blend: if which == Wood::Trunk || cut.is_some() { 0.0 } else { blend(p, turn(p)) }, cut }
             })
             .collect()
     }
@@ -1794,7 +1842,7 @@ impl Skeleton {
         let parts = self.parts.iter().map(|p| Part { a: turned(p.a, turn), b: turned(p.b, turn), leaves: p.leaves.map(mass), ..*p }).collect();
         let foliage = Foliage { turn, ..Foliage::new(self.foliage.masses.iter().copied().map(mass).collect(), self.foliage.seed) };
         let cards: Vec<Card> = self.cards().iter().map(|c| Card { foot: turned(c.foot, turn), along: turned(c.along, turn), across: turned(c.across, turn), normal: turned(c.normal, turn), ..*c }).collect();
-        Skeleton { parts, foliage, cards: cards.into(), height: self.height, spread: self.spread, girth: self.girth, leaf: self.leaf, bark: self.bark, turns: Default::default() }
+        Skeleton { parts, foliage, cards: cards.into(), height: self.height, spread: self.spread, girth: self.girth, leaf: self.leaf, bark: self.bark, turns: Default::default(), cuts: Cuts::default() }
     }
 
     /// Stretches of its parts as a tree of their own (felled.rs): each
@@ -1803,8 +1851,8 @@ impl Skeleton {
     /// the leaf cards that grow on them: where along its part a mass's
     /// middle or a card's foot is says which stretch has it. A stretch
     /// grows from the one of its parent's part where it starts, if that
-    /// is one of them and it was not cut off there.
-    pub fn of(&self, stretches: &[(u32, f32, f32)]) -> Skeleton {
+    /// is one of them and it was not cut off there. `holes`: those that cut it (`Cuts`).
+    pub fn of(&self, stretches: &[(u32, f32, f32)], holes: &[(Vec3, f32)]) -> Skeleton {
         let share = |part: &Part, p: Vec3| {
             let along = part.b - part.a;
             ((p - part.a).dot(along) / along.length_squared().max(1e-6)).clamp(0.0, 1.0)
@@ -1812,6 +1860,15 @@ impl Skeleton {
         // (Of each part of the tree: its stretches here, and their numbers in the new tree.)
         let mut made: std::collections::HashMap<u32, Vec<(f32, f32, u32)>> = std::collections::HashMap::new();
         let mut parts = Vec::with_capacity(stretches.len());
+        // (The parts that are here from their start; and of each part, the one that goes on from its end.)
+        let started: std::collections::HashSet<u32> = stretches.iter().filter(|s| s.1 == 0.0).map(|s| s.0).collect();
+        let mut goes_on = std::collections::HashMap::new();
+        for (i, p) in self.parts.iter().enumerate() {
+            if let Some(parent) = p.parent.filter(|&parent| self.parts[parent as usize].order == p.order && self.parts[parent as usize].b.distance(p.a) < 0.05 * p.ra.max(0.5)) {
+                goes_on.entry(parent).or_insert(i as u32);
+            }
+        }
+        let mut ends = Vec::new();
         for &(id, from, to) in stretches {
             let part = &self.parts[id as usize];
             let (at, radius) = (|t: f32| part.a + (part.b - part.a) * t, |t: f32| part.ra + (part.rb - part.ra) * t);
@@ -1820,6 +1877,13 @@ impl Skeleton {
                 made.get(&parent)?.iter().find(|(a, b, _)| (*a..=*b).contains(&on)).map(|made| made.2)
             });
             let leaves = part.leaves.filter(|(middle, _)| (from..=to).contains(&share(part, *middle)));
+            let (along, new) = ((part.b - part.a).normalize_or(Vec3::Y), parts.len() as u32);
+            if from > 0.0 || (parent.is_none() && part.parent.is_some() && part.order != ROOT) {
+                ends.push((new, at(from), -along));
+            }
+            if to < 1.0 || goes_on.get(&id).is_some_and(|next| !started.contains(next)) {
+                ends.push((new, at(to), along));
+            }
             made.entry(id).or_default().push((from, to, parts.len() as u32));
             parts.push(Part { parent, a: at(from), b: at(to), ra: radius(from), rb: radius(to), order: part.order, leaves });
         }
@@ -1829,7 +1893,11 @@ impl Skeleton {
             Some(Card { part: new, ..*c })
         }).collect();
         let foliage = Foliage { turn: self.foliage.turn, ..Foliage::new(parts.iter().filter_map(|p| p.leaves).collect(), self.foliage.seed) };
-        Skeleton::from_parts(parts, foliage, cards, self.leaf, self.bark)
+        let holes = holes.iter().copied().filter(|&(at, r)| parts.iter().any(|p: &Part| p.away(at) < r)).collect();
+        // (As thick at the foot as the whole tree: its roots are laid on the ground by that, `wood_on`. By the thickest part
+        // left, every root of a stump moved a little when the tree was cut, and only the chunks near the cut were made
+        // again: there were holes in the roots along the chunks' sides, white dots with the sky in them.)
+        Skeleton { girth: self.girth, ..Skeleton::from_parts(parts, foliage, cards, self.leaf, self.bark, Cuts { holes, ends }) }
     }
 
     /// The tree turned by `rot` about its foot, then moved by `shift`
@@ -1842,19 +1910,63 @@ impl Skeleton {
         let parts = self.parts.iter().map(|p| Part { a: at(p.a), b: at(p.b), leaves: p.leaves.map(mass), ..*p }).collect();
         let cards = self.cards().iter().map(|c| Card { foot: at(c.foot), along: rot * c.along, across: rot * c.across, normal: rot * c.normal, ..*c }).collect();
         let foliage = Foliage::new(self.foliage.masses.iter().copied().map(mass).collect(), self.foliage.seed);
-        Skeleton::from_parts(parts, foliage, cards, self.leaf, self.bark)
+        let cuts = Cuts { holes: self.cuts.holes.iter().map(|&(p, r)| (at(p), r)).collect(), ends: self.cuts.ends.iter().map(|&(part, p, out)| (part, at(p), rot * out)).collect() };
+        Skeleton::from_parts(parts, foliage, cards, self.leaf, self.bark, cuts)
+    }
+
+    /// Whether anything was cut off part `i`.
+    pub fn is_cut(&self, i: usize) -> bool {
+        self.cuts.ends.iter().any(|end| end.0 == i as u32) || self.cuts.holes.iter().any(|&(at, r)| self.parts[i].away(at) < r)
+    }
+
+    /// Its parts that something was cut off, alone and without foliage; none if there are none.
+    pub fn cut_parts(&self) -> Option<Skeleton> {
+        let which: Vec<usize> = (0..self.parts.len()).filter(|&i| self.parts[i].order != ROOT && self.is_cut(i)).collect();
+        let new = |part: u32| which.iter().position(|&i| i == part as usize).map(|new| new as u32);
+        let ends = self.cuts.ends.iter().filter_map(|&(part, at, out)| Some((new(part)?, at, out))).collect();
+        // (Each a part of its own: the way its bark runs is worked out from it alone, a hair off its parent's at the most.)
+        let parts: Vec<Part> = which.iter().map(|&i| Part { parent: None, leaves: None, ..self.parts[i] }).collect();
+        (!parts.is_empty()).then(|| Skeleton::from_parts(parts, Foliage::new(Vec::new(), self.foliage.seed), Vec::new(), self.leaf, self.bark, Cuts { holes: self.cuts.holes.clone(), ends }))
+    }
+
+    /// Places in the wood of part `i`, all through it, that no hole has: what is left of it, and how much of it that is.
+    pub fn left(&self, i: usize) -> (Vec<Vec3>, f32) {
+        const ALONG: usize = 12;
+        const ROUND: usize = 12;
+        let p = &self.parts[i];
+        let way = (p.b - p.a).normalize_or(Vec3::Y);
+        let side = way.any_orthonormal_vector();
+        let other = way.cross(side);
+        let (mut left, mut much, mut all) = (Vec::new(), 0.0, 0.0);
+        for k in 0..=ALONG {
+            let t = k as f32 / ALONG as f32;
+            let (middle, r) = (p.a.lerp(p.b, t), p.ra + (p.rb - p.ra) * t);
+            // (Each ring for the wood nearer to it than to the others.)
+            for (share, wood) in [(0.3, 0.25), (0.7, 0.45), (1.0, 0.3)] {
+                for n in 0..ROUND {
+                    let (sin, cos) = (n as f32 / ROUND as f32 * std::f32::consts::TAU).sin_cos();
+                    let at = middle + (side * cos + other * sin) * r * share;
+                    all += wood;
+                    if self.cuts.holes.iter().all(|&(hole, r)| hole.distance(at) > r) {
+                        left.push(at);
+                        much += wood;
+                    }
+                }
+            }
+        }
+        (left, much / all)
     }
 
     /// A tree of these parts, foliage and cards: how tall, wide and
     /// thick it is worked out from them (`grow`), from its foot.
-    fn from_parts(parts: Vec<Part>, foliage: Foliage, cards: Vec<Card>, leaf: u8, bark: u8) -> Skeleton {
+    fn from_parts(parts: Vec<Part>, foliage: Foliage, cards: Vec<Card>, leaf: u8, bark: u8, cuts: Cuts) -> Skeleton {
         let sideways = |p: Vec3| p.x.abs().max(p.z.abs());
         let wood = parts.iter().map(|p| sideways(p.a).max(sideways(p.b)) + p.ra.max(p.rb)).fold(0.0, f32::max);
         let spread = foliage.bounds().map_or(wood, |(lo, hi)| wood.max(sideways(lo)).max(sideways(hi)));
         let top = parts.iter().map(|p| p.a.y.max(p.b.y) + p.ra.max(p.rb)).fold(0.0, f32::max);
         let height = foliage.bounds().map_or(top, |(_, hi)| top.max(hi.y));
         let girth = parts.iter().map(|p| p.ra).fold(0.0, f32::max);
-        Skeleton { parts, height, spread, girth, foliage, leaf, bark, cards: cards.into(), turns: Default::default() }
+        Skeleton { parts, height, spread, girth, foliage, leaf, bark, cards: cards.into(), turns: Default::default(), cuts }
     }
 
     /// The chunks of ring `l` that the tree is in, its foot at `foot`
@@ -1873,8 +1985,17 @@ impl Skeleton {
         };
         let chunk = |p: Vec3, out: f64| ((foot + p.as_dvec3() + out) / size as f64).floor().as_ivec3();
         let joined = |lo: Vec3, hi: Vec3| (chunk(lo, -out), chunk(hi, out) + 1);
-        for p in self.parts.iter().filter(|p| p.order != ROOT && p.ra.max(p.rb) >= cell * 0.375) {
-            add(joined(p.a.min(p.b) - p.ra, p.a.max(p.b) + p.ra));
+        // (And as far as it swells where it leaves another: the roots too that leave the trunk, which swell by the trunk only once
+        // that is the land's. They are laid on the ground, `wood_on`: up to two trunks' thickness from where they grew.)
+        let way = |p: &Part| (p.b - p.a).normalize_or_zero();
+        for p in self.parts.iter().filter(|p| p.ra.max(p.rb) >= cell * 0.375) {
+            let from = p.parent.map(|parent| &self.parts[parent as usize]);
+            if p.order == ROOT && from.is_none_or(|from| from.order == ROOT) {
+                continue;
+            }
+            let out = Vec3::splat(p.ra + from.map_or(0.0, |from| p.ra * BLEND * way(p).cross(way(from)).length()));
+            let laid = if p.order == ROOT { Vec3::Y * 2.0 * self.girth } else { Vec3::ZERO };
+            add(joined(p.a.min(p.b) - out - laid, p.a.max(p.b) + out));
         }
         for (c, shown) in self.cards().iter().filter_map(|c| Some((c, c.in_ring(cell)?))) {
             // (A hair either way: the column adds these up from its own corner.)
@@ -2490,7 +2611,7 @@ mod tests {
                     let Some(parent) = p.parent else { continue };
                     assert!((parent as usize) < i, "part {i} comes before its parent");
                     let on = &tree.parts[parent as usize];
-                    let stick = Stick { a: on.a, b: on.b, ra: on.ra, rb: on.rb, axis: 1, bark: crate::terrain::BARK, blend: 0.0 };
+                    let stick = Stick { a: on.a, b: on.b, ra: on.ra, rb: on.rb, axis: 1, bark: crate::terrain::BARK, blend: 0.0, cut: None };
                     assert!(stick.distance(p.a) < 0.0, "{species:?} seed {seed}: part {i} starts {} cm out of its parent's wood", stick.distance(p.a));
                     assert!(p.ra <= on.ra + 1e-3, "{species:?} seed {seed}: part {i} is thicker than its parent");
                 }
