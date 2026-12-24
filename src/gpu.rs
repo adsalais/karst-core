@@ -960,6 +960,7 @@ impl Renderer {
             ("GROUND_REACH: f32", format!("{:?}", crate::ground::REACH as f32)),
             ("GROUND_LEVELS: u32", format!("{}u", crate::ground::levels())),
             ("SNOW_LINE: f32", format!("{:?}", crate::terrain::SNOW_LINE)),
+            ("WATER: f32", format!("{:?}", crate::terrain::WATER)),
             ("SAND_UNDER: f32", format!("{:?}", crate::terrain::WATER + crate::terrain::SAND_OVER)),
             // (The trees' rule, for the woods drawn on the grass from too far for trees: `far_wood` in materials.wgsl.)
             ("WOODS_FROM: u32", format!("{}u", crate::trees::woods_from())),
