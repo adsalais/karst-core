@@ -221,14 +221,23 @@ impl Game {
         };
         edits::add(edit);
         self.streamer.first(&edit);
-        // The trees a hole cuts through: what of them no longer holds to the ground comes away (felled.rs) and falls (fall.rs).
-        // (Before the land is made again: it makes what still stands of them.)
+        // The trees a hole cuts through: what of them no longer holds to the ground comes away (felled.rs) and falls (fall.rs),
+        // and with it what lay on that, or on what the hole took. (Before the land is made again: it makes what still stands of them.)
         if edit.material.is_none() && self.forest.is_some() {
+            let (by, cut, mut left) = felled::dig(&edit);
+            if cut {
+                trees::handed();
+            }
+            let mut came = Vec::new();
             for plant in trees::baked_plants(&|_| true, 1, true, (lo.x, lo.z), (hi.x, hi.z)).into_iter().filter(|p| p.reached(&edit)) {
                 let (falling, gone) = felled::cut(&plant);
-                let handed = reached.iter().any(|p| (p.x, p.z) == (plant.x, plant.z));
-                self.falls.cut(plant, &falling, &gone, handed, &mut self.streamer);
+                // (Of a tree that has just become the land's own, all the land it is in is made again anyway.)
+                if !reached.iter().any(|p| (p.x, p.z) == (plant.x, plant.z)) && let Some(record) = felled::of(&plant) {
+                    left.extend(falling.iter().chain(&gone).map(|&k| (record.pieces[k].lying(&plant, true), plant.foot())));
+                }
+                came.push((plant, falling));
             }
+            self.falls.cut(came, left, by, &mut self.streamer);
         }
         self.streamer.edited(&edit);
         for plant in reached {
@@ -599,6 +608,11 @@ impl Game {
             self.streamer.pump(r, Duration::from_millis(if self.loading { 40 } else { 4 }));
             self.falls.update(dt, &mut self.streamer, r);
             self.make_waiting();
+            // (What was falling when the game was left, once the land there is made again.)
+            if !self.loading && felled::any() {
+                let again = felled::left_falling();
+                self.falls.cut(Vec::new(), Vec::new(), again, &mut self.streamer);
+            }
         }
         if let Some(ground) = &mut self.ground {
             for patch in ground.follow(self.eye) {

@@ -6,7 +6,8 @@
 //!   baked trees (bake.rs), which the game makes there as it starts if
 //!   they are not. It comes with the world and is only read while
 //!   playing;
-//! - the save: what the player has changed, and where they are. One
+//! - the save: what the player has changed, the trees they have cut
+//!   (felled.rs), and where they are. One
 //!   save for now. And how they set the game, which a new game keeps.
 //!
 //! Nothing that draws or makes the land waits for the disk to be
@@ -89,6 +90,8 @@ enum Write {
     Shape([u8; 17], Vec<u8>),
     Listed(Stored),
     Planted(u64, Planted),
+    /// A tree that was cut (felled.rs): under its square and its foot, as that one writes it.
+    Cut([u8; 24], Vec<u8>),
     /// (And says when it is done.)
     Erase(Sender<()>),
     /// Says when all before it is written.
@@ -102,6 +105,8 @@ struct Store {
     listed: RwLock<Vec<Stored>>,
     /// The trees planted by hand, under the squares their feet are in (`PLOT` wide), and how many there are.
     planted: RwLock<(HashMap<(i32, i32), Vec<Planted>>, u64)>,
+    /// The trees that were cut.
+    cut: Keyspace,
     state: Keyspace,
     write: Sender<Write>,
 }
@@ -211,7 +216,7 @@ fn player_from(bytes: &[u8]) -> Option<Player> {
 }
 
 /// The thread that writes: each thing as it comes, and all of it put on the disk for good when nothing more is waiting.
-fn write(db: Database, edits: Keyspace, shapes: Keyspace, list: Keyspace, trees: Keyspace, state: Keyspace, waiting: std::sync::mpsc::Receiver<Write>) {
+fn write(db: Database, edits: Keyspace, shapes: Keyspace, list: Keyspace, trees: Keyspace, cut: Keyspace, state: Keyspace, waiting: std::sync::mpsc::Receiver<Write>) {
     let one = |what: Write| match what {
         Write::Edit(square, number, Some(edit)) => edits.insert(key(square, number), edit_bytes(&edit)),
         Write::Edit(square, number, None) => edits.remove(key(square, number)),
@@ -221,7 +226,8 @@ fn write(db: Database, edits: Keyspace, shapes: Keyspace, list: Keyspace, trees:
         Write::Shape(key, bytes) => shapes.insert(key, bytes),
         Write::Listed(shape) => list.insert(shape.id.to_be_bytes(), stored_bytes(&shape)),
         Write::Planted(number, tree) => trees.insert(number.to_be_bytes(), planted_bytes(&tree)),
-        Write::Erase(done) => edits.clear().and_then(|()| state.remove("edits made")).and_then(|()| state.remove("player")).map(|()| {
+        Write::Cut(key, bytes) => cut.insert(key, bytes),
+        Write::Erase(done) => edits.clear().and_then(|()| cut.clear()).and_then(|()| state.remove("edits made")).and_then(|()| state.remove("player")).map(|()| {
             let _ = done.send(());
         }),
         Write::Done(done) => {
@@ -262,9 +268,9 @@ pub fn open(dir: &std::path::Path, world: bool) -> Result<(), String> {
         if world {
             let _ = WORLD_DISK.set(db.clone());
         }
-        Ok((edits, keyspace("shapes")?, keyspace("shape list")?, keyspace("trees")?, keyspace("state")?, db))
+        Ok((edits, keyspace("shapes")?, keyspace("shape list")?, keyspace("trees")?, keyspace("cut trees")?, keyspace("state")?, db))
     });
-    let (edits, shapes, list, trees, state, db) = opened.map_err(|error| match error {
+    let (edits, shapes, list, trees, cut, state, db) = opened.map_err(|error| match error {
         fjall::Error::Locked => format!("{} is open in another karst8", dir.display()),
         error => format!("{} cannot be opened: {error}", dir.display()),
     })?;
@@ -275,9 +281,9 @@ pub fn open(dir: &std::path::Path, world: bool) -> Result<(), String> {
         planted.1 += 1;
     }
     let (write_to, waiting) = channel();
-    let (e, sh, st) = (edits.clone(), shapes.clone(), state.clone());
-    std::thread::Builder::new().name("store".into()).spawn(move || write(db, e, sh, list, trees, st, waiting)).expect("a thread to write a store");
-    let _ = if world { &WORLD } else { &SAVE }.set(Store { edits, shapes, listed: RwLock::new(listed), planted: RwLock::new(planted), state, write: write_to });
+    let (e, sh, c, st) = (edits.clone(), shapes.clone(), cut.clone(), state.clone());
+    std::thread::Builder::new().name("store".into()).spawn(move || write(db, e, sh, list, trees, c, st, waiting)).expect("a thread to write a store");
+    let _ = if world { &WORLD } else { &SAVE }.set(Store { edits, shapes, listed: RwLock::new(listed), planted: RwLock::new(planted), cut, state, write: write_to });
     Ok(())
 }
 
@@ -517,6 +523,29 @@ pub fn planted(lo: (f64, f64), hi: (f64, f64)) -> Vec<Planted> {
 /// Whether no tree planted by hand keeps the land's own out of (x, z) (`Planted::clear`, a plot's width at the most).
 pub fn clear_of_planted(x: f64, z: f64) -> bool {
     planted((x - PLOT, z - PLOT), (x + PLOT, z + PLOT)).iter().all(|tree| (tree.x - x).hypot(tree.z - z) > tree.clear as f64)
+}
+
+/// Whether either store has a tree that was cut.
+pub fn any_cut() -> bool {
+    [false, true].into_iter().filter_map(store).any(|store| store.cut.iter().next().is_some())
+}
+
+/// The trees that were cut whose feet are in a square (`felled::region`), each as it was kept: the world's, then the save's.
+pub fn cut_trees((x, z): (i32, i32)) -> Vec<Vec<u8>> {
+    let mut square = [0; 8];
+    square[..4].copy_from_slice(&sorted(x));
+    square[4..].copy_from_slice(&sorted(z));
+    [false, true].into_iter().filter_map(store).flat_map(|store| store.cut.prefix(square)).filter_map(|kept| kept.value().ok()).map(|bytes| bytes.to_vec()).collect()
+}
+
+/// A tree that was cut, to be kept under its square and its foot.
+pub fn keep_cut((x, z): (i32, i32), foot: (i64, i64), bytes: Vec<u8>) {
+    let mut key = [0; 24];
+    key[..4].copy_from_slice(&sorted(x));
+    key[4..8].copy_from_slice(&sorted(z));
+    key[8..16].copy_from_slice(&foot.0.to_be_bytes());
+    key[16..].copy_from_slice(&foot.1.to_be_bytes());
+    send(players(), Write::Cut(key, bytes));
 }
 
 /// Whether the changes made now are kept in a store: it can be asked for them again.

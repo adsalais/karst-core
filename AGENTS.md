@@ -1786,10 +1786,24 @@ Update this list with each piece.
   1.73 s at the most for 4.9 to 5.3 s. The whole tree is there no sooner
   than before, and a piece starts to fall only then: 1.1 s after the
   cut at 22 wide, later while one goes on clicking. `fall.rs`,
-  `felled.rs`. Not yet: what is
-  cut is not kept in the save (the game keeps it while it runs), a
-  piece is not cut again, the slight pieces and specks go at once
-  rather than fading, and the light on a falling piece is as if
+  `felled.rs`. A piece that lies
+  has no roots: it is cut again like a tree (`felled::dig`), and lies
+  there because of what is under it. The pieces lying near a hole, or
+  near what it cut away, are in the same world as what falls, asleep,
+  and the land goes on showing them; one that is moved by more than
+  10 cm leaves it and falls (`Falling::watch`). So a trunk goes down
+  when the bough it lay on is cut, and a tree that hung in another
+  when that one is. A hole in the ground under a piece does not move
+  it: the ground they fall on is the land as it was made. What is cut
+  is kept in the save, by place, as numbers (`felled::to_bytes`: 390
+  bytes for an oak in two pieces), and one that was falling falls again.
+  What a piece looks like is made when it is asked for, one of each at
+  a time, and without its leaf cards but for the columns that draw
+  them: with a copy for each column that asked, 300 cut trees took
+  more than 10 GB and the system ended the program; now 3.7 GB, for 2.6 to
+  3.5 with none, and a load of 20 s for 10 to 11 (all 300 within 76 m).
+  Not yet: what lies is meshed as the land is, not as a baked tree;
+  the slight pieces and specks go at once rather than fading, and the light on a falling piece is as if
   nothing of it shaded the rest.
 - The seasons, from Karst, as far as there is anything for them to
   change: the grass's colour (straw from autumn, fresh green in spring:
