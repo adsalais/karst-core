@@ -1750,8 +1750,13 @@ Update this list with each piece.
   changing by more than 8 levels from one frame to the next: 24 against
   192; by more than 24: 0.8 against 26.4. A headless picture is now the
   mean of its 90 frames: pass `--no-taa` to compare with older ones.
-  Not yet: what moves by itself has no place of its own in the last
-  picture (clouds, a falling tree) and is held by the range alone. Near
+  A piece of a tree on its way down is looked for in the last picture
+  where it then was (`Frame::from_before` in gpu.rs, told by piece), and
+  so are last frame's sun rays on it: it was taken as standing, and a
+  falling crown was a smear. Whatever moves is to be told so. The clouds
+  are not yet, and are held by the range alone. The picture kept tells
+  which piece each pixel showed (its w), and what a piece has gone from
+  begins anew: a bough left a row of itself on the wood behind it. Near
   a falling piece of a tree the frames are blended as when the camera
   moves, whether it does or not (`by_moving` in `shaders/taa.wgsl`):
   blended as under a standing camera, the crown left a trail of itself.
