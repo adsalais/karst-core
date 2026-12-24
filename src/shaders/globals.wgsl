@@ -51,6 +51,9 @@ struct Globals {
     // How each piece of a cut tree on its way down is turned about the
     // foot of the tree it grew on (fall.rs, `turned` in mesh.wgsl).
     bodies: array<mat3x3<f32>, BODIES>,
+    // The box in which the land already shows what a hole left of a tree, from the camera (cm): `fs_loose` in mesh.wgsl. w of the first: how much lower along each axis the surface of its chunks may lie.
+    first_lo: vec4<f32>,
+    first_hi: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> globals: Globals;
 // The chunks' octrees (octree.rs), and for every chunk of every ring's

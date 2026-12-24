@@ -310,6 +310,14 @@ fn picture(start: Start, args: &[String], file: &str) {
         println!("rings changed to {name} in {:.0} ms: all there after {:.2} s, {} chunks sent, the longest frame {:.0} ms; a coarser chunk stood in for finer ones in {coarse} frames; {} MB of meshes in buffers of {} MB; {} octrees left out", changed.as_secs_f64() * 1e3, began.elapsed().as_secs_f64(), game.streamer.sent - sent, longest * 1e3, r.slabs_hold().0 >> 20, r.slabs_hold().1 >> 20, game.streamer.left_out());
     }
     let mut clicked = None;
+    // (When the chunks round each hole were shown: each click not shown yet, and how many times the land had shown such before it.)
+    let mut holes: Vec<(Instant, u64)> = Vec::new();
+    let tell = |holes: &mut Vec<(Instant, u64)>, game: &Game| {
+        let (shown, _) = game.streamer.firsts();
+        for (t, _) in holes.extract_if(.., |(_, before)| shown > *before) {
+            println!("the hole itself shown {:.0} ms after its click", t.elapsed().as_secs_f64() * 1e3);
+        }
+    };
     // (A click is made once the title screen has faded: the frames kept after it show what it does.)
     if flag(args, "--dig") || flag(args, "--build") {
         for _ in 0..50 {
@@ -321,6 +329,7 @@ fn picture(start: Start, args: &[String], file: &str) {
     for build in [false, true] {
         if flag(args, if build { "--build" } else { "--dig" }) {
             let t = Instant::now();
+            holes.push((t, game.streamer.firsts().0));
             let reached = game.click(build);
             println!("{}: {} in {:.2} ms, {} chunks to make again", if build { "a block" } else { "a hole" }, if reached { "made" } else { "nothing in reach" }, t.elapsed().as_secs_f64() * 1e3, game.streamer.remaking());
             clicked = Some(t);
@@ -334,6 +343,7 @@ fn picture(start: Start, args: &[String], file: &str) {
             game.draw(&mut r, 1.0 / 60.0);
             r.wait();
             gone += 1;
+            tell(&mut holes, &game);
             if game.streamer.remaking() == 0 && let Some(t) = clicked.take() {
                 println!("all of them shown {:.0} ms after the click, in frame {gone}", t.elapsed().as_secs_f64() * 1e3);
             }
@@ -341,6 +351,7 @@ fn picture(start: Start, args: &[String], file: &str) {
         let was = (game.yaw, game.pitch);
         (game.yaw, game.pitch) = (was.0 + yaw as f32, was.1 + pitch as f32);
         let t = Instant::now();
+        holes.push((t, game.streamer.firsts().0));
         let reached = game.click(false);
         println!("a hole: {} in {:.2} ms, {} chunks to make again", if reached { "made" } else { "nothing in reach" }, t.elapsed().as_secs_f64() * 1e3, game.streamer.remaking());
         clicked = clicked.or(Some(t));
@@ -364,6 +375,7 @@ fn picture(start: Start, args: &[String], file: &str) {
             r.wait();
             longest = longest.max(began.elapsed().as_secs_f64() * 1e3);
         }
+        tell(&mut holes, &game);
         // (How long until every chunk shown is the changed one: the frames are drawn as fast as they come.)
         if game.streamer.remaking() == 0 && let Some(t) = clicked.take() {
             println!("all of them shown {:.0} ms after the click, in frame {}; the longest frame {longest:.1} ms", t.elapsed().as_secs_f64() * 1e3, frame + 1);

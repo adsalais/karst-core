@@ -1771,7 +1771,22 @@ Update this list with each piece.
   it bitten into it again, in two parts. And what is left of a tree
   keeps the girth it had: its roots are laid on the ground by it, and
   moved when the trunk was gone, with white dots of sky where the chunks
-  made again met the others. `fall.rs`, `felled.rs`. Not yet: what is
+  made again met the others. The chunks round a hole are made before all
+  the others and shown as soon as they have come (`Streamer::first`):
+  the rest of the tree is drawn from meshes of its own meanwhile, and a
+  piece that has come away only inside the box of those chunks
+  (`fs_loose` in `shaders/mesh.wgsl`). What is clicked before they have
+  come waits for them, and is then made together (`Game::click`: made
+  at once, each had the same chunks made anew, and none was shown while
+  one went on clicking). An oak in a thick wood (x 16217 m, z -41 m),
+  the first hole: shown after 0.28 to 0.34 s for 1.16 to 1.25 s (rings
+  22 chunks wide), and 0.27 to 0.35 s for 1.61 to 1.63 s (32 wide). Nine
+  holes, three to a second: the first after 0.27 to 0.35 s and none
+  after more than 1.41 s, for all at once after 3.8 to 4.7 s; 32 wide,
+  1.73 s at the most for 4.9 to 5.3 s. The whole tree is there no sooner
+  than before, and a piece starts to fall only then: 1.1 s after the
+  cut at 22 wide, later while one goes on clicking. `fall.rs`,
+  `felled.rs`. Not yet: what is
   cut is not kept in the save (the game keeps it while it runs), a
   piece is not cut again, the slight pieces and specks go at once
   rather than fading, and the light on a falling piece is as if

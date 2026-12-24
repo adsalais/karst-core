@@ -115,6 +115,7 @@ struct Globals {
     before: [[f32; 4]; 4],
     moved: [f32; 4],
     bodies: [Pose; BODIES],
+    first: [[f32; 4]; 2],
 }
 
 /// How many pieces of cut trees can be on their way down at once (fall.rs): each has its pose in `Globals.bodies`.
@@ -338,6 +339,8 @@ pub struct View {
     /// `ring.w` 4 and up: which of `bodies` turns it).
     pub loose: Vec<(usize, usize, Instance)>,
     pub bodies: [Pose; BODIES],
+    /// The box in which the land already shows what a hole left, from the eye (cm): `fs_loose` in mesh.wgsl.
+    pub first: [[f32; 4]; 2],
     /// Round each of them: its middle from the eye (cm), and how far it reaches from it (0: none). taa.wgsl.
     pub moving: [[f32; 4]; BODIES],
 }
@@ -393,6 +396,8 @@ pub struct Renderer {
     cards_pipeline: wgpu::RenderPipeline,
     place_pipeline: wgpu::RenderPipeline,
     wood_pipeline: wgpu::RenderPipeline,
+    /// The wood, the leaf cards and the masses of what is drawn apart from the land (`draw_loose`).
+    loose_pipelines: [wgpu::RenderPipeline; 3],
     far_pipeline: wgpu::RenderPipeline,
     far_bind_layout: wgpu::BindGroupLayout,
     /// The baked trees' far pictures, once they are given (`far_trees`).
@@ -948,7 +953,7 @@ impl Renderer {
         // (`place_only`: for the meshes whose vertices are a place and no more, `Mesh::place_only`.)
         const WHOLE: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 4 => Uint8x4];
         const PLACE_ONLY: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
-        let mesh_pipeline = |label, cull_mode, place_only: bool| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let mesh_pipeline = |label, cull_mode, place_only: bool, seen: &str| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -964,7 +969,7 @@ impl Renderer {
                     Some(wgpu::VertexBufferLayout { array_stride: size_of::<Instance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4] }),
                 ],
             },
-            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(if place_only { "fs_place" } else { "fs" }), compilation_options: Default::default(), targets: &[Some(PLACE.into()), Some(FACING.into())] }),
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(seen), compilation_options: Default::default(), targets: &[Some(PLACE.into()), Some(FACING.into())] }),
             primitive: wgpu::PrimitiveState { cull_mode, ..Default::default() },
             // (Depth the other way round, from 1 near to 0 at the horizon: precise from a few centimetres to any distance.)
             depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
@@ -973,7 +978,7 @@ impl Renderer {
             cache: None,
         });
         // (A baked tree's wood: bake.rs, `vs_wood`.)
-        let wood_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let wooden = |seen: &str| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("mesh: baked wood"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -985,7 +990,7 @@ impl Renderer {
                     Some(wgpu::VertexBufferLayout { array_stride: size_of::<Instance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4] }),
                 ],
             },
-            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(PLACE.into()), Some(FACING.into())] }),
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(seen), compilation_options: Default::default(), targets: &[Some(PLACE.into()), Some(FACING.into())] }),
             primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
             multisample: Default::default(),
@@ -1014,10 +1019,12 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
-        let pipeline = mesh_pipeline("mesh", Some(wgpu::Face::Back), false);
-        let place_pipeline = mesh_pipeline("mesh: places only", Some(wgpu::Face::Back), true);
+        let pipeline = mesh_pipeline("mesh", Some(wgpu::Face::Back), false, "fs");
+        let place_pipeline = mesh_pipeline("mesh: places only", Some(wgpu::Face::Back), true, "fs_place");
         // A leaf card is seen from both its sides: drawn whichever way it is turned. (Each was two triangles more, turned over.)
-        let cards_pipeline = mesh_pipeline("mesh: leaf cards", None, false);
+        let cards_pipeline = mesh_pipeline("mesh: leaf cards", None, false, "fs");
+        let wood_pipeline = wooden("fs");
+        let loose_pipelines = [wooden("fs_loose"), mesh_pipeline("mesh: loose leaf cards", None, false, "fs_loose"), mesh_pipeline("mesh: loose masses", Some(wgpu::Face::Back), false, "fs_loose")];
         // The trees' without the first of an indirect draw's instances: each vertex, and where its tree stands, read by the shader (`vs_pulled_wood` and the others).
         let pulled_pipelines = choose.pulled_layout().map(|pulled| {
             let pulled_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("trees, read by the shader"), bind_group_layouts: &[Some(&layout), Some(pulled)], immediate_size: 0 });
@@ -1096,7 +1103,7 @@ impl Renderer {
             ms: [0.0; 4],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, chunk_draws, late_draws, late_boxes, lacks, pulled_pipelines, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, loose_pipelines, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, chunk_draws, late_draws, late_boxes, lacks, pulled_pipelines, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, width, height }
     }
 
     /// The window has changed size.
@@ -1424,7 +1431,7 @@ impl Renderer {
             let Some(Some(loose)) = self.loose.get(k) else { continue };
             let Some(meshes) = loose.levels.get(level.saturating_sub(1)).or(loose.levels.last()) else { continue };
             pass.set_vertex_buffer(1, self.loose_instances.slice((i * size_of::<Instance>()) as u64..((i + 1) * size_of::<Instance>()) as u64));
-            for (mesh, pipeline) in meshes.iter().zip([&self.wood_pipeline, &self.cards_pipeline, &self.pipeline]) {
+            for (mesh, pipeline) in meshes.iter().zip(&self.loose_pipelines) {
                 if let Some((vertices, indices, count)) = mesh {
                     pass.set_pipeline(pipeline);
                     pass.set_vertex_buffer(0, vertices.slice(..));
@@ -1512,6 +1519,7 @@ impl Renderer {
             before: self.rays_before.map_or(Mat4::IDENTITY, |(then, _)| then).to_cols_array_2d(),
             moved: self.rays_before.map_or([0.0; 4], |(_, eye)| (view.eye - eye).as_vec3().extend(1.0).to_array()),
             bodies: view.bodies,
+            first: view.first,
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.rays_before = first_rays.then_some((view_proj, view.eye));

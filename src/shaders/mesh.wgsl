@@ -29,7 +29,7 @@ struct VOut {
     @location(0) rel: vec3<f32>,     // from the camera (cm)
     @location(1) normal: vec3<f32>,
     @location(2) @interpolate(flat) material: u32,
-    @location(3) @interpolate(flat) ring: vec3<f32>,   // the ring, a cell's width, 1 if it stands in for the ring before
+    @location(3) @interpolate(flat) ring: vec3<f32>,   // the ring, a cell's width, 0 if all of it is drawn (`clipped`)
     @location(4) @interpolate(flat) axis: u32,
     @location(5) @interpolate(flat) card: u32,       // a leaf card's own number, or 0
     @location(6) uv: vec2<f32>,                      // across a leaf card: (0.5, 0) is the foot of its twig
@@ -93,17 +93,23 @@ fn fewer_in(ring: u32, pixel: f32) -> f32 {
 // `turn` quarters of a turn about the upright through its foot. (A
 // chunk of the land is not turned: 0.) A piece of a cut tree on its way
 // down (fall.rs) is turned by its pose: `turn` 4 and up, the pose of
-// `Globals.bodies` 4 under it.
+// `Globals.bodies` 4 under it, and BODIES more for one drawn only
+// inside the box `first_lo` to `first_hi`, twice that outside it (`fs_loose`).
 fn turned(p: vec3<f32>, turn: f32) -> vec3<f32> {
     if (turn == 0.0) {
         return p;
     }
     if (turn >= 4.0) {
-        return globals.bodies[u32(turn) - 4u] * p;
+        return globals.bodies[(u32(turn) - 4u) % BODIES] * p;
     }
     let c = cos(turn * 1.5707963);
     let s = sin(turn * 1.5707963);
     return vec3<f32>(p.x * c - p.z * s, p.y, p.x * s + p.z * c);
+}
+
+// Of a loose mesh: 1 if only what is inside the box is drawn, 2 if only what is outside.
+fn clipped(turn: f32) -> f32 {
+    return floor(max(turn - 4.0, 0.0) / f32(BODIES));
 }
 
 // The way a tree's wood runs (`trees::axis_code`), turned with the tree.
@@ -154,7 +160,7 @@ fn wood_out(v: VWood) -> VOut {
     o.clip = globals.view_proj * vec4<f32>(o.rel, 1.0);
     o.normal = out;
     o.material = select(u32(round(v.normal.w * 127.0)), u32(globals.clock.w), globals.clock.w > 0.0);
-    o.ring = vec3<f32>(v.ring.x, v.chunk.w, 0.0);
+    o.ring = vec3<f32>(v.ring.x, v.chunk.w, clipped(v.ring.w));
     o.axis = axis_turned(v.extra.x, v.ring.w);
     o.card = 0u;
     o.uv = vec2<f32>(0.0);
@@ -338,7 +344,7 @@ fn vertex_out(v: VIn) -> VOut {
     o.clip = globals.view_proj * vec4<f32>(o.rel, 1.0);
     o.normal = turned(v.normal.xyz, v.ring.w);
     o.material = select(u32(round(v.normal.w * 127.0)), u32(globals.clock.w), globals.clock.w > 0.0);
-    o.ring = vec3<f32>(v.ring.x, v.chunk.w, v.ring.y);
+    o.ring = vec3<f32>(v.ring.x, v.chunk.w, clipped(v.ring.w));
     o.axis = select(v.extra.x, 0u, corner > 0u);
     o.card = select(0u, v.extra.z, corner > 0u);
     o.uv = vec2<f32>(f32((corner - 1u) & 1u), f32((corner - 1u) >> 1u));
@@ -456,6 +462,28 @@ const FLOWER_RELIEF_GONE: f32 = 0.03;
 
 @fragment
 fn fs(v: VOut) -> Drawn {
+    return seen(v);
+}
+
+// A tree, or a piece of one, that is drawn apart from the land (fall.rs):
+// while the land has only the chunks round a hole as the hole left them,
+// a piece that came away is drawn in their box alone, and a tree that is
+// becoming the land's own everywhere else.
+@fragment
+fn fs_loose(v: VOut) -> Drawn {
+    let drawn = seen(v);
+    // (A chunk's surface joins those of the chunks before it: it begins up to a cell before the chunk, and ends as much before its
+    // end, by the ring. Both are drawn there: with one box for both, the sky was seen through the trunk along its upper side.)
+    let lower = globals.first_lo.w;
+    let within = all(v.rel >= globals.first_lo.xyz - lower) && all(v.rel < globals.first_hi.xyz);
+    let well_within = all(v.rel >= globals.first_lo.xyz) && all(v.rel < globals.first_hi.xyz - lower);
+    if ((v.ring.z == 1.0 && !within) || (v.ring.z == 2.0 && well_within)) {
+        discard;
+    }
+    return drawn;
+}
+
+fn seen(v: VOut) -> Drawn {
     // (No hand-over between levels here: of a cube and the eight it is
     // cut into, the streamer draws the one or the others, never both.)
     let far = length(v.rel);

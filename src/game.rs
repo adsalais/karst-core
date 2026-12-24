@@ -103,11 +103,11 @@ pub struct Game {
     frames: u32,
     /// A frame's time, smoothed (ms).
     frame_ms: f32,
-    /// The feet of the baked trees the land is making for the first time, each reached by a change by hand: drawn from what was baked of them until the land shows its own (`Forest::hand`).
-    handing: Vec<(f64, f64)>,
     drawn: Drawn,
     /// The pieces of cut trees on their way down.
     falls: crate::fall::Falls,
+    /// The changes clicked while one before them is still to be shown (`click`).
+    waiting: Vec<Edit>,
 }
 
 /// How far a click reaches (cm).
@@ -130,7 +130,7 @@ impl Game {
     pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), loaded: usize, cache: (usize, u64)) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
         let eye = DVec3::new(x, ground(x, z) + above * 100.0, z);
-        Game { handing: Vec::new(), making: None, forest: None, title: Title::new(), wished: None, coming: None, bare: true, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, walker: Walker::default(), voxels: false, steps: false, shadows: gpu::SHADOWS_AT_FIRST, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels())), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default(), falls: Default::default() }
+        Game { making: None, forest: None, title: Title::new(), wished: None, coming: None, bare: true, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, walker: Walker::default(), voxels: false, steps: false, shadows: gpu::SHADOWS_AT_FIRST, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels())), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default(), falls: Default::default(), waiting: Vec::new() }
     }
 
     /// Takes the land's trees from what was baked of them, in the
@@ -180,6 +180,11 @@ impl Game {
     /// the side it faces most. Returns whether anything was in reach.
     /// (The list of changes is added to and the streamer told: the
     /// chunks are written again by the threads that make the land.)
+    ///
+    /// While the hole of a click before is still to be shown, it waits
+    /// for that one, and is then made with all that were clicked
+    /// meanwhile. (Made at once, each had the chunks they share made
+    /// anew: clicked faster than those come, none was ever shown.)
     pub fn click(&mut self, build: bool) -> bool {
         let Some((hit, facing)) = self.aimed() else { return false };
         let edit = if build {
@@ -191,6 +196,20 @@ impl Game {
         } else {
             Edit { at: hit.round().as_ivec3(), size: (self.brush * DIG_WIDER).min(edits::LARGEST), shape: Shape::Ball, material: None }
         };
+        self.waiting.push(edit);
+        self.make_waiting();
+        true
+    }
+
+    /// Makes the changes that were clicked, unless one before them is still to be shown.
+    fn make_waiting(&mut self) {
+        if !self.streamer.first_waits() {
+            std::mem::take(&mut self.waiting).into_iter().for_each(|edit| self.change(edit));
+        }
+    }
+
+    /// Makes a change by hand in the world.
+    fn change(&mut self, edit: Edit) {
         // The baked trees it reaches, that nothing had reached before: the land makes each of them from now on
         // (`Standing::own`), all of it, so all the land it is in is asked for again, as if a change had reached that.
         let (lo, hi) = edit.bounds();
@@ -201,6 +220,7 @@ impl Game {
             Vec::new()
         };
         edits::add(edit);
+        self.streamer.first(&edit);
         // The trees a hole cuts through: what of them no longer holds to the ground comes away (felled.rs) and falls (fall.rs).
         // (Before the land is made again: it makes what still stands of them.)
         if edit.material.is_none() && self.forest.is_some() {
@@ -218,9 +238,9 @@ impl Game {
             let all = Edit { at: (foot + glam::DVec3::Y * 0.5 * tree.height as f64).round().as_ivec3(), size: half, shape: Shape::Block, material: None };
             // (Whole, if nothing has come away from it.)
             self.streamer.again(&all, felled::of(&plant).is_none(), &|l| tree.chunks(foot, l));
-            self.handing.push((plant.x, plant.z));
+            self.falls.hand(&plant, &mut self.streamer);
         }
-        true
+        self.streamer.all_told();
     }
 
     /// The player as the save keeps them.
@@ -575,6 +595,7 @@ impl Game {
             // (While it loads, nearly all of each frame goes to taking in chunks: the world is not drawn until it is all there.)
             self.streamer.pump(r, Duration::from_millis(if self.loading { 40 } else { 4 }));
             self.falls.update(dt, &mut self.streamer, r);
+            self.make_waiting();
         }
         if let Some(ground) = &mut self.ground {
             for patch in ground.follow(self.eye) {
@@ -604,8 +625,11 @@ impl Game {
         self.weather.update(dt, self.month, self.hour, sun_height, self.eye, self.yaw);
         let (wx, snow) = self.weather.uniforms(self.eye, terrain::WATER as f64);
         let above_lake = (self.eye.y - terrain::WATER as f64) as f32;
-        let (loose, bodies, moving) = self.falls.shown(self.eye);
-        let view = View { eye: self.eye, forward, up, fov_y: FOV_Y, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, shadows: self.shadows, occlusion: self.occlusion, taa: self.taa, exposure: self.exposure, ground: self.viewer.and_then(|line| MENU[line].ground()), loose, bodies, moving };
+        // (Asked before what is drawn apart from the land is: a tree goes from the one to the other in one frame.)
+        let handed = self.falls.handed(&self.streamer);
+        let (loose, bodies, moving) = self.falls.shown(self.eye, self.streamer.firsts().0);
+        let first = self.streamer.firsts().1.map_or([[0.0; 4]; 2], |(lo, hi, cell)| [lo, hi].map(|p| (p.as_dvec3() - self.eye).as_vec3().extend(cell as f32).to_array()));
+        let view = View { first, eye: self.eye, forward, up, fov_y: FOV_Y, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, shadows: self.shadows, occlusion: self.occlusion, taa: self.taa, exposure: self.exposure, ground: self.viewer.and_then(|line| MENU[line].ground()), loose, bodies, moving };
         let draws: &[_] = if self.bare && self.viewer.is_none() { &[] } else { &self.streamer.drawn };
         let playing = loading.is_none() && self.held_at.is_none();
         let size = (r.width, r.height);
@@ -624,9 +648,9 @@ impl Game {
         };
         let screen = Screen { crosshair: playing && self.crosshair, clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp - weather::LAPSE * above_lake, word: wx[6][1] as u32 }), menu: self.viewer.filter(|_| playing).map(|line| (line, self.menu_scroll)), marks, loading, readout: self.readout.then_some(&self.lines[..]) };
         if let Some(forest) = &mut self.forest {
-            // (The land shows all it made again for a change at once: its trees with it.)
-            if !self.handing.is_empty() && self.streamer.remaking() == 0 {
-                forest.hand(r, &std::mem::take(&mut self.handing));
+            // (In the frame in which the land shows them.)
+            if !handed.is_empty() {
+                forest.hand(r, &handed);
             }
             let half = (FOV_Y * 0.5).tan();
             let aspect = r.width as f32 / r.height as f32;
