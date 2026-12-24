@@ -41,7 +41,7 @@
 
 use crate::bake;
 use crate::edits::{Edit, Shape};
-use crate::felled::{self, Lain, Pose, State};
+use crate::felled::{self, Slight, Lain, Pose, State};
 use crate::lumber::{self, About, Lumber};
 use crate::gpu::{self, BODIES, Instance, Renderer};
 use crate::rings;
@@ -106,6 +106,8 @@ const INSIDE: f32 = 0.05;
 const MOVED: f32 = 10.0;
 /// The most pieces that lie that are watched for one hole: the nearest. The others hold as the ground does.
 const WATCHED: usize = 8;
+/// How long a piece too slight to fall takes to fade (s).
+const FADES: f32 = 0.8;
 /// The pieces' own bit of the collision groups. The others are of the
 /// ground and what stands on it, one for each piece: whether it is thick
 /// enough to stop that one (`around`).
@@ -151,6 +153,8 @@ pub fn remake(st: &mut Streamer, places: &Places) {
 enum Made {
     /// Where the land is to be made again without the pieces.
     Places(Vec<Places>),
+    /// The same of the pieces that fade.
+    Slight(Vec<Vec<Vec<bake::Meshes>>>),
     /// Each falling piece's meshes, of the levels before its masses of foliage.
     Near(Vec<Vec<bake::Meshes>>),
     /// All of them.
@@ -194,6 +198,26 @@ struct Body {
     grown: Arc<Skeleton>,
     /// How many times the land had shown the chunks round a hole first when it was cut (`Streamer::firsts`): from the next on, it is drawn in their box.
     since: u64,
+}
+
+/// Pieces too slight to fall, of one tree and lying one way: drawn from
+/// meshes of their own once the land has let go of them, and faded.
+struct Fading {
+    foot: DVec3,
+    pose: Pose,
+    slot: usize,
+    /// As they grew, till their meshes are asked for.
+    grown: Vec<Arc<Skeleton>>,
+    /// The box they are in (cm).
+    lo: DVec3,
+    hi: DVec3,
+    loose: Vec<(usize, usize)>,
+    /// As a body's.
+    since: u64,
+    /// The land has let go of all of them.
+    let_go: bool,
+    /// How long they have been fading (s).
+    age: Option<f32>,
 }
 
 /// A baked tree that is becoming the land's own (`Game::click`): from
@@ -252,6 +276,7 @@ struct Falling {
     /// Where the world they fall in has its middle: the foot of the first one's tree.
     foot: DVec3,
     bodies: Vec<Body>,
+    fading: Vec<Fading>,
     making: Vec<Making>,
     world: Option<PhysicsWorld>,
     set_up: Option<Receiver<SetUp>>,
@@ -302,7 +327,7 @@ impl Falls {
     /// meshes that came after it would have let go of a hold that was not there.)
     pub fn begin_again(&mut self, r: &mut Renderer) {
         let old = std::mem::take(self);
-        for (k, _) in old.handing.into_iter().filter_map(|h| h.loose).chain(old.groups.into_iter().flat_map(|g| g.bodies).filter_map(|b| b.loose)) {
+        for (k, _) in old.handing.into_iter().filter_map(|h| h.loose).chain(old.groups.into_iter().flat_map(|g| g.fading.into_iter().flat_map(|f| f.loose).chain(g.bodies.into_iter().filter_map(|b| b.loose)).collect::<Vec<_>>())) {
             r.free_loose(k);
         }
     }
@@ -343,8 +368,8 @@ impl Falls {
     /// A hole has been dug, before the land is made again for it.
     /// `came`: the pieces of each tree it cut that are to fall
     /// (`felled::cut`), which leave the land with it; `left`: what else
-    /// the land has still, of which tree; `by`: the pieces that lie by it (`felled::dig`).
-    pub fn cut(&mut self, came: Vec<(Standing, Vec<usize>)>, left: Vec<(Arc<Skeleton>, DVec3)>, by: Vec<Lain>, st: &mut Streamer) {
+    /// the land has still, of which tree; `slight`: what is to fade; `by`: the pieces that lie by it (`felled::dig`).
+    pub fn cut(&mut self, came: Vec<(Standing, Vec<usize>)>, left: Vec<(Arc<Skeleton>, DVec3)>, slight: Vec<Slight>, by: Vec<Lain>, st: &mut Streamer) {
         let mut bodies = Vec::new();
         for (tree, pieces) in came {
             let Some(record) = felled::of(&tree) else { continue };
@@ -358,9 +383,26 @@ impl Falls {
                 bodies.push(Body { tree, foot: tree.foot(), piece, slot, waits: true, all: Vec::new(), kept: false, loose: None, stage: Stage::Leaving, handle: None, pose: Pose::GROWN, from: Pose::GROWN, still: 0.0, was: (Pose::GROWN, 0.0), age: 0.0, lean: None, down: None, touched: 0.0, sawn: Vec::new(), grown, since: st.firsts().0 });
             }
         }
-        let foot = bodies.first().map(|b| b.foot).or(by.first().map(|(tree, ..)| tree.foot())).or(left.first().map(|left| left.1));
+        let foot = bodies.first().map(|b| b.foot).or(by.first().map(|(tree, ..)| tree.foot())).or(left.first().map(|left| left.1)).or(slight.first().map(|s| s.foot));
         let Some(foot) = foot else { return };
-        let mut g = Falling { foot, bodies, making: Vec::new(), world: None, set_up: None, ground: Default::default(), next_ground: None, holds: Vec::new(), owed: 0.0, cut_at: Instant::now() };
+        if !slight.is_empty() {
+            println!("{} too slight to fall", slight.len());
+        }
+        let mut fading: Vec<Fading> = Vec::new();
+        for s in slight {
+            let (lo, hi) = felled::reach(&s.there);
+            let (lo, hi) = (s.foot + (lo - trees::CARD_OUT).as_dvec3(), s.foot + (hi + trees::CARD_OUT).as_dvec3());
+            if let Some(f) = fading.iter_mut().find(|f| f.foot == s.foot && f.pose == s.pose) {
+                f.grown.push(s.grown);
+                (f.lo, f.hi) = (f.lo.min(lo), f.hi.max(hi));
+                continue;
+            }
+            // (More at once than there are poses for: the rest is gone when the land has let go of it.)
+            let Some(slot) = (0..BODIES).find(|&b| !self.used[b]) else { break };
+            self.used[slot] = true;
+            fading.push(Fading { foot: s.foot, pose: s.pose, slot, grown: vec![s.grown], lo, hi, loose: Vec::new(), since: st.firsts().0, let_go: false, age: None });
+        }
+        let mut g = Falling { foot, bodies, fading, making: Vec::new(), world: None, set_up: None, ground: Default::default(), next_ground: None, holds: Vec::new(), owed: 0.0, cut_at: Instant::now() };
         g.make((0..g.bodies.len()).collect(), left, st);
         let fallers: Vec<Faller> = g.bodies.iter().map(|b| Faller { tree: b.tree, piece: b.piece, grown: b.grown.clone(), pose: b.pose, asleep: false }).chain(by.into_iter().map(|(tree, k, piece)| Faller { tree, piece: k, grown: piece.grown(&tree), pose: piece.pose, asleep: false })).collect();
         if !fallers.is_empty() {
@@ -378,6 +420,7 @@ impl Falls {
         self.trees(st, r);
         for g in &mut self.groups {
             g.meshes(st, r);
+            g.fade(dt, &mut self.used, st, r);
             if let Some(set_up) = g.set_up.as_ref().and_then(|rx| rx.try_recv().ok()) {
                 g.begin(set_up);
             }
@@ -434,7 +477,7 @@ impl Falls {
                 }
             }
         }
-        self.groups.retain(|g| !g.making.is_empty() || g.set_up.is_some() || g.moves());
+        self.groups.retain(|g| !g.making.is_empty() || g.set_up.is_some() || !g.fading.is_empty() || g.moves());
     }
 
     /// Whether nothing falls, or may.
@@ -457,6 +500,12 @@ impl Falls {
             frames[slot] = gpu::Frame::new(eye, h.foot, Pose::GROWN, 0, (eye, eye));
             let level = level_at(eye, h.foot, DVec3::Y * h.grown.height as f64).min(levels);
             shown.push((k, level, instance((h.foot - eye).as_vec3(), level, slot + 2 * BODIES)));
+        }
+        for f in self.groups.iter().flat_map(|g| &g.fading).filter(|f| f.let_go || firsts > f.since) {
+            frames[f.slot] = gpu::Frame::new(eye, f.foot, f.pose, 0, (eye, eye)).faded(f.age.unwrap_or(0.0) / FADES);
+            let level = level_at(eye, (f.lo + f.hi) * 0.5, DVec3::Y);
+            let foot = (f.foot + f.pose.shift.as_dvec3() - eye).as_vec3();
+            shown.extend(f.loose.iter().map(|&(k, levels)| (k, level.min(levels), instance(foot, level.min(levels), f.slot + if f.let_go { 0 } else { BODIES }))));
         }
         for g in &self.groups {
             // (One that has not left the land yet: inside that box, where the land no longer has it.)
@@ -500,18 +549,22 @@ impl Falling {
     /// land made again without them, or without `left`, once it knows
     /// where that is. What is made again is not shown before the first meshes are there.
     fn make(&mut self, bodies: Vec<usize>, left: Vec<(Arc<Skeleton>, DVec3)>, st: &mut Streamer) {
-        if bodies.is_empty() && left.is_empty() {
+        let slight: Vec<Vec<Arc<Skeleton>>> = self.fading.iter_mut().map(|f| std::mem::take(&mut f.grown)).filter(|grown| !grown.is_empty()).collect();
+        if bodies.is_empty() && left.is_empty() && slight.is_empty() {
             return;
         }
         let grown: Vec<Arc<Skeleton>> = bodies.iter().map(|&i| self.bodies[i].grown.clone()).collect();
-        let held = !bodies.is_empty();
+        let (falls, held) = (!bodies.is_empty(), !bodies.is_empty() || !slight.is_empty());
         if held {
             st.hold();
         }
         let (tx, made) = channel();
         start("a falling piece's meshes", move || {
             let _ = tx.send(Made::Places(left.iter().map(|(tree, foot)| places(tree, *foot)).collect()));
-            if held {
+            if !slight.is_empty() {
+                let _ = tx.send(Made::Slight(slight.iter().map(|all| all.iter().map(|tree| bake::meshes_of(tree, true)).collect()).collect()));
+            }
+            if falls {
                 let _ = tx.send(Made::Near(grown.iter().map(|tree| bake::meshes_of(tree, true)).collect()));
                 let _ = tx.send(Made::All(grown.iter().map(|tree| bake::meshes_of(tree, false)).collect()));
                 let _ = tx.send(Made::Kept(grown.iter().map(|tree| (1..=bake::last_of(tree).min(bake::MASS_FROM - 1)).map(|l| bake::near_wood(tree, l)).collect()).collect()));
@@ -522,7 +575,7 @@ impl Falling {
 
     /// What has been made for the pieces since (`Made`).
     fn meshes(&mut self, st: &mut Streamer, r: &mut Renderer) {
-        let Falling { making, bodies, .. } = self;
+        let Falling { making, bodies, fading, .. } = self;
         making.retain_mut(|m| {
             let there = |m: &mut Making, bodies: &mut [Body], st: &mut Streamer| {
                 m.bodies.iter().for_each(|&i| bodies[i].waits = false);
@@ -533,6 +586,11 @@ impl Falling {
             loop {
                 match m.made.try_recv() {
                     Ok(Made::Places(all)) => all.iter().for_each(|at| remake(st, at)),
+                    Ok(Made::Slight(all)) => {
+                        for (f, all) in fading.iter_mut().filter(|f| f.loose.is_empty()).zip(all) {
+                            f.loose = all.iter().map(|meshes| (r.add_loose(meshes), meshes.len())).collect();
+                        }
+                    }
                     Ok(Made::Kept(near)) => {
                         for (&i, near) in m.bodies.iter().zip(near) {
                             near.into_iter().zip(&mut bodies[i].all).for_each(|(near, all)| *all = near);
@@ -560,6 +618,29 @@ impl Falling {
                     }
                 }
             }
+        });
+    }
+
+    /// The slight pieces fade for `dt` seconds, once the land no longer shows them.
+    fn fade(&mut self, dt: f32, used: &mut [bool; BODIES], st: &Streamer, r: &mut Renderer) {
+        let making = !self.making.is_empty();
+        self.fading.retain_mut(|f| {
+            if f.loose.is_empty() && making {
+                return true;
+            }
+            f.let_go |= st.remaking() == 0;
+            // (Or all they are in is shown already, before the rest: `Streamer::first`.)
+            let (firsts, shown) = st.firsts();
+            let first = firsts > f.since && shown.is_some_and(|(lo, hi, cell)| f.lo.cmpge(lo.as_dvec3()).all() && f.hi.cmple((hi - cell).as_dvec3()).all());
+            if f.let_go || first || f.age.is_some() {
+                f.age = Some(f.age.map_or(0.0, |age| age + dt));
+            }
+            let stays = f.age.is_none_or(|age| age < FADES) || !f.let_go;
+            if !stays {
+                f.loose.drain(..).for_each(|(k, _)| r.free_loose(k));
+                used[f.slot] = false;
+            }
+            stays
         });
     }
 
@@ -974,7 +1055,7 @@ mod tests {
         // (Those another test has lying about.)
         set_up.bodies.truncate(1);
         let body = Body { tree, foot: tree.foot(), since: 0, piece: 0, slot: 0, waits: false, all: Vec::new(), kept: false, loose: None, stage: Stage::Falling, handle: None, pose: Pose::GROWN, from: Pose::GROWN, still: 0.0, was: (Pose::GROWN, 0.0), age: 0.0, lean: None, down: None, touched: 0.0, sawn: Vec::new(), grown: piece };
-        let mut g = Falling { foot: tree.foot(), bodies: vec![body], making: Vec::new(), world: None, set_up: None, ground: Default::default(), next_ground: None, holds: Vec::new(), owed: 0.0, cut_at: Instant::now() };
+        let mut g = Falling { foot: tree.foot(), bodies: vec![body], fading: Vec::new(), making: Vec::new(), world: None, set_up: None, ground: Default::default(), next_ground: None, holds: Vec::new(), owed: 0.0, cut_at: Instant::now() };
         g.begin(set_up);
         g
     }
@@ -986,7 +1067,7 @@ mod tests {
         let n = bodies.len();
         let mut set_up = physics(foot, pieces.into_iter().map(|(tree, grown, pose, asleep)| Faller { tree, piece: 0, grown, pose, asleep }).collect());
         set_up.bodies.truncate(n);
-        let mut g = Falling { foot, bodies, making: Vec::new(), world: None, set_up: None, ground: Default::default(), next_ground: None, holds: Vec::new(), owed: 0.0, cut_at: Instant::now() };
+        let mut g = Falling { foot, bodies, fading: Vec::new(), making: Vec::new(), world: None, set_up: None, ground: Default::default(), next_ground: None, holds: Vec::new(), owed: 0.0, cut_at: Instant::now() };
         g.begin(set_up);
         g
     }

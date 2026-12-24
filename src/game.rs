@@ -226,10 +226,11 @@ impl Game {
         // The trees a hole cuts through: what of them no longer holds to the ground comes away (felled.rs) and falls (fall.rs),
         // and with it what lay on that, or on what the hole took. (Before the land is made again: it makes what still stands of them.)
         if edit.material.is_none() && self.forest.is_some() {
-            let (by, cut, mut left) = felled::dig(&edit);
+            let (by, cut, mut slight) = felled::dig(&edit);
             if cut {
                 trees::handed();
             }
+            let mut left: Vec<_> = slight.iter().map(|s| (s.there.clone(), s.foot)).collect();
             let mut came = Vec::new();
             for plant in trees::baked_plants(&|_| true, 1, true, (lo.x, lo.z), (hi.x, hi.z)).into_iter().filter(|p| p.reached(&edit)) {
                 let (falling, gone) = felled::cut(&plant);
@@ -237,9 +238,12 @@ impl Game {
                 if !reached.iter().any(|p| (p.x, p.z) == (plant.x, plant.z)) && let Some(record) = felled::of(&plant) {
                     left.extend(falling.iter().chain(&gone).map(|&k| (record.pieces[k].lying(&plant, true), plant.foot())));
                 }
+                if let Some(record) = felled::of(&plant) {
+                    slight.extend(gone.iter().map(|&k| felled::Slight::new(&plant, &record.pieces[k])));
+                }
                 came.push((plant, falling));
             }
-            self.falls.cut(came, left, by, &mut self.streamer);
+            self.falls.cut(came, left, slight, by, &mut self.streamer);
             self.lumber.stir();
             self.lumber.follow(&mut self.streamer);
         }
@@ -620,7 +624,7 @@ impl Game {
             // (What was falling when the game was left, once the land there is made again.)
             if !self.loading && felled::any() {
                 let again = felled::left_falling();
-                self.falls.cut(Vec::new(), Vec::new(), again, &mut self.streamer);
+                self.falls.cut(Vec::new(), Vec::new(), Vec::new(), again, &mut self.streamer);
             }
         }
         if let Some(ground) = &mut self.ground {

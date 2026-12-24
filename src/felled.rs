@@ -478,13 +478,28 @@ pub fn lies(tree: &Standing, k: usize, pose: Pose) -> bool {
 /// How far from a hole a piece lies that may have rested on what was there (cm).
 const BY: f64 = 30.0;
 
+/// A piece too slight to fall or to lie, which fades where it is (fall.rs).
+pub struct Slight {
+    pub foot: DVec3,
+    pub pose: Pose,
+    /// As it grew, and as it is, from its tree's foot; with its leaf cards.
+    pub grown: Arc<Skeleton>,
+    pub there: Arc<Skeleton>,
+}
+
+impl Slight {
+    pub fn new(tree: &Standing, piece: &Piece) -> Slight {
+        Slight { foot: tree.foot(), pose: piece.pose, grown: piece.grown(tree), there: piece.lying(tree, true) }
+    }
+}
+
 /// A hole has been dug (`edits::add`, before this) where pieces lie.
 /// It is made in each it reaches; one it goes through is in as many
 /// pieces as that leaves, which lie where it lay. Returns the pieces by
 /// it, with what it left of those it was made in: what they lay on may
 /// be gone. And whether any was cut through: the land then holds what is
-/// no longer so; and what is gone of them, too slight to lie, each with its tree's foot.
-pub fn dig(hole: &Edit) -> (Vec<Lain>, bool, Vec<(Arc<Skeleton>, DVec3)>) {
+/// no longer so; and what is gone of them, too slight to lie.
+pub fn dig(hole: &Edit) -> (Vec<Lain>, bool, Vec<Slight>) {
     if hole.material.is_some() || hole.shape != Shape::Ball {
         return Default::default();
     }
@@ -515,7 +530,7 @@ pub fn dig(hole: &Edit) -> (Vec<Lain>, bool, Vec<(Arc<Skeleton>, DVec3)>) {
                 let mut new = Piece::new(tree, stretches, holes.clone(), piece.pose);
                 new.lay(tree, None);
                 if new.state == State::Gone {
-                    gone.push((new.lying(tree, true), foot));
+                    gone.push(Slight::new(tree, &new));
                     new.gone();
                 }
                 pieces.push(new);

@@ -1737,7 +1737,8 @@ Update this list with each piece.
 - Cutting trees, from Karst's `felled.rs` and `fall.rs`: a hole that
   cuts through a tree's wood (a section all dug, by its middle and
   rings of points round it) leaves pieces that no longer hold to the
-  ground through the parts they grow from. One under 3 kg is gone; the
+  ground through the parts they grow from. One under 3 kg fades where
+  it is, over 0.8 s from when the land has let go of it (`Fading`); the
   others fall, as one rigid body each (Rapier): the parts as capsules
   (cylinders where shorter than thick), the foliage as weight. They
   fall on the ground as it was made, on the trunks and boughs round
@@ -1826,9 +1827,8 @@ Update this list with each piece.
   3.67 and 4.51 ms for 5.16, 3.73 and 4.90. The graphics card holds 80
   to 95 MB of their meshes and 78 to 140 MB less of the land. The save
   is 39 MB for 0.2.
-  Not yet: a tree that was only notched is the land's own; the slight
-  pieces and specks go at once rather than fading, and the light on a
-  falling piece is as if nothing of it shaded the rest.
+  Not yet: a tree that was only notched is the land's own, and the light
+  on a falling piece is as if nothing of it shaded the rest.
 - The seasons, from Karst, as far as there is anything for them to
   change: the grass's colour (straw from autumn, fresh green in spring:
   `season_grass` in `shaders/seasons.wgsl`), with the sun's course and
