@@ -231,6 +231,15 @@ impl Falls {
         self.handing.push(Handing { at: (tree.x, tree.z), foot: tree.foot(), grown, slot, made, loose: None, since: st.firsts().0, given: false });
     }
 
+    /// Nothing is falling any more: a new game. (Called with the land's own `begin_again`, which forgets what held it back:
+    /// meshes that came after it would have let go of a hold that was not there.)
+    pub fn begin_again(&mut self, r: &mut Renderer) {
+        let old = std::mem::take(self);
+        for (k, _) in old.handing.into_iter().filter_map(|h| h.loose).chain(old.groups.into_iter().flat_map(|g| g.bodies).filter_map(|b| b.loose)) {
+            r.free_loose(k);
+        }
+    }
+
     /// The feet of the trees the forest is to draw no more from this frame on.
     pub fn handed(&mut self, st: &Streamer) -> Vec<(f64, f64)> {
         let whole = st.remaking() == 0;

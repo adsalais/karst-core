@@ -275,6 +275,9 @@ impl Game {
         if let Some(forest) = &mut self.forest {
             forest.begin_again(r);
         }
+        felled::erase();
+        self.falls.begin_again(r);
+        self.waiting.clear();
         self.rescene();
     }
 
