@@ -340,21 +340,30 @@ impl Column {
         // (Counted before the trees are found: the land has those handings at least.)
         let handings = trees::handings();
         // (With which baked tree each is; none for one the land makes itself, turned as it stood: `Standing::own`.)
-        let standing: Vec<(Arc<Skeleton>, glam::DVec3, u8, Option<usize>, u64)> = if baked {
+        // (And of what is left of a cut tree, which is here without its leaf cards, what gives it with them: only the columns near enough to draw them ask.)
+        type Leafy = Option<Box<dyn Fn() -> Arc<Skeleton>>>;
+        let standing: Vec<(Arc<Skeleton>, glam::DVec3, u8, Option<usize>, u64, Leafy)> = if baked {
             let shown_as = trees::held_as(l, wooded) as f32;
             let found = trees::baked_plants(&|layer| layer == 255 || shown_as <= trees::layer_shown_to(layer) as f32, s, true, (x0, z0), (x0 + far, z0 + far));
-            let mut standing: Vec<_> = found.iter().map(|p| if p.own { (crate::felled::standing(p).unwrap_or_else(|| p.as_it_stands()), p.foot(), 0, None, 0) } else { (p.grown(), p.foot(), p.turn, Some(crate::bake::id(p.species, p.seed, p.stage)), 0) }).collect();
+            let mut standing: Vec<_> = found.into_iter().map(|p| if !p.own {
+                (p.grown(), p.foot(), p.turn, Some(crate::bake::id(p.species, p.seed, p.stage)), 0, None)
+            } else if let Some(stump) = crate::felled::standing(&p, false) {
+                let whole = stump.clone();
+                (stump, p.foot(), 0, None, 0, Some(Box::new(move || crate::felled::standing(&p, true).unwrap_or(whole.clone())) as Box<dyn Fn() -> Arc<Skeleton>>))
+            } else {
+                (p.as_it_stands(), p.foot(), 0, None, 0, None)
+            }).collect();
             // (And the pieces of cut trees that lie in it, wherever they grew: felled.rs.)
             if shown_as <= trees::layer_shown_to(0) as f32 {
                 let out = (4 * s) as f64 + trees::Foliage::reach(s as f32) as f64;
-                standing.extend(crate::felled::lying((x0 as f64 - out, z0 as f64 - out), ((x0 + far) as f64 + out, (z0 + far) as f64 + out)).into_iter().map(|(tree, foot, since)| (tree, foot, 0, None, since)));
+                standing.extend(crate::felled::lying((x0 as f64 - out, z0 as f64 - out), ((x0 + far) as f64 + out, (z0 + far) as f64 + out)).into_iter().map(|(tree, foot, since, (of, _, piece))| (tree, foot, 0, None, since, Some(Box::new(move || piece.lying(&of, true)) as Box<dyn Fn() -> Arc<Skeleton>>))));
             }
             standing
         } else {
-            crate::trees::standing(s, trees::held_as(l, wooded), (x0, z0), (x0 + far, z0 + far)).into_iter().map(|(tree, foot)| (tree, foot, 0, None, 0)).collect()
+            crate::trees::standing(s, trees::held_as(l, wooded), (x0, z0), (x0 + far, z0 + far)).into_iter().map(|(tree, foot)| (tree, foot, 0, None, 0, None)).collect()
         };
         let mut fallen = Vec::new();
-        for (tree, foot, turn, id, since) in standing {
+        for (tree, foot, turn, id, since, leafy) in standing {
             let foot = Vec3::new((foot.x - x0 as f64) as f32, foot.y as f32, (foot.z - z0 as f64) as f32);
             // (What was baked of it for the rays, in the land that is lit: not in the land a finer ring's surface is made from.)
             if let Some(grid) = id.filter(|_| !wooded).and_then(|id| crate::bake::grid(id, l)) {
@@ -394,7 +403,8 @@ impl Column {
                 if (s as f32) <= trees::FOLIAGE_CELL && tree.foliage.bounds().is_some_and(|(lo, hi)| reaches(lo + foot, hi + foot)) {
                     // (Those nowhere near left out first: of an oak's 100 000, all but a few.)
                     let near = |p: Vec3| p.x > -1.0 && p.x < far as f32 + 1.0 && p.z > -1.0 && p.z < far as f32 + 1.0;
-                    cards.extend(tree.cards().iter().filter(|c| near(c.foot + foot) && inside(terrain::exact(c.foot) + foot)).filter_map(|c| c.in_ring(s as f32)).map(|c| trees::Card { foot: terrain::exact(c.foot) + foot, ..c }));
+                    let with_cards = leafy.map_or_else(|| tree.clone(), |leafy| leafy());
+                    cards.extend(with_cards.cards().iter().filter(|c| near(c.foot + foot) && inside(terrain::exact(c.foot) + foot)).filter_map(|c| c.in_ring(s as f32)).map(|c| trees::Card { foot: terrain::exact(c.foot) + foot, ..c }));
                 }
                 foliage.push((tree, foot));
             }

@@ -19,6 +19,15 @@
 //! 3. At rest, the land is told where it lies and makes it there, and
 //!    its meshes go in the frame that shows it.
 //!
+//! What lies has no roots, and lies there because of what is under it. So
+//! the pieces that lie near a hole or near what it cut away are in the
+//! same world, asleep unless the hole was dug by them, and the land goes
+//! on showing them: one that is moved by more than `MOVED`, since what
+//! held it is gone or something struck it, leaves the land in its turn
+//! and falls (`Stage::Watched`). Most are not moved, and nothing is made
+//! again for them. So a trunk goes down when the bough it lay on is cut,
+//! and a tree that hung in another when that one is.
+//!
 //! (Karst's `fall.rs`, with its numbers. Two things went wrong there
 //! that are made otherwise here. Its pieces' meshes were the chunks of
 //! each ring that had the piece, drawn where those were: one that went
@@ -32,7 +41,7 @@
 
 use crate::bake;
 use crate::edits::{Edit, Shape};
-use crate::felled::{self, Pose, State};
+use crate::felled::{self, Lain, Pose, State};
 use crate::gpu::{self, BODIES, Instance, Renderer};
 use crate::rings;
 use crate::stream::Streamer;
@@ -46,6 +55,9 @@ use std::time::Instant;
 /// A piece no longer moves when it has been slower than this (m/s, and rad/s) for `STILL` seconds.
 const SLOW: f32 = 0.08;
 const STILL: f32 = 0.8;
+/// Nor when no corner of the box it is in has gone this far (cm) in this
+/// long (s): a sliver of 87 kg shivered on the edge of a stump, slow never for long, and went 10 cm in 11 s.
+const STAYS: (f32, f32) = (6.0, 2.0);
 /// A tree cut straight through stands on its stump: its weight is over
 /// the cut, and a trunk is wide. What takes a real one over is the notch
 /// cut in its side, and the wind. Here a piece that stands on its cut
@@ -69,6 +81,13 @@ const LONGEST: f32 = 30.0;
 const DAMPED: (f32, f32) = (0.05, 0.35);
 const DOWN: (f32, f32) = (1.0, 3.0);
 const DOWN_AFTER: f32 = 0.7;
+/// One that hangs in the trees round it is slowed as much, little by
+/// little, from this long to that long after it came to touch them (s, of
+/// touching): boughs rub, and leaves. By what slows it in the air alone, a
+/// bough of 142 kg swung in the crown of an oak for more than 25 s, and one of 2 tons
+/// until `LONGEST` had gone by: it was then left where it was in its swing, and
+/// did not stay there when anything near it was next cut.
+const HUNG: (f32, f32) = (2.5, 7.0);
 /// How far round the pieces the ground and what stands on it are made
 /// (cm, past what they reach), and how far a piece may go from the
 /// middle of that before it is made again about them: half of that.
@@ -80,8 +99,20 @@ const ROUND: f32 = 800.0;
 /// the crown; a piece that lies on something is no deeper in it than
 /// a few millimetres.
 const INSIDE: f32 = 0.05;
+/// A piece that lies is let go of by the land when a corner of the box it
+/// is in has moved this far (cm). It falls from where it lay: what it
+/// moved before is not seen.
+const MOVED: f32 = 10.0;
+/// The most pieces that lie that are watched for one hole: the nearest. The others hold as the ground does.
+const WATCHED: usize = 8;
+/// The pieces' own bit of the collision groups. The others are of the
+/// ground and what stands on it, one for each piece: whether it is thick
+/// enough to stop that one (`around`).
+const PIECES: Group = Group::GROUP_32;
 
 enum Stage {
+    /// It lies, and the land shows it: does it move? (`MOVED`.)
+    Watched,
     /// It is leaving the land.
     Leaving,
     Falling,
@@ -126,21 +157,32 @@ enum Made {
 }
 
 struct Body {
+    /// The tree it is of, that one's foot, and its number there.
+    tree: Standing,
+    foot: DVec3,
     piece: usize,
     /// Which of `Globals.bodies` is its pose.
     slot: usize,
+    /// Its first meshes are still being made: it stays till then.
+    waits: bool,
     /// Its meshes on the graphics card (`Renderer::add_loose`), and of how many levels.
     loose: Option<(usize, usize)>,
     stage: Stage,
     handle: Option<RigidBodyHandle>,
     pose: Pose,
+    /// Where it lay, or grew, when the hole was dug.
+    from: Pose,
     still: f32,
+    /// Where it was when it last went on, and its age then (`STAYS`).
+    was: (Pose, f32),
     age: f32,
     /// A piece that stands on its cut end: the level way its weight hangs to, which it is drawn over by (`LEAN`).
     lean: Option<Vec3>,
     /// When it came down on the ground (`DOWN`), by more than its sawn
     /// ends, `sawn` (the parts that grow from nothing of it).
     down: Option<f32>,
+    /// For how long it has touched anything, but by its sawn ends (s): `HUNG`.
+    touched: f32,
     sawn: Vec<ColliderHandle>,
     /// What it is, as it grew.
     grown: Arc<Skeleton>,
@@ -173,26 +215,45 @@ struct Ground {
     hi: Vec3,
 }
 
-/// The world the pieces fall in, set up on a thread: it, each body's
-/// handle, lean and sawn ends, and the ground in it with its box.
-type SetUp = (PhysicsWorld, Vec<(RigidBodyHandle, Option<Vec3>, Vec<ColliderHandle>)>, Vec<ColliderHandle>, (Vec3, Vec3));
-
-/// What came away from one tree at one cut, falling together.
-struct Group {
+/// A piece that is to be in the world the pieces fall in.
+struct Faller {
     tree: Standing,
+    piece: usize,
+    grown: Arc<Skeleton>,
+    pose: Pose,
+    /// It lies, and is not known to have lost what it lies on.
+    asleep: bool,
+}
+
+/// The world the pieces fall in, set up on a thread (`physics`).
+struct SetUp {
+    world: PhysicsWorld,
+    /// Each piece in it, its body's handle, its lean and its sawn ends: those asked for, then those found lying near.
+    bodies: Vec<(Faller, RigidBodyHandle, Option<Vec3>, Vec<ColliderHandle>)>,
+    ground: (Vec<ColliderHandle>, (Vec3, Vec3)),
+    holds: Vec<f32>,
+}
+
+/// What a thread makes for some of a group's bodies (`Made`), and whether the land made again is held for the first of it.
+struct Making {
+    made: Receiver<Made>,
+    bodies: Vec<usize>,
+    held: bool,
+}
+
+/// What one hole sets falling, or may.
+struct Falling {
+    /// Where the world they fall in has its middle: the foot of the first one's tree.
     foot: DVec3,
     bodies: Vec<Body>,
-    /// What a thread makes for it (`Made`).
-    made: Option<Receiver<Made>>,
-    /// Whether the land made again is held for those first meshes.
-    held: bool,
+    making: Vec<Making>,
     world: Option<PhysicsWorld>,
     set_up: Option<Receiver<SetUp>>,
     /// The ground in the world, its box, and the next, being made.
     ground: (Vec<ColliderHandle>, (Vec3, Vec3)),
     next_ground: Option<Receiver<Ground>>,
-    /// The least radius of what stands that stops the pieces (cm, `around`).
-    holds: f32,
+    /// Of each piece, the least radius of what stands that stops it (cm, `around`).
+    holds: Vec<f32>,
     /// Time not yet stepped (s).
     owed: f32,
     cut_at: Instant,
@@ -200,7 +261,7 @@ struct Group {
 
 #[derive(Default)]
 pub struct Falls {
-    groups: Vec<Group>,
+    groups: Vec<Falling>,
     handing: Vec<Handing>,
     used: [bool; BODIES],
 }
@@ -273,52 +334,37 @@ impl Falls {
         }
     }
 
-    /// Pieces of a tree have come away (`felled::cut`), before the land
-    /// is made again for the hole that cut it: those that fall leave the
-    /// land with it, and those that are gone. `handed`: all the land the
-    /// tree is in is being made again anyway, as it has just become the
-    /// land's own (`Game::click`).
-    pub fn cut(&mut self, tree: Standing, pieces: &[usize], gone: &[usize], handed: bool, st: &mut Streamer) {
-        let Some(record) = felled::of(&tree) else { return };
+    /// A hole has been dug, before the land is made again for it.
+    /// `came`: the pieces of each tree it cut that are to fall
+    /// (`felled::cut`), which leave the land with it; `left`: what else
+    /// the land has still, of which tree; `by`: the pieces that lie by it (`felled::dig`).
+    pub fn cut(&mut self, came: Vec<(Standing, Vec<usize>)>, left: Vec<(Arc<Skeleton>, DVec3)>, by: Vec<Lain>, st: &mut Streamer) {
         let mut bodies = Vec::new();
-        for &piece in pieces {
-            // (More at once than there are poses for: the rest lies where it grew, in the air.)
-            let Some(slot) = (0..BODIES).find(|&b| !self.used[b]) else { break };
-            self.used[slot] = true;
-            let grown = record.pieces[piece].grown.clone();
-            felled::set(&tree, piece, State::Moving, Pose::GROWN, None);
-            println!("a piece of {:.0} kg comes away from a {:?}", record.pieces[piece].mass, tree.species);
-            bodies.push(Body { piece, slot, loose: None, stage: Stage::Leaving, handle: None, pose: Pose::GROWN, still: 0.0, age: 0.0, lean: None, down: None, sawn: Vec::new(), grown, since: st.firsts().0 });
-        }
-        let left: Vec<Arc<Skeleton>> = if handed { Vec::new() } else { gone.iter().chain(&pieces[..bodies.len()]).map(|&piece| record.pieces[piece].grown.clone()).collect() };
-        let foot = tree.foot();
-        if bodies.is_empty() {
-            if !left.is_empty() {
-                // (Only slight pieces, gone: the land is made again without them, from a thread.)
-                let (tx, rx) = channel();
-                start("pieces of a cut tree", move || {
-                    let _ = tx.send(Made::Places(left.iter().map(|tree| places(tree, foot)).collect()));
-                });
-                self.groups.push(Group { tree, foot, bodies, made: Some(rx), held: false, world: None, set_up: None, ground: (Vec::new(), (Vec3::ZERO, Vec3::ZERO)), next_ground: None, holds: 0.0, owed: 0.0, cut_at: Instant::now() });
+        for (tree, pieces) in came {
+            let Some(record) = felled::of(&tree) else { continue };
+            for piece in pieces {
+                // (More at once than there are poses for: the rest lies where it grew, in the air.)
+                let Some(slot) = (0..BODIES).find(|&b| !self.used[b]) else { break };
+                self.used[slot] = true;
+                let grown = record.pieces[piece].grown(&tree);
+                felled::set(&tree, piece, State::Moving, Pose::GROWN, None);
+                println!("a piece of {:.0} kg comes away from a {:?}", record.pieces[piece].mass, tree.species);
+                bodies.push(Body { tree, foot: tree.foot(), piece, slot, waits: true, loose: None, stage: Stage::Leaving, handle: None, pose: Pose::GROWN, from: Pose::GROWN, still: 0.0, was: (Pose::GROWN, 0.0), age: 0.0, lean: None, down: None, touched: 0.0, sawn: Vec::new(), grown, since: st.firsts().0 });
             }
-            return;
         }
-        st.hold();
-        let grown: Vec<Arc<Skeleton>> = bodies.iter().map(|b| b.grown.clone()).collect();
-        let (tx, made) = channel();
-        let all = grown.clone();
-        start("a falling piece's meshes", move || {
-            let _ = tx.send(Made::Places(left.iter().map(|tree| places(tree, foot)).collect()));
-            let _ = tx.send(Made::Near(all.iter().map(|tree| bake::meshes_of(tree, true)).collect()));
-            let _ = tx.send(Made::All(all.iter().map(|tree| bake::meshes_of(tree, false)).collect()));
-        });
-        let heaviest = grown.iter().map(|piece| felled::weight(piece)).fold(0.0, f32::max);
-        let holds = (1.6 * heaviest.cbrt()).clamp(6.0, 40.0);
-        let (tx, set_up) = channel();
-        start("falling pieces", move || {
-            let _ = tx.send(physics(tree, &grown, holds));
-        });
-        self.groups.push(Group { tree, foot, bodies, made: Some(made), held: true, world: None, set_up: Some(set_up), ground: (Vec::new(), (Vec3::ZERO, Vec3::ZERO)), next_ground: None, holds, owed: 0.0, cut_at: Instant::now() });
+        let foot = bodies.first().map(|b| b.foot).or(by.first().map(|(tree, ..)| tree.foot())).or(left.first().map(|left| left.1));
+        let Some(foot) = foot else { return };
+        let mut g = Falling { foot, bodies, making: Vec::new(), world: None, set_up: None, ground: Default::default(), next_ground: None, holds: Vec::new(), owed: 0.0, cut_at: Instant::now() };
+        g.make((0..g.bodies.len()).collect(), left, st);
+        let fallers: Vec<Faller> = g.bodies.iter().map(|b| Faller { tree: b.tree, piece: b.piece, grown: b.grown.clone(), pose: b.pose, asleep: false }).chain(by.into_iter().map(|(tree, k, piece)| Faller { tree, piece: k, grown: piece.grown(&tree), pose: piece.pose, asleep: false })).collect();
+        if !fallers.is_empty() {
+            let (tx, set_up) = channel();
+            start("falling pieces", move || {
+                let _ = tx.send(physics(foot, fallers));
+            });
+            g.set_up = Some(set_up);
+        }
+        self.groups.push(g);
     }
 
     /// Moves on by `dt` seconds.
@@ -326,40 +372,42 @@ impl Falls {
         self.trees(st, r);
         for g in &mut self.groups {
             g.meshes(st, r);
-            if let Some((world, bodies, ground, round)) = g.set_up.as_ref().and_then(|rx| rx.try_recv().ok()) {
-                for (b, (handle, lean, sawn)) in g.bodies.iter_mut().zip(bodies) {
-                    (b.handle, b.lean, b.sawn) = (Some(handle), lean, sawn);
-                }
-                (g.world, g.set_up, g.ground) = (Some(world), None, (ground, round));
+            if let Some(set_up) = g.set_up.as_ref().and_then(|rx| rx.try_recv().ok()) {
+                g.begin(set_up);
             }
             for (i, lost) in g.step(dt) {
                 let b = &mut g.bodies[i];
                 if lost {
-                    felled::set(&g.tree, b.piece, State::Gone, b.pose, None);
+                    felled::set(&b.tree, b.piece, State::Gone, b.pose, None);
                     b.stage = Stage::Settling;
                     continue;
                 }
                 // At rest: the land has it again, where it lies.
                 let (tx, rx) = channel();
-                let (grown, pose, foot) = (b.grown.clone(), b.pose, g.foot);
+                let (grown, pose, foot) = (b.grown.clone(), b.pose, b.foot);
                 start("a piece of a cut tree at rest", move || {
                     let lying = Arc::new(grown.posed(pose.rot, pose.shift));
                     let at = places(&lying, foot);
                     let _ = tx.send((lying, at));
                 });
-                println!("a piece of a {:?} came to rest after {:.1} s, {:.1} m from where it grew", g.tree.species, b.age, b.pose.shift.length() / 100.0);
+                println!("a piece of a {:?} came to rest after {:.1} s, {:.1} m from where it was", b.tree.species, b.age, (b.pose.shift - b.from.shift).length() / 100.0);
                 b.stage = Stage::Resting(rx);
             }
+            g.watch(&mut self.used, st);
             for b in &mut g.bodies {
                 match b.stage {
                     // (All of the land made again is shown at once: the piece's meshes are drawn from that frame.)
-                    Stage::Leaving if !g.held && st.remaking() == 0 => {
+                    Stage::Leaving if !b.waits && st.remaking() == 0 => {
                         println!("it starts to fall {:.2} s after the cut", g.cut_at.elapsed().as_secs_f64());
                         b.stage = Stage::Falling;
+                        // (One that lay was kept where it lay till now: `watch`.)
+                        if let (Some(world), Some(handle)) = (&mut g.world, b.handle) && !world.bodies[handle].is_dynamic() {
+                            world.bodies[handle].set_body_type(RigidBodyType::Dynamic, true);
+                        }
                     }
                     Stage::Resting(ref rx) => {
                         if let Ok((lying, at)) = rx.try_recv() {
-                            felled::set(&g.tree, b.piece, State::Lying, b.pose, Some(lying));
+                            felled::set(&b.tree, b.piece, State::Lying, b.pose, Some(lying));
                             remake(st, &at);
                             b.stage = Stage::Settling;
                         }
@@ -375,7 +423,7 @@ impl Falls {
                 }
             }
         }
-        self.groups.retain(|g| g.made.is_some() || !g.bodies.iter().all(|b| matches!(b.stage, Stage::Done)));
+        self.groups.retain(|g| !g.making.is_empty() || g.set_up.is_some() || g.moves());
     }
 
     /// What the frame draws of the pieces on their way down, the eye
@@ -393,12 +441,12 @@ impl Falls {
         }
         for g in &self.groups {
             // (One that has not left the land yet: inside that box, where the land no longer has it.)
-            let here = |b: &&Body| match b.stage { Stage::Leaving => firsts > b.since, Stage::Done => false, _ => true };
+            let here = |b: &&Body| match b.stage { Stage::Leaving => firsts > b.since, Stage::Done | Stage::Watched => false, _ => true };
             for b in g.bodies.iter().filter(here) {
                 let Some((k, levels)) = b.loose else { continue };
                 let turn = glam::Mat3::from_quat(b.pose.rot);
                 poses[b.slot] = [turn.x_axis.extend(0.0).to_array(), turn.y_axis.extend(0.0).to_array(), turn.z_axis.extend(0.0).to_array()];
-                let at = g.foot + b.pose.shift.as_dvec3();
+                let at = b.foot + b.pose.shift.as_dvec3();
                 // (Its level as a baked tree's, choose.wgsl: by how far the nearest point of its axis is, from its foot to as high
                 // as it is, turned as it is; a finer one while that is not made. Measured to its box, the oak was drawn a level
                 // finer than as it stood, whose leaf cards are gone from 14 m: a bare tree fell from 30 m off.)
@@ -429,38 +477,132 @@ fn instance(foot: Vec3, level: usize, slot: usize) -> Instance {
     Instance { chunk: foot.extend(rings::cell(level) as f32).to_array(), ring: [level as f32, 0.0, 1.0, 4.0 + slot as f32] }
 }
 
-impl Group {
+impl Falling {
+    /// Has the meshes of some of its bodies made on a thread, and the
+    /// land made again without them, or without `left`, once it knows
+    /// where that is. What is made again is not shown before the first meshes are there.
+    fn make(&mut self, bodies: Vec<usize>, left: Vec<(Arc<Skeleton>, DVec3)>, st: &mut Streamer) {
+        if bodies.is_empty() && left.is_empty() {
+            return;
+        }
+        let grown: Vec<Arc<Skeleton>> = bodies.iter().map(|&i| self.bodies[i].grown.clone()).collect();
+        let held = !bodies.is_empty();
+        if held {
+            st.hold();
+        }
+        let (tx, made) = channel();
+        start("a falling piece's meshes", move || {
+            let _ = tx.send(Made::Places(left.iter().map(|(tree, foot)| places(tree, *foot)).collect()));
+            if held {
+                let _ = tx.send(Made::Near(grown.iter().map(|tree| bake::meshes_of(tree, true)).collect()));
+                let _ = tx.send(Made::All(grown.iter().map(|tree| bake::meshes_of(tree, false)).collect()));
+            }
+        });
+        self.making.push(Making { made, bodies, held });
+    }
+
     /// What has been made for the pieces since (`Made`).
     fn meshes(&mut self, st: &mut Streamer, r: &mut Renderer) {
-        let Some(made) = &self.made else { return };
-        loop {
-            match made.try_recv() {
-                Ok(Made::Places(all)) => all.iter().for_each(|at| remake(st, at)),
-                Ok(Made::Near(all) | Made::All(all)) => {
-                    for (b, meshes) in self.bodies.iter_mut().zip(all) {
-                        if let Some((k, _)) = b.loose.take() {
-                            r.free_loose(k);
-                        }
-                        b.loose = Some((r.add_loose(&meshes), meshes.len()));
-                    }
-                    if self.held {
-                        println!("its meshes made in {:.3} s", self.cut_at.elapsed().as_secs_f64());
-                        st.release();
-                        self.held = false;
-                    }
+        let Falling { making, bodies, .. } = self;
+        making.retain_mut(|m| {
+            let there = |m: &mut Making, bodies: &mut [Body], st: &mut Streamer| {
+                m.bodies.iter().for_each(|&i| bodies[i].waits = false);
+                if std::mem::take(&mut m.held) {
+                    st.release();
                 }
-                Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => {
-                    // (All made, or the thread is gone: the land is not held for them any more.)
-                    if self.held {
-                        st.release();
-                        self.held = false;
+            };
+            loop {
+                match m.made.try_recv() {
+                    Ok(Made::Places(all)) => all.iter().for_each(|at| remake(st, at)),
+                    Ok(Made::Near(all) | Made::All(all)) => {
+                        for (&i, meshes) in m.bodies.iter().zip(all) {
+                            // (It may be at rest already, and the land's again.)
+                            if let Some((k, _)) = bodies[i].loose.take() {
+                                r.free_loose(k);
+                            }
+                            if !matches!(bodies[i].stage, Stage::Done) {
+                                bodies[i].loose = Some((r.add_loose(&meshes), meshes.len()));
+                            }
+                        }
+                        there(m, bodies, st);
                     }
-                    self.made = None;
-                    return;
+                    Err(TryRecvError::Empty) => return true,
+                    // (All made, or the thread is gone: the land is not held for them any more.)
+                    Err(TryRecvError::Disconnected) => {
+                        there(m, bodies, st);
+                        return false;
+                    }
                 }
             }
+        });
+    }
+
+    /// The world they fall in has been set up.
+    fn begin(&mut self, set_up: SetUp) {
+        let SetUp { mut world, bodies, ground, holds } = set_up;
+        let asked = self.bodies.len();
+        for (i, (f, handle, lean, sawn)) in bodies.into_iter().enumerate() {
+            if i >= asked {
+                self.bodies.push(Body { tree: f.tree, foot: f.tree.foot(), piece: f.piece, slot: 0, waits: false, loose: None, stage: Stage::Watched, handle: None, pose: f.pose, from: f.pose, still: 0.0, was: (Pose::GROWN, 0.0), age: 0.0, lean: None, down: None, touched: 0.0, sawn: Vec::new(), grown: f.grown, since: 0 });
+            }
+            let b = &mut self.bodies[i];
+            (b.handle, b.lean, b.sawn) = (Some(handle), lean, sawn);
+            // (One that is still leaving the land stays where it is till then, whatever moves meanwhile.)
+            if matches!(b.stage, Stage::Leaving) {
+                world.bodies[handle].set_body_type(RigidBodyType::Fixed, false);
+            }
         }
+        (self.world, self.set_up, self.ground, self.holds) = (Some(world), None, ground, holds);
+    }
+
+    /// Whether anything of it moves, or may yet.
+    fn moves(&self) -> bool {
+        self.bodies.iter().any(|b| match b.stage {
+            Stage::Done => false,
+            Stage::Watched => b.age < LONGEST && b.handle.zip(self.world.as_ref()).is_some_and(|(handle, world)| !world.bodies[handle].is_sleeping()),
+            _ => true,
+        })
+    }
+
+    /// Lets go of the pieces that lay and do not stay there: each is put
+    /// back where it lay, and falls once the land shows it no more.
+    ///
+    /// Not before the hole itself is shown: the land made again without
+    /// them would have the chunks round it made twice.
+    fn watch(&mut self, used: &mut [bool; BODIES], st: &mut Streamer) {
+        let Some(world) = self.world.as_mut().filter(|_| !st.first_waits()) else { return };
+        let (mut leave, mut left) = (Vec::new(), Vec::new());
+        for (i, b) in self.bodies.iter_mut().enumerate().filter(|(_, b)| matches!(b.stage, Stage::Watched)) {
+            let Some(handle) = b.handle else { continue };
+            // (Something else has cut it or set it falling since.)
+            if !felled::lies(&b.tree, b.piece, b.from) {
+                world.remove_body(handle);
+                (b.handle, b.stage) = (None, Stage::Done);
+                continue;
+            }
+            if apart(&b.grown, b.pose, b.from) < MOVED {
+                continue;
+            }
+            let body = &mut world.bodies[handle];
+            body.set_position(placed(b.from, (b.foot - self.foot).as_vec3()), false);
+            body.set_linvel(Vector::ZERO, false);
+            body.set_angvel(Vector::ZERO, false);
+            body.set_body_type(RigidBodyType::Fixed, false);
+            b.pose = b.from;
+            // (No pose left to draw it by: it stays.)
+            let Some(slot) = (0..BODIES).find(|&slot| !used[slot]) else {
+                b.stage = Stage::Done;
+                continue;
+            };
+            used[slot] = true;
+            println!("a piece of a {:?} no longer lies where it did", b.tree.species);
+            let was = felled::of(&b.tree).map(|record| record.pieces[b.piece].lying(&b.tree, true));
+            felled::set(&b.tree, b.piece, State::Moving, b.from, None);
+            (b.slot, b.waits, b.stage, b.since, b.age) = (slot, true, Stage::Leaving, st.firsts().0, 0.0);
+            left.extend(was.map(|was| (was, b.foot)));
+            leave.push(i);
+        }
+        self.make(leave, left, st);
     }
 
     /// The pieces fall for `dt` seconds: of each that has come to rest
@@ -468,27 +610,38 @@ impl Group {
     /// (fallen through what it was let fall on). One at rest is fixed
     /// where it lies: what else falls lies on it.
     fn step(&mut self, dt: f32) -> Vec<(usize, bool)> {
-        if !self.bodies.iter().any(|b| matches!(b.stage, Stage::Falling)) {
+        if !self.bodies.iter().any(|b| matches!(b.stage, Stage::Falling)) && !self.moves_watched() {
             return Vec::new();
         }
         self.fall(dt);
         let Some(world) = &mut self.world else { return Vec::new() };
         let mut rested = Vec::new();
-        for (i, b) in self.bodies.iter_mut().enumerate().filter(|(_, b)| matches!(b.stage, Stage::Falling)) {
+        for (i, b) in self.bodies.iter_mut().enumerate().filter(|(_, b)| matches!(b.stage, Stage::Falling | Stage::Watched)) {
             let Some(handle) = b.handle else { continue };
             let body = &mut world.bodies[handle];
             let (at, rot) = (body.position().translation, body.position().rotation);
-            b.pose = Pose { rot: Quat::from_xyzw(rot.x, rot.y, rot.z, rot.w), shift: Vec3::new(at.x, at.y, at.z) * 100.0 };
+            b.pose = Pose { rot: Quat::from_xyzw(rot.x, rot.y, rot.z, rot.w), shift: Vec3::new(at.x, at.y, at.z) * 100.0 - (b.foot - self.foot).as_vec3() };
             b.age += dt;
+            if matches!(b.stage, Stage::Watched) {
+                continue;
+            }
             let slow = body.linvel().length() < SLOW && body.angvel().length() < SLOW;
             b.still = if slow { b.still + dt } else { 0.0 };
+            if apart(&b.grown, b.pose, b.was.0) > STAYS.0 {
+                b.was = (b.pose, b.age);
+            }
             let lost = at.y < -200.0;
-            if lost || body.is_sleeping() || b.still > STILL || b.age > LONGEST {
+            if lost || body.is_sleeping() || b.still > STILL || b.age - b.was.1 > STAYS.1 || b.age > LONGEST {
                 body.set_body_type(RigidBodyType::Fixed, true);
                 rested.push((i, lost));
             }
         }
         rested
+    }
+
+    /// Whether one that is watched is awake.
+    fn moves_watched(&self) -> bool {
+        self.world.is_some() && self.bodies.iter().any(|b| matches!(b.stage, Stage::Watched)) && self.moves()
     }
 
     /// The pieces fall for `dt` seconds.
@@ -514,9 +667,10 @@ impl Group {
             let reach = self.bodies.iter().map(|b| { let (a, z) = felled::reach(&b.grown); (z - a).max_element() }).fold(0.0, f32::max);
             let (lo, hi) = (lo - reach - ROUND, hi + reach + ROUND);
             let (tx, rx) = channel();
-            let (tree, holds) = (self.tree, self.holds);
+            let (foot, holds) = (self.foot, self.holds.clone());
+            let but: Vec<(Standing, usize)> = self.bodies.iter().map(|b| (b.tree, b.piece)).collect();
             start("the ground under falling pieces", move || {
-                let _ = tx.send(around(tree, lo, hi, holds));
+                let _ = tx.send(around(foot, lo, hi, &holds, &but));
             });
             self.next_ground = Some(rx);
         }
@@ -531,6 +685,14 @@ impl Group {
                         body.set_angular_damping(DOWN.1);
                     }
                     continue;
+                }
+                let touches = world.bodies[handle].colliders().iter().filter(|c| !b.sawn.contains(c)).any(|&c| world.contact_pairs_with(c).any(|pair| pair.has_any_active_contact()));
+                if touches {
+                    b.touched += dt;
+                    let share = ((b.touched - HUNG.0) / (HUNG.1 - HUNG.0)).clamp(0.0, 1.0);
+                    let body = &mut world.bodies[handle];
+                    body.set_linear_damping(DAMPED.0 + (DOWN.0 - DAMPED.0) * share);
+                    body.set_angular_damping(DAMPED.1 + (DOWN.1 - DAMPED.1) * share);
                 }
                 let on = world.contact_pairs_with(ground).any(|pair| pair.has_any_active_contact() && [pair.collider1, pair.collider2].iter().any(|&c| !b.sawn.contains(&c) && world.colliders.get(c).and_then(Collider::parent) == Some(handle)));
                 if on {
@@ -556,42 +718,89 @@ impl Group {
     }
 }
 
-/// The world the pieces of a tree fall in (`SetUp`).
-fn physics(tree: Standing, pieces: &[Arc<Skeleton>], holds: f32) -> SetUp {
+/// Where a piece's body is, its tree's foot `off` (cm) from the middle of the world it falls in.
+fn placed(pose: Pose, off: Vec3) -> rapier3d::math::Pose {
+    rapier3d::math::Pose::from_parts(v((pose.shift + off) * 0.01), Rotation::from_xyzw(pose.rot.x, pose.rot.y, pose.rot.z, pose.rot.w))
+}
+
+/// The box a piece is in where it is (cm), its tree's foot `off` from the origin.
+fn boxed(grown: &Skeleton, pose: Pose, off: Vec3) -> (Vec3, Vec3) {
+    let (lo, hi) = felled::reach(grown);
+    let (middle, half, turn) = ((lo + hi) * 0.5, (hi - lo) * 0.5, glam::Mat3::from_quat(pose.rot));
+    let (middle, half) = (pose.rot * middle + pose.shift + off, turn.x_axis.abs() * half.x + turn.y_axis.abs() * half.y + turn.z_axis.abs() * half.z);
+    (middle - half, middle + half)
+}
+
+/// How far the corners of the box a piece is in are from one pose of it to another, at the most (cm).
+fn apart(grown: &Skeleton, a: Pose, b: Pose) -> f32 {
+    let (lo, hi) = felled::reach(grown);
+    [lo, hi].iter().map(|&p| (a.rot * p + a.shift).distance(b.rot * p + b.shift)).fold(0.0, f32::max)
+}
+
+/// The world the pieces fall in, and with them those that lie where they may come down (`WATCHED`).
+fn physics(origin: DVec3, mut fallers: Vec<Faller>) -> SetUp {
+    let off = |tree: &Standing| (tree.foot() - origin).as_vec3();
+    let (lo, hi) = fallers.iter().map(|f| boxed(&f.grown, f.pose, off(&f.tree))).fold((Vec3::MAX, Vec3::MIN), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)));
+    // (As far as they are high, on every side.)
+    let falls = Vec3::new(hi.y - lo.y, 100.0, hi.y - lo.y);
+    let mut near: Vec<(f32, Lain)> = felled::lying_in(origin + (lo - falls).as_dvec3(), origin + (hi + falls).as_dvec3())
+        .into_iter()
+        .filter(|(tree, k, _)| !fallers.iter().any(|f| f.piece == *k && (f.tree.x, f.tree.z) == (tree.x, tree.z)))
+        .map(|(tree, k, piece)| {
+            let (a, b) = (piece.lo + off(&tree), piece.hi + off(&tree));
+            ((a - hi).max(lo - b).max(Vec3::ZERO).length(), (tree, k, piece))
+        })
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    fallers.extend(near.into_iter().take(WATCHED).map(|(_, (tree, piece, p))| Faller { tree, piece, grown: p.grown(&tree), pose: p.pose, asleep: true }));
+    fallers.truncate(31);
     let mut world = PhysicsWorld::default();
     // The pieces: every part of some thickness a capsule (the thickest 500, in a big tree), and the foliage a weight that touches nothing.
     let mut bodies = Vec::new();
+    let mut holds = Vec::new();
     let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
-    for piece in pieces {
-        let (a, b) = felled::reach(piece);
-        (lo, hi) = (lo.min(a), hi.max(b));
+    for (n, f) in fallers.into_iter().enumerate() {
+        let piece = &f.grown;
+        if !f.asleep {
+            let (a, b) = boxed(piece, f.pose, off(&f.tree));
+            (lo, hi) = (lo.min(a), hi.max(b));
+        }
+        holds.push((1.6 * felled::weight(piece).cbrt()).clamp(6.0, 40.0));
+        let groups = InteractionGroups::new(PIECES, PIECES | Group::from_bits_truncate(1 << n), InteractionTestMode::And);
         let mut radii: Vec<f32> = piece.parts.iter().map(|p| p.ra).collect();
         radii.sort_by(|a, b| b.total_cmp(a));
         let least = radii.get(500).copied().unwrap_or(0.0).max(if radii.first().is_some_and(|&r| r >= 3.0) { 3.0 } else { 0.0 });
-        let handle = world.bodies.insert(RigidBodyBuilder::dynamic().linear_damping(DAMPED.0).angular_damping(DAMPED.1).ccd_enabled(true));
+        let handle = world.bodies.insert(RigidBodyBuilder::dynamic().pose(placed(f.pose, off(&f.tree))).sleeping(f.asleep).linear_damping(DAMPED.0).angular_damping(DAMPED.1).ccd_enabled(true));
         let mut sawn = Vec::new();
         for (i, p) in piece.parts.iter().enumerate().filter(|(_, p)| p.ra >= least) {
             let Some(shape) = shape(piece, i, 0.5 * (p.ra + p.rb), Vec3::ZERO) else { continue };
-            let c = world.colliders.insert_with_parent(shape.density(felled::WOOD * 1e6).friction(0.8).restitution(0.0), handle, &mut world.bodies);
+            let c = world.colliders.insert_with_parent(shape.density(felled::WOOD * 1e6).friction(0.8).restitution(0.0).collision_groups(groups), handle, &mut world.bodies);
             if p.parent.is_none() {
                 sawn.push(c);
             }
+        }
+        // (A log is all sawn ends: by them it comes down. It never had, and one of 142 kg rolled to and fro in a dip for 23 s and more.)
+        if sawn.len() == world.bodies[handle].colliders().len() {
+            sawn.clear();
         }
         for (middle, reach) in piece.parts.iter().filter_map(|p| p.leaves) {
             let ball = ColliderBuilder::ball((reach.x * reach.y * reach.z).cbrt() * 0.01).translation(v(middle * 0.01)).density(felled::FOLIAGE * 1e6).collision_groups(InteractionGroups::none());
             world.colliders.insert_with_parent(ball, handle, &mut world.bodies);
         }
-        bodies.push((handle, lean(&tree, piece), sawn));
+        // (Only one that has just been cut from its stump stands on its cut.)
+        let lean = if f.pose == Pose::GROWN { lean(&f.tree, piece) } else { None };
+        bodies.push((f, handle, lean, sawn));
     }
     // How far anything can get before the ground is made again round it: as far as the pieces are high, and some.
     let far = (hi.y - lo.y) + ROUND;
-    let ground = around(tree, lo - far, hi + far, holds);
+    let but: Vec<(Standing, usize)> = bodies.iter().map(|(f, ..)| (f.tree, f.piece)).collect();
+    let ground = around(origin, lo - far, hi + far, &holds, &but);
     let round = (ground.lo, ground.hi);
     let ground = fit(&mut world, ground.colliders);
-    (world, bodies, ground, round)
+    SetUp { world, bodies, ground: (ground, round), holds }
 }
 
-/// The ground and what stands on it about a tree's foot, from `lo` to `hi` (cm from it).
+/// The ground and what stands on it about a tree's foot, from `lo` to `hi` (cm from it), but for the pieces `but`.
 ///
 /// The ground is as it was made, a height every half metre or so. What
 /// stands on it is the trunks and boughs of the trees round it, what is
@@ -599,12 +808,12 @@ fn physics(tree: Standing, pieces: &[Arc<Skeleton>], holds: f32) -> SetUp {
 /// breaks, yet: so that a tree of eleven tons is not left hanging in a
 /// neighbour's crown by boughs as thick as a wrist (it was, in Karst,
 /// the first time one was cut in a wood), only wood thick enough for
-/// the weight coming down stops it, `holds` (cm). A stick's strength
+/// the weight coming down stops it, `holds` (cm, of each piece: one that
+/// does not stop them all is met by those it stops, `PIECES`). A stick's strength
 /// goes as the cube of its radius: the least radius that holds as the
 /// cube root of the weight, 8 cm for 150 kg and 36 cm for 11 tons
 /// (Karst's).
-fn around(tree: Standing, lo: Vec3, hi: Vec3, holds: f32) -> Ground {
-    let origin = tree.foot();
+fn around(origin: DVec3, lo: Vec3, hi: Vec3, holds: &[f32], but: &[(Standing, usize)]) -> Ground {
     let n = (((hi.x - lo.x).max(hi.z - lo.z) / 50.0) as usize).clamp(8, 240) + 1;
     let mut heights = Array2::repeat(n, n, 0.0f32);
     for iz in 0..n {
@@ -616,12 +825,13 @@ fn around(tree: Standing, lo: Vec3, hi: Vec3, holds: f32) -> Ground {
     let middle = (lo + hi) * 0.005;
     let mut colliders = vec![ColliderBuilder::heightfield(heights, Vector::new((hi.x - lo.x) * 0.01, 1.0, (hi.z - lo.z) * 0.01)).translation(Vector::new(middle.x, 0.0, middle.z)).friction(0.9).build()];
     let (x0, z0, x1, z1) = (origin.x + lo.x as f64, origin.z + lo.z as f64, origin.x + hi.x as f64, origin.z + hi.z as f64);
-    let standing = trees::baked_plants(&|_| true, rings::cell(0), true, (x0 as i32, z0 as i32), (x1 as i32, z1 as i32)).into_iter().map(|plant| (felled::standing(&plant).unwrap_or_else(|| plant.as_it_stands()), plant.foot()));
-    let lying = felled::lying((x0, z0), (x1, z1)).into_iter().map(|(tree, foot, _)| (tree, foot));
+    let standing = trees::baked_plants(&|_| true, rings::cell(0), true, (x0 as i32, z0 as i32), (x1 as i32, z1 as i32)).into_iter().map(|plant| (felled::standing(&plant, false).unwrap_or_else(|| plant.as_it_stands()), plant.foot()));
+    let lying = felled::lying_in(DVec3::new(x0, f64::MIN, z0), DVec3::new(x1, f64::MAX, z1)).into_iter().filter(|(tree, k, _)| !but.iter().any(|(t, n)| n == k && (t.x, t.z) == (tree.x, tree.z))).map(|(tree, _, piece)| (piece.lying(&tree, false), tree.foot()));
+    let stops = |r: f32| Group::from_bits_truncate(holds.iter().enumerate().filter(|(_, least)| r >= **least).fold(0, |bits, (n, _)| bits | 1 << n));
     for (stands, foot) in standing.chain(lying) {
         let at = (foot - origin).as_vec3();
-        for (i, p) in stands.parts.iter().enumerate().filter(|(_, p)| p.order != trees::ROOT && p.ra.max(p.rb) >= holds) {
-            colliders.extend(shape(&stands, i, p.ra.max(p.rb), at).map(|shape| shape.friction(0.8).build()));
+        for (i, p) in stands.parts.iter().enumerate().filter(|(_, p)| p.order != trees::ROOT && !stops(p.ra.max(p.rb)).is_empty()) {
+            colliders.extend(shape(&stands, i, p.ra.max(p.rb), at).map(|shape| shape.friction(0.8).collision_groups(InteractionGroups::new(stops(p.ra.max(p.rb)), Group::ALL, InteractionTestMode::And)).build()));
         }
     }
     Ground { colliders, lo, hi }
@@ -631,18 +841,27 @@ fn around(tree: Standing, lo: Vec3, hi: Vec3, holds: f32) -> Ground {
 /// (`INSIDE`): a part that stands where a piece is, is left out; a
 /// piece's part in the ground goes through it, unless all of the piece
 /// would (then it is pushed out: a slice of trunk lies in the slope it
-/// was cut from).
+/// was cut from). And two pieces whose boughs are in each other's go
+/// through each other there: a tree that hung in another's crown.
 fn fit(world: &mut PhysicsWorld, ground: Vec<Collider>) -> Vec<ColliderHandle> {
     let mut handles: Vec<ColliderHandle> = ground.into_iter().map(|c| world.colliders.insert(c)).collect();
     world.detect_collisions(&(), &());
-    let mut out = Vec::new();
+    let (mut out, mut apart) = (Vec::new(), Vec::new());
     for pair in world.contact_pairs().filter(|pair| pair.has_any_active_contact()) {
         let depth = pair.manifolds().iter().flat_map(|m| m.points.iter()).map(|p| p.dist).fold(0.0, f32::min);
         let (fixed, piece) = if handles.contains(&pair.collider1) { (pair.collider1, pair.collider2) } else { (pair.collider2, pair.collider1) };
-        if depth > -INSIDE || !handles.contains(&fixed) {
+        if depth > -INSIDE {
+            continue;
+        }
+        if !handles.contains(&fixed) {
+            apart.push(if world.colliders[fixed].volume() < world.colliders[piece].volume() { fixed } else { piece });
             continue;
         }
         out.push(if world.colliders[fixed].shape().as_heightfield().is_some() { piece } else { fixed });
+    }
+    for handle in apart {
+        let ground = world.colliders[handle].collision_groups().filter & !PIECES;
+        world.colliders[handle].set_collision_groups(InteractionGroups::new(PIECES, ground, InteractionTestMode::And));
     }
     let touches = |c: &Collider| c.collision_groups() != InteractionGroups::none();
     for handle in out.iter().copied() {
@@ -715,7 +934,7 @@ mod tests {
     use crate::trees::Species;
 
     /// The old oak of seed 1 as `cut`: its world, and the piece above the cut falling.
-    fn cut_oak() -> Group {
+    fn cut_oak() -> Falling {
         let (x, z) = (-8400.0, 46100.0);
         let tree = Standing { species: Species::Oak, seed: 1, stage: 3, x, y: crate::terrain::height(x as i32, z as i32), z, turn: 0, own: true };
         let whole = tree.as_it_stands();
@@ -724,19 +943,86 @@ mod tests {
         let high = trunk.a + (trunk.b - trunk.a) * ((100.0 - trunk.a.y) / (trunk.b.y - trunk.a.y));
         let hole = vec![(high, Edit { at: high.as_ivec3(), size: trunk.ra * 1.5, shape: Shape::Ball, material: None })];
         let (_, loose) = felled::holding(&whole, &felled::wood_left(&whole, &all, &hole), &hole);
-        let piece = Arc::new(whole.of(&loose[0].iter().map(|s| (s.part, s.from, s.to)).collect::<Vec<_>>(), &[(high, trunk.ra * 1.5)]));
-        let holds = (1.6 * felled::weight(&piece).cbrt()).clamp(6.0, 40.0);
-        let (world, set, ground, round) = physics(tree, std::slice::from_ref(&piece), holds);
-        let (handle, lean, sawn) = set.into_iter().next().unwrap();
-        let body = Body { since: 0, piece: 0, slot: 0, loose: None, stage: Stage::Falling, handle: Some(handle), pose: Pose::GROWN, still: 0.0, age: 0.0, lean, down: None, sawn, grown: piece };
-        Group { tree, foot: tree.foot(), bodies: vec![body], made: None, held: false, world: Some(world), set_up: None, ground: (ground, round), next_ground: None, holds, owed: 0.0, cut_at: Instant::now() }
+        let piece = Arc::new(whole.of(&loose[0].iter().map(|s| (s.part, s.from, s.to)).collect::<Vec<_>>(), &[(high, trunk.ra * 1.5)], true));
+        let mut set_up = physics(tree.foot(), vec![Faller { tree, piece: 0, grown: piece.clone(), pose: Pose::GROWN, asleep: false }]);
+        // (Those another test has lying about.)
+        set_up.bodies.truncate(1);
+        let body = Body { tree, foot: tree.foot(), since: 0, piece: 0, slot: 0, waits: false, loose: None, stage: Stage::Falling, handle: None, pose: Pose::GROWN, from: Pose::GROWN, still: 0.0, was: (Pose::GROWN, 0.0), age: 0.0, lean: None, down: None, touched: 0.0, sawn: Vec::new(), grown: piece };
+        let mut g = Falling { foot: tree.foot(), bodies: vec![body], making: Vec::new(), world: None, set_up: None, ground: Default::default(), next_ground: None, holds: Vec::new(), owed: 0.0, cut_at: Instant::now() };
+        g.begin(set_up);
+        g
+    }
+
+    /// The world these pieces fall in, each of a tree at a pose, asleep or not, as `cut` and `begin` make it. (Without what another test has lying about.)
+    fn falling(pieces: Vec<(Standing, Arc<Skeleton>, Pose, bool)>) -> Falling {
+        let foot = pieces[0].0.foot();
+        let bodies: Vec<Body> = pieces.iter().map(|(tree, grown, pose, asleep)| Body { tree: *tree, foot: tree.foot(), since: 0, piece: 0, slot: 0, waits: false, loose: None, stage: if *asleep { Stage::Watched } else { Stage::Falling }, handle: None, pose: *pose, from: *pose, still: 0.0, was: (Pose::GROWN, 0.0), age: 0.0, lean: None, down: None, touched: 0.0, sawn: Vec::new(), grown: grown.clone() }).collect();
+        let n = bodies.len();
+        let mut set_up = physics(foot, pieces.into_iter().map(|(tree, grown, pose, asleep)| Faller { tree, piece: 0, grown, pose, asleep }).collect());
+        set_up.bodies.truncate(n);
+        let mut g = Falling { foot, bodies, making: Vec::new(), world: None, set_up: None, ground: Default::default(), next_ground: None, holds: Vec::new(), owed: 0.0, cut_at: Instant::now() };
+        g.begin(set_up);
+        g
+    }
+
+    fn moved(b: &Body) -> f32 {
+        apart(&b.grown, b.pose, b.from)
+    }
+
+    /// Steps it for `seconds`.
+    fn step(g: &mut Falling, seconds: f32) {
+        for _ in 0..(seconds * 60.0) as usize {
+            while g.next_ground.is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                g.fall(0.0);
+            }
+            for (i, _) in g.step(1.0 / 60.0) {
+                g.bodies[i].stage = Stage::Done;
+            }
+        }
+    }
+
+    /// A tree that hangs in another falls when that one is cut; and
+    /// stays as it is, not moved at all, while nothing near it is.
+    #[test]
+    fn a_tree_that_hangs_in_another_falls_with_it() {
+        let oak = cut_oak();
+        let (tree, holds) = (oak.bodies[0].tree, oak.bodies[0].grown.clone());
+        // (A pine 5 m beside it, let fall toward it from a lean of 15 degrees.)
+        let (x, z) = (tree.x + 500.0, tree.z);
+        let pine = Standing { species: Species::Pine, seed: 3, stage: 3, x, y: crate::terrain::height(x as i32, z as i32), z, turn: 0, own: true };
+        let whole = pine.as_it_stands();
+        let all: Vec<(u32, f32, f32)> = (0..whole.parts.len() as u32).filter(|&i| whole.parts[i as usize].order != trees::ROOT).map(|i| (i, 0.0, 1.0)).collect();
+        let leaning = Arc::new(whole.of(&all, &[], true));
+        let lean = Pose { rot: Quat::from_rotation_z(15f32.to_radians()), shift: Vec3::Y * 40.0 };
+        let mut g = falling(vec![(pine, leaning.clone(), lean, false), (tree, holds.clone(), Pose::GROWN, false)]);
+        let fixed = g.bodies[1].handle.unwrap();
+        g.world.as_mut().unwrap().bodies[fixed].set_body_type(RigidBodyType::Fixed, true);
+        g.bodies[1].stage = Stage::Done;
+        step(&mut g, 31.0);
+        let hung = g.bodies[0].pose;
+        let tilt = |pose: Pose| (pose.rot * Vec3::Y).y.clamp(-1.0, 1.0).acos().to_degrees();
+        println!("the pine hangs at {:.0} degrees after {:.1} s", tilt(hung), g.bodies[0].age);
+        assert!(tilt(hung) < 60.0, "it did not hang in the oak: {:.0} degrees", tilt(hung));
+        // The oak still there: the pine, asleep, stays.
+        let mut g = falling(vec![(pine, leaning.clone(), hung, true), (tree, holds.clone(), Pose::GROWN, false)]);
+        let fixed = g.bodies[1].handle.unwrap();
+        g.world.as_mut().unwrap().bodies[fixed].set_body_type(RigidBodyType::Fixed, false);
+        step(&mut g, 3.0);
+        println!("with the oak there it moves by {:.1} cm", moved(&g.bodies[0]));
+        assert!(moved(&g.bodies[0]) < MOVED);
+        // The oak cut: the pine goes too.
+        let mut g = falling(vec![(tree, holds, Pose::GROWN, false), (pine, leaning, hung, true)]);
+        step(&mut g, 12.0);
+        println!("with the oak cut it moves by {:.1} cm, to {:.0} degrees", moved(&g.bodies[1]), tilt(g.bodies[1].pose));
+        assert!(moved(&g.bodies[1]) > 100.0, "it stayed: {:.1} cm", moved(&g.bodies[1]));
     }
 
     /// Steps it until it comes to rest, or `LONGEST` and a second more
     /// have gone by: whether it was lost then. (The ground made again
     /// round it waited for as it is made: here the steps go by faster
     /// than it is made.)
-    fn fall(g: &mut Group) -> Option<bool> {
+    fn fall(g: &mut Falling) -> Option<bool> {
         for _ in 0..(LONGEST * 60.0) as usize + 60 {
             while g.next_ground.is_some() {
                 std::thread::sleep(std::time::Duration::from_millis(1));

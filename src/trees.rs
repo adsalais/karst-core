@@ -1852,7 +1852,8 @@ impl Skeleton {
     /// middle or a card's foot is says which stretch has it. A stretch
     /// grows from the one of its parent's part where it starts, if that
     /// is one of them and it was not cut off there. `holes`: those that cut it (`Cuts`).
-    pub fn of(&self, stretches: &[(u32, f32, f32)], holes: &[(Vec3, f32)]) -> Skeleton {
+    /// `leafy`: with its leaf cards, 5 MB of an oak; without, it has none.
+    pub fn of(&self, stretches: &[(u32, f32, f32)], holes: &[(Vec3, f32)], leafy: bool) -> Skeleton {
         let share = |part: &Part, p: Vec3| {
             let along = part.b - part.a;
             ((p - part.a).dot(along) / along.length_squared().max(1e-6)).clamp(0.0, 1.0)
@@ -1887,7 +1888,8 @@ impl Skeleton {
             made.entry(id).or_default().push((from, to, parts.len() as u32));
             parts.push(Part { parent, a: at(from), b: at(to), ra: radius(from), rb: radius(to), order: part.order, leaves });
         }
-        let cards: Vec<Card> = self.cards().iter().filter_map(|c| {
+        let all = if leafy { self.cards() } else { &[] };
+        let cards: Vec<Card> = all.iter().filter_map(|c| {
             let on = share(&self.parts[c.part as usize], c.foot);
             let new = made.get(&c.part)?.iter().find(|(a, b, _)| (*a..=*b).contains(&on))?.2;
             Some(Card { part: new, ..*c })
