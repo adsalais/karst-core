@@ -236,6 +236,12 @@ fn woods_share(far: f32) -> f32 {
 
 // The leaves' shadows at a point `at` from the camera.
 //
+// Of a piece of a cut tree (`frame`) they are laid where the place was as
+// the tree grew, falling and at rest: the same as before the cut, and they
+// go with it. (Laid where it is, a falling crown went through a pattern
+// that stood still, and patches of light and dark slid over it.) What
+// shade it casts on the rest is laid in the world, as any.
+//
 // Their pattern is not worked out from the world's origin, where a point
 // 1000 km out is known to 8 cm only and the shadows would swim as the
 // camera moves: the world is in squares of `SHADE_GRID` cm, and a point's
@@ -249,16 +255,23 @@ fn woods_share(far: f32) -> f32 {
 // it is what it was. (Seen with squares of 10 m and a seam of 1.5 m:
 // no edge in the picture, and the picture differs from the one without
 // a seam in bands along the edges only.)
-fn leaf_shade(foliage: f32, begins: f32, needles: bool, at: vec3<f32>) -> f32 {
+fn leaf_shade(foliage: f32, begins: f32, needles: bool, at: vec3<f32>, frame: i32) -> f32 {
     // (Where the woods drawn on the grass take over, less and less of it: see `woods_share`.)
     let cm = foliage * (1.0 - woods_share(length(at)));
     if (cm <= 0.0) {
         return 1.0;
     }
-    let loose = globals.eye_in_window[0].xz + at.xz;
-    let whole = globals.window[0].xz * i32(CHUNK) + vec2<i32>(floor(loose));
+    var loose = globals.eye_in_window[0].xyz + at;
+    var first = globals.window[0].xz * i32(CHUNK);
+    var high = cam_alt() + at.y;
+    if (frame >= 0) {
+        loose = as_grown(frame, at);
+        first = globals.frames[frame].foot.xz;
+        high = f32(globals.frames[frame].foot.y) - WATER + loose.y;
+    }
+    let whole = first + vec2<i32>(floor(loose.xz));
     let square = (whole + SHADE_GRID / 2) >> vec2<u32>(SHADE_SHIFT);
-    let within = vec2<f32>(whole - square * SHADE_GRID) + loose - floor(loose);
+    let within = vec2<f32>(whole - square * SHADE_GRID) + loose.xz - floor(loose.xz);
     let side = select(vec2<f32>(-1.0), vec2<f32>(1.0), within >= vec2<f32>(0.0));
     // How much of the square beside, along x and along z.
     let beside = 0.5 * clamp(1.0 - (0.5 * f32(SHADE_GRID) - abs(within)) / SHADE_SEAM, vec2<f32>(0.0), vec2<f32>(1.0));
@@ -268,7 +281,7 @@ fn leaf_shade(foliage: f32, begins: f32, needles: bool, at: vec3<f32>) -> f32 {
         let share = mix(1.0 - beside, beside, over);
         if (share.x * share.y > 0.0) {
             let place = within - over * side * f32(SHADE_GRID);
-            light += share.x * share.y * leaf_shade_in(cm, begins, needles, at, vec3<f32>(place.x, cam_alt() + at.y, place.y));
+            light += share.x * share.y * leaf_shade_in(cm, begins, needles, at, vec3<f32>(place.x, high, place.y));
         }
     }
     return light;
@@ -369,6 +382,8 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         at = vec4<f32>(at.xyz + n * found.off * at.w, at.w);
         n = found.faces;
     }
+    // The piece of a cut tree it is of, if it is of one.
+    let frame = frame_of(piece, at.xyz, at.w);
     // (No ray where no light would come: the moon under the horizon, a new moon.)
     // (A mass of foliage is lit as the leaves it stands for, facing every way: `MASS_SUN`.)
     let mass = is_mass(drawn.w, u32(surface.w));
@@ -484,7 +499,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // behind deep foliage, beside one that got through: 0 and 0.04).
         // Leaves take what the leaves near them get whatever it is.
         if (!every && select(count >= MOST_OF_NINE, count > 0.0, leaf) && (leaf || high - low < AGREE || high <= LEAF_LEAST * 1.01)) {
-            sunlight *= select(0.5 * (low + high) / through_leaves(theirs.y), theirs.x, leaf) * leaf_shade(theirs.y, theirs.z, theirs.w > 0.5, at.xyz);
+            sunlight *= select(0.5 * (low + high) / through_leaves(theirs.y), theirs.x, leaf) * leaf_shade(theirs.y, theirs.z, theirs.w > 0.5, at.xyz, frame);
             if (globals.meter.z > 0.0) {
                 // (The steps view: no ray of its own.)
                 return vec4<f32>(0.0, 0.0, 0.25 + 0.25 * low, 1.0);
@@ -506,14 +521,14 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             } else if (count > 0.0) {
                 from_them = theirs;
             }
-            sunlight *= from_them.x * leaf_shade(from_them.y, from_them.z, from_them.w > 0.5, at.xyz);
+            sunlight *= from_them.x * leaf_shade(from_them.y, from_them.z, from_them.w > 0.5, at.xyz, frame);
             if (globals.meter.z > 0.0) {
                 return vec4<f32>(0.25, 0.0, 0.25, 1.0);
             }
         } else {
             // (None of them sent a ray, or every pixel is to send its own.)
             let ray = sun_ray(at, n, u32(surface.w));
-            sunlight *= sun_reaching(ray) * leaf_shade(ray.leaves, ray.leaf_from, ray.needles > 0.5, at.xyz);
+            sunlight *= sun_reaching(ray) * leaf_shade(ray.leaves, ray.leaf_from, ray.needles > 0.5, at.xyz, frame);
             if (globals.meter.z > 0.0) {
                 // The steps view: what the ray cost, in place of the picture.
                 // The darker half of each colour is where the ray was stopped.
@@ -546,7 +561,6 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         material = ground_kind(base, here, at.xz, far * globals.up.w);
     }
     // (Of a piece of a cut tree, from where it was as the tree grew, and turned as it then was: its bark and its leaves go with it.)
-    let frame = frame_of(piece, at.xyz, at.w);
     var look: Look;
     if (frame >= 0) {
         let turn = globals.frames[frame].turn;
@@ -567,6 +581,13 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     if (material != 6u) {
         let local = globals.eye_in_window[ring].xyz * at.w + at.xyz;
         let above = cam_alt() + at.y;
+        // (Where the patches of snow and frost are laid: on a piece of a cut tree, from where it grew.)
+        var laid_base = base;
+        var laid = local;
+        if (frame >= 0) {
+            laid_base = globals.frames[frame].foot.xyz;
+            laid = as_grown(frame, at.xyz);
+        }
         // What is over it (cover.wgsl): asked only where snow lies or
         // the ground is wet. Foliage is its own cover.
         var over = vec2<f32>(0.0);
@@ -583,7 +604,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             // a spot is white differs from spot to spot: first a dusting
             // in patches, then all of it; last on steep faces. The edge
             // of a patch is crisp.
-            let need = 0.4 + 2.6 * vnoise(base, local, 43) + 1.4 * vnoise(base, local, 9) + (1.0 - n.y) * 14.0;
+            let need = 0.4 + 2.6 * vnoise(laid_base, laid, 43) + 1.4 * vnoise(laid_base, laid, 9) + (1.0 - n.y) * 14.0;
             // None under a roof: thinning out over the width the map
             // tells its edge by. (As less depth, the edge was as crisp as
             // a patch's, and followed the map's columns.)
@@ -638,10 +659,10 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         }
         let cold = globals.wx[1].x - LAPSE * above;
         // Hoar frost in the cold, where no snow lies: a pale bloom on what faces up.
-        let frost = (1.0 - smoothstep(-5.0, -0.5, cold)) * (1.0 - snowy) * smoothstep(0.1, 0.7, n.y) * (0.35 + 0.65 * vnoise(base, local, 21));
+        let frost = (1.0 - smoothstep(-5.0, -0.5, cold)) * (1.0 - snowy) * smoothstep(0.1, 0.7, n.y) * (0.35 + 0.65 * vnoise(laid_base, laid, 21));
         colour = mix(colour, vec3<f32>(0.78, 0.84, 0.90), frost * 0.42);
         // (A little blue in the hollows of the snow's surface, so that it is not one flat white.)
-        colour = mix(colour, vec3<f32>(0.90, 0.93, 0.98) * (0.93 + 0.07 * vnoise(base, local, 60)), snowy);
+        colour = mix(colour, vec3<f32>(0.90, 0.93, 0.98) * (0.93 + 0.07 * vnoise(laid_base, laid, 60)), snowy);
         relief = normalize(mix(relief, n, snowy * 0.8));
         // Rain: wet things are darker, and shine (below). Where the rain
         // gets to: not under a roof, and under foliage by how much of it

@@ -1851,6 +1851,9 @@ Update this list with each piece.
   3.67 and 4.51 ms for 5.16, 3.73 and 4.90. The graphics card holds 80
   to 95 MB of their meshes and 78 to 140 MB less of the land. The save
   is 39 MB for 0.2.
+  What is laid on a piece by where it is (its bark, the leaves' shadows,
+  the patches of snow) is laid by where that was as the tree grew
+  (`as_grown`), or it slides over it as it falls.
   Not yet: a tree that was only notched is the land's own, and a piece
   that fades casts no shadow.
 - The seasons, from Karst, as far as there is anything for them to
