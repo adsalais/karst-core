@@ -62,7 +62,7 @@
 //!   --arch " x,z,span,cell"    first adds an arch of rock that wide (metres) to the world, standing
 //!                              at x, z, kept in cells of that many cm at the finest (a power of
 //!                              two): a shape to try the world's octrees on
-//!   --cache MB --parked MB     how much the streamer's cache may hold (3000), and the chunks kept on
+//!   --cache MB --parked MB     how much the streamer's cache may hold (1000), and the chunks kept on
 //!                              the graphics card when no ring shows them (1000)
 //!   --without FEATURES         drawn as on a graphics card without them (a browser's, a phone's):
 //!                              first-instance, draw-count, or both with a comma between
@@ -191,7 +191,7 @@ fn without(args: &[String]) -> wgpu::Features {
 }
 
 /// How much the streamer's cache may hold if nothing else is asked, MB.
-const CACHE_MB: usize = 3000;
+const CACHE_MB: usize = 1000;
 /// And how much the chunks it keeps on the graphics card when no ring shows them may take, MB.
 const PARKED_MB: u64 = 1000;
 
