@@ -449,6 +449,8 @@ pub struct Foliage {
     seed: u32,
     /// By how many quarters of a turn the masses are turned from where they grew (`Skeleton::turned`): their unevenness is turned with them.
     turn: u8,
+    /// How the masses are turned and moved from where they grew, if they lie (`Skeleton::posed`): their radii are still told as they grew.
+    laid: Option<(glam::Mat3, Vec3)>,
     /// The box all of it is in.
     bounds: Option<(Vec3, Vec3)>,
     /// The masses as the rings with wider cells than `FOLIAGE_CELL` take them (`lumps`), by the ring: made when first asked for.
@@ -492,16 +494,28 @@ fn uneven(seed: u32, p: Vec3, wide: f32) -> f32 {
     along(along(x[0], x[1], f.y), along(x[2], x[3], f.y), f.z) - 0.5
 }
 
+/// How far something reaches along each axis of the world that reaches `radii` along its own: the box round an ellipsoid turned as `laid` says.
+fn upright(laid: &Option<(glam::Mat3, Vec3)>, radii: Vec3) -> Vec3 {
+    laid.map_or(radii, |(turn, _)| {
+        let squares = |v: Vec3| v * v;
+        (squares(turn.x_axis * radii.x) + squares(turn.y_axis * radii.y) + squares(turn.z_axis * radii.z)).powf(0.5)
+    })
+}
+
 impl Foliage {
     fn new(masses: Vec<(Vec3, Vec3)>, seed: u32) -> Foliage {
+        Foliage::laid(masses, seed, 0, None)
+    }
+
+    fn laid(masses: Vec<(Vec3, Vec3)>, seed: u32, turn: u8, laid: Option<(glam::Mat3, Vec3)>) -> Foliage {
         let far = 2.0 * FOLIAGE_CELL;
         let bounds = (!masses.is_empty()).then(|| {
-            let lo = masses.iter().map(|(c, r)| *c - *r).fold(Vec3::MAX, Vec3::min) - far - UNEVEN.0;
-            let hi = masses.iter().map(|(c, r)| *c + *r).fold(Vec3::MIN, Vec3::max) + far + UNEVEN.0;
+            let lo = masses.iter().map(|(c, r)| *c - upright(&laid, *r)).fold(Vec3::MAX, Vec3::min) - far - UNEVEN.0;
+            let hi = masses.iter().map(|(c, r)| *c + upright(&laid, *r)).fold(Vec3::MIN, Vec3::max) + far + UNEVEN.0;
             // (Whole cells of the grid.)
             (lo, lo + ((hi - lo) / FOLIAGE_CELL).ceil() * FOLIAGE_CELL)
         });
-        Foliage { masses, seed, turn: 0, bounds, lumps: Default::default(), grid: std::sync::OnceLock::new() }
+        Foliage { masses, seed, turn, laid, bounds, lumps: Default::default(), grid: std::sync::OnceLock::new() }
     }
 
     /// The box all the foliage is in, if there is any, for the rings with cells of `FOLIAGE_CELL` and finer. (For wider cells it is `reach(cell)` more each way.)
@@ -568,15 +582,17 @@ impl Foliage {
             &made
         };
         for Lump { middle, wide, high, least } in lumps {
-            let from = ((*middle - *wide * REACH - lo) / step).ceil().max(Vec3::ZERO);
-            let to = ((*middle + *wide * REACH - lo) / step).floor().min(Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32) - 1.0);
+            let far_out = upright(&self.laid, *wide) * REACH;
+            let from = ((*middle - far_out - lo) / step).ceil().max(Vec3::ZERO);
+            let to = ((*middle + far_out - lo) / step).floor().min(Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32) - 1.0);
             if to.cmplt(from).any() {
                 continue;
             }
             for y in from.y as usize..=to.y as usize {
                 for z in from.z as usize..=to.z as usize {
                     for x in from.x as usize..=to.x as usize {
-                        let q = (lo + Vec3::new(x as f32, y as f32, z as f32) * step - *middle) / *wide;
+                        let off = lo + Vec3::new(x as f32, y as f32, z as f32) * step - *middle;
+                        let q = self.laid.map_or(off, |(turn, _)| turn.transpose() * off) / *wide;
                         let u = q.length_squared();
                         if u < REACH * REACH {
                             let g = high * (-u).exp();
@@ -602,6 +618,7 @@ impl Foliage {
                     return d.clamp(-far, far);
                 }
                 let p = lo + Vec3::new((i % n[0]) as f32, (i / (n[0] * n[2])) as f32, (i / n[0] % n[2]) as f32) * step;
+                let p = self.laid.map_or(p, |(turn, shift)| turn.transpose() * (p - shift));
                 (d + uneven(self.seed, turned(p, 4 - self.turn % 4), UNEVEN.1) * 2.0 * rough).clamp(-far, far)
             })
             .collect()
@@ -1932,15 +1949,17 @@ impl Skeleton {
     }
 
     /// The tree turned by `rot` about its foot, then moved by `shift`
-    /// (cm): a piece that has come to lie (felled.rs). A mass of
-    /// foliage keeps its upright box, as wide as the turned one's.
+    /// (cm): a piece that has come to lie (felled.rs). Its masses of
+    /// foliage are turned with it. (Each was made an upright one, as wide
+    /// as the turned one's box: an oak of 224 m3 of foliage had 692 lying,
+    /// and went dark as it came to rest.)
     pub fn posed(&self, rot: glam::Quat, shift: Vec3) -> Skeleton {
         let (at, turn) = (|p: Vec3| rot * p + shift, glam::Mat3::from_quat(rot));
-        let wide = glam::Mat3::from_cols(turn.x_axis.abs(), turn.y_axis.abs(), turn.z_axis.abs());
-        let mass = |(middle, reach): (Vec3, Vec3)| (at(middle), wide * reach);
+        let laid = Some((turn, shift));
+        let mass = |(middle, radii): (Vec3, Vec3)| (at(middle), upright(&laid, radii));
         let parts = self.parts.iter().map(|p| Part { a: at(p.a), b: at(p.b), leaves: p.leaves.map(mass), ..*p }).collect();
         let cards = self.cards().iter().map(|c| Card { foot: at(c.foot), along: rot * c.along, across: rot * c.across, normal: rot * c.normal, ..*c }).collect();
-        let foliage = Foliage::new(self.foliage.masses.iter().copied().map(mass).collect(), self.foliage.seed);
+        let foliage = Foliage::laid(self.foliage.masses.iter().map(|&(middle, radii)| (at(middle), radii)).collect(), self.foliage.seed, self.foliage.turn, laid);
         let cuts = Cuts { holes: self.cuts.holes.iter().map(|&(p, r)| (at(p), r)).collect(), ends: self.cuts.ends.iter().map(|&(part, p, out)| (part, at(p), rot * out)).collect() };
         // (Its bark runs the way it grew: that is where its look is laid, `terrain::framed`.)
         Skeleton { grain: self.grain(), ..Skeleton::from_parts(parts, foliage, cards, self.leaf, self.bark, cuts) }
@@ -2037,7 +2056,7 @@ impl Skeleton {
         }
         if cell >= FOLIAGE_CELL {
             let further = Foliage::reach(cell);
-            self.foliage.masses.iter().for_each(|(middle, reach)| add(joined(*middle - *reach - further, *middle + *reach + further)));
+            self.foliage.masses.iter().for_each(|(middle, reach)| add({ let reach = upright(&self.foliage.laid, *reach); joined(*middle - reach - further, *middle + reach + further) }));
         }
         found.into_iter().collect()
     }
@@ -2053,7 +2072,7 @@ impl Skeleton {
             let t = ((at - p.a).dot(along) / along.length_squared().max(1e-6)).clamp(0.0, 1.0);
             edit.distance(p.a + along * t - at) <= p.ra + (p.rb - p.ra) * t
         });
-        wood || self.foliage.masses.iter().any(|(middle, reach)| edit.distance(at.clamp(*middle - *reach, *middle + *reach) - at) <= 0.0)
+        wood || self.foliage.masses.iter().any(|(middle, reach)| { let reach = upright(&self.foliage.laid, *reach); edit.distance(at.clamp(*middle - reach, *middle + reach) - at) <= 0.0 })
     }
 }
 
@@ -2592,6 +2611,26 @@ mod tests {
     use super::*;
 
     const ALL: [Species; 11] = Species::ALL;
+
+    /// A crown that lies holds as much foliage as it did when it stood, in the fine cells and in the wide.
+    #[test]
+    fn a_lying_crown_is_no_larger() {
+        let tree = grow(Species::Oak, 1, STAGES[1]);
+        let laid = tree.posed(glam::Quat::from_rotation_z(1.2) * glam::Quat::from_rotation_y(0.7), Vec3::new(30.0, 200.0, -50.0));
+        for cell in [16.0, 32.0, 128.0] {
+            let held = |tree: &Skeleton| {
+                let (lo, hi) = tree.foliage.bounds().unwrap();
+                let (lo, hi, step) = (lo - Foliage::reach(cell), hi + Foliage::reach(cell), cell.min(32.0));
+                let mut n = 0usize;
+                tree.foliage.near(cell, lo, hi, step, &mut |_, many, d| n += if d < 0.0 { many } else { 0 });
+                n as f32 * step.powi(3) / 1e6
+            };
+            let (stood, lies) = (held(&tree), held(&laid));
+            println!("cells of {cell} cm: {stood:.1} m3 as it stood, {lies:.1} m3 as it lies");
+            assert!((lies / stood - 1.0).abs() < 0.03, "{stood} {lies}");
+        }
+    }
+
 
     /// Every plant of the land is held as far as the cells the rays read
     /// the foliage from near the camera: or its leaves cast no shadow.
