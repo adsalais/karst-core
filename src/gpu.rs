@@ -136,7 +136,7 @@ pub struct Frame {
     at: [f32; 4],
     /// Where the foot was, in whole cm.
     foot: [i32; 4],
-    /// The box a piece that lies is in, from the eye (cm).
+    /// The box a piece that lies is in, from the eye (cm); `lo`'s last is how much of one that fades is gone.
     lo: [f32; 4],
     hi: [f32; 4],
 }
@@ -148,6 +148,14 @@ impl Frame {
         let whole = whole.as_ivec3();
         let from_eye = |p: DVec3| (p - eye).as_vec3().extend(0.0).to_array();
         Frame { turn: [turn.x_axis, turn.y_axis, turn.z_axis].map(|a| a.extend(0.0).to_array()), at: at.extend(number as f32).to_array(), foot: [whole.x, whole.y, whole.z, 0], lo: from_eye(lo), hi: from_eye(hi) }
+    }
+}
+
+impl Frame {
+    /// With this much of it gone (`fs_loose` in mesh.wgsl).
+    pub fn faded(mut self, gone: f32) -> Frame {
+        self.lo[3] = gone;
+        self
     }
 }
 

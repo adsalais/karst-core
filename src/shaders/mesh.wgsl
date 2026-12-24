@@ -517,7 +517,15 @@ fn fs_loose(v: VOut) -> Drawn {
     if ((v.ring.z == 1.0 && !within) || (v.ring.z == 2.0 && well_within)) {
         discard;
     }
+    // (A bit of a cut tree too slight to fall fades: its pixels go one after the other, in the pattern the leaf cards go in.)
+    if (v.piece > FRAMES && dither(v.clip.xy) < globals.frames[v.piece - FRAMES - 1u].lo.w) {
+        discard;
+    }
     return drawn;
+}
+
+fn dither(pixel: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
 }
 
 fn seen(v: VOut) -> Drawn {
@@ -526,7 +534,7 @@ fn seen(v: VOut) -> Drawn {
     let far = length(v.rel);
     // (How much of a card a pixel is across, for a fir's needles below: asked here, before anything is left out.)
     let pixel = length(fwidth(v.uv)) * 0.7;
-    let pattern = fract(52.9829189 * fract(dot(v.clip.xy, vec2<f32>(0.06711056, 0.00583715))));
+    let pattern = dither(v.clip.xy);
     let foliage = is_foliage(v.material);
     // A broadleaf's leaves through the year: its sprays fall one at a
     // time (each at its own share of the leaves left: not by the number

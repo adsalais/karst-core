@@ -8,7 +8,7 @@ struct Frame {
     turn: mat3x3<f32>,   // about the foot of its tree
     at: vec4<f32>,       // xyz: where that foot (its whole cm) has got to, from the camera (cm), w: the number its cells tell it by (`told_by`), 0 on its way down
     foot: vec4<i32>,     // where the foot was in the world, in whole cm
-    lo: vec4<f32>,       // the box it lies in, from the camera (cm)
+    lo: vec4<f32>,       // the box it lies in, from the camera (cm); w: how much of one that fades is gone
     hi: vec4<f32>,
 };
 
