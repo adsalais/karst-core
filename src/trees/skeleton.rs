@@ -98,6 +98,10 @@ pub struct Stick {
 
 impl Stick {
     /// Roughly how far `p` is from the wood's surface, negative inside.
+    // (Inline: `wood::wood` asks it for each point, from another file. As a call,
+    // the two took 200 G cycles of a winter wood's load, and 97 G so: 9.6 to
+    // 11.1 s to load it, not 11.6 to 13.5 s.)
+    #[inline]
     pub fn distance(&self, p: Vec3) -> f32 {
         let ab = self.b - self.a;
         let t = ((p - self.a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0);
