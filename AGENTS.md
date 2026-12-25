@@ -1,6 +1,6 @@
 # Working in this repository
 
-This is Karst (`../karst`) written again from an empty project. Karst stays
+karst-core is Karst (`../karst`) written again from an empty project. Karst stays
 beside it, as the source to take from and the picture to compare with.
 
 This file holds rules, not a history: what was made, and what each thing
@@ -118,14 +118,14 @@ Run the program without a window, always, and look at the picture before
 believing a number:
 
     cargo test --release
-    target/release/karst8 --world DIR --screenshot FILE
+    target/release/karst-core --world DIR --screenshot FILE
 
 - Give it a `--world DIR` of its own, the same from run to run: without, it
   opens the player's. A new one takes some 10 s and 717 MB for the trees.
 - `--run M_PER_S --metres M` goes forward first and says how the loading
   kept up. All the options are at the top of `src/lib.rs`.
 - "Octrees left out" must be 0 for a picture or a timing to count.
-- The viewer (`target/release/karst8_viewer --tree NAME` or
+- The viewer (`target/release/karst-core-viewer --tree NAME` or
   `--texture NAME`) shows one tree or one ground, and starts in a second.
 - A change to how trees or chunks are drawn is also tried with
   `--without first-instance,draw-count`.

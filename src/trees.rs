@@ -2171,7 +2171,7 @@ struct Layer {
     tallest: f32,
 }
 
-/// The land's own trees (Karst's layers, with karst8's species).
+/// The land's own trees (Karst's layers, with species of our own).
 ///
 /// The land holds the tall ones as far as the ring with cells of 2.56 m,
 /// and the small ones as far as the cells the rays read the foliage

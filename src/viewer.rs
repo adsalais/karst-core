@@ -1,4 +1,4 @@
-//! The viewer (the program `karst8_viewer`): a texture or a tree at a
+//! The viewer (the program `karst-core-viewer`): a texture or a tree at a
 //! time, drawn by the game's own renderer, to look at one and change it
 //! without loading the world.
 //!
@@ -244,7 +244,7 @@ struct Show {
 
 impl Show {
     fn open(el: &ActiveEventLoop, start: &Start) -> Show {
-        let attrs = Window::default_attributes().with_title("karst8 viewer").with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
+        let attrs = Window::default_attributes().with_title("karst-core viewer").with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
         let window = Arc::new(el.create_window(attrs).expect("create window"));
         let size = window.inner_size();
         let mut game = start.game();

@@ -12,7 +12,7 @@ use crate::rings;
 use crate::sliders::{self, Slider, Track};
 use bytemuck::{Pod, Zeroable};
 
-const NAME: &str = "KARST8";
+const NAME: &str = "KARST-CORE";
 /// Over the bar while the world is built (`Loading::once`): the wait is for this start alone.
 const ONCE: &str = "THIS IS DONE ONCE - THE NEXT STARTS WILL SKIP IT";
 /// The keys one plays with, listed in the settings. (Those for looking

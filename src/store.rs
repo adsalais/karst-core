@@ -276,7 +276,7 @@ pub fn open(dir: &std::path::Path, world: bool) -> Result<(), String> {
         Ok((edits, keyspace("shapes")?, keyspace("shape list")?, keyspace("trees")?, keyspace("cut trees")?, keyspace("cut meshes")?, keyspace("state")?, db))
     });
     let (edits, shapes, list, trees, cut, cut_meshes, state, db) = opened.map_err(|error| match error {
-        fjall::Error::Locked => format!("{} is open in another karst8", dir.display()),
+        fjall::Error::Locked => format!("{} is open in another karst-core", dir.display()),
         error => format!("{} cannot be opened: {error}", dir.display()),
     })?;
     let listed = list.iter().filter_map(|kept| kept.into_inner().ok()).filter_map(|(id, bytes)| stored_from(&id, &bytes)).collect();

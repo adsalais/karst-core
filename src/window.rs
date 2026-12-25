@@ -112,7 +112,7 @@ impl Play {
 impl Play {
     /// Opens the window.
     fn open(el: &ActiveEventLoop, start: &Start) -> Play {
-        let attrs = Window::default_attributes().with_title("karst8").with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
+        let attrs = Window::default_attributes().with_title("karst-core").with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
         let window = Arc::new(el.create_window(attrs).expect("create window"));
         let size = window.inner_size();
         let mut game = start.game();
