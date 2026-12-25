@@ -892,7 +892,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "karst8"
+name = "karst-core"
 version = "0.1.0"
 dependencies = [
  "bytemuck",

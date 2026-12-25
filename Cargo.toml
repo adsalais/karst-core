@@ -1,9 +1,9 @@
 [package]
-name = "karst8"
+name = "karst-core"
 version = "0.1.0"
 edition = "2024"
 # (`cargo run` with no `--bin` starts the game, not the viewer.)
-default-run = "karst8"
+default-run = "karst-core"
 
 [dependencies]
 wgpu = "31"

@@ -1,4 +1,4 @@
-//! Karst8: Karst's world on rings of octree steps.
+//! karst-core: Karst's world on rings of octree steps.
 //!
 //! Keys
 //!   Click          turn mouse look on      Esc or Tab  free the mouse and show the world's sliders
@@ -52,11 +52,11 @@
 //!   --forest N --spacing M     a wood to try things on, in place of the land's own trees: N trees round the start, one to a square
 //!                              of M metres (8 if not said)
 //!   --save DIR                 the folder the game is kept in: what was dug and built, and where
-//!                              the player is. In a window it is karst8/save in the user's data
+//!                              the player is. In a window it is karst-core/save in the user's data
 //!                              folder if not said; without a window nothing is kept if not said
 //!   --world DIR                the folder of the world's own store: the baked trees, which are made there
 //!                              as the game starts if it has not got them (11 s), and what was added to the
-//!                              world by hand, shapes kept as octrees and changes. karst8/world in the
+//!                              world by hand, shapes kept as octrees and changes. karst-core/world in the
 //!                              user's data folder if not said. One game at a time has it open
 //!   --edit-world               what is dug and built now is the world's, kept there, not the player's
 //!   --arch " x,z,span,cell"    first adds an arch of rock that wide (metres) to the world, standing
@@ -133,6 +133,7 @@ mod window;
 
 use game::Game;
 use glam::Vec3;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// The value after `name` among the arguments.
@@ -473,6 +474,17 @@ fn write_png(file: &str, width: u32, height: u32, image: &[u8]) {
     encoder.write_header().unwrap().write_image_data(image).unwrap();
 }
 
+/// The game's own folder in the user's data folder: the save and the world.
+fn data_folder() -> Option<PathBuf> {
+    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))?;
+    let (folder, before) = (data.join("karst-core"), data.join("karst8"));
+    // (The program was called karst8: what was played then is gone on with.)
+    if !folder.exists() && before.exists() && let Err(said) = std::fs::rename(&before, &folder) {
+        refuse(format!("{} could not be moved to {}: {said}", before.display(), folder.display()));
+    }
+    Some(folder)
+}
+
 /// The game, or the viewer (viewer.rs), as the command line says.
 pub fn run(viewer: bool) {
     let args: Vec<String> = std::env::args().collect();
@@ -510,11 +522,10 @@ pub fn run(viewer: bool) {
     }
     // The save: the game's own in a window, and none without one, unless a folder is named.
     let picture_asked = flag(&args, "--screenshot");
-    let data = || std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).or_else(|| Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".local/share"))).map(|data| data.join("karst8"));
-    let folder = arg::<String>(&args, "--save").map(std::path::PathBuf::from).or_else(|| data().filter(|_| !picture_asked).map(|data| data.join("save")));
+    let folder = arg::<String>(&args, "--save").map(PathBuf::from).or_else(|| data_folder().filter(|_| !picture_asked).map(|data| data.join("save")));
     // The world's own store, before any land is made: what is in it is part of the land.
     if !viewer {
-        let world = arg::<String>(&args, "--world").map(std::path::PathBuf::from).or_else(|| data().map(|data| data.join("world")));
+        let world = arg::<String>(&args, "--world").map(PathBuf::from).or_else(|| data_folder().map(|data| data.join("world")));
         store::open(&world.unwrap_or_else(|| refuse("--world: where the world is kept has to be said, there is no home folder".into())), true).unwrap_or_else(|said| refuse(said));
         if flag(&args, "--edit-world") {
             store::edit_world();

@@ -120,7 +120,7 @@ mod tests {
     /// measured in cells of 1 cm, 0.13 in cells of 1.28 m).
     #[test]
     fn a_shape_kept_is_in_the_land_at_every_level() {
-        let folder = std::env::temp_dir().join(format!("karst8-a-shape-kept-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("karst-core-a-shape-kept-{}", std::process::id()));
         store::open(&folder, true).unwrap();
         // (Far from the land the other tests make, and over it.)
         let (x, z) = (7_000_000.0, -3_000_000.0);
