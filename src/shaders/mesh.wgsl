@@ -132,7 +132,7 @@ fn axis_turned(code: u32, turn: f32) -> u32 {
     return 1u + u32(to.x) + 16u * u32(to.y);
 }
 
-// The wood of a baked tree (bake.rs): a vertex of the tube round a
+// The wood of a baked tree (wood.rs): a vertex of the tube round a
 // part of its skeleton, told as the place on the part's axis, the way
 // out from it, and how thick the part is there. The tube is as thick
 // as the part, and no thinner than WOOD_LEAST pixels; where the part
@@ -187,7 +187,7 @@ fn wood_out(v: VWood) -> VOut {
     return o;
 }
 
-// A baked plant far off (bake.rs, `far`): a picture of it on a square
+// A baked plant far off (far.rs, `far`): a picture of it on a square
 // that faces the camera, the one taken from nearest the side and the
 // height the camera sees it from. Its texels are those of the size
 // that makes one about a pixel: nothing of it is smaller than a pixel
@@ -261,7 +261,7 @@ fn vs_far(@builtin(vertex_index) i: u32, p: VPlant) -> VFar {
     o.clip = globals.view_proj * vec4<f32>(o.rel, 1.0);
     o.uv = vec2<f32>(at.x, 1.0 - at.y);
     o.which = vec4<u32>(p.which & 255u, u32(side), u32(height), level);
-    // (As `far` in bake.rs has it, for the picture's height.)
+    // (As `far` in far.rs has it, for the picture's height.)
     let deep = size.x * cos(height * 0.5235988) + 0.5 * size.y * sin(height * 0.5235988);
     o.stands = vec4<f32>(turn, size.x, f32(p.which >> 8u & 255u), deep);
     return o;
@@ -415,7 +415,7 @@ fn vs_pulled_masses(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u
     return vertex_out(pulled_in(i, k, 2u));
 }
 
-// The wood's (`WoodVertex` in bake.rs: six numbers).
+// The wood's (`WoodVertex` in wood.rs: six numbers).
 @vertex
 fn vs_pulled_wood(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> VOut {
     let w = pulled_word(i, 0u, 6u);
