@@ -176,7 +176,7 @@ impl Renderer {
         self.choose.report()
     }
 
-    /// Takes the baked trees' far pictures (bake.rs, `far`): each tree's, at every size, in the order of `bake::id`.
+    /// Takes the baked trees' far pictures (far.rs, `far`): each tree's, at every size, in the order of `bake::id`.
     /// (Two textures: what each texel shows, four bytes, and how near it is, one.)
     pub fn far_trees(&mut self, pictures: &[Vec<u8>]) {
         use crate::trees::bake::{FAR_MIPS, FAR_TEXELS, FAR_VIEWS};
