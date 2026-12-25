@@ -134,6 +134,8 @@ pub struct Weather {
     pub temp_offset: f32,
     /// The weather's own clock, in days.
     clock: f64,
+    /// The temperature there with nothing added by hand, that the season, the hour and the sky make it.
+    natural: f32,
     /// Temperature at the lake's level now, degrees C.
     pub temp: f32,
     /// Snow lying at each height, cm (see `BANDS`).
@@ -170,6 +172,7 @@ impl Weather {
             manual,
             temp_offset: 0.0,
             clock: 40.0 + month as f64 * 30.0,
+            natural: 0.0,
             temp: 0.0,
             snow: [0.0; BANDS],
             ice: 0.0,
@@ -187,9 +190,10 @@ impl Weather {
             snow_held: None,
         };
         w.now = manual.unwrap_or_else(|| w.wanted(month, hour));
-        w.temp = w.natural_temp(month, hour);
+        w.natural = w.natural_temp(month, hour);
+        w.temp = w.natural;
         if let Some(t) = temp {
-            w.temp_offset = t - w.temp;
+            w.temp_offset = t - w.natural;
             w.temp = t;
         }
         // What the season has left: snow where the month's mean is below
@@ -320,8 +324,11 @@ impl Weather {
     /// calendar when that is turned by hand: left to itself it takes a
     /// minute at -8 degrees to close and more than three at -3, and one who
     /// had just pulled the cold down in July saw open water and no ice.
+    ///
+    /// (By the difference from `temp`, which is still on its way for some seconds after the date or the weather is
+    /// changed, it went on by as much: 20 degrees asked for just after July was made January ended near 0.)
     pub fn set_temp(&mut self, t: f32) {
-        self.temp_offset += t - self.temp;
+        self.temp_offset = t - self.natural;
         self.temp = t;
         self.ice = Self::settled_ice(t);
     }
@@ -343,8 +350,8 @@ impl Weather {
             None => (self.wanted(month, hour), 30.0),
         };
         self.now += (goal - self.now) * (1.0 - (-dt / tau).exp());
-        let natural = self.natural_temp(month, hour) + self.temp_offset;
-        self.temp += (natural - self.temp) * (1.0 - (-dt / 3.0).exp());
+        self.natural = self.natural_temp(month, hour);
+        self.temp += (self.natural + self.temp_offset - self.temp) * (1.0 - (-dt / 3.0).exp());
         let (mist, fog) = self.haze_wanted(hour);
         self.mist += (mist - self.mist) * (1.0 - (-dt / 8.0).exp());
         self.fog += (fog - self.fog) * (1.0 - (-dt / 8.0).exp());
@@ -504,6 +511,18 @@ mod tests {
             w.set_temp(6.0);
             assert!(w.ice == 0.0, "month {month}: at +6 the ice is {}", w.ice);
         }
+    }
+
+    /// Set just after the date is changed, while the temperature is still on its way to the new month's, it stays where it was put.
+    #[test]
+    fn a_temperature_set_after_the_date_stays() {
+        let mut w = Weather::new(6.5, Some(12.0), Some(0.1), None);
+        w.update(0.1, 0.5, Some(12.0), 0.5, DVec3::ZERO, 0.0);
+        w.set_temp(20.0);
+        for _ in 0..300 {
+            w.update(0.1, 0.5, Some(12.0), 0.5, DVec3::ZERO, 0.0);
+        }
+        assert!((w.temp - 20.0).abs() < 1.0, "half a minute later it is {}", w.temp);
     }
 
     #[test]
