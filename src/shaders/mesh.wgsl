@@ -52,7 +52,7 @@ fn pixel_at(l: u32) -> f32 {
 // `ring`: the one that draws it. A ring is drawn a while longer than to
 // its end, and the next one a while nearer than from it: each goes by
 // the other's line there, so that both draw the same crown where one
-// takes over from the other (`Globals.crown`, from gpu.rs). (The ring the
+// takes over from the other (`Globals.crown`, from told.rs). (The ring the
 // place is in was looked for here at first, for each corner and each
 // pixel of a card: a mesh pass of 2.46 to
 // 2.48 ms at 1280 x 720, for 2.22 to 2.27 so.)
@@ -156,7 +156,7 @@ fn vs_wood(v: VWood) -> VOut {
     return wood_out(v);
 }
 
-// What is left of a cut tree (`Lumber` in gpu.rs).
+// What is left of a cut tree (`Lumber` in pieces.rs).
 @vertex
 fn vs_wood_lumber(v: VWood, @location(8) turn: vec4<f32>) -> VOut {
     lumber_turn = turn;
@@ -220,7 +220,7 @@ struct VFar {
     @location(3) @interpolate(flat) stands: vec4<f32>,
 };
 
-// A plant where it stands (`Plant` in gpu.rs), told once and for all:
+// A plant where it stands (`Plant` in told.rs), told once and for all:
 // nothing of it changes as the camera moves.
 struct VPlant {
     @location(2) foot: vec3<f32>,    // its foot: x and z in its square, y in the world (cm)
@@ -387,7 +387,7 @@ fn pulled_word(i: u32, part: u32, words: u32) -> u32 {
     return (pulled_meshes[(i >> MESH_BITS) * 4u + 1u + part].z + (i & ((1u << MESH_BITS) - 1u))) * words;
 }
 
-// Of tree `k` of the draw vertex `i` is of, the first of its two numbers (`Instance` in gpu.rs).
+// Of tree `k` of the draw vertex `i` is of, the first of its two numbers (`Instance` in told.rs).
 fn pulled_tree(i: u32, k: u32) -> u32 {
     return (pulled_firsts[i >> MESH_BITS] + k) * 2u;
 }

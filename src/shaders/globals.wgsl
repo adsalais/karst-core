@@ -1,9 +1,9 @@
 // What every pass that draws the world is told, and the octrees. (The
-// numbers shared with the program are put before this file by gpu.rs,
+// numbers shared with the program are put before this file by pipelines.rs,
 // and after it seasons.wgsl, air.wgsl, leaves.wgsl and rays.wgsl: every
 // such pass has them all.)
 
-// Where a piece of a cut tree is against where it grew (gpu.rs, `Frame`).
+// Where a piece of a cut tree is against where it grew (told.rs, `Frame`).
 struct Frame {
     turn: mat3x3<f32>,   // about the foot of its tree
     at: vec4<f32>,       // xyz: where that foot (its whole cm) has got to, from the camera (cm), w: the number its cells tell it by (`told_by`), 0 on its way down
@@ -113,7 +113,7 @@ fn as_grown(frame: i32, at: vec3<f32>) -> vec3<f32> {
 @group(0) @binding(1) var<storage, read> nodes: array<u32>;
 @group(0) @binding(2) var<storage, read> grid: array<u32>;
 // What moves (movers.rs): how many shapes, then from MOVER on each one's
-// MOVER numbers (`tell_movers` in gpu.rs), then their boxes
+// MOVER numbers (`tell_movers` in pieces.rs), then their boxes
 // and triangles.
 @group(0) @binding(3) var<storage, read> movers: array<u32>;
 

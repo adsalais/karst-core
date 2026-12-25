@@ -11,6 +11,9 @@
 //! is the light pass alone, one shader and so one thread, where all the
 //! others are there after 0.8 s.
 
+use crate::gpu::mesh::Vertex;
+use crate::ui::hud;
+use crate::world::rings::RINGS;
 use super::*;
 use wgpu::{BindGroupLayout, PipelineLayout, RenderPipeline, ShaderModule, TextureFormat, VertexBufferLayout};
 
