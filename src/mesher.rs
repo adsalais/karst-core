@@ -111,10 +111,11 @@ impl Mesher {
                 (told, bind)
             })
             .collect();
-        let mut passes = vec![pipeline("scatter"), pipeline("mark")];
-        passes.extend((0..CHECKS).map(|_| pipeline("check")));
-        passes.extend(["used", "count_runs", "add_runs", "number_them", "join"].map(pipeline));
-        Mesher { passes, round: ["forget", "propose", "refuse", "pair"].map(pipeline), levels, bind, cells, slots, table, counts, indices, vertices, read, waiting: VecDeque::new(), flying: Vec::new(), state: Arc::new(AtomicU8::new(0)), next: 0 }
+        let [scatter, mark, check, used, count_runs, add_runs, number_them, join, forget, propose, refuse, pair] = crate::gpu::at_once(["scatter", "mark", "check", "used", "count_runs", "add_runs", "number_them", "join", "forget", "propose", "refuse", "pair"], pipeline);
+        let mut passes = vec![scatter, mark];
+        passes.extend((0..CHECKS).map(|_| check.clone()));
+        passes.extend([used, count_runs, add_runs, number_them, join]);
+        Mesher { passes, round: [forget, propose, refuse, pair], levels, bind, cells, slots, table, counts, indices, vertices, read, waiting: VecDeque::new(), flying: Vec::new(), state: Arc::new(AtomicU8::new(0)), next: 0 }
     }
 
     /// Asks for the mesh of the chunk that has these cells. The ticket is what `made` will call it.

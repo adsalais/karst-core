@@ -1,0 +1,315 @@
+//! The programs the graphics card runs for the renderer (gpu.rs): what
+//! the shaders are told of the program's numbers, and the pipelines made
+//! from the shaders. (The trees' choosing, the mesher and the occlusion
+//! have their own, in choose.rs, mesher.rs and occlusion.rs.)
+//!
+//! They are made all at once, each on a thread, and the fine detail's
+//! textures and the mesher beside them: the viewer starts, draws a frame
+//! and ends in 0.85 to 0.86 s for 1.08 to 1.12 one after the other. The
+//! first start of a program whose shaders have changed, for which the
+//! driver has them all to compile, is 6.0 to 7.3 s for 8.0: 4.9 s of it
+//! is the light pass alone, one shader and so one thread, where all the
+//! others are there after 0.8 s.
+
+use super::*;
+use wgpu::{BindGroupLayout, PipelineLayout, RenderPipeline, ShaderModule, TextureFormat, VertexBufferLayout};
+
+pub struct Pipelines {
+    /// The land's chunks; and their leaf cards, which are seen from both sides.
+    pub chunks: RenderPipeline,
+    pub cards: RenderPipeline,
+    /// The chunks whose vertices are a place and no more (`Mesh::place_only`).
+    pub place: RenderPipeline,
+    /// A baked tree's wood.
+    pub wood: RenderPipeline,
+    /// The wood, the leaf cards and the masses of what is drawn apart from the land (`draw_loose`).
+    pub loose: [RenderPipeline; 3],
+    /// The same of what lies (`draw_lumber`).
+    pub lumber: [RenderPipeline; 3],
+    /// A baked tree far off, a picture of it on a square: and the pictures' layout.
+    pub far: RenderPipeline,
+    pub far_layout: BindGroupLayout,
+    /// Without the first of an indirect draw's instances, the trees' pipelines: their wood, leaf cards and masses, read by the shader.
+    pub pulled: Option<[RenderPipeline; 3]>,
+    pub first_rays: wgpu::ComputePipeline,
+    pub light: RenderPipeline,
+    /// The voxel view's, in the light pass's place.
+    pub voxels: RenderPipeline,
+    /// The exposure (meter.wgsl).
+    pub meter: RenderPipeline,
+    /// Where the broadleaf crowns stand (crowns.wgsl), and what is overhead (cover.wgsl).
+    pub crowns: RenderPipeline,
+    pub cover: RenderPipeline,
+    /// The falling rain and snow: the finished picture again, and the drops and flakes over it (fall.wgsl).
+    pub fall_picture: RenderPipeline,
+    pub fall: RenderPipeline,
+    /// The pass that blends the frames (taa.wgsl), and the one that shows the picture (blit.wgsl).
+    pub taa: RenderPipeline,
+    pub blit: RenderPipeline,
+    /// The occlusion's (occlusion.rs).
+    pub occlusion: [wgpu::ComputePipeline; 2],
+}
+
+/// What `make` makes of each of these, each on a thread of its own.
+pub fn at_once<I: Send, T: Send, const N: usize>(of: [I; N], make: impl Fn(I) -> T + Sync) -> [T; N] {
+    let make = &make;
+    std::thread::scope(|threads| of.map(|one| threads.spawn(move || make(one))).map(|made| made.join().expect("a thread that makes something for the graphics card")))
+}
+
+/// The numbers the shaders share with the program, written before every shader: each is in one place.
+/// `lacks`: what of `DRAW_FEATURES` the graphics card has not.
+pub fn numbers(lacks: wgpu::Features) -> String {
+    let numbers = [
+        ("RINGS: u32", format!("{RINGS}u")),
+        ("MESH_WIDER: f32", format!("{:?}", (1 << crate::mesh::COARSER) as f32)),
+        ("FAR_VIEWS: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::bake::FAR_VIEWS.0 as f32, crate::bake::FAR_VIEWS.1 as f32)),
+        ("FAR_TEXELS: f32", format!("{:?}", crate::bake::FAR_TEXELS as f32)),
+        ("FAR_MIPS: f32", format!("{:?}", crate::bake::FAR_MIPS as f32)),
+        ("GONE_PIXELS: f32", format!("{:?}", crate::bake::GONE_PIXELS)),
+        ("GOES: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::forest::GOES.0, crate::forest::GOES.1)),
+        ("LEVELS: u32", format!("{}u", crate::bake::LEVELS)),
+        ("SQUARE_RING: u32", format!("{}u", crate::forest::SQUARE_RING)),
+        ("WOOD_LEAST: f32", format!("{:?}", crate::bake::WOOD_LEAST)),
+        ("WOOD_GONE: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::bake::WOOD_GONE.0, crate::bake::WOOD_GONE.1)),
+        ("CROWNS_N: i32", format!("{CROWNS_N}")),
+        ("CROWNS_SHIFT: u32", format!("{CROWNS_SHIFT}u")),
+        ("CROWNS_COL: i32", format!("{}", 1 << CROWNS_SHIFT)),
+        ("COVER_N: i32", format!("{COVER_N}")),
+        ("COVER_SHIFT: u32", format!("{COVER_SHIFT}u")),
+        ("COVER_COL: i32", format!("{}", 1 << COVER_SHIFT)),
+        ("CLOUD_LARGE: f32", format!("{:?}", crate::weather::CLOUD_LARGE)),
+        ("CLOUD_SMALL: f32", format!("{:?}", crate::weather::CLOUD_SMALL)),
+        ("CLOUD_TILE: f32", format!("{:?}", crate::weather::CLOUD_TILE)),
+        ("CLOCK_TURN: f32", format!("{CLOCK_TURN:?}")),
+        ("CHUNK: f32", format!("{}.0", rings::CHUNK)),
+        ("CHUNK_BITS: u32", format!("{}u", rings::CHUNK_BITS)),
+        ("EMPTY: u32", format!("{}u", stream::EMPTY)),
+        ("SOLID: u32", format!("{}u", stream::SOLID)),
+        ("MISSING: u32", format!("{}u", stream::MISSING)),
+        // (How far off the mesh a ray starts, in cells: further than the mesh may be from the octrees' surface.)
+        ("BIAS: f32", format!("{:?}", crate::mesh::TOLERANCE + 0.15)),
+        ("BIAS_COARSER: f32", format!("{:?}", 2.0 * crate::mesh::TOLERANCE_COARSER + 0.05)),
+        ("FAR_CELL: f32", format!("{:?}", (1u64 << crate::mesh::FAR_FROM) as f32)),
+        ("BIAS_FAR: f32", format!("{:?}", 2.0 * crate::mesh::TOLERANCE_FAR + 0.05)),
+        ("UNIT: f32", format!("{}.0", crate::octree::UNIT)),
+        ("PLANE_REACH: f32", format!("{:?}", crate::octree::PLANE_REACH)),
+        ("LAPSE: f32", format!("{:?}", crate::weather::LAPSE)),
+        ("BAND_CM: f32", format!("{:?}", crate::weather::BAND_CM)),
+        ("AXIS_STEPS: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::AXIS_STEPS.0, crate::trees::AXIS_STEPS.1)),
+        ("AXIS_IN_PLACE: f32", "512.0".to_string()),
+        ("FOLIAGE_CELL: f32", format!("{:?}", crate::trees::FOLIAGE_CELL)),
+        ("NEAR_COARSER: u32", format!("{}u", crate::trees::NEAR_COARSER)),
+        ("BODIES: u32", format!("{BODIES}u")),
+        // (What a pixel says it is made of: the material, and over it the piece it is of. Whole numbers to 2048 are exact there.)
+        ("FACING_PIECE: u32", "64u".to_string()),
+        ("LUMBER: u32", format!("{LUMBER}u")),
+        ("LUMBER_OUTSIDE: u32", format!("{LUMBER_OUTSIDE}u")),
+        ("MOVER: u32", format!("{MOVER}u")),
+        ("BOX: u32", format!("{}u", crate::movers::BOX)),
+        ("TRIANGLE: u32", format!("{}u", crate::movers::TRIANGLE)),
+        ("LYING: u32", format!("{LYING}u")),
+        ("FRAMES: u32", format!("{}u", crate::terrain::FRAMES)),
+        ("GROWS_COUNT: u32", format!("{}u", crate::terrain::GROWS.len())),
+        ("GROWS: array<u32, GROWS_COUNT>", format!("array<u32, GROWS_COUNT>({})", crate::terrain::GROWS.map(|m| format!("{m}u")).join(", "))),
+        ("PIXELS: f32", format!("{:?}", crate::trees::PIXELS)),
+        ("LEAF_CARD: f32", format!("{:?}", crate::trees::CARD)),
+        ("CARD_OUT: f32", format!("{:?}", crate::trees::CARD_OUT)),
+        ("LEAVES_GO: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::LEAVES_GO.0, crate::trees::LEAVES_GO.1)),
+        ("MASS_IN: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::MASS_IN.0, crate::trees::MASS_IN.1)),
+        ("RING_OUT: f32", format!("{:?}", crate::trees::RING_OUT)),
+        ("RING_IN: f32", format!("{:?}", crate::trees::RING_IN)),
+        ("GRASS: u32", format!("{}u", crate::terrain::GRASS)),
+        ("ROCK: u32", format!("{}u", crate::terrain::ROCK)),
+        ("SAND: u32", format!("{}u", crate::terrain::SAND)),
+        ("SNOW: u32", format!("{}u", crate::terrain::SNOW)),
+        ("FALL_SIDE: u32", format!("{FALL_SIDE}u")),
+        ("FALL_GRIDS: u32", format!("{FALL_GRIDS}u")),
+        ("LAND: u32", format!("{}u", crate::terrain::LAND)),
+        ("FAR_LAND: u32", format!("{}u", crate::terrain::FAR_LAND)),
+        // (What the land's own ground shows, and the maps of where it is rock: `ground_kind` in materials.wgsl, ground.rs.)
+        ("GROUND_SPAN: i32", format!("{}", crate::ground::N * crate::ground::CELL)),
+        ("GROUND_N: f32", format!("{:?}", crate::ground::N as f32)),
+        ("GROUND_CELL: f32", format!("{:?}", crate::ground::CELL as f32)),
+        ("GROUND_REACH: f32", format!("{:?}", crate::ground::REACH as f32)),
+        ("GROUND_LEVELS: u32", format!("{}u", crate::ground::levels())),
+        ("SNOW_LINE: f32", format!("{:?}", crate::terrain::SNOW_LINE)),
+        ("WATER: f32", format!("{:?}", crate::terrain::WATER)),
+        ("SAND_UNDER: f32", format!("{:?}", crate::terrain::WATER + crate::terrain::SAND_OVER)),
+        // (The trees' rule, for the woods drawn on the grass from too far for trees: `far_wood` in materials.wgsl.)
+        ("WOODS_FROM: u32", format!("{}u", crate::trees::woods_from())),
+        ("FOREST_PERIODS: vec2<i32>", format!("vec2<i32>({}, {})", crate::terrain::FOREST_NOISES[0].0, crate::terrain::FOREST_NOISES[1].0)),
+        ("FOREST_SEEDS: vec2<u32>", format!("vec2<u32>({}u, {}u)", crate::terrain::FOREST_NOISES[0].1, crate::terrain::FOREST_NOISES[1].1)),
+        ("FOREST_FINE: f32", format!("{:?}", crate::terrain::FOREST_FINE)),
+        ("FOREST_EDGES: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::terrain::FOREST_EDGES.0, crate::terrain::FOREST_EDGES.1)),
+        ("TREELINE: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::terrain::TREELINE.0, crate::terrain::TREELINE.1)),
+        ("TREELINE_PERIOD: i32", format!("{}", crate::terrain::TREELINE_NOISE.0)),
+        ("TREELINE_SEED: u32", format!("{}u", crate::terrain::TREELINE_NOISE.1)),
+        ("GROVE_WIDE: i32", format!("{}", crate::trees::GROVE_WIDE)),
+        ("GROVE_EDGES: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::GROVE_EDGES.0, crate::trees::GROVE_EDGES.1)),
+        ("GROVE_SEEDS: vec3<u32>", format!("vec3<u32>({}u, {}u, {}u)", crate::terrain::SEED ^ crate::trees::BIRCH_GROVES, crate::terrain::SEED ^ crate::trees::CHERRIES, crate::terrain::SEED ^ crate::trees::GINKGOS)),
+        ("BIRCH_EDGES: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::BIRCH_EDGES.0, crate::trees::BIRCH_EDGES.1)),
+        ("GROVE_SHARE: f32", format!("{:?}", crate::trees::GROVE_SHARE)),
+        ("UNEVEN: f32", format!("{:?}", crate::trees::BANDS_UNEVEN)),
+        ("UNEVEN_PERIOD: i32", format!("{}", crate::trees::UNEVEN_NOISE.0)),
+        ("UNEVEN_SEED: u32", format!("{}u", crate::trees::UNEVEN_NOISE.1)),
+        ("TREES_FROM: f32", format!("{:?}", crate::terrain::WATER + crate::trees::SHORE)),
+        ("STEEPEST: f32", format!("{:?}", crate::trees::STEEPEST)),
+        ("CANOPY_CHANCE: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::chances().0.0, crate::trees::chances().0.1)),
+        ("BIRCH_CHANCE: f32", format!("{:?}", crate::trees::chances().1)),
+        ("FAR_CROWNS: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::FAR_CROWNS.0, crate::trees::FAR_CROWNS.1)),
+        ("FIRS: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::FIRS.0, crate::trees::FIRS.1)),
+        ("PINES: vec4<f32>", format!("vec4<f32>({:?}, {:?}, {:?}, {:?})", crate::terrain::WATER + crate::trees::PINES.0, crate::terrain::WATER + crate::trees::PINES.1, crate::trees::PINES.2, crate::trees::PINES.3)),
+        ("LEAVES: u32", format!("{}u", crate::terrain::LEAVES)),
+        ("NEEDLES: u32", format!("{}u", crate::terrain::NEEDLES)),
+        ("JUNIPER: u32", format!("{}u", crate::terrain::JUNIPER)),
+        // (The trees chosen on the graphics card: choose.wgsl.)
+        ("TREES_BAKED: u32", format!("{}u", crate::bake::count())),
+        ("TREE_MESHES: u32", format!("{}u", crate::choose::meshes())),
+        ("TREE_SQUARE: f32", format!("{:?}", crate::forest::TILE as f32)),
+        ("TREE_KEPT: f32", format!("{:?}", crate::forest::KEPT as f32)),
+        ("FAR_PIXELS: f32", format!("{:?}", crate::bake::FAR_PIXELS)),
+        // (Without the first of an indirect draw's instances: `Chooser::draw`.)
+        ("TREES_PULLED: bool", format!("{}", lacks.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE))),
+        ("MESH_BITS: u32", format!("{}u", crate::choose::MESH_BITS)),
+        ("BIRCH_LEAVES: u32", format!("{}u", crate::terrain::BIRCH_LEAVES)),
+        ("GINKGO_LEAVES: u32", format!("{}u", crate::terrain::GINKGO_LEAVES)),
+        ("MAPLE_LEAVES: u32", format!("{}u", crate::terrain::MAPLE_LEAVES)),
+        ("CHERRY_LEAVES: u32", format!("{}u", crate::terrain::CHERRY_LEAVES)),
+        ("FERN_LEAVES: u32", format!("{}u", crate::terrain::FERN_LEAVES)),
+        ("CHERRY_BARK: u32", format!("{}u", crate::terrain::CHERRY_BARK)),
+        ("BARK: u32", format!("{}u", crate::terrain::BARK)),
+        ("BIRCH: u32", format!("{}u", crate::terrain::BIRCH)),
+        ("PINE_BARK: u32", format!("{}u", crate::terrain::PINE_BARK)),
+        ("GINKGO_BARK: u32", format!("{}u", crate::terrain::GINKGO_BARK)),
+    ];
+    numbers.iter().map(|(name, value)| format!("const {name} = {value};\n")).collect()
+}
+
+/// A pipeline that draws over the whole of `targets`, or over them what its vertices say.
+fn over(device: &wgpu::Device, label: &str, module: &ShaderModule, (vs, fs): (&str, &str), layout: Option<&PipelineLayout>, targets: &[wgpu::ColorTargetState]) -> RenderPipeline {
+    let targets: Vec<_> = targets.iter().cloned().map(Some).collect();
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout,
+        vertex: wgpu::VertexState { module, entry_point: Some(vs), compilation_options: Default::default(), buffers: &[] },
+        fragment: Some(wgpu::FragmentState { module, entry_point: Some(fs), compilation_options: Default::default(), targets: &targets }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// A pipeline of the mesh pass: what is seen in each pixel, and how far it is.
+fn seen(device: &wgpu::Device, module: &ShaderModule, layout: &PipelineLayout, (label, vs, fs, buffers, primitive): Seen) -> RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState { module, entry_point: Some(vs), compilation_options: Default::default(), buffers },
+        fragment: Some(wgpu::FragmentState { module, entry_point: Some(fs), compilation_options: Default::default(), targets: &[Some(PLACE.into()), Some(FACING.into())] }),
+        primitive,
+        // (Depth the other way round, from 1 near to 0 at the horizon: precise from a few centimetres to any distance.)
+        depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Its label, its vertex shader and its fragment shader, the buffers it draws from, and its triangles.
+type Seen<'a> = (&'a str, &'a str, &'a str, &'a [Option<VertexBufferLayout<'a>>], wgpu::PrimitiveState);
+
+/// A buffer of vertices, or of what is drawn of each, one `size` bytes long.
+fn each_of(size: usize, step_mode: wgpu::VertexStepMode, attributes: &[wgpu::VertexAttribute]) -> Option<VertexBufferLayout<'_>> {
+    Some(VertexBufferLayout { array_stride: size as u64, step_mode, attributes })
+}
+
+impl Pipelines {
+    /// `layout`: of what every pass that draws the world is given (`octrees`). `told`: `numbers`. `format`: the window's or the picture's.
+    /// `pulled`: the layout the trees are read by where the card lacks the first of an indirect draw's instances.
+    pub fn new(device: &wgpu::Device, layout: &BindGroupLayout, told: &str, format: TextureFormat, pulled: Option<&BindGroupLayout>) -> Pipelines {
+        let shared = told.to_string() + concat!(include_str!("../shaders/globals.wgsl"), include_str!("../shaders/seasons.wgsl"), include_str!("../shaders/air.wgsl"), include_str!("../shaders/leaves.wgsl"), include_str!("../shaders/rays.wgsl"));
+        let shader = |label: &str, source: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl((shared.clone() + source).into()) });
+        let group = |label, entries: &[wgpu::BindGroupLayoutEntry]| device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries });
+        let given = |label, groups: &[Option<&BindGroupLayout>]| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: groups, immediate_size: 0 });
+
+        let world = given("world", &[Some(layout)]);
+        let flat = |binding, view_dimension| wgpu::BindGroupLayoutEntry { ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension, multisampled: false }, ..read_texture(binding) };
+        let sampler = wgpu::BindGroupLayoutEntry { ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), ..read_texture(4) };
+        let light_reads = group("light", &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), sampler, read_layers(5), read_layers(13), detail_texture(6), detail_texture(7), read_texture(8), read_texture(9), flat(10, wgpu::TextureViewDimension::D2), read_texture(11), flat(12, wgpu::TextureViewDimension::D2Array)]);
+        let light_given = given("light", &[Some(layout), Some(&light_reads)]);
+        let meter_given = given("meter", &[Some(layout), Some(&group("meter", &[read_texture(0), read_texture(1)]))]);
+        // (What the first rays read, and write: first.wgsl.)
+        let in_compute = |entry: wgpu::BindGroupLayoutEntry| wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::COMPUTE, ..entry };
+        let written = |binding, format| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format, view_dimension: wgpu::TextureViewDimension::D2 }, count: None };
+        let first_given = given("first rays", &[Some(layout), Some(&group("first rays", &[in_compute(read_texture(0)), in_compute(read_texture(1)), written(2, FIRST), written(3, FIRST_AT)]))]);
+        let in_both = wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT, ..read_texture(0) };
+        let fall_given = given("fall", &[Some(layout), Some(&group("fall", &[in_both, read_texture(1), read_texture(2)]))]);
+        let far_layout = group("far trees", &[0, 1].map(|binding| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Uint, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None }));
+        let far_given = given("far trees", &[Some(layout), Some(&far_layout)]);
+        let pulled_given = pulled.map(|pulled| given("trees, read by the shader", &[Some(layout), Some(pulled)]));
+
+        std::thread::scope(|threads| {
+            let screens = threads.spawn(|| at_once([
+                ("light", concat!(include_str!("../shaders/materials.wgsl"), include_str!("../shaders/sky.wgsl"), include_str!("../shaders/light.wgsl")), Some(&light_given), &[SCENE][..]),
+                ("voxels", include_str!("../shaders/voxels.wgsl"), Some(&world), &[SCENE]),
+                ("meter", include_str!("../shaders/meter.wgsl"), Some(&meter_given), &[METER]),
+                ("crowns", include_str!("../shaders/crowns.wgsl"), Some(&world), &[CROWNS, SKY]),
+                ("cover", include_str!("../shaders/cover.wgsl"), Some(&world), &[COVER]),
+                ("taa", include_str!("../shaders/taa.wgsl"), None, &[KEPT]),
+            ], |(label, source, given, formats)| over(device, label, &shader(label, source), ("vs", "fs"), given, &formats.iter().map(|&f| f.into()).collect::<Vec<_>>())));
+            let first_rays = threads.spawn(|| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("first"), layout: Some(&first_given), module: &shader("first", include_str!("../shaders/first.wgsl")), entry_point: Some("rays"), compilation_options: Default::default(), cache: None }));
+            let falling = threads.spawn(|| {
+                let module = shader("fall", include_str!("../shaders/fall.wgsl"));
+                at_once([("fall: the picture", ("vs_picture", "fs_picture"), None), ("fall", ("vs", "fs"), Some(wgpu::BlendState::ALPHA_BLENDING))], |(label, entries, blend)| over(device, label, &module, entries, Some(&fall_given), &[wgpu::ColorTargetState { format: KEPT, blend, write_mask: wgpu::ColorWrites::ALL }]))
+            });
+            let blit = threads.spawn(|| {
+                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("blit"), source: wgpu::ShaderSource::Wgsl((hud::wgsl() + include_str!("../shaders/blit.wgsl")).into()) });
+                over(device, "blit", &module, ("vs", "fs"), None, &[format.into()])
+            });
+            let occlusion = threads.spawn(|| crate::occlusion::pipelines(device));
+
+            use wgpu::VertexStepMode::{Instance as AnInstance, Vertex as AVertex};
+            const VERTEX: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 4 => Uint8x4];
+            const WOOD: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 4 => Uint8x4, 5 => Float32];
+            const INSTANCE: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 8 => Float32x4];
+            let vertex = each_of(size_of::<Vertex>(), AVertex, &VERTEX);
+            let wood = each_of(size_of::<crate::bake::WoodVertex>(), AVertex, &WOOD);
+            let instance = each_of(size_of::<Instance>(), AnInstance, &INSTANCE[..2]);
+            let lumber = each_of(size_of::<Lumber>(), AnInstance, &INSTANCE);
+            let place = [each_of(PLACE_BYTES as usize, AVertex, &VERTEX[..1]), instance.clone()];
+            let (whole, whole_lumber) = ([vertex.clone(), instance.clone()], [vertex, lumber.clone()]);
+            let (wooden, wooden_lumber) = ([wood.clone(), instance], [wood, lumber]);
+            let square = wgpu::vertex_attr_array![2 => Float32x3, 3 => Float32, 4 => Float32, 5 => Sint32x2, 6 => Uint32];
+            let far = [each_of(size_of::<Plant>(), AnInstance, &square)];
+            let closed = wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() };
+            // A leaf card is seen from both its sides: drawn whichever way it is turned. (Each was two triangles more, turned over.)
+            let card = wgpu::PrimitiveState::default();
+            let strip = wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() };
+            let module = shader("mesh", include_str!("../shaders/mesh.wgsl"));
+            let (seen_ones, far, pulled) = std::thread::scope(|threads| {
+                let far = threads.spawn(|| seen(device, &module, &far_given, ("mesh: far trees", "vs_far", "fs_far", &far, strip)));
+                let pulled = pulled_given.as_ref().map(|given| at_once([("vs_pulled_wood", closed), ("vs_pulled_cards", card), ("vs_pulled_masses", closed)], |(entry, triangles)| seen(device, &module, given, (entry, entry, "fs", &[], triangles))));
+                let ones: [Seen; 10] = [
+                    ("mesh", "vs", "fs", &whole, closed),
+                    ("mesh: leaf cards", "vs", "fs", &whole, card),
+                    ("mesh: places only", "vs_place", "fs_place", &place, closed),
+                    ("mesh: baked wood", "vs_wood", "fs", &wooden, closed),
+                    ("mesh: loose wood", "vs_wood", "fs_loose", &wooden, closed),
+                    ("mesh: loose leaf cards", "vs", "fs_loose", &whole, card),
+                    ("mesh: loose masses", "vs", "fs_loose", &whole, closed),
+                    ("mesh: cut wood", "vs_wood_lumber", "fs_loose", &wooden_lumber, closed),
+                    ("mesh: cut leaf cards", "vs_lumber", "fs_loose", &whole_lumber, card),
+                    ("mesh: cut masses", "vs_lumber", "fs_loose", &whole_lumber, closed),
+                ];
+                (at_once(ones, |one| seen(device, &module, &world, one)), far.join().expect("the far trees' pipeline"), pulled)
+            });
+            let [chunks, cards, place, wood, loose_wood, loose_cards, loose_masses, cut_wood, cut_cards, cut_masses] = seen_ones;
+            let [light, voxels, meter, crowns, cover, taa] = screens.join().expect("the pipelines over the screen");
+            let [fall_picture, fall] = falling.join().expect("the falling rain's pipelines");
+            let (first_rays, blit, occlusion) = (first_rays.join().expect("the first rays' pipeline"), blit.join().expect("the last pass's pipeline"), occlusion.join().expect("the occlusion's pipelines"));
+            Pipelines { chunks, cards, place, wood, loose: [loose_wood, loose_cards, loose_masses], lumber: [cut_wood, cut_cards, cut_masses], far, far_layout, pulled, first_rays, light, voxels, meter, crowns, cover, fall_picture, fall, taa, blit, occlusion }
+        })
+    }
+}

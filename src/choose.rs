@@ -274,11 +274,12 @@ impl Chooser {
             bind: None,
             pulled_bind: None,
         };
+        let [choose, retest, firsts, place] = crate::gpu::at_once(["choose", "retest", "firsts_of", "place"], pipeline);
         Chooser {
-            choose: pipeline("choose"),
-            retest: pipeline("retest"),
-            firsts: pipeline("firsts_of"),
-            place: pipeline("place"),
+            choose,
+            retest,
+            firsts,
+            place,
             layout,
             plants: Pool::new(device, "plants", PLANT, 1 << 15, U::STORAGE | U::VERTEX),
             state: buffer("plants' levels", (1 << 20) / PLANT as u64 * 4, U::STORAGE | U::COPY_SRC),

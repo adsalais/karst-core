@@ -123,26 +123,22 @@ pub struct DepthReduce {
     again_told: wgpu::Buffer,
 }
 
+/// The pipelines that reduce the depth and that test again the chunks left out. (Made once, and not with the grid each time the window changes size.)
+pub fn pipelines(device: &wgpu::Device) -> [wgpu::ComputePipeline; 2] {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("occlusion"),
+        source: wgpu::ShaderSource::Wgsl((format!("const TILE: u32 = {TILE}u;\n") + include_str!("shaders/occlusion.wgsl") + include_str!("shaders/hidden.wgsl")).into()),
+    });
+    crate::gpu::at_once(["reduce", "again"], |entry| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(entry), layout: None, module: &module, entry_point: Some(entry), compilation_options: Default::default(), cache: None }))
+}
+
 impl DepthReduce {
-    pub fn new(device: &wgpu::Device, place: &wgpu::TextureView, w: u32, h: u32) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("occlusion"),
-            source: wgpu::ShaderSource::Wgsl((format!("const TILE: u32 = {TILE}u;\n") + include_str!("shaders/occlusion.wgsl") + include_str!("shaders/hidden.wgsl")).into()),
-        });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("occlusion"),
-            layout: None,
-            module: &module,
-            entry_point: Some("reduce"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+    pub fn new(device: &wgpu::Device, [pipeline, again]: &[wgpu::ComputePipeline; 2], place: &wgpu::TextureView, w: u32, h: u32) -> Self {
         let bytes = (w.div_ceil(TILE) * h.div_ceil(TILE)) as u64 * 4;
         let buffer = |label, size, usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false });
         let uniform = buffer("occlusion view", 32, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
         let tiles = buffer("occlusion tiles", bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
         let read = [0, 1].map(|_| buffer("occlusion read", bytes, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST));
-        let again = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("chunks hidden, again"), layout: None, module: &module, entry_point: Some("again"), compilation_options: Default::default(), cache: None });
         let again_told = buffer("chunks hidden, again", size_of::<crate::choose::Hidden>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("occlusion"),
@@ -153,7 +149,7 @@ impl DepthReduce {
                 wgpu::BindGroupEntry { binding: 2, resource: tiles.as_entire_binding() },
             ],
         });
-        DepthReduce { pipeline, bind, uniform, tiles, read, state: [0, 1].map(|_| Arc::new(AtomicU8::new(0))), views: [Cell::new(None), Cell::new(None)], pending: Cell::new(None), size: (w, h), last: Cell::new(None), again, again_told }
+        DepthReduce { pipeline: pipeline.clone(), bind, uniform, tiles, read, state: [0, 1].map(|_| Arc::new(AtomicU8::new(0))), views: [Cell::new(None), Cell::new(None)], pending: Cell::new(None), size: (w, h), last: Cell::new(None), again: again.clone(), again_told }
     }
 
     /// Add the reducing pass for the frame being encoded (seen with `view`),

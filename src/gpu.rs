@@ -17,6 +17,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use winit::window::Window;
 
+mod pipelines;
+pub use pipelines::at_once;
+use pipelines::Pipelines;
+
 /// The picture before anything is written over it.
 const SCENE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// What the mesh pass draws: where each pixel's surface is, from the camera
@@ -494,58 +498,41 @@ enum Target {
     Picture(wgpu::Texture),
 }
 
+/// The pictures the passes read that are of no window's size: what they hold is the world's, and outlasts `Targets`.
+struct Maps {
+    /// Where the broadleaf crowns stand, and the foliage over the ground for the sky's light (crowns.wgsl).
+    crowns: wgpu::TextureView,
+    sky: wgpu::TextureView,
+    /// What is overhead, two maps in one picture (cover.wgsl).
+    cover: wgpu::TextureView,
+    /// The exposure, the frame before's and this one's (`metered`). Not of the `Targets`: made again with those, it began anew, and
+    /// the picture was at an exposure of 1 for a frame each time the window changed size or the shadows' slider was moved.
+    exposure: [wgpu::TextureView; 2],
+    /// How level the land is round the camera, written by the program (ground.rs): a map to a layer.
+    ground: wgpu::Texture,
+    detail: Detail,
+}
+
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     target: Target,
-    pipeline: wgpu::RenderPipeline,
-    /// The same for the leaf cards, which are seen from both sides.
-    cards_pipeline: wgpu::RenderPipeline,
-    place_pipeline: wgpu::RenderPipeline,
-    wood_pipeline: wgpu::RenderPipeline,
-    /// The wood, the leaf cards and the masses of what is drawn apart from the land (`draw_loose`).
-    loose_pipelines: [wgpu::RenderPipeline; 3],
-    /// The same of what lies (`draw_lumber`).
-    lumber_pipelines: [wgpu::RenderPipeline; 3],
+    pipelines: Pipelines,
+    maps: Maps,
     lumber_instances: wgpu::Buffer,
-    far_pipeline: wgpu::RenderPipeline,
-    far_bind_layout: wgpu::BindGroupLayout,
     /// The baked trees' far pictures, once they are given (`far_trees`).
     far_bind: Option<wgpu::BindGroup>,
-    first_rays: wgpu::ComputePipeline,
-    meter: wgpu::RenderPipeline,
-    /// The exposure, the frame before's and this one's (`metered`). Not of the `targets`: made again with those, it began anew, and
-    /// the picture was at an exposure of 1 for a frame each time the window changed size or the shadows' slider was moved.
-    exposure: [wgpu::TextureView; 2],
-    /// What is overhead (cover.wgsl, and the picture its two maps are
-    /// kept in); and the falling rain and snow: the finished picture
-    /// again, and the drops and flakes over it (fall.wgsl).
-    cover_pipeline: wgpu::RenderPipeline,
-    cover: wgpu::TextureView,
-    fall_picture: wgpu::RenderPipeline,
-    fall: wgpu::RenderPipeline,
-    /// Where the broadleaf crowns stand (crowns.wgsl), and the map it is kept in.
-    crowns_pipeline: wgpu::RenderPipeline,
-    crowns: wgpu::TextureView,
-    sky: wgpu::TextureView,
-    /// How level the land is round the camera (ground.rs): a map to a layer.
-    ground: wgpu::Texture,
     /// Which of the two pictures of the exposure the last frame wrote.
     metered: usize,
-    light: wgpu::RenderPipeline,
-    /// The voxel view's, in the light pass's place.
-    voxels: wgpu::RenderPipeline,
     globals: wgpu::Buffer,
     /// Of what every pass that draws the world is given (`octrees`), and that.
     layout: wgpu::BindGroupLayout,
     bind: wgpu::BindGroup,
-    /// The pass that shows the picture: its pipeline and what it is told (`Hud`). (Its bindings: `Targets`.)
-    blit: wgpu::RenderPipeline,
+    /// What the pass that shows the picture is told (`Hud`).
     hud: wgpu::Buffer,
-    /// The pass that blends the frames (taa.wgsl), what it is told, which
+    /// What the pass that blends the frames is told (taa.wgsl), which
     /// of the two kept pictures the last frame wrote, and the view and the
     /// eye it was drawn from (none: there is no last picture).
-    taa: wgpu::RenderPipeline,
     taa_told: wgpu::Buffer,
     kept: usize,
     before: Option<(Mat4, DVec3, Vec3, Vec3)>,
@@ -556,7 +543,6 @@ pub struct Renderer {
     rays_layer: usize,
     /// How many frames the kept picture is made of.
     blended: u32,
-    detail: Detail,
     /// How many pixels apart the sun's rays are that the targets were made for (`SHADOWS`).
     rays_apart: [u32; 2],
     targets: Targets,
@@ -579,8 +565,6 @@ pub struct Renderer {
     late_boxes: wgpu::Buffer,
     /// What of `DRAW_FEATURES` the graphics card lacks, or is to do as if it lacked (`--without`).
     lacks: wgpu::Features,
-    /// Without the first of an indirect draw's instances, the trees' pipelines: their wood, leaf cards and masses, read by the shader.
-    pulled_pipelines: Option<[wgpu::RenderPipeline; 3]>,
     /// The baked trees: where they stand, their levels as meshes, and the passes that choose the frame's (choose.rs).
     choose: crate::choose::Chooser,
     /// The buffers the chunks' meshes are in, and the room left in each (`upload`).
@@ -714,7 +698,8 @@ struct Targets {
 
 impl Targets {
     #[allow(clippy::too_many_arguments)]
-    fn new(device: &wgpu::Device, first_rays: &wgpu::ComputePipeline, light: &wgpu::RenderPipeline, blit: &wgpu::RenderPipeline, hud: &wgpu::Buffer, taa: &wgpu::RenderPipeline, taa_told: &wgpu::Buffer, meter_pipeline: &wgpu::RenderPipeline, meter: &[wgpu::TextureView; 2], fall: &wgpu::RenderPipeline, cover: &wgpu::TextureView, crowns: &wgpu::TextureView, sky: &wgpu::TextureView, ground: &wgpu::TextureView, detail: &Detail, width: u32, height: u32, rays_apart: [u32; 2]) -> Targets {
+    fn new(device: &wgpu::Device, pipelines: &Pipelines, maps: &Maps, hud: &wgpu::Buffer, taa_told: &wgpu::Buffer, width: u32, height: u32, rays_apart: [u32; 2]) -> Targets {
+        let detail = &maps.detail;
         let drawn_and_read = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let target = |label, format, usage| texture(device, label, format, usage, width, height).create_view(&Default::default());
         let (place, facing, scene) = (target("place", PLACE, drawn_and_read), target("facing", FACING, drawn_and_read), target("scene", SCENE, drawn_and_read));
@@ -727,16 +712,16 @@ impl Targets {
         });
         let first_binds = [0, 1].map(|k| {
             let view = |binding, view| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) };
-            device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("first"), layout: &first_rays.get_bind_group_layout(1), entries: &[view(0, &place), view(1, &facing), view(2, &first[k]), view(3, &first_at[k])] })
+            device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("first"), layout: &pipelines.first_rays.get_bind_group_layout(1), entries: &[view(0, &place), view(1, &facing), view(2, &first[k]), view(3, &first_at[k])] })
         });
         let meter_bind = [0, 1].map(|k| device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("meter"),
-            layout: &meter_pipeline.get_bind_group_layout(1),
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&scene) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&meter[k]) }],
+            layout: &pipelines.meter.get_bind_group_layout(1),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&scene) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&maps.exposure[k]) }],
         }));
         let light_bind = [0, 1].map(|k| device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("light"),
-            layout: &light.get_bind_group_layout(1),
+            layout: &pipelines.light.get_bind_group_layout(1),
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&place) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&facing) },
@@ -747,18 +732,18 @@ impl Targets {
                 wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&first_at_read) },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&detail.clouds) },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&detail.fibre) },
-                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(sky) },
-                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&meter[k]) },
-                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(crowns) },
-                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(cover) },
-                wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(ground) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&maps.sky) },
+                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&maps.exposure[k]) },
+                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&maps.crowns) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&maps.cover) },
+                wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&layers(&maps.ground)) },
             ],
         }));
         let kept = [target("kept", KEPT, drawn_and_read), target("kept", KEPT, drawn_and_read)];
         let taa_bind = [0, 1].map(|k: usize| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("taa"),
-                layout: &taa.get_bind_group_layout(0),
+                layout: &pipelines.taa.get_bind_group_layout(0),
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: taa_told.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&scene) },
@@ -772,9 +757,9 @@ impl Targets {
         let fall_bind = [&scene, &kept[0], &kept[1]].map(|picture| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("fall"),
-                layout: &fall.get_bind_group_layout(1),
+                layout: &pipelines.fall.get_bind_group_layout(1),
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(cover) },
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&maps.cover) },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&place) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(picture) },
                 ],
@@ -783,7 +768,7 @@ impl Targets {
         let blit_bind = [&scene, &kept[0], &kept[1], &wet].map(|shown| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("blit"),
-                layout: &blit.get_bind_group_layout(0),
+                layout: &pipelines.blit.get_bind_group_layout(0),
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: hud.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(shown) }],
             })
         });
@@ -819,7 +804,9 @@ struct Detail {
 impl Detail {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Detail {
         let detail = crate::detail::SIZE as u32;
-        let [rock, grain, fibre, clouds] = [("rock detail", detail, crate::detail::rock()), ("grain detail", detail, crate::detail::grain()), ("fibre detail", detail, crate::detail::fibre()), ("cloud noise", crate::clouds::SIZE as u32, crate::clouds::levels())].map(|(label, n, levels)| {
+        let made: [(&str, u32, fn() -> Vec<Vec<u8>>); 4] = [("rock detail", detail, crate::detail::rock), ("grain detail", detail, crate::detail::grain), ("fibre detail", detail, crate::detail::fibre), ("cloud noise", crate::clouds::SIZE as u32, crate::clouds::levels)];
+        let [rock, grain, fibre, clouds] = pipelines::at_once(made, |(label, n, levels)| {
+            let levels = levels();
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d { width: n, height: n, depth_or_array_layers: n },
@@ -927,290 +914,33 @@ impl Renderer {
                 wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE, ..storage(3) },
             ],
         });
-        // The numbers the shaders share with the program, written before every shader: each is in one place.
-        let numbers = [
-            ("RINGS: u32", format!("{RINGS}u")),
-            ("MESH_WIDER: f32", format!("{:?}", (1 << crate::mesh::COARSER) as f32)),
-            ("FAR_VIEWS: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::bake::FAR_VIEWS.0 as f32, crate::bake::FAR_VIEWS.1 as f32)),
-            ("FAR_TEXELS: f32", format!("{:?}", crate::bake::FAR_TEXELS as f32)),
-            ("FAR_MIPS: f32", format!("{:?}", crate::bake::FAR_MIPS as f32)),
-            ("GONE_PIXELS: f32", format!("{:?}", crate::bake::GONE_PIXELS)),
-            ("GOES: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::forest::GOES.0, crate::forest::GOES.1)),
-            ("LEVELS: u32", format!("{}u", crate::bake::LEVELS)),
-            ("SQUARE_RING: u32", format!("{}u", crate::forest::SQUARE_RING)),
-            ("WOOD_LEAST: f32", format!("{:?}", crate::bake::WOOD_LEAST)),
-            ("WOOD_GONE: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::bake::WOOD_GONE.0, crate::bake::WOOD_GONE.1)),
-            ("CROWNS_N: i32", format!("{CROWNS_N}")),
-            ("CROWNS_SHIFT: u32", format!("{CROWNS_SHIFT}u")),
-            ("CROWNS_COL: i32", format!("{}", 1 << CROWNS_SHIFT)),
-            ("COVER_N: i32", format!("{COVER_N}")),
-            ("COVER_SHIFT: u32", format!("{COVER_SHIFT}u")),
-            ("COVER_COL: i32", format!("{}", 1 << COVER_SHIFT)),
-            ("CLOUD_LARGE: f32", format!("{:?}", crate::weather::CLOUD_LARGE)),
-            ("CLOUD_SMALL: f32", format!("{:?}", crate::weather::CLOUD_SMALL)),
-            ("CLOUD_TILE: f32", format!("{:?}", crate::weather::CLOUD_TILE)),
-            ("CLOCK_TURN: f32", format!("{CLOCK_TURN:?}")),
-            ("CHUNK: f32", format!("{}.0", rings::CHUNK)),
-            ("CHUNK_BITS: u32", format!("{}u", rings::CHUNK_BITS)),
-            ("EMPTY: u32", format!("{}u", stream::EMPTY)),
-            ("SOLID: u32", format!("{}u", stream::SOLID)),
-            ("MISSING: u32", format!("{}u", stream::MISSING)),
-            // (How far off the mesh a ray starts, in cells: further than the mesh may be from the octrees' surface.)
-            ("BIAS: f32", format!("{:?}", crate::mesh::TOLERANCE + 0.15)),
-            ("BIAS_COARSER: f32", format!("{:?}", 2.0 * crate::mesh::TOLERANCE_COARSER + 0.05)),
-            ("FAR_CELL: f32", format!("{:?}", (1u64 << crate::mesh::FAR_FROM) as f32)),
-            ("BIAS_FAR: f32", format!("{:?}", 2.0 * crate::mesh::TOLERANCE_FAR + 0.05)),
-            ("UNIT: f32", format!("{}.0", crate::octree::UNIT)),
-            ("PLANE_REACH: f32", format!("{:?}", crate::octree::PLANE_REACH)),
-            ("LAPSE: f32", format!("{:?}", crate::weather::LAPSE)),
-            ("BAND_CM: f32", format!("{:?}", crate::weather::BAND_CM)),
-            ("AXIS_STEPS: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::AXIS_STEPS.0, crate::trees::AXIS_STEPS.1)),
-            ("AXIS_IN_PLACE: f32", "512.0".to_string()),
-            ("FOLIAGE_CELL: f32", format!("{:?}", crate::trees::FOLIAGE_CELL)),
-            ("NEAR_COARSER: u32", format!("{}u", crate::trees::NEAR_COARSER)),
-            ("BODIES: u32", format!("{BODIES}u")),
-            // (What a pixel says it is made of: the material, and over it the piece it is of. Whole numbers to 2048 are exact there.)
-            ("FACING_PIECE: u32", "64u".to_string()),
-            ("LUMBER: u32", format!("{LUMBER}u")),
-            ("LUMBER_OUTSIDE: u32", format!("{LUMBER_OUTSIDE}u")),
-            ("MOVER: u32", format!("{MOVER}u")),
-            ("BOX: u32", format!("{}u", crate::movers::BOX)),
-            ("TRIANGLE: u32", format!("{}u", crate::movers::TRIANGLE)),
-            ("LYING: u32", format!("{LYING}u")),
-            ("FRAMES: u32", format!("{}u", crate::terrain::FRAMES)),
-            ("GROWS_COUNT: u32", format!("{}u", crate::terrain::GROWS.len())),
-            ("GROWS: array<u32, GROWS_COUNT>", format!("array<u32, GROWS_COUNT>({})", crate::terrain::GROWS.map(|m| format!("{m}u")).join(", "))),
-            ("PIXELS: f32", format!("{:?}", crate::trees::PIXELS)),
-            ("LEAF_CARD: f32", format!("{:?}", crate::trees::CARD)),
-            ("CARD_OUT: f32", format!("{:?}", crate::trees::CARD_OUT)),
-            ("LEAVES_GO: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::LEAVES_GO.0, crate::trees::LEAVES_GO.1)),
-            ("MASS_IN: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::MASS_IN.0, crate::trees::MASS_IN.1)),
-            ("RING_OUT: f32", format!("{:?}", crate::trees::RING_OUT)),
-            ("RING_IN: f32", format!("{:?}", crate::trees::RING_IN)),
-            ("GRASS: u32", format!("{}u", crate::terrain::GRASS)),
-            ("ROCK: u32", format!("{}u", crate::terrain::ROCK)),
-            ("SAND: u32", format!("{}u", crate::terrain::SAND)),
-            ("SNOW: u32", format!("{}u", crate::terrain::SNOW)),
-            ("FALL_SIDE: u32", format!("{FALL_SIDE}u")),
-            ("FALL_GRIDS: u32", format!("{FALL_GRIDS}u")),
-            ("LAND: u32", format!("{}u", crate::terrain::LAND)),
-            ("FAR_LAND: u32", format!("{}u", crate::terrain::FAR_LAND)),
-            // (What the land's own ground shows, and the maps of where it is rock: `ground_kind` in materials.wgsl, ground.rs.)
-            ("GROUND_SPAN: i32", format!("{}", crate::ground::N * crate::ground::CELL)),
-            ("GROUND_N: f32", format!("{:?}", crate::ground::N as f32)),
-            ("GROUND_CELL: f32", format!("{:?}", crate::ground::CELL as f32)),
-            ("GROUND_REACH: f32", format!("{:?}", crate::ground::REACH as f32)),
-            ("GROUND_LEVELS: u32", format!("{}u", crate::ground::levels())),
-            ("SNOW_LINE: f32", format!("{:?}", crate::terrain::SNOW_LINE)),
-            ("WATER: f32", format!("{:?}", crate::terrain::WATER)),
-            ("SAND_UNDER: f32", format!("{:?}", crate::terrain::WATER + crate::terrain::SAND_OVER)),
-            // (The trees' rule, for the woods drawn on the grass from too far for trees: `far_wood` in materials.wgsl.)
-            ("WOODS_FROM: u32", format!("{}u", crate::trees::woods_from())),
-            ("FOREST_PERIODS: vec2<i32>", format!("vec2<i32>({}, {})", crate::terrain::FOREST_NOISES[0].0, crate::terrain::FOREST_NOISES[1].0)),
-            ("FOREST_SEEDS: vec2<u32>", format!("vec2<u32>({}u, {}u)", crate::terrain::FOREST_NOISES[0].1, crate::terrain::FOREST_NOISES[1].1)),
-            ("FOREST_FINE: f32", format!("{:?}", crate::terrain::FOREST_FINE)),
-            ("FOREST_EDGES: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::terrain::FOREST_EDGES.0, crate::terrain::FOREST_EDGES.1)),
-            ("TREELINE: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::terrain::TREELINE.0, crate::terrain::TREELINE.1)),
-            ("TREELINE_PERIOD: i32", format!("{}", crate::terrain::TREELINE_NOISE.0)),
-            ("TREELINE_SEED: u32", format!("{}u", crate::terrain::TREELINE_NOISE.1)),
-            ("GROVE_WIDE: i32", format!("{}", crate::trees::GROVE_WIDE)),
-            ("GROVE_EDGES: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::GROVE_EDGES.0, crate::trees::GROVE_EDGES.1)),
-            ("GROVE_SEEDS: vec3<u32>", format!("vec3<u32>({}u, {}u, {}u)", crate::terrain::SEED ^ crate::trees::BIRCH_GROVES, crate::terrain::SEED ^ crate::trees::CHERRIES, crate::terrain::SEED ^ crate::trees::GINKGOS)),
-            ("BIRCH_EDGES: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::BIRCH_EDGES.0, crate::trees::BIRCH_EDGES.1)),
-            ("GROVE_SHARE: f32", format!("{:?}", crate::trees::GROVE_SHARE)),
-            ("UNEVEN: f32", format!("{:?}", crate::trees::BANDS_UNEVEN)),
-            ("UNEVEN_PERIOD: i32", format!("{}", crate::trees::UNEVEN_NOISE.0)),
-            ("UNEVEN_SEED: u32", format!("{}u", crate::trees::UNEVEN_NOISE.1)),
-            ("TREES_FROM: f32", format!("{:?}", crate::terrain::WATER + crate::trees::SHORE)),
-            ("STEEPEST: f32", format!("{:?}", crate::trees::STEEPEST)),
-            ("CANOPY_CHANCE: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::chances().0.0, crate::trees::chances().0.1)),
-            ("BIRCH_CHANCE: f32", format!("{:?}", crate::trees::chances().1)),
-            ("FAR_CROWNS: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::FAR_CROWNS.0, crate::trees::FAR_CROWNS.1)),
-            ("FIRS: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::FIRS.0, crate::trees::FIRS.1)),
-            ("PINES: vec4<f32>", format!("vec4<f32>({:?}, {:?}, {:?}, {:?})", crate::terrain::WATER + crate::trees::PINES.0, crate::terrain::WATER + crate::trees::PINES.1, crate::trees::PINES.2, crate::trees::PINES.3)),
-            ("LEAVES: u32", format!("{}u", crate::terrain::LEAVES)),
-            ("NEEDLES: u32", format!("{}u", crate::terrain::NEEDLES)),
-            ("JUNIPER: u32", format!("{}u", crate::terrain::JUNIPER)),
-            // (The trees chosen on the graphics card: choose.wgsl.)
-            ("TREES_BAKED: u32", format!("{}u", crate::bake::count())),
-            ("TREE_MESHES: u32", format!("{}u", crate::choose::meshes())),
-            ("TREE_SQUARE: f32", format!("{:?}", crate::forest::TILE as f32)),
-            ("TREE_KEPT: f32", format!("{:?}", crate::forest::KEPT as f32)),
-            ("FAR_PIXELS: f32", format!("{:?}", crate::bake::FAR_PIXELS)),
-            // (Without the first of an indirect draw's instances: `Chooser::draw`.)
-            ("TREES_PULLED: bool", format!("{}", lacks.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE))),
-            ("MESH_BITS: u32", format!("{}u", crate::choose::MESH_BITS)),
-            ("BIRCH_LEAVES: u32", format!("{}u", crate::terrain::BIRCH_LEAVES)),
-            ("GINKGO_LEAVES: u32", format!("{}u", crate::terrain::GINKGO_LEAVES)),
-            ("MAPLE_LEAVES: u32", format!("{}u", crate::terrain::MAPLE_LEAVES)),
-            ("CHERRY_LEAVES: u32", format!("{}u", crate::terrain::CHERRY_LEAVES)),
-            ("FERN_LEAVES: u32", format!("{}u", crate::terrain::FERN_LEAVES)),
-            ("CHERRY_BARK: u32", format!("{}u", crate::terrain::CHERRY_BARK)),
-            ("BARK: u32", format!("{}u", crate::terrain::BARK)),
-            ("BIRCH: u32", format!("{}u", crate::terrain::BIRCH)),
-            ("PINE_BARK: u32", format!("{}u", crate::terrain::PINE_BARK)),
-            ("GINKGO_BARK: u32", format!("{}u", crate::terrain::GINKGO_BARK)),
-        ];
-        let told = numbers.iter().map(|(name, value)| format!("const {name} = {value};\n")).collect::<String>();
+        let told = pipelines::numbers(lacks);
         let choose = crate::choose::Chooser::new(&device, &told, lacks);
-        let shared = told + concat!(include_str!("shaders/globals.wgsl"), include_str!("shaders/seasons.wgsl"), include_str!("shaders/air.wgsl"), include_str!("shaders/leaves.wgsl"), include_str!("shaders/rays.wgsl"));
-        let shader = |label, source: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl((shared.clone() + source).into()) });
-        let module = shader("mesh", include_str!("shaders/mesh.wgsl"));
-        let voxels_module = shader("voxels", include_str!("shaders/voxels.wgsl"));
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("world"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        // The two that draw the picture, a ray a pixel: the same but for their shader and what they read.
-        let drawn = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("drawn"), entries: &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None }, read_layers(5), read_layers(13), detail_texture(6), detail_texture(7), read_texture(8), read_texture(9), wgpu::BindGroupLayoutEntry { binding: 10, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None }, read_texture(11), wgpu::BindGroupLayoutEntry { binding: 12, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None }] });
-        let seen = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("seen"), entries: &[read_texture(0), read_texture(1)] });
-        let first_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("first"), bind_group_layouts: &[Some(&layout), Some(&seen)], immediate_size: 0 });
-        let light_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("light"), bind_group_layouts: &[Some(&layout), Some(&drawn)], immediate_size: 0 });
-        let over_the_screen = |label, module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, formats: &[wgpu::TextureFormat]| {
-            let targets: Vec<Option<wgpu::ColorTargetState>> = formats.iter().map(|&f| Some(f.into())).collect();
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(layout),
-                vertex: wgpu::VertexState { module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
-                fragment: Some(wgpu::FragmentState { module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &targets }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
+        let (pipelines, mesher, detail) = std::thread::scope(|threads| {
+            let mesher = threads.spawn(|| crate::mesher::Mesher::new(&device));
+            let detail = threads.spawn(|| Detail::new(&device, &queue));
+            let pipelines = Pipelines::new(&device, &layout, &told, format, choose.pulled_layout());
+            (pipelines, mesher.join().expect("the mesher"), detail.join().expect("the fine detail"))
+        });
+        let map = |label, format, wide, high| texture(&device, label, format, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, wide, high).create_view(&Default::default());
+        let maps = Maps {
+            crowns: map("crowns", CROWNS, CROWNS_N, CROWNS_N),
+            sky: map("sky", SKY, CROWNS_N, CROWNS_N),
+            cover: map("cover", COVER, 2 * COVER_N, COVER_N),
+            exposure: [0, 1].map(|_| map("meter", METER, 1, 1)),
+            ground: device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("ground"),
+                size: wgpu::Extent3d { width: crate::ground::N as u32, height: crate::ground::N as u32, depth_or_array_layers: crate::ground::levels() },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            }),
+            detail,
         };
-        let light = over_the_screen("light", &shader("light", concat!(include_str!("shaders/materials.wgsl"), include_str!("shaders/sky.wgsl"), include_str!("shaders/light.wgsl"))), &light_layout, &[SCENE]);
-        // (What the first rays read, and write: first.wgsl.)
-        let in_compute = |entry: wgpu::BindGroupLayoutEntry| wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::COMPUTE, ..entry };
-        let written = |binding, format| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format, view_dimension: wgpu::TextureViewDimension::D2 }, count: None };
-        let rays_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("first rays"), entries: &[in_compute(read_texture(0)), in_compute(read_texture(1)), written(2, FIRST), written(3, FIRST_AT)] });
-        let rays_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("first rays"), bind_group_layouts: &[Some(&layout), Some(&rays_layout)], immediate_size: 0 });
-        let first_rays = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("first"), layout: Some(&rays_pipeline_layout), module: &shader("first", include_str!("shaders/first.wgsl")), entry_point: Some("rays"), compilation_options: Default::default(), cache: None });
-        let meter = over_the_screen("meter", &shader("meter", include_str!("shaders/meter.wgsl")), &first_layout, &[METER]);
-        let voxels = over_the_screen("voxels", &voxels_module, &pipeline_layout, &[SCENE]);
-        // Where the broadleaf crowns stand, for the fallen leaves.
-        let crowns_pipeline = over_the_screen("crowns", &shader("crowns", include_str!("shaders/crowns.wgsl")), &pipeline_layout, &[CROWNS, SKY]);
-        let crowns = texture(&device, "crowns", CROWNS, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, CROWNS_N, CROWNS_N).create_view(&Default::default());
-        let sky = texture(&device, "sky", SKY, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, CROWNS_N, CROWNS_N).create_view(&Default::default());
-        // The falling rain and snow: what is overhead, then the picture again with the drops and flakes over it.
-        let cover_pipeline = over_the_screen("cover", &shader("cover", include_str!("shaders/cover.wgsl")), &pipeline_layout, &[COVER]);
-        let cover = texture(&device, "cover", COVER, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, 2 * COVER_N, COVER_N).create_view(&Default::default());
-        let in_both = |binding| wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT, ..read_texture(binding) };
-        let falling = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("fall"), entries: &[in_both(0), read_texture(1), read_texture(2)] });
-        let fall_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("fall"), bind_group_layouts: &[Some(&layout), Some(&falling)], immediate_size: 0 });
-        let fall_module = shader("fall", include_str!("shaders/fall.wgsl"));
-        let fall_pipeline = |label, vs, fs, blend| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&fall_layout),
-                vertex: wgpu::VertexState { module: &fall_module, entry_point: Some(vs), compilation_options: Default::default(), buffers: &[] },
-                fragment: Some(wgpu::FragmentState { module: &fall_module, entry_point: Some(fs), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: KEPT, blend, write_mask: wgpu::ColorWrites::ALL })] }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let fall_picture = fall_pipeline("fall: the picture", "vs_picture", "fs_picture", None);
-        let fall = fall_pipeline("fall", "vs", "fs", Some(wgpu::BlendState::ALPHA_BLENDING));
-        // (`place_only`: for the meshes whose vertices are a place and no more, `Mesh::place_only`.)
-        const WHOLE: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 4 => Uint8x4];
-        const PLACE_ONLY: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
-        const INSTANCE: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 8 => Float32x4];
-        let placed = |lumber: bool| Some(if lumber {
-            wgpu::VertexBufferLayout { array_stride: size_of::<Lumber>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &INSTANCE }
-        } else {
-            wgpu::VertexBufferLayout { array_stride: size_of::<Instance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &INSTANCE[..2] }
-        });
-        let mesh_pipeline = |label, cull_mode, place_only: bool, seen: &str, lumber: bool| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(label),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some(if place_only { "vs_place" } else if lumber { "vs_lumber" } else { "vs" }),
-                compilation_options: Default::default(),
-                buffers: &[
-                    Some(if place_only {
-                        wgpu::VertexBufferLayout { array_stride: PLACE_BYTES as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &PLACE_ONLY }
-                    } else {
-                        wgpu::VertexBufferLayout { array_stride: size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &WHOLE }
-                    }),
-                    placed(lumber),
-                ],
-            },
-            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(seen), compilation_options: Default::default(), targets: &[Some(PLACE.into()), Some(FACING.into())] }),
-            primitive: wgpu::PrimitiveState { cull_mode, ..Default::default() },
-            // (Depth the other way round, from 1 near to 0 at the horizon: precise from a few centimetres to any distance.)
-            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        // (A baked tree's wood: bake.rs, `vs_wood`.)
-        let wooden = |seen: &str, lumber: bool| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mesh: baked wood"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some(if lumber { "vs_wood_lumber" } else { "vs_wood" }),
-                compilation_options: Default::default(),
-                buffers: &[
-                    Some(wgpu::VertexBufferLayout { array_stride: size_of::<crate::bake::WoodVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 4 => Uint8x4, 5 => Float32] }),
-                    placed(lumber),
-                ],
-            },
-            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(seen), compilation_options: Default::default(), targets: &[Some(PLACE.into()), Some(FACING.into())] }),
-            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        // (A baked tree far off, a picture of it on a square: `vs_far`. The squares are made of the trees' places alone.)
-        let far_bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("far trees"),
-            entries: &[0, 1].map(|binding| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Uint, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None }),
-        });
-        let far_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("far trees"), bind_group_layouts: &[Some(&layout), Some(&far_bind_layout)], immediate_size: 0 });
-        let far_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mesh: far trees"),
-            layout: Some(&far_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_far"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: size_of::<Plant>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![2 => Float32x3, 3 => Float32, 4 => Float32, 5 => Sint32x2, 6 => Uint32] })],
-            },
-            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_far"), compilation_options: Default::default(), targets: &[Some(PLACE.into()), Some(FACING.into())] }),
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let pipeline = mesh_pipeline("mesh", Some(wgpu::Face::Back), false, "fs", false);
-        let place_pipeline = mesh_pipeline("mesh: places only", Some(wgpu::Face::Back), true, "fs_place", false);
-        // A leaf card is seen from both its sides: drawn whichever way it is turned. (Each was two triangles more, turned over.)
-        let cards_pipeline = mesh_pipeline("mesh: leaf cards", None, false, "fs", false);
-        let wood_pipeline = wooden("fs", false);
-        let loose_pipelines = [wooden("fs_loose", false), mesh_pipeline("mesh: loose leaf cards", None, false, "fs_loose", false), mesh_pipeline("mesh: loose masses", Some(wgpu::Face::Back), false, "fs_loose", false)];
-        let lumber_pipelines = [wooden("fs_loose", true), mesh_pipeline("mesh: cut leaf cards", None, false, "fs_loose", true), mesh_pipeline("mesh: cut masses", Some(wgpu::Face::Back), false, "fs_loose", true)];
-        // The trees' without the first of an indirect draw's instances: each vertex, and where its tree stands, read by the shader (`vs_pulled_wood` and the others).
-        let pulled_pipelines = choose.pulled_layout().map(|pulled| {
-            let pulled_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("trees, read by the shader"), bind_group_layouts: &[Some(&layout), Some(pulled)], immediate_size: 0 });
-            [("vs_pulled_wood", Some(wgpu::Face::Back)), ("vs_pulled_cards", None), ("vs_pulled_masses", Some(wgpu::Face::Back))].map(|(entry, cull_mode)| {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(entry),
-                    layout: Some(&pulled_layout),
-                    vertex: wgpu::VertexState { module: &module, entry_point: Some(entry), compilation_options: Default::default(), buffers: &[] },
-                    fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(PLACE.into()), Some(FACING.into())] }),
-                    primitive: wgpu::PrimitiveState { cull_mode, ..Default::default() },
-                    depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
-                    multisample: Default::default(),
-                    multiview_mask: None,
-                    cache: None,
-                })
-            })
-        });
 
         let globals = buffer(&device, "globals", size_of::<Globals>() as u64, wgpu::BufferUsages::UNIFORM);
         if !holds(&device) {
@@ -1224,48 +954,9 @@ impl Renderer {
         let chunk_draws = buffer(&device, "chunk draws", 20, wgpu::BufferUsages::INDIRECT);
         let late_draws = buffer(&device, "chunk draws, late", 20, wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::STORAGE);
         let late_boxes = buffer(&device, "chunks' boxes, late", 32, wgpu::BufferUsages::STORAGE);
-
-        let blit_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("blit"), source: wgpu::ShaderSource::Wgsl((hud::wgsl() + include_str!("shaders/blit.wgsl")).into()) });
-        let blit = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("blit"),
-            layout: None,
-            vertex: wgpu::VertexState { module: &blit_module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
-            fragment: Some(wgpu::FragmentState { module: &blit_module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(format.into())] }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
         let hud = buffer(&device, "hud", size_of::<Hud>() as u64, wgpu::BufferUsages::UNIFORM);
-        let taa_module = shader("taa", include_str!("shaders/taa.wgsl"));
-        let taa = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("taa"),
-            layout: None,
-            vertex: wgpu::VertexState { module: &taa_module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
-            fragment: Some(wgpu::FragmentState { module: &taa_module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(KEPT.into())] }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
         let taa_told = buffer(&device, "taa", size_of::<Taa>() as u64, wgpu::BufferUsages::UNIFORM);
-        let detail = Detail::new(&device, &queue);
-        // How level the land is round the camera: a map to a layer, written by the program (ground.rs).
-        let ground = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("ground"),
-            size: wgpu::Extent3d { width: crate::ground::N as u32, height: crate::ground::N as u32, depth_or_array_layers: crate::ground::levels() },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let exposure = [0, 1].map(|_| texture(&device, "meter", METER, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, 1, 1).create_view(&Default::default()));
-        let targets = Targets::new(&device, &first_rays, &light, &blit, &hud, &taa, &taa_told, &meter, &exposure, &fall, &cover, &crowns, &sky, &layers(&ground), &detail, width, height, SHADOWS[SHADOWS_AT_FIRST].1);
+        let targets = Targets::new(&device, &pipelines, &maps, &hud, &taa_told, width, height, SHADOWS[SHADOWS_AT_FIRST].1);
         let timer = device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| Timer {
             set: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("pass timers"), ty: wgpu::QueryType::Timestamp, count: 8 }),
             resolve: buffer(&device, "timer resolve", 64, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
@@ -1274,8 +965,8 @@ impl Renderer {
             ns_per_tick: queue.get_timestamp_period(),
             ms: [0.0; 4],
         });
-        let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, loose_pipelines, lumber_pipelines, lumber_instances, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, exposure, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, chunk_draws, late_draws, late_boxes, lacks, pulled_pipelines, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, movers, moved_over: Vec::new(), frames_before: None, width, height }
+        let reduce = crate::occlusion::DepthReduce::new(&device, &pipelines.occlusion, &targets.place, width, height);
+        Renderer { mesher, device, queue, target, pipelines, maps, lumber_instances, far_bind: None, globals, layout, bind, hud, taa_told, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, chunk_draws, late_draws, late_boxes, lacks, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, movers, moved_over: Vec::new(), frames_before: None, width, height }
     }
 
     /// The window has changed size.
@@ -1293,8 +984,8 @@ impl Renderer {
     /// The passes' targets made again, for the size the picture has and for how far apart the sun's rays are.
     fn target_anew(&mut self) {
         let (width, height) = (self.width, self.height);
-        self.targets = Targets::new(&self.device, &self.first_rays, &self.light, &self.blit, &self.hud, &self.taa, &self.taa_told, &self.meter, &self.exposure, &self.fall, &self.cover, &self.crowns, &self.sky, &layers(&self.ground), &self.detail, width, height, self.rays_apart);
-        (self.reduce, self.occluders) = (crate::occlusion::DepthReduce::new(&self.device, &self.targets.place, width, height), None);
+        self.targets = Targets::new(&self.device, &self.pipelines, &self.maps, &self.hud, &self.taa_told, width, height, self.rays_apart);
+        (self.reduce, self.occluders) = (crate::occlusion::DepthReduce::new(&self.device, &self.pipelines.occlusion, &self.targets.place, width, height), None);
         (self.before, self.rays_before) = (None, None);
     }
 
@@ -1408,7 +1099,7 @@ impl Renderer {
             texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() })
         });
         let entries = [0, 1].map(|i| wgpu::BindGroupEntry { binding: i as u32, resource: wgpu::BindingResource::TextureView(&views[i]) });
-        self.far_bind = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("far trees"), layout: &self.far_bind_layout, entries: &entries }));
+        self.far_bind = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("far trees"), layout: &self.pipelines.far_layout, entries: &entries }));
     }
 
     /// Room for `bytes` in a slab, from a whole number of `stride` bytes (a vertex): which, and from which byte.
@@ -1541,7 +1232,7 @@ impl Renderer {
     /// Writes some cells of a map of the ground (ground.rs).
     pub fn write_ground(&self, patch: &crate::ground::Patch) {
         self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo { texture: &self.ground, mip_level: 0, origin: wgpu::Origin3d { x: patch.at[0], y: patch.at[1], z: patch.level }, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyTextureInfo { texture: &self.maps.ground, mip_level: 0, origin: wgpu::Origin3d { x: patch.at[0], y: patch.at[1], z: patch.level }, aspect: wgpu::TextureAspect::All },
             &patch.cells,
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(patch.size[0]), rows_per_image: Some(patch.size[1]) },
             wgpu::Extent3d { width: patch.size[0], height: patch.size[1], depth_or_array_layers: 1 },
@@ -1653,7 +1344,7 @@ impl Renderer {
             return;
         }
         pass.set_vertex_buffer(1, self.lumber_instances.slice(..));
-        for (part, pipeline) in self.lumber_pipelines.iter().enumerate() {
+        for (part, pipeline) in self.pipelines.lumber.iter().enumerate() {
             pass.set_pipeline(pipeline);
             for (i, (k, _)) in (0..).zip(shown) {
                 let Some((vertices, indices, count)) = self.loose.get(*k).and_then(|loose| loose.as_ref()?.levels.first()?[part].as_ref()) else { continue };
@@ -1679,7 +1370,7 @@ impl Renderer {
             let Some(Some(loose)) = self.loose.get(k) else { continue };
             let Some(meshes) = loose.levels.get(level.saturating_sub(1)).or(loose.levels.last()) else { continue };
             pass.set_vertex_buffer(1, self.loose_instances.slice((i * size_of::<Instance>()) as u64..((i + 1) * size_of::<Instance>()) as u64));
-            for (mesh, pipeline) in meshes.iter().zip(&self.loose_pipelines) {
+            for (mesh, pipeline) in meshes.iter().zip(&self.pipelines.loose) {
                 if let Some((vertices, indices, count)) = mesh {
                     pass.set_pipeline(pipeline);
                     pass.set_vertex_buffer(0, vertices.slice(..));
@@ -1919,9 +1610,9 @@ impl Renderer {
             self.choose.encode(&self.device, &self.queue, &mut encoder, self.timer.as_ref().map(|t| &t.set), hidden);
         }
         let late = !view.voxels && (self.choose.late() || !late_parts.is_empty());
-        let trees = match &self.pulled_pipelines {
+        let trees = match &self.pipelines.pulled {
             Some([wood, cards, masses]) => [wood, cards, masses],
-            None => [&self.wood_pipeline, &self.cards_pipeline, &self.pipeline],
+            None => [&self.pipelines.wood, &self.pipelines.cards, &self.pipelines.chunks],
         };
         {
             // (Cleared to nothing: the sky.)
@@ -1937,7 +1628,7 @@ impl Renderer {
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));
             for &(order, slab, first, count) in &runs {
-                pass.set_pipeline([&self.pipeline, &self.place_pipeline, &self.cards_pipeline][order]);
+                pass.set_pipeline([&self.pipelines.chunks, &self.pipelines.place, &self.pipelines.cards][order]);
                 let slab = &self.slabs[slab].0;
                 pass.set_vertex_buffer(0, slab.slice(..));
                 pass.set_index_buffer(slab.slice(..), if order == 1 { wgpu::IndexFormat::Uint16 } else { wgpu::IndexFormat::Uint32 });
@@ -1954,7 +1645,7 @@ impl Renderer {
             if !view.voxels {
                 // (Before the trees: a crown that lies near the camera hides most of what is behind it.)
                 self.draw_lumber(&mut pass, &view.lumber);
-                self.choose.draw(&mut pass, trees, &self.far_pipeline, self.far_bind.as_ref(), false);
+                self.choose.draw(&mut pass, trees, &self.pipelines.far, self.far_bind.as_ref(), false);
                 self.draw_loose(&mut pass, &view.loose);
             }
         }
@@ -1978,7 +1669,7 @@ impl Renderer {
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));
             for &(order, slab, first, count) in &late_runs {
-                pass.set_pipeline([&self.pipeline, &self.place_pipeline, &self.cards_pipeline][order]);
+                pass.set_pipeline([&self.pipelines.chunks, &self.pipelines.place, &self.pipelines.cards][order]);
                 let slab = &self.slabs[slab].0;
                 pass.set_vertex_buffer(0, slab.slice(..));
                 pass.set_index_buffer(slab.slice(..), if order == 1 { wgpu::IndexFormat::Uint16 } else { wgpu::IndexFormat::Uint32 });
@@ -1991,7 +1682,7 @@ impl Renderer {
                     pass.multi_draw_indexed_indirect(&self.late_draws, first as u64 * 20, count);
                 }
             }
-            self.choose.draw(&mut pass, trees, &self.far_pipeline, None, true);
+            self.choose.draw(&mut pass, trees, &self.pipelines.far, None, true);
         }
         let beneath: Vec<[i32; 4]> = view.moving.iter().filter(|m| m[3] > 0.0).map(|&[x, _, z, far]| {
             let column = |eye: f64, at: f32| ((eye + at as f64) / (1 << CROWNS_SHIFT) as f64).floor() as i32;
@@ -1999,7 +1690,7 @@ impl Renderer {
         }).collect();
         if !view.voxels {
             // A band of each map of the ground is made again; the rest is kept. (crowns.wgsl, cover.wgsl.)
-            for (label, maps, pipeline, wide, high, rows) in [("crowns", &[&self.crowns, &self.sky][..], &self.crowns_pipeline, CROWNS_N, CROWNS_N, CROWNS_ROWS), ("cover", &[&self.cover][..], &self.cover_pipeline, 2 * COVER_N, COVER_N, COVER_ROWS)] {
+            for (label, maps, pipeline, wide, high, rows) in [("crowns", &[&self.maps.crowns, &self.maps.sky][..], &self.pipelines.crowns, CROWNS_N, CROWNS_N, CROWNS_ROWS), ("cover", &[&self.maps.cover][..], &self.pipelines.cover, 2 * COVER_N, COVER_N, COVER_ROWS)] {
                 let kept: Vec<_> = maps.iter().map(|&view| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })).collect();
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some(label), color_attachments: &kept, depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None });
                 pass.set_scissor_rect(0, self.frame * rows % high, wide, rows);
@@ -2023,7 +1714,7 @@ impl Renderer {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("first"), timestamp_writes });
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_bind_group(1, &self.targets.first_binds[self.rays_layer], &[]);
-            pass.set_pipeline(&self.first_rays);
+            pass.set_pipeline(&self.pipelines.first_rays);
             let [wide, high] = self.targets.first_size;
             pass.dispatch_workgroups(wide.div_ceil(16), high.div_ceil(16), 1);
         }
@@ -2031,19 +1722,19 @@ impl Renderer {
             let mut pass = over(&mut encoder, "light", &[&self.targets.scene], &self.timer, (!first_rays).then_some(2), Some(3));
             pass.set_bind_group(0, &self.bind, &[]);
             if view.voxels {
-                pass.set_pipeline(&self.voxels);
+                pass.set_pipeline(&self.pipelines.voxels);
             } else {
-                pass.set_pipeline(&self.light);
+                pass.set_pipeline(&self.pipelines.light);
                 pass.set_bind_group(1, &self.targets.light_bind[self.metered], &[]);
             }
             pass.draw(0..3, 0..1);
         }
         if !view.voxels && !view.steps {
             // The exposure for the next frame, from this one's picture.
-            let mut pass = over(&mut encoder, "meter", &[&self.exposure[1 - self.metered]], &self.timer, None, None);
+            let mut pass = over(&mut encoder, "meter", &[&self.maps.exposure[1 - self.metered]], &self.timer, None, None);
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_bind_group(1, &self.targets.meter_bind[self.metered], &[]);
-            pass.set_pipeline(&self.meter);
+            pass.set_pipeline(&self.pipelines.meter);
             pass.draw(0..3, 0..1);
             drop(pass);
             self.metered = 1 - self.metered;
@@ -2051,7 +1742,7 @@ impl Renderer {
         if blended {
             // (Timed with the display pass: it begins the measure, the display pass ends it.)
             let mut pass = over(&mut encoder, "taa", &[&self.targets.kept[1 - self.kept]], &self.timer, Some(4), None);
-            pass.set_pipeline(&self.taa);
+            pass.set_pipeline(&self.pipelines.taa);
             pass.set_bind_group(0, &self.targets.taa_bind[self.kept], &[]);
             pass.draw(0..3, 0..1);
             drop(pass);
@@ -2065,16 +1756,16 @@ impl Renderer {
             let mut pass = over(&mut encoder, "fall", &[&self.targets.wet], &self.timer, None, None);
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_bind_group(1, &self.targets.fall_bind[showing], &[]);
-            pass.set_pipeline(&self.fall_picture);
+            pass.set_pipeline(&self.pipelines.fall_picture);
             pass.draw(0..3, 0..1);
-            pass.set_pipeline(&self.fall);
+            pass.set_pipeline(&self.pipelines.fall);
             pass.draw(0..6, 0..FALL_INSTANCES);
             drop(pass);
             showing = 3;
         }
         {
             let mut pass = over(&mut encoder, "blit", &[&shown], &self.timer, (!blended).then_some(4), Some(5));
-            pass.set_pipeline(&self.blit);
+            pass.set_pipeline(&self.pipelines.blit);
             pass.set_bind_group(0, &self.targets.blit_bind[showing], &[]);
             pass.draw(0..3, 0..1);
         }
