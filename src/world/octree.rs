@@ -329,6 +329,7 @@ pub(crate) fn unpacked(words: &[u32]) -> ([i16; 8], u8, u8) {
     (std::array::from_fn(|c| (words[c / 3] >> (10 * (c % 3)) & 1023) as i16 - 512), (words[2] >> 24) as u8, (words[0] >> 30 | (words[1] >> 30) << 2 | (words[2] >> 20 & 15) << 4) as u8)
 }
 
+#[inline]
 fn unpack(words: &[u32]) -> Cell {
     Cell { corners: std::array::from_fn(|c| ((words[c / 3] >> (10 * (c % 3)) & 1023) as f32 - 512.0) / UNIT), material: (words[2] >> 24) as u8, axis: (words[0] >> 30 | (words[1] >> 30) << 2 | (words[2] >> 20 & 15) << 4) as u8 }
 }
