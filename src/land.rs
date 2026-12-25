@@ -62,7 +62,8 @@ fn known(sticks: &[Stick], s: f32) -> Vec<f32> {
 /// and for its points (x first, then z, then y, `BLOCK` to a row
 /// whatever the block holds) how far the wood is and which way it runs.
 /// (As one array for the whole chunk it was 2.2 MB to fill and to read
-/// again for a twig: see AGENTS.md.)
+/// again for a twig, and the threads of a load wait for memory more
+/// than for arithmetic.)
 fn wood(sticks: &[Stick], known: &[f32], origin: Vec3, s: f32) -> Vec<WoodBlock> {
     let sleeve = 2.0 * s;
     // The sticks whose boxes come into the chunk.
@@ -841,7 +842,7 @@ impl Column {
         // (`trees::Foliage`), and its wood: first, since most chunks of the
         // box a tree stands in hold neither, only air, and are done here.
         // (Each was written in full all the same, the lattice, the
-        // materials and the octree: see AGENTS.md for what that cost.)
+        // materials and the octree.)
         // (And only in the rings whose cells are as wide as the foliage's own
         // or wider: the rays read it from there, `leaves_near` in rays.wgsl.)
         let touches = |(tree, foot, _): &(Arc<Skeleton>, Vec3, u8)| tree.foliage.touches(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s);

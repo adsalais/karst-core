@@ -216,8 +216,8 @@ impl Rows {
     ///
     /// That is for whatever compresses them after, the store: 35 MB of
     /// lz4 for all the trees, for 61 of the rows as the program has
-    /// them, and no longer to read. (Measured, with an octree and with
-    /// zstd: "Tried and dropped" in AGENTS.md.)
+    /// them, and no longer to read: 65 ms for 64, on one thread. (Packed as
+    /// an octree first they are 29 MB, and 305 ms.)
     fn kept(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.first.len() + self.stretches.len() * 4 + self.lattice.len() * 4);
         out.extend(self.first.windows(2).map(|row| u8::try_from(row[1] - row[0]).expect("a row of a tree in 255 stretches at the most")));
