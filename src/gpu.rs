@@ -290,7 +290,7 @@ impl Renderer {
 
         let globals = buffer(&device, "globals", size_of::<Globals>() as u64, wgpu::BufferUsages::UNIFORM);
         if !holds(&device) {
-            crate::refuse(format!("--rings {}: their octrees take {} MB, and the graphics card has {} MB at the most for them", rings::told(","), stream::nodes() * 4 / 1_000_000, device.limits().max_storage_buffer_binding_size / 1_000_000));
+            crate::app::options::refuse(format!("--rings {}: their octrees take {} MB, and the graphics card has {} MB at the most for them", rings::told(","), stream::nodes() * 4 / 1_000_000, device.limits().max_storage_buffer_binding_size / 1_000_000));
         }
         let movers = Shapes::new(&device);
         let (nodes, grid, bind) = octrees(&device, &layout, &globals, room_for_octrees(&device), &movers.words);

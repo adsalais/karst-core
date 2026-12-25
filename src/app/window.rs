@@ -1,6 +1,6 @@
 //! The window: the keys and the mouse, and a frame after another.
 
-use crate::Start;
+use crate::app::Start;
 use crate::app::game::Game;
 use crate::gpu::Renderer;
 use crate::ui::title;

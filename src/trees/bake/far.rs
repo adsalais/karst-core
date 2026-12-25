@@ -235,7 +235,7 @@ pub(super) fn far(tree: &Skeleton, reach: [f32; 2], cards: &[trees::Card], pos: 
 /// oak's spray covers 0.22 of it. Bushes and young trees went from
 /// sprays to slabs as they became their pictures.)
 pub(super) fn on_spray(material: u8, u: f32, v: f32, pixel: f32) -> bool {
-    use crate::terrain as t;
+    use crate::world::terrain as t;
     let p = glam::Vec2::new(u - 0.5, v);
     // (A leaf `len` long from its stalk's foot, its half width `half` of the way along it.)
     let leaf = |foot: glam::Vec2, way: glam::Vec2, len: f32, half: fn(f32) -> f32| {
