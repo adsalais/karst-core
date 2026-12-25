@@ -183,5 +183,7 @@ The land's look:
 - the slope worked out for each pixel: 3 to 4.6 ms.
 
 The build:
-- wider instructions, inline hints, `lto`, `#[optimize(speed)]`, other
+- inline hints, but for a small function that a profile shows called in a
+  hot loop of another file (`Stick::distance`);
+- wider instructions, `lto`, `#[optimize(speed)]`, other
   allocators, profile-guided optimisation.
