@@ -1,7 +1,7 @@
 //! Trees that have been cut: what of each still stands, and what has
 //! come away from it.
 //!
-//! A tree is its skeleton (trees.rs), and each part of it starts on the
+//! A tree is its skeleton (skeleton.rs), and each part of it starts on the
 //! part it grows from. When the holes dug go right through a part, it is
 //! in stretches, and what no longer holds to the ground through the
 //! parts it grows from comes away: a *piece*, a set of stretches with

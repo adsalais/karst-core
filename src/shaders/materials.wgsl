@@ -499,7 +499,7 @@ fn surface_detail(r: Recipe, base: vec3<i32>, local: vec3<f32>, pixel: f32) -> v
 // second, finer reading of the same texture for the cracks a cell of
 // 1 cm leaves room for. Karst's furrows ran up, whatever the limb: here
 // they run the way the part of the tree does, which its wood keeps in
-// each cell (trees.rs). `axis`: that byte, 0 where there is none (then
+// each cell (skeleton.rs). `axis`: that byte, 0 where there is none (then
 // they run up).
 //
 // The pattern is laid from the place in the world, turned to the part's
@@ -765,7 +765,7 @@ fn lumps(base: vec2<i32>, local: vec2<f32>, size: i32) -> vec3<f32> {
     return vec3<f32>(mix(mix(a, b, u.x), mix(d, e, u.x), u.y), mix(b - a, e - d, u.y) * slope.x, mix(d - a, e - b, u.x) * slope.y);
 }
 
-// How much a place is in a grove (`grove` in trees.rs, without what makes its edge uneven over 9 m: less than two pixels there).
+// How much a place is in a grove (`grove` in standing.rs, without what makes its edge uneven over 9 m: less than two pixels there).
 fn far_grove(base: vec2<i32>, local: vec2<f32>, seed: u32) -> f32 {
     return smoothstep(GROVE_EDGES.x, GROVE_EDGES.y, land_noise(base, local, GROVE_WIDE, seed));
 }
@@ -781,7 +781,7 @@ fn far_grove(base: vec2<i32>, local: vec2<f32>, seed: u32) -> f32 {
 //
 // Where the woods are, how thick and of what, is the rule the trees
 // themselves stand by (`tree_at`, `species_at`, `ground_for_tree` in
-// trees.rs), from the numbers the program sends: where a ring of
+// standing.rs), from the numbers the program sends: where a ring of
 // trees hands over to this, a wood stays where it was. And the last
 // ring of trees has them more and more, out to where it ends
 // (`woods_share` in light.wgsl): there it looks as this does.

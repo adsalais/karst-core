@@ -17,7 +17,7 @@ struct VIn {
     @location(1) normal: vec4<f32>,  // w: the material / 127
     @location(2) chunk: vec4<f32>,   // xyz: the chunk's corner from the camera (cm), w: a cell's width (cm)
     @location(3) ring: vec4<f32>,    // x: the chunk's ring, y: 1 if it stands in for the ring before, z: how many of the ring's cells wide the surface's own are
-    // x: the way the wood runs (trees.rs, `axis_code`), 0 if it is not wood;
+    // x: the way the wood runs (skeleton.rs, `axis_code`), 0 if it is not wood;
     // y: for a leaf card, which of its corners (1 to 4, in three bits), else 0; z: the card's own number.
     // A card's corner also says where the card's middle is from it: which way in x and w, and how far
     // in the bits of y over the corner's (mesh.rs, `with_cards`).
@@ -36,7 +36,7 @@ struct VOut {
     @location(7) @interpolate(flat) piece: u32,      // the piece of a cut tree it is of (`frame_of`), or 0
 };
 
-// How wide a pixel is (cm) where ring `l` ends, in the picture the trees are made for (`pixel_at` in trees.rs).
+// How wide a pixel is (cm) where ring `l` ends, in the picture the trees are made for (`pixel_at` in cards.rs).
 fn pixel_at(l: u32) -> f32 {
     return 2.0 * f32(1u << l) / PIXELS;
 }
@@ -63,9 +63,9 @@ fn crown_pixel(ring: u32, far: f32) -> f32 {
     return clamp(end + line.x * past + line.y * max(past, 0.0) + line.z * max(line.w - far, 0.0), 0.25 * end, 2.0 * end);
 }
 
-// (Where the mass of a crown fades in: `MASS_IN`, from trees.rs.)
+// (Where the mass of a crown fades in: `MASS_IN`, from foliage.rs.)
 
-// One leaf card in how many is drawn where a pixel is that wide (`Card::fewer` in trees.rs, the same).
+// One leaf card in how many is drawn where a pixel is that wide (`Card::fewer` in cards.rs, the same).
 fn fewer_at(pixel: f32) -> f32 {
     return clamp(pixel * pixel / 8.0, 1.0, 8.0);
 }
@@ -327,7 +327,7 @@ fn vertex_out(v: VIn) -> VOut {
     o.rel = v.chunk.xyz + turned(v.pos, v.ring.w) * v.chunk.w * select(v.ring.z, 1.0, corner > 0u);
     if (corner > 0u) {
         // A leaf card. With distance fewer are drawn, each larger
-        // (`Card::in_ring` and `Card::fewer` in trees.rs): one in
+        // (`Card::in_ring` and `Card::fewer` in cards.rs): one in
         // `fewer`, no further either way than what the card's own ring
         // holds. The card is made as large as its ring ever draws it,
         // and its corners are brought in toward its middle here; one
@@ -615,7 +615,7 @@ fn seen(v: VOut) -> Drawn {
             discard;
         }
         // It faces out of the crown and up, as the leaves it stands for
-        // (`Card::normal` in trees.rs, the same lean): snow and frost lie
+        // (`Card::normal` in cards.rs, the same lean): snow and frost lie
         // on it by how much it faces up. Its light is not by the way it
         // faces: it is lit as those leaves are, which face every way
         // (`MASS_SUN` in leaves.wgsl).

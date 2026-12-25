@@ -1344,7 +1344,12 @@ fn bake(species: Species, seed: u32, stage: usize) -> Vec<(u8, Vec<u8>)> {
 pub fn version() -> u64 {
     let sources = [
         include_str!("bake.rs"),
-        include_str!("../trees.rs"),
+        include_str!("species.rs"),
+        include_str!("skeleton.rs"),
+        include_str!("cards.rs"),
+        include_str!("foliage.rs"),
+        include_str!("growing.rs"),
+        include_str!("standing.rs"),
         include_str!("../world/land.rs"),
         include_str!("../world/octree.rs"),
         include_str!("../gpu/mesh.rs"),
