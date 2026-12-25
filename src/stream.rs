@@ -319,7 +319,10 @@ impl Cache {
         // (Counted before the land reads the changes: it has those at least.)
         let version = self.edits.read().unwrap().len() as u64;
         // (One that a change by hand has reached, its land still kept: the same land with the changes as they are now.)
-        let before = self.columns.lock().unwrap().get(&(l, cx, cz)).and_then(|column| column.land.lock().unwrap().clone());
+        // (The columns let go of before its land is waited for. The thread that has the land may be waiting for `lands`, and the
+        // one that has those for the columns, `let_go`: the three waited for one another for ever.)
+        let column = self.columns.lock().unwrap().get(&(l, cx, cz)).cloned();
+        let before = column.and_then(|column| column.land.lock().unwrap().clone());
         let land = Arc::new(before.map(|land| land.changed(self.wooded)).unwrap_or_else(|| land::Column::new_as(l, cx, cz, self.wooded)));
         let range = land.chunks();
         let (first, count) = (*range.start(), range.clone().count() as i32);
@@ -1888,6 +1891,23 @@ mod tests {
         let at = |far: f64| idle(&(l, (far / size).floor() as i32, 0, 0), DVec3::ZERO, inner);
         assert!(inner < edge && at(0.5 * inner) <= 0.0 && at(inner + size) <= 0.0 && at(edge - size) <= 0.0 && at(edge + size) <= 0.0);
         assert!(edge - inner < 8.0 * size || at(0.5 * (inner + edge)) > 0.0);
+    }
+
+    /// A thread that waits for a column's land, to make the column again, holds none of the others up.
+    #[test]
+    fn one_who_waits_for_a_land_does_not_hold_the_columns() {
+        let cache = Cache::new(usize::MAX, false);
+        let key = (5, 0, 0);
+        let column = cache.column(key);
+        let held = column.land.lock().unwrap();
+        std::thread::scope(|threads| {
+            let making = threads.spawn(|| cache.make(key));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let free = cache.columns.try_lock().is_ok();
+            assert!(!making.is_finished(), "it did not wait for the land");
+            drop(held);
+            assert!(free);
+        });
     }
 
     /// `marks`, a column at a time, says what is said of one chunk at a
