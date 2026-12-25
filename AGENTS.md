@@ -411,6 +411,10 @@ Measurements that misled:
   card after them changed as well, gaps closed here and opened there,
   and one place before and after said nothing. Cards added to a tree
   take draws of their own (the tip cards in `Skeleton::cards`).
+- The frames of a walk (`--run 6 --metres 60` from the start, rings high)
+  compared between builds: it grazes a tree 28 m on, and the same build
+  passes it in one run and is stopped by it in the next, 263 frames in
+  10 s or 832 to 865 in 20. Compare the runs that went as far.
 - A headless picture with `--hour` and no `--weather`: the weather goes
   its own way and was overcast, the whole view dark with no shadow in
   it. Hold it (`--weather 0.2` is fair) to look at the sun's shadows.
@@ -489,6 +493,14 @@ Measurements that misled:
   sun, where it was plain to see, it is 223 steps to 29. A fault of
   shadows is looked for from close, on the ground, under more than one
   sun.
+
+- The start of a program under another name, or the first after its
+  shaders have changed: the driver has them all to compile, 6.0 to 7.3 s
+  where a second start is 0.86. It keeps them by the program's name, so
+  that a copy of a build called something else baked its trees "in" 16.4 s
+  for 12.9 and did as much work. Start each build once before timing it,
+  or give it a cache of its own (`__GL_SHADER_DISK_CACHE_PATH=DIR`, with
+  an NVIDIA card).
 
 Tried and dropped:
 
@@ -744,6 +756,16 @@ Tried and dropped:
     (alternating runs, four each), and building after a change takes
     7.8 s instead of 2.6 s. Not in the everyday build: it is the
     `perf` profile (see Testing).
+
+- `#[optimize(speed)]` (Rust 1.101) on 18 of the functions the profiler
+  names most: the program's 11.3 MB of code the same to the byte. It
+  only undoes, for a function, a build made for size (`opt-level` s or
+  z), and this one is made for speed.
+- Another allocator, a wood loaded: jemalloc 12.96 and 13.32 s, mimalloc
+  12.57 and 12.62, the system's 12.15.
+- The compiler told what a run does (profile-guided optimisation): the
+  same wood in 11.9 s for 13.0, where the `perf` profile gives 12.3. Not
+  taken: a build in several steps, with a run of the game between them.
 
 - The land's heights worked out on the graphics card (branch
   `perf/heights-from-the-graphics-card`, not merged): a compute
@@ -1003,6 +1025,11 @@ Tried and dropped:
   browser could not have had it either: WebGPU draws no Rgba32Float
   (the places) at more than one sample.
 
+- The shade of far trees told how far off its foliage is and whether it
+  is needles, where a ray ends with foliage still to be counted (it says
+  neither): in five views it was hardly any pixel. Painted black, they
+  were no more than two runs of one build differ by.
+
 Weighed and not made:
 
 - The rays finding a cube by going down one tree of pointers, in
@@ -1165,7 +1192,7 @@ Update this list with each piece.
 - Streaming, a column of chunks at a time, nearest the camera first, and
   a coarser chunk drawn in place of finer ones that have not arrived:
   `stream.rs`.
-- Drawing: `gpu.rs`. The mesh pass (`shaders/mesh.wgsl`) draws what is
+- Drawing: `gpu.rs`, its pipelines in `gpu/pipelines.rs`. The mesh pass (`shaders/mesh.wgsl`) draws what is
   seen in each pixel and traces nothing. The light pass
   (`shaders/light.wgsl`) traces: a ray a pixel toward the sun, through
   the rings' octrees; the sky's light is a plain tint, of the sky's colours.
