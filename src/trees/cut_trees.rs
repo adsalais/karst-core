@@ -25,7 +25,7 @@
 use crate::trees::bake::{self, Meshes};
 use crate::trees::falling::{self, Places};
 use crate::trees::felled::{self, Pose, Thing};
-use crate::gpu::{Lumber as Drawing, Renderer};
+use crate::gpu::{LyingThing, Renderer};
 use crate::store;
 use crate::world::stream::Streamer;
 use crate::trees::{self, Skeleton};
@@ -75,7 +75,7 @@ impl About {
     }
 }
 
-enum Stage {
+enum BakeStage {
     /// Baked, and the land's still, till a mesh of it is on the graphics card.
     Ready,
     /// The land is being made again without its surface.
@@ -92,7 +92,7 @@ struct Item {
     /// Its levels on the graphics card (`Renderer::add_loose`), and those asked for.
     levels: HashMap<usize, usize>,
     asked: HashSet<usize>,
-    stage: Stage,
+    stage: BakeStage,
     /// It is no longer round the camera.
     far: bool,
     /// What is made again of the land waits for its first mesh.
@@ -114,7 +114,7 @@ enum Told {
     Baked(Thing, Option<(u64, Arc<About>)>),
 }
 
-pub struct Lumber {
+pub struct CutTrees {
     items: Vec<Item>,
     ask: Sender<Ask>,
     tell: Sender<Told>,
@@ -134,8 +134,8 @@ pub struct Lumber {
     pixel: f64,
 }
 
-impl Default for Lumber {
-    fn default() -> Lumber {
+impl Default for CutTrees {
+    fn default() -> CutTrees {
         let ((ask, asked), (tell, told)) = (channel::<Ask>(), channel());
         let asked = Arc::new(Mutex::new(asked));
         for _ in 0..HANDS {
@@ -149,7 +149,7 @@ impl Default for Lumber {
                 }
             });
         }
-        Lumber { items: Vec::new(), ask, tell, told, baking: HashSet::new(), quiet: 0.0, looked: EACH, at: DVec3::INFINITY, kept: 0, known: 0, land: Vec::new(), pixel: 1e-3 }
+        CutTrees { items: Vec::new(), ask, tell, told, baking: HashSet::new(), quiet: 0.0, looked: EACH, at: DVec3::INFINITY, kept: 0, known: 0, land: Vec::new(), pixel: 1e-3 }
     }
 }
 
@@ -199,7 +199,7 @@ fn keep(stamp: u64, meshes: &[Meshes]) {
     }
 }
 
-/// A piece that has come to rest is baked already, by what it fell as: it is in its record so, and `Lumber::rests` is to be told.
+/// A piece that has come to rest is baked already, by what it fell as: it is in its record so, and `CutTrees::rests` is to be told.
 pub fn settled(tree: &trees::Standing, k: usize, meshes: &[Meshes]) -> Option<Thing> {
     let mut thing = felled::things(tree.foot(), 1.0).into_iter().find(|thing| thing.which == Some(k) && (thing.tree.x, thing.tree.z) == (tree.x, tree.z))?;
     let stamp = thing.stamp()?;
@@ -211,7 +211,7 @@ pub fn settled(tree: &trees::Standing, k: usize, meshes: &[Meshes]) -> Option<Th
 }
 
 impl Item {
-    fn new(thing: Thing, stamp: u64, stage: Stage) -> Item {
+    fn new(thing: Thing, stamp: u64, stage: BakeStage) -> Item {
         Item { thing, stamp, about: None, levels: HashMap::new(), asked: HashSet::new(), stage, far: false, holds: false }
     }
 
@@ -231,7 +231,7 @@ impl Item {
 
     /// Whether what a thread tells of `stamp` is for it.
     fn is(&self, stamp: u64) -> bool {
-        self.stamp == stamp && !matches!(self.stage, Stage::Leaving(_))
+        self.stamp == stamp && !matches!(self.stage, BakeStage::Leaving(_))
     }
 
     /// Takes its meshes off the graphics card, all but those `keep` says.
@@ -246,11 +246,11 @@ impl Item {
     }
 }
 
-impl Lumber {
+impl CutTrees {
     /// Nothing is left of any tree: a new game. (Called with the land's own `begin_again`.)
     pub fn begin_again(&mut self, r: &mut Renderer) {
         self.items.iter_mut().for_each(|item| item.free(r, |_| false));
-        *self = Lumber::default();
+        *self = CutTrees::default();
     }
 
     /// A piece has come to rest, and is in its record as baked under
@@ -258,7 +258,7 @@ impl Lumber {
     /// again with it, which waits for its first mesh.
     pub fn rests(&mut self, thing: Thing, about: Arc<About>, st: &mut Streamer) {
         st.hold();
-        self.items.push(Item { about: Some(about), holds: true, ..Item::new(thing.clone(), thing.baked, Stage::Swapping) });
+        self.items.push(Item { about: Some(about), holds: true, ..Item::new(thing.clone(), thing.baked, BakeStage::Swapping) });
     }
 
     /// Something was dug: nothing is baked for a while.
@@ -275,10 +275,10 @@ impl Lumber {
         }
         self.kept = felled::kept();
         for item in &mut self.items {
-            if matches!(item.stage, Stage::Leaving(_)) {
+            if matches!(item.stage, BakeStage::Leaving(_)) {
                 continue;
             }
-            let ready = matches!(item.stage, Stage::Ready);
+            let ready = matches!(item.stage, BakeStage::Ready);
             let is = felled::of(&item.thing.tree).is_some_and(|record| match item.thing.which {
                 None if ready => record.shape() == item.thing.shape,
                 None => record.baked == item.stamp,
@@ -296,7 +296,7 @@ impl Lumber {
                 falling::remake(st, &about.places);
             }
             // (Not drawn yet: it goes without having been.)
-            item.stage = Stage::Leaving(if matches!(item.stage, Stage::Shown) { st.firsts().0 } else { u64::MAX });
+            item.stage = BakeStage::Leaving(if matches!(item.stage, BakeStage::Shown) { st.firsts().0 } else { u64::MAX });
         }
     }
 
@@ -325,15 +325,15 @@ impl Lumber {
             // (All of the land made again is shown at once, and this is the frame.)
             if still && !item.holds {
                 match item.stage {
-                    Stage::Swapping => item.stage = Stage::Shown,
-                    Stage::Leaving(_) => {
+                    BakeStage::Swapping => item.stage = BakeStage::Shown,
+                    BakeStage::Leaving(_) => {
                         item.free(r, |_| false);
                         return false;
                     }
                     _ => {}
                 }
             }
-            if matches!(item.stage, Stage::Leaving(_)) {
+            if matches!(item.stage, BakeStage::Leaving(_)) {
                 return true;
             }
             if item.far {
@@ -348,7 +348,7 @@ impl Lumber {
                 if std::mem::take(&mut item.holds) {
                     st.release();
                 }
-                if still && matches!(item.stage, Stage::Ready) {
+                if still && matches!(item.stage, BakeStage::Ready) {
                     swap(item, st);
                 }
                 return true;
@@ -364,13 +364,13 @@ impl Lumber {
                 if std::mem::take(&mut item.holds) {
                     st.release();
                 }
-                if still && matches!(item.stage, Stage::Ready) {
+                if still && matches!(item.stage, BakeStage::Ready) {
                     swap(item, st);
                 }
             }
             true
         });
-        if self.quiet >= QUIET && self.baking.len() < AT_ONCE && self.items.iter().filter(|item| matches!(item.stage, Stage::Ready)).count() < TOGETHER {
+        if self.quiet >= QUIET && self.baking.len() < AT_ONCE && self.items.iter().filter(|item| matches!(item.stage, BakeStage::Ready)).count() < TOGETHER {
             let next = self.land.iter().position(|thing| !self.baking.contains(&thing.shape));
             if let Some(thing) = next.map(|next| self.land.remove(next)) {
                 self.baking.insert(thing.shape);
@@ -385,7 +385,7 @@ impl Lumber {
     /// Looks for the things round the camera: those that are baked are drawn here, and the others baked in their turn.
     fn look(&mut self, eye: DVec3) {
         (self.looked, self.at, self.known) = (0.0, eye, felled::known());
-        let there: HashMap<u64, usize> = self.items.iter().enumerate().filter(|(_, item)| !matches!(item.stage, Stage::Leaving(_))).map(|(i, item)| (if matches!(item.stage, Stage::Ready) { item.thing.shape } else { item.stamp }, i)).collect();
+        let there: HashMap<u64, usize> = self.items.iter().enumerate().filter(|(_, item)| !matches!(item.stage, BakeStage::Leaving(_))).map(|(i, item)| (if matches!(item.stage, BakeStage::Ready) { item.thing.shape } else { item.stamp }, i)).collect();
         let mut near = vec![false; self.items.len()];
         let (mut new, mut land) = (Vec::new(), Vec::new());
         for thing in felled::things(eye, FAR) {
@@ -400,12 +400,12 @@ impl Lumber {
         }
         // (Those so far off that their records are forgotten: found again if the camera comes back.)
         for (item, near) in self.items.iter_mut().zip(near) {
-            item.far = !near && matches!(item.stage, Stage::Shown);
+            item.far = !near && matches!(item.stage, BakeStage::Shown);
         }
         for thing in new {
             let stamp = thing.baked;
             let _ = self.ask.send(Ask { thing: thing.clone(), stamp, level: None });
-            self.items.push(Item::new(thing, stamp, Stage::Shown));
+            self.items.push(Item::new(thing, stamp, BakeStage::Shown));
         }
         land.sort_by_cached_key(|thing| eye.distance_squared(thing.tree.foot() + thing.pose.shift.as_dvec3()) as u64);
         self.land = land;
@@ -431,20 +431,20 @@ impl Lumber {
                 // place of the first, and a trunk was gone for 50 frames.)
                 self.land.retain(|other| other.shape != thing.shape);
                 if let Some((stamp, about)) = about {
-                    self.items.push(Item { about: Some(about), ..Item::new(thing, stamp, Stage::Ready) });
+                    self.items.push(Item { about: Some(about), ..Item::new(thing, stamp, BakeStage::Ready) });
                 }
             }
         }
     }
 
     /// What the frame draws of them, seen from `eye` along `forward`, no further than `widest` from that (radians).
-    pub fn shown(&self, eye: DVec3, forward: Vec3, widest: f32, firsts: u64) -> Vec<(usize, Drawing)> {
+    pub fn shown(&self, eye: DVec3, forward: Vec3, widest: f32, firsts: u64) -> Vec<(usize, LyingThing)> {
         let mut shown = Vec::new();
         for item in &self.items {
             let outside = match item.stage {
-                Stage::Ready | Stage::Swapping | Stage::Leaving(u64::MAX) => continue,
-                Stage::Shown => false,
-                Stage::Leaving(since) => firsts > since,
+                BakeStage::Ready | BakeStage::Swapping | BakeStage::Leaving(u64::MAX) => continue,
+                BakeStage::Shown => false,
+                BakeStage::Leaving(since) => firsts > since,
             };
             let (Some(about), Some(level)) = (&item.about, item.level(eye, self.pixel)) else { continue };
             let middle = (middle_of(item, about) - eye).as_vec3();
@@ -455,7 +455,7 @@ impl Lumber {
             // (While its level is being made, the next coarser that is there, or finer.)
             let Some((&l, k)) = item.levels.iter().min_by_key(|(l, _)| if **l >= level { **l - level } else { 100 + level - **l }) else { continue };
             let (at, _) = item.stands(about);
-            shown.push((far, *k, Drawing::new((at - eye).as_vec3(), l, item.thing.pose.rot, item.thing.frame, outside)));
+            shown.push((far, *k, LyingThing::new((at - eye).as_vec3(), l, item.thing.pose.rot, item.thing.frame, outside)));
         }
         // (The nearest first: what is behind it is then left out by its depth.)
         shown.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -464,7 +464,7 @@ impl Lumber {
 
     /// How many are drawn from what was baked of them, and how many the land shows.
     pub fn count(&self) -> (usize, usize) {
-        (self.items.iter().filter(|item| matches!(item.stage, Stage::Shown)).count(), self.land.len() + self.baking.len())
+        (self.items.iter().filter(|item| matches!(item.stage, BakeStage::Shown)).count(), self.land.len() + self.baking.len())
     }
 }
 
@@ -489,7 +489,7 @@ fn swap(item: &mut Item, st: &mut Streamer) {
     if let Some(about) = &item.about {
         falling::remake(st, &about.places);
     }
-    item.stage = Stage::Swapping;
+    item.stage = BakeStage::Swapping;
 }
 
 fn bake_one(thing: Thing) -> Told {

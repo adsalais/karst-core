@@ -205,7 +205,7 @@ fn over(device: &wgpu::Device, label: &str, module: &ShaderModule, (vs, fs): (&s
 }
 
 /// A pipeline of the mesh pass: what is seen in each pixel, and how far it is.
-fn seen(device: &wgpu::Device, module: &ShaderModule, layout: &PipelineLayout, (label, vs, fs, buffers, primitive): Seen) -> RenderPipeline {
+fn seen(device: &wgpu::Device, module: &ShaderModule, layout: &PipelineLayout, (label, vs, fs, buffers, primitive): PipelineParts) -> RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
@@ -221,7 +221,7 @@ fn seen(device: &wgpu::Device, module: &ShaderModule, layout: &PipelineLayout, (
 }
 
 /// Its label, its vertex shader and its fragment shader, the buffers it draws from, and its triangles.
-type Seen<'a> = (&'a str, &'a str, &'a str, &'a [Option<VertexBufferLayout<'a>>], wgpu::PrimitiveState);
+type PipelineParts<'a> = (&'a str, &'a str, &'a str, &'a [Option<VertexBufferLayout<'a>>], wgpu::PrimitiveState);
 
 /// A buffer of vertices, or of what is drawn of each, one `size` bytes long.
 fn each_of(size: usize, step_mode: wgpu::VertexStepMode, attributes: &[wgpu::VertexAttribute]) -> Option<VertexBufferLayout<'_>> {
@@ -280,7 +280,7 @@ impl Pipelines {
             let vertex = each_of(size_of::<Vertex>(), AVertex, &VERTEX);
             let wood = each_of(size_of::<crate::trees::bake::WoodVertex>(), AVertex, &WOOD);
             let instance = each_of(size_of::<Instance>(), AnInstance, &INSTANCE[..2]);
-            let lumber = each_of(size_of::<Lumber>(), AnInstance, &INSTANCE);
+            let lumber = each_of(size_of::<LyingThing>(), AnInstance, &INSTANCE);
             let place = [each_of(PLACE_BYTES as usize, AVertex, &VERTEX[..1]), instance.clone()];
             let (whole, whole_lumber) = ([vertex.clone(), instance.clone()], [vertex, lumber.clone()]);
             let (wooden, wooden_lumber) = ([wood.clone(), instance], [wood, lumber]);
@@ -294,7 +294,7 @@ impl Pipelines {
             let (seen_ones, far, pulled) = std::thread::scope(|threads| {
                 let far = threads.spawn(|| seen(device, &module, &far_given, ("mesh: far trees", "vs_far", "fs_far", &far, strip)));
                 let pulled = pulled_given.as_ref().map(|given| at_once([("vs_pulled_wood", closed), ("vs_pulled_cards", card), ("vs_pulled_masses", closed)], |(entry, triangles)| seen(device, &module, given, (entry, entry, "fs", &[], triangles))));
-                let ones: [Seen; 10] = [
+                let ones: [PipelineParts; 10] = [
                     ("mesh", "vs", "fs", &whole, closed),
                     ("mesh: leaf cards", "vs", "fs", &whole, card),
                     ("mesh: places only", "vs_place", "fs_place", &place, closed),

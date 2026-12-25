@@ -26,7 +26,7 @@ pub(super) struct Globals {
     pub(super) rays: [i32; 4],
     pub(super) before: [[f32; 4]; 4],
     pub(super) moved: [f32; 4],
-    pub(super) frames: [Frame; BODIES + LYING],
+    pub(super) frames: [PieceFrame; BODIES + LYING],
     pub(super) first: [[f32; 4]; 2],
     pub(super) was: [[[f32; 4]; 4]; BODIES],
 }
@@ -42,7 +42,7 @@ pub const LYING: usize = 128;
 /// first those on their way down, each at its slot, then those that lie.
 #[repr(C)]
 #[derive(Clone, Copy, Default, Pod, Zeroable)]
-pub struct Frame {
+pub struct PieceFrame {
     /// How it is turned about the foot of the tree it grew on: a `mat3x3` in the shaders.
     turn: [[f32; 4]; 3],
     /// Where that foot's whole cm has got to, from the eye (cm); then the number its cells tell it by, 0 for one on its way down, or none.
@@ -54,19 +54,19 @@ pub struct Frame {
     hi: [f32; 4],
 }
 
-impl Frame {
-    pub fn new(eye: DVec3, foot: DVec3, pose: crate::trees::felled::Pose, number: u8, (lo, hi): (DVec3, DVec3)) -> Frame {
+impl PieceFrame {
+    pub fn new(eye: DVec3, foot: DVec3, pose: crate::trees::felled::Pose, number: u8, (lo, hi): (DVec3, DVec3)) -> PieceFrame {
         let (whole, turn) = (foot.floor(), glam::Mat3::from_quat(pose.rot));
         let at = (foot - eye + pose.shift.as_dvec3()).as_vec3() - turn * (foot - whole).as_vec3();
         let whole = whole.as_ivec3();
         let from_eye = |p: DVec3| (p - eye).as_vec3().extend(0.0).to_array();
-        Frame { turn: [turn.x_axis, turn.y_axis, turn.z_axis].map(|a| a.extend(0.0).to_array()), at: at.extend(number as f32).to_array(), foot: [whole.x, whole.y, whole.z, 0], lo: from_eye(lo), hi: from_eye(hi) }
+        PieceFrame { turn: [turn.x_axis, turn.y_axis, turn.z_axis].map(|a| a.extend(0.0).to_array()), at: at.extend(number as f32).to_array(), foot: [whole.x, whole.y, whole.z, 0], lo: from_eye(lo), hi: from_eye(hi) }
     }
 }
 
-impl Frame {
+impl PieceFrame {
     /// With this much of it gone (`fs_loose` in mesh.wgsl).
-    pub fn faded(mut self, gone: f32) -> Frame {
+    pub fn faded(mut self, gone: f32) -> PieceFrame {
         self.lo[3] = gone;
         self
     }
@@ -75,9 +75,9 @@ impl Frame {
     /// in the frame before, from where the eye was then; `moved`: how
     /// far the eye has come since. `then`: the same piece's frame then.
     /// As a place that stands, if it was not there or was another's.
-    pub(super) fn from_before(&self, then: &Frame, moved: Vec3) -> Mat4 {
-        let turn = |f: &Frame| glam::Mat3::from_cols_array_2d(&f.turn.map(|a| [a[0], a[1], a[2]]));
-        let at = |f: &Frame| Vec3::new(f.at[0], f.at[1], f.at[2]);
+    pub(super) fn from_before(&self, then: &PieceFrame, moved: Vec3) -> Mat4 {
+        let turn = |f: &PieceFrame| glam::Mat3::from_cols_array_2d(&f.turn.map(|a| [a[0], a[1], a[2]]));
+        let at = |f: &PieceFrame| Vec3::new(f.at[0], f.at[1], f.at[2]);
         if self.foot != then.foot || turn(self) == glam::Mat3::ZERO || turn(then) == glam::Mat3::ZERO {
             return Mat4::from_translation(moved);
         }
@@ -183,8 +183,8 @@ pub struct View {
     /// `ring.w` 4 and up: which of `frames` turns it).
     pub loose: Vec<(usize, usize, Instance)>,
     /// What lies, and the stumps, drawn from what was baked of them (cut_trees.rs): the number of a mesh (`Renderer::add_loose`, of one level), and where it is.
-    pub lumber: Vec<(usize, Lumber)>,
-    pub frames: [Frame; BODIES + LYING],
+    pub lumber: Vec<(usize, LyingThing)>,
+    pub frames: [PieceFrame; BODIES + LYING],
     /// The box in which the land already shows what a hole left, from the eye (cm): `fs_loose` in mesh.wgsl.
     pub first: [[f32; 4]; 2],
     /// Round each of them: its middle from the eye (cm), and how far it reaches from it (0: none). taa.wgsl.

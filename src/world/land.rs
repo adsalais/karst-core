@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 /// The ground at a lattice point.
 #[derive(Clone)]
-struct Ground {
+struct GroundPoint {
     height: f32,
     /// Which way its surface faces.
     normal: Vec3,
@@ -81,7 +81,7 @@ pub struct Column {
     /// Its corner (cm).
     corner: (i32, i32),
     /// At every lattice point of a chunk seen from above, x first.
-    ground: Arc<Vec<Ground>>,
+    ground: Arc<Vec<GroundPoint>>,
     boulders: Arc<Vec<Boulder>>,
     /// The wood of the trees that reach into it.
     sticks: Arc<Vec<Stick>>,
@@ -183,7 +183,7 @@ impl Column {
     /// The same, with the ground and the boulders of `before`, the column as it was: no change by hand moves them.
     fn with_ground(l: usize, cx: i32, cz: i32, wooded: bool, before: Option<&Column>) -> Column {
         let s = rings::cell(l);
-        let place = Square { l, s, x0: cx * CHUNK * s, z0: cz * CHUNK * s, far: POINTS as i32 * s, wooded };
+        let place = ColumnSquare { l, s, x0: cx * CHUNK * s, z0: cz * CHUNK * s, far: POINTS as i32 * s, wooded };
         let (ground, boulders) = before.map_or_else(|| (Arc::new(place.ground()), Arc::new(place.boulders())), |before| (before.ground.clone(), before.boulders.clone()));
         // (Counted before the trees are found: the land has those handings at least.)
         let handings = trees::handings();
@@ -400,7 +400,7 @@ impl Column {
         for (lo, hi) in foliage.iter().filter_map(|(tree, foot, _)| tree.foliage.bounds().map(|(lo, hi)| (lo.y + foot.y - further, hi.y + foot.y + further))) {
             (low, top) = (low.min(lo), top.max(hi));
         }
-        let ground = vec![Ground { height: -1.0e7, normal: Vec3::Y }; POINTS * POINTS];
+        let ground = vec![GroundPoint { height: -1.0e7, normal: Vec3::Y }; POINTS * POINTS];
         Column { l, shapes: Arc::new(Vec::new()), corner: (x0, z0), ground: Arc::new(ground), boulders: Arc::new(Vec::new()), sticks: Arc::new(sticks), known: Arc::new(known), fallen: Default::default(), trunks: Default::default(), handings: 0, foliage: Arc::new(foliage), cards: Arc::new(Vec::new()), grids: Arc::new(Vec::new()), apart: Default::default(), made: (low, top), edits: Vec::new(), numbers: Vec::new(), low, high: top }
     }
 

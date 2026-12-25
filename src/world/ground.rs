@@ -112,7 +112,7 @@ pub struct Patch {
 }
 
 /// What the thread sends back: cells, or that it has made all there was to make for the place it was last told.
-enum Made {
+enum MapMade {
     Cells(Patch),
     All(u64),
 }
@@ -120,7 +120,7 @@ enum Made {
 /// The maps as the game holds them: the thread that makes them is told where the camera is, and gives back what it made.
 pub struct Map {
     to: mpsc::Sender<(u64, IVec2)>,
-    from: mpsc::Receiver<Made>,
+    from: mpsc::Receiver<MapMade>,
     /// The cell of the first map the camera was in when the thread was last told, how many times it was told, and how many of those it has answered in full.
     told: Option<IVec2>,
     times: u64,
@@ -148,8 +148,8 @@ impl Map {
         let mut patches = Vec::new();
         for made in self.from.try_iter() {
             match made {
-                Made::Cells(patch) => patches.push(patch),
-                Made::All(time) => self.answered = time,
+                MapMade::Cells(patch) => patches.push(patch),
+                MapMade::All(time) => self.answered = time,
             }
         }
         patches
@@ -164,7 +164,7 @@ impl Map {
 /// The thread: for each place it is told, makes the cells that came
 /// into each map, the widest map first. A place told while it was at
 /// work on another is gone to straight from where it is.
-fn make(levels: u32, asked: mpsc::Receiver<(u64, IVec2)>, made: mpsc::Sender<Made>) {
+fn make(levels: u32, asked: mpsc::Receiver<(u64, IVec2)>, made: mpsc::Sender<MapMade>) {
     let mut held: Vec<Option<IVec2>> = vec![None; levels as usize];
     while let Ok(mut told) = asked.recv() {
         while let Ok(later) = asked.try_recv() {
@@ -176,14 +176,14 @@ fn make(levels: u32, asked: mpsc::Receiver<(u64, IVec2)>, made: mpsc::Sender<Mad
             for (from, size) in come_in(held[level as usize], middle) {
                 let cells = into_rock(level, from, size);
                 for patch in in_the_map(level, from, size, &cells) {
-                    if made.send(Made::Cells(patch)).is_err() {
+                    if made.send(MapMade::Cells(patch)).is_err() {
                         return;
                     }
                 }
             }
             held[level as usize] = Some(middle);
         }
-        if made.send(Made::All(time)).is_err() {
+        if made.send(MapMade::All(time)).is_err() {
             return;
         }
     }

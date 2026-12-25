@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 /// A chunk as the land wrote it: its octree, whether it draws the
 /// foliage in it (`land::Column::draws_foliage`), and its leaf cards
 /// (`land::Column::cards`).
-pub(super) struct Made {
+pub(super) struct MadeChunk {
     /// How many changes by hand it was written with (`Cache::changed`).
     pub(super) version: AtomicU64,
     pub(super) voxels: Voxels,
@@ -41,7 +41,7 @@ pub(super) struct Finished {
 /// octree comes first: a neighbour's mesh joins it.
 #[derive(Default)]
 pub(super) struct Cube {
-    pub(super) made: OnceLock<Made>,
+    pub(super) made: OnceLock<MadeChunk>,
     /// The cube as it was, if all that has reached it since is a baked tree that is now the land's own (`Change::handed`).
     was: Mutex<Option<Arc<Cube>>>,
     /// Its octree with no mass of foliage in it, for the meshes of finer rings (`mesh::bare`): none if it has none.
@@ -83,7 +83,7 @@ impl Cube {
 /// surface may pass through. Under them all is solid, over them empty.
 /// And the land its chunks are written from, while it is kept: it is
 /// 68 KB a column, and can be made again.
-pub(super) struct Column {
+pub(super) struct CachedColumn {
     /// How many changes by hand its land was made with.
     pub(super) version: AtomicU64,
     pub(super) first: i32,
@@ -102,7 +102,7 @@ const AT_ONCE: i32 = 3;
 /// (`Cache::trim`); they are made again if they are wanted again.
 pub(super) struct Cache {
     pub(super) cubes: Mutex<HashMap<Place, Arc<Cube>>>,
-    pub(super) columns: Mutex<HashMap<Key, Arc<Column>>>,
+    pub(super) columns: Mutex<HashMap<Key, Arc<CachedColumn>>>,
     /// Those of them whose land is kept (`let_go`), ring by ring.
     lands: Mutex<[HashSet<(i32, i32)>; RINGS]>,
     /// The columns being made, each held by the thread that makes it (`column`).
@@ -207,7 +207,7 @@ impl Cache {
     }
 
     /// A column the cache has that no change by hand has reached since.
-    pub(super) fn kept(&self, key: Key) -> Option<Arc<Column>> {
+    pub(super) fn kept(&self, key: Key) -> Option<Arc<CachedColumn>> {
         let column = self.columns.lock().unwrap().get(&key).cloned()?;
         (!self.changed(&column.version, key.0, reach_of_column(key))).then_some(column)
     }
@@ -227,7 +227,7 @@ impl Cache {
     /// 11.92 to 12.13 s for 12.46 to 12.96 there, 23.78 to 25.17 s for
     /// 24.21 to 26.47 from the ground, 16.94 to 17.37 s for 17.79 to
     /// 18.68 from 120 m over a wood.)
-    pub(super) fn column(&self, key: Key) -> Arc<Column> {
+    pub(super) fn column(&self, key: Key) -> Arc<CachedColumn> {
         if let Some(column) = self.kept(key) {
             return column;
         }
@@ -245,7 +245,7 @@ impl Cache {
     }
 
     /// Makes a column, its chunks counted.
-    pub(super) fn make(&self, (l, cx, cz): Key) -> Arc<Column> {
+    pub(super) fn make(&self, (l, cx, cz): Key) -> Arc<CachedColumn> {
         // (Counted before the land reads the changes: it has those at least.)
         let version = self.edits.read().unwrap().len() as u64;
         // (One that a change by hand has reached, its land still kept: the same land with the changes as they are now.)
@@ -262,7 +262,7 @@ impl Cache {
             match columns.get(&(l, cx, cz)) {
                 Some(column) if column.version.load(std::sync::atomic::Ordering::Relaxed) >= version => column.clone(),
                 _ => {
-                    let column = Arc::new(Column { version: version.into(), first, count, land: Mutex::new(Some(land.clone())) });
+                    let column = Arc::new(CachedColumn { version: version.into(), first, count, land: Mutex::new(Some(land.clone())) });
                     columns.insert((l, cx, cz), column.clone());
                     column
                 }
@@ -281,7 +281,7 @@ impl Cache {
     }
 
     /// The land of a column, made again if it was let go.
-    fn land(&self, column: &Column, (l, cx, cz): Key) -> Arc<land::Column> {
+    fn land(&self, column: &CachedColumn, (l, cx, cz): Key) -> Arc<land::Column> {
         let again = || {
             self.lands.lock().unwrap()[l].insert((cx, cz));
             Arc::new(land::Column::new_as(l, cx, cz, self.wooded))
@@ -313,7 +313,7 @@ impl Cache {
     }
 
     /// A chunk of `column`, written now if it was not: none if the column has no such chunk.
-    pub(super) fn made(&self, column: &Column, (l, cx, cy, cz): Place) -> Option<Arc<Cube>> {
+    pub(super) fn made(&self, column: &CachedColumn, (l, cx, cy, cz): Place) -> Option<Arc<Cube>> {
         if !(column.first..column.first + column.count).contains(&cy) {
             return None;
         }
@@ -337,7 +337,7 @@ impl Cache {
                 Some(was) => land.written_over(cy, &was.voxels),
                 None => land.written(cy),
             };
-            let made = Made { version: column.version.load(std::sync::atomic::Ordering::Relaxed).into(), voxels, bare, leaves: land.draws_foliage(), cards: land.cards(cy) };
+            let made = MadeChunk { version: column.version.load(std::sync::atomic::Ordering::Relaxed).into(), voxels, bare, leaves: land.draws_foliage(), cards: land.cards(cy) };
             cube.count(self, made.bytes());
             made
         });
@@ -345,7 +345,7 @@ impl Cache {
     }
 
     /// Writes a chunk of `column` without its masses of foliage too, if it was not (`Cube::bare`).
-    pub(super) fn bare(&self, column: &Column, cube: &Cube, (l, cx, cy, cz): Place) {
+    pub(super) fn bare(&self, column: &CachedColumn, cube: &Cube, (l, cx, cy, cz): Place) {
         cube.bare.get_or_init(|| {
             let land = self.land(column, (l, cx, cz));
             let voxels = land.leafy(cy).then(|| land.without_leaves(cy));
@@ -428,7 +428,7 @@ impl Cache {
     }
 }
 
-impl Made {
+impl MadeChunk {
     pub(super) fn bytes(&self) -> usize {
         [Some(&self.voxels), self.bare.as_ref()].into_iter().flatten().filter_map(Voxels::tree).map(|tree| tree.0.len() * 4).sum::<usize>() + std::mem::size_of_val(&self.cards[..])
     }

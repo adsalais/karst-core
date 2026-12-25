@@ -32,7 +32,7 @@
 //! drawn was gone through, and sent.)
 
 use crate::trees::bake::{self, LEVELS};
-use crate::gpu::tree_culling::{Job, Report, TreeHead};
+use crate::gpu::tree_culling::{SquareJob, Report, TreeHead};
 use crate::gpu::{Plant, Plants, Renderer, TreeMesh};
 use crate::world::rings;
 use crate::trees;
@@ -87,7 +87,7 @@ impl Tile {
     }
 }
 
-enum Mesh {
+enum MeshState {
     Asked,
     Here(TreeMesh, u64),
 }
@@ -104,11 +104,11 @@ pub struct Forest {
     tiles_asked: Sender<(usize, i32, i32)>,
     tiles_found: Receiver<((usize, i32, i32), Tile)>,
     /// Each level of each tree (`bake::id` times `LEVELS`, and the level less one).
-    meshes: Vec<Option<Mesh>>,
+    meshes: Vec<Option<MeshState>>,
     meshes_asked: Sender<u32>,
     meshes_read: Receiver<(u32, fjall::Slice)>,
     /// The squares the graphics card goes through this frame, and those it draws whole as far pictures (the first plant, how many).
-    jobs: Vec<Job>,
+    jobs: Vec<SquareJob>,
     squares: Vec<(u32, u32)>,
     /// The latest of what the graphics card found that has come back (tree_culling.rs); and the last frame something changed that it would find otherwise.
     report: Option<Report>,
@@ -238,7 +238,7 @@ impl Forest {
         self.look_for_squares(r, eye, pixel);
         self.choose(eye, forward, widest, pixel, shown);
         self.tell(r, eye, forward, widest, pixel);
-        self.waiting = self.finding + self.meshes.iter().filter(|mesh| matches!(mesh, Some(Mesh::Asked))).count();
+        self.waiting = self.finding + self.meshes.iter().filter(|mesh| matches!(mesh, Some(MeshState::Asked))).count();
         if !self.jobs.is_empty() && self.report.as_ref().is_none_or(|report| report.frame < self.changed.max(1)) {
             self.waiting += 1;
         }
@@ -268,7 +268,7 @@ impl Forest {
             let part: [&[u8]; 6] = bake::heads()[id].parts(l).map(|(at, size)| &bytes[at..at + size]);
             let mesh = r.upload_tree(which, [(part[0], part[1]), (part[2], part[3]), (part[4], part[5])]);
             self.bytes += mesh.bytes();
-            self.meshes[which as usize] = Some(Mesh::Here(mesh, self.frame));
+            self.meshes[which as usize] = Some(MeshState::Here(mesh, self.frame));
             self.changed = self.frame;
         }
     }
@@ -281,11 +281,11 @@ impl Forest {
                     continue;
                 }
                 match mesh {
-                    Some(Mesh::Here(_, used)) => *used = (*used).max(report.frame),
-                    Some(Mesh::Asked) => {}
+                    Some(MeshState::Here(_, used)) => *used = (*used).max(report.frame),
+                    Some(MeshState::Asked) => {}
                     None => {
                         if report.needed[which] != 0 {
-                            *mesh = Some(Mesh::Asked);
+                            *mesh = Some(MeshState::Asked);
                             self.meshes_asked.send(which as u32).ok();
                             self.changed = self.frame;
                         }
@@ -354,7 +354,7 @@ impl Forest {
                 }
                 continue;
             }
-            self.jobs.push(Job { first: sent.first, count: sent.count, scratch: plants, pad: 0 });
+            self.jobs.push(SquareJob { first: sent.first, count: sent.count, scratch: plants, pad: 0 });
             plants += sent.count;
         }
         if self.jobs.is_empty() {
@@ -371,7 +371,7 @@ impl Forest {
         let (ex, ez) = (tile_of(eye.x), tile_of(eye.z));
         let ends: [f32; 12] = std::array::from_fn(|l| if l <= LEVELS { rings::reach_cm(l) as f32 } else { 0.0 });
         let reaches: [f32; 12] = std::array::from_fn(|l| if l <= LEVELS { (trees::pixel_at(l) as f64 * pixel) as f32 } else { 0.0 });
-        let told = crate::gpu::tree_culling::Frame {
+        let told = crate::gpu::tree_culling::CullFrame {
             eye_square: [ex as i32, ez as i32],
             pixel: pixel as f32,
             jobs: 0,
@@ -385,8 +385,8 @@ impl Forest {
 
     /// The meshes that nothing has been drawn as, nor wanted, for a while are let go.
     fn let_go(&mut self, r: &mut Renderer) {
-        for (which, kept) in self.meshes.iter_mut().enumerate().filter(|(_, mesh)| matches!(mesh, Some(Mesh::Here(_, used)) if used + UNUSED < self.frame)) {
-            if let Some(Mesh::Here(mesh, _)) = kept.take() {
+        for (which, kept) in self.meshes.iter_mut().enumerate().filter(|(_, mesh)| matches!(mesh, Some(MeshState::Here(_, used)) if used + UNUSED < self.frame)) {
+            if let Some(MeshState::Here(mesh, _)) = kept.take() {
                 self.bytes -= mesh.bytes();
                 r.free_tree(which as u32, mesh);
             }
@@ -398,7 +398,7 @@ impl Forest {
         let mut levels = [(0, 0); LEVELS];
         let Some(report) = &self.report else { return levels };
         for (which, &count) in report.counts.iter().enumerate().filter(|(_, count)| **count > 0) {
-            if let Some(Mesh::Here(mesh, _)) = &self.meshes[which] {
+            if let Some(MeshState::Here(mesh, _)) = &self.meshes[which] {
                 let level = &mut levels[which % LEVELS];
                 *level = (level.0 + count, level.1 + mesh.indices() as u64 / 3 * count as u64);
             }

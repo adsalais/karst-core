@@ -298,7 +298,7 @@ fn ground_for_tree(x: i32, z: i32) -> Option<f32> {
 /// three seeds and, in a layer, three ages (fewer steps of age than
 /// 16 in all, with those the treeline stunts): a forest is grown from
 /// a few tens of trees, each standing in many places.
-fn tree_at(li: usize, gx: i32, gz: i32) -> Option<Plant> {
+fn tree_at(li: usize, gx: i32, gz: i32) -> Option<PlantAt> {
     use crate::world::terrain as t;
     let layer = &LAYERS[li];
     let g = layer.cell;
@@ -352,14 +352,14 @@ fn tree_at(li: usize, gx: i32, gz: i32) -> Option<Plant> {
 }
 
 /// The cells `tree_at` has gone to the ground for, and what it found there.
-static FOUND: std::sync::RwLock<Option<std::collections::HashMap<(u8, i32, i32), Option<Plant>>>> = std::sync::RwLock::new(None);
+static FOUND: std::sync::RwLock<Option<std::collections::HashMap<(u8, i32, i32), Option<PlantAt>>>> = std::sync::RwLock::new(None);
 
 /// A plant of the land's own: its species, seed and age, and where it stands (x, z, cm) on ground how high.
 /// And by how many quarters of a turn it is turned (`turned`): none, but for a baked tree.
-type Plant = (Species, u32, f32, i32, i32, f32, u8);
+type PlantAt = (Species, u32, f32, i32, i32, f32, u8);
 
 /// What grows in a cell of layer `li` at (x, z), where the ground is `ground` high and the treeline at `line`.
-fn plant_of(li: usize, x: i32, z: i32, ground: f32, line: f32, h: u32, h2: u32) -> Plant {
+fn plant_of(li: usize, x: i32, z: i32, ground: f32, line: f32, h: u32, h2: u32) -> PlantAt {
     use crate::world::terrain as t;
     // (Three sizes.)
     let size = (h2 >> 10) % 3;

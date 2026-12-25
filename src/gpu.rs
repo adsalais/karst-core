@@ -182,7 +182,7 @@ pub struct Renderer {
     meshes_to_send: ToSend,
     mesher: crate::gpu::mesher::Mesher,
     /// The surfaces the graphics card has made, by the mesher's ticket (none: it has no triangle), until `surface` takes them; and the tickets of those no longer wanted.
-    meshed: std::collections::HashMap<u32, Option<Part>>,
+    meshed: std::collections::HashMap<u32, Option<SlabPart>>,
     unwanted: std::collections::HashSet<u32>,
     /// The slab what `meshes_to_send` holds is for.
     slab_to_send: usize,
@@ -192,10 +192,10 @@ pub struct Renderer {
     loose: Vec<Option<Loose>>,
     loose_instances: wgpu::Buffer,
     /// What moves, for the rays; and the columns of the crowns' map that it was over in the last frame (`over_columns`).
-    movers: Shapes,
+    movers: MoverShapes,
     moved_over: Vec<[i32; 4]>,
-    /// Where the eye and the pieces on their way down were in the last frame (`Frame::from_before`).
-    frames_before: Option<(DVec3, [Frame; BODIES])>,
+    /// Where the eye and the pieces on their way down were in the last frame (`PieceFrame::from_before`).
+    frames_before: Option<(DVec3, [PieceFrame; BODIES])>,
     pub width: u32,
     pub height: u32,
 }
@@ -292,10 +292,10 @@ impl Renderer {
         if !holds(&device) {
             crate::app::options::refuse(format!("--rings {}: their octrees take {} MB, and the graphics card has {} MB at the most for them", rings::told(","), stream::nodes() * 4 / 1_000_000, device.limits().max_storage_buffer_binding_size / 1_000_000));
         }
-        let movers = Shapes::new(&device);
+        let movers = MoverShapes::new(&device);
         let (nodes, grid, bind) = octrees(&device, &layout, &globals, room_for_octrees(&device), &movers.words);
         let instances = buffer(&device, "instances", size_of::<Instance>() as u64, wgpu::BufferUsages::VERTEX);
-        let lumber_instances = buffer(&device, "what lies", 64 * size_of::<Lumber>() as u64, wgpu::BufferUsages::VERTEX);
+        let lumber_instances = buffer(&device, "what lies", 64 * size_of::<LyingThing>() as u64, wgpu::BufferUsages::VERTEX);
         let loose_instances = buffer(&device, "pieces on their way down", (BODIES * size_of::<Instance>()) as u64, wgpu::BufferUsages::VERTEX);
         let chunk_draws = buffer(&device, "chunk draws", 20, wgpu::BufferUsages::INDIRECT);
         let late_draws = buffer(&device, "chunk draws, late", 20, wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::STORAGE);
@@ -379,13 +379,13 @@ mod tests {
         let (eye, eye_then) = (foot + DVec3::new(900.0, 170.0, -300.0), foot + DVec3::new(905.0, 171.0, -310.0));
         let pose = |a: f32, shift: Vec3| Pose { rot: glam::Quat::from_rotation_z(a) * glam::Quat::from_rotation_x(0.3 * a), shift };
         let (now, then) = (pose(0.8, Vec3::new(12.0, -40.0, 3.0)), pose(0.77, Vec3::new(11.0, -36.0, 3.0)));
-        let frame = |eye: DVec3, pose| Frame::new(eye, foot, pose, 0, (eye, eye));
+        let frame = |eye: DVec3, pose| PieceFrame::new(eye, foot, pose, 0, (eye, eye));
         let place = |eye: DVec3, pose: Pose| (foot - eye + (pose.rot * Vec3::new(80.0, 1200.0, -200.0) + pose.shift).as_dvec3()).as_vec3();
         let came = (eye - eye_then).as_vec3();
         let was = frame(eye, now).from_before(&frame(eye_then, then), came);
         assert!((was.transform_point3(place(eye, now)) - place(eye_then, then)).length() < 0.05);
         // (None there in the frame before: as what stands.)
-        let was = frame(eye, now).from_before(&Frame::default(), came);
+        let was = frame(eye, now).from_before(&PieceFrame::default(), came);
         assert_eq!(was.transform_point3(Vec3::ZERO), came);
     }
 

@@ -55,7 +55,7 @@ impl Streamer {
         }
         let kept = rings::band(key.0, key.1, key.2, self.eye, 2.0);
         // (Taken out of the columns meanwhile, and put back at the end.)
-        let mut stored = self.columns.remove(&key).unwrap_or(Stored { first, count, chunks: HashMap::new() });
+        let mut stored = self.columns.remove(&key).unwrap_or(LoadedColumn { first, count, chunks: HashMap::new() });
         // (A block built over a column, or a hole dug under it: it has more chunks than it had. Said when the chunks made again are shown.)
         if self.remade.is_empty() {
             (stored.first, stored.count) = (first, count);
@@ -123,7 +123,7 @@ impl Streamer {
     }
 
     /// Puts what was made of a chunk on the graphics card.
-    fn on_the_card(&mut self, r: &mut Renderer, place: Place, made: &Made, mut finished: Finished) -> Chunk {
+    fn on_the_card(&mut self, r: &mut Renderer, place: Place, made: &MadeChunk, mut finished: Finished) -> Chunk {
         self.sent += 1;
         // (Room for its octree, made if need be by letting go of the parked chunks furthest away.)
         let mut room = finished.rays.as_ref().map(|tree| self.space.take(tree.len() as u32));

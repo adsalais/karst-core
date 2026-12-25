@@ -12,7 +12,7 @@ use glam::{IVec3, Vec3};
 use std::sync::Arc;
 
 /// A column's square of land, and the cells it is written in.
-pub(super) struct Square {
+pub(super) struct ColumnSquare {
     pub(super) l: usize,
     /// How wide a cell is (cm).
     pub(super) s: i32,
@@ -53,23 +53,23 @@ impl Stood {
     }
 }
 
-impl Square {
+impl ColumnSquare {
     /// The ground at every lattice point seen from above.
-    pub(super) fn ground(&self) -> Vec<Ground> {
-        let Square { s, x0, z0, .. } = *self;
+    pub(super) fn ground(&self) -> Vec<GroundPoint> {
+        let ColumnSquare { s, x0, z0, .. } = *self;
         // (The heights one point further out all round, for the slopes at the edge.)
         let wide = POINTS + 2;
         let heights: Vec<f32> = (0..wide * wide).map(|i| terrain::height(x0 + ((i % wide) as i32 - 1) * s, z0 + ((i / wide) as i32 - 1) * s)).collect();
         (0..POINTS * POINTS)
             .map(|i| {
                 let h = |dx: usize, dz: usize| heights[i % POINTS + dx + wide * (i / POINTS + dz)];
-                Ground { height: h(1, 1), normal: Vec3::new(h(0, 1) - h(2, 1), 2.0 * s as f32, h(1, 0) - h(1, 2)).normalize() }
+                GroundPoint { height: h(1, 1), normal: Vec3::new(h(0, 1) - h(2, 1), 2.0 * s as f32, h(1, 0) - h(1, 2)).normalize() }
             })
             .collect()
     }
 
     pub(super) fn boulders(&self) -> Vec<Boulder> {
-        let Square { s, x0, z0, far, .. } = *self;
+        let ColumnSquare { s, x0, z0, far, .. } = *self;
         let mut boulders = terrain::boulders((x0, z0), (x0 + far, z0 + far), s as f32);
         if terrain::CLUTTER.load(std::sync::atomic::Ordering::Relaxed) {
             boulders.extend(terrain::clutter((x0, z0), (x0 + far, z0 + far), s as f32));
@@ -79,7 +79,7 @@ impl Square {
 
     /// The trees (`trees::standing`): the land's own, those planted by hand, or the viewer's. Each ring writes what its cells can show of them.
     pub(super) fn standing(&self) -> Vec<Stood> {
-        let Square { l, s, x0, z0, far, wooded } = *self;
+        let ColumnSquare { l, s, x0, z0, far, wooded } = *self;
         if !trees::baked() {
             return trees::standing(s, trees::held_as(l, wooded), (x0, z0), (x0 + far, z0 + far)).into_iter().map(|(tree, foot)| Stood::own(tree, foot)).collect();
         }
@@ -106,7 +106,7 @@ impl Square {
 
     /// The world's shapes that are in it, and the lowest and highest with them: the chunks the world has a shape in are the column's too, whatever the land does there.
     pub(super) fn shapes(&self, mut low: f32, mut top: f32) -> (Vec<(Stored, usize, Vec<i32>)>, f32, f32) {
-        let Square { l, s, x0, z0, .. } = *self;
+        let ColumnSquare { l, s, x0, z0, .. } = *self;
         let mut shapes = Vec::new();
         let reach = IVec3::new(s, 0, s);
         for shape in crate::store::shapes_reaching(IVec3::new(x0, i32::MIN, z0) - reach, IVec3::new(x0 + rings::chunk_size(l), i32::MAX, z0 + rings::chunk_size(l)) + reach) {
@@ -139,8 +139,8 @@ pub(super) struct Found {
 
 impl Found {
     /// Takes what the column has of one tree.
-    pub(super) fn take(&mut self, place: &Square, stood: Stood) {
-        let Square { l, s, x0, z0, far, wooded } = *place;
+    pub(super) fn take(&mut self, place: &ColumnSquare, stood: Stood) {
+        let ColumnSquare { l, s, x0, z0, far, wooded } = *place;
         let Stood { tree, foot, turn, id, since, leafy, frame, lies, apart } = stood;
         // (Of baked trees, in the land that is lit and in the rings finer than their grids': their trunks and limbs for the rays, written
         // from their skeletons as the land's own trees are. A ray goes 10 m in those rings before it comes to the grids'. Where the trees
@@ -210,7 +210,7 @@ impl Found {
     }
 
     /// The lowest and highest the surface gets, of the land and of all that stands on it.
-    pub(super) fn heights(&self, place: &Square, ground: &[Ground], boulders: &[Boulder]) -> (f32, f32) {
+    pub(super) fn heights(&self, place: &ColumnSquare, ground: &[GroundPoint], boulders: &[Boulder]) -> (f32, f32) {
         let s = place.s;
         let wood_top = |w: &Stick| w.a.y.max(w.b.y) + w.ra + w.blend * 0.25;
         let mut low = ground.iter().map(|g| g.height).fold(f32::MAX, f32::min);

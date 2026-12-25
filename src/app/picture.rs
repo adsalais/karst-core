@@ -294,7 +294,7 @@ impl<'a> Shot<'a> {
     fn say_drawn(&mut self) {
         println!("drew {} chunks, {:.2} M triangles; {} chunks hidden behind nearer ones, and {} trees", self.drawn.chunks, self.drawn.triangles as f64 / 1e6, self.drawn.hidden, self.drawn.trees_hidden);
         if let Some(forest) = &self.game.forest {
-            let ((things, triangles, bytes), (baked, land)) = (self.drawn.lumber, self.game.lumber.count());
+            let ((things, triangles, bytes), (baked, land)) = (self.drawn.lumber, self.game.cut_trees.count());
             println!("cut trees: {baked} stumps and pieces baked and {land} the land's, {things} drawn, {:.2} M triangles; {:.0} MB of their meshes on the graphics card", triangles as f64 / 1e6, bytes as f64 / 1e6);
             println!("baked trees: {} drawn as meshes and {} as far pictures, {:.0} MB of their meshes on the graphics card and {:.0} MB of pictures, {:.2} ms a frame of the processor's for them; {:.0} MB of their grids read for the land's octrees", self.drawn.trees, self.drawn.far, forest.bytes as f64 / 1e6, (bake::count() * bake::FAR_BYTES) as f64 / 1e6, forest.took, bake::grids_read() as f64 / 1e6);
             let (kept, frame) = self.r.tree_bytes();
