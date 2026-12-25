@@ -347,7 +347,10 @@ fn ground_colour(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f
     var c = albedo(m);
     // Fine grain fades out with distance so far land doesn't shimmer.
     let fade = clamp(1.0 - far / 3000.0, 0.0, 1.0);
-    let fine = vnoise(base, local, 8) - 0.5;
+    var fine = 0.0;
+    if (fade > 0.0) {
+        fine = vnoise(base, local, 8) - 0.5;
+    }
     let mid = vnoise(base, local, 64) - 0.5;
     let big = vnoise(base, local, 512) - 0.5;
     if (m == 1u) {
@@ -363,10 +366,15 @@ fn ground_colour(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f
         // up close. As a wide, smooth fade the moss was a green haze on the
         // stone, out of focus beside the stone's own sharp detail.)
         let near = clamp(1.5 - far / 1500.0, 0.0, 1.0);
-        let cushion = big + 0.6 * mid + ((vnoise(base, local, 6) - 0.5) * 0.10 + (vnoise(base, local, 2) - 0.5) * 0.05) * near;
+        var cushion = big + 0.6 * mid;
+        if (near > 0.0) {
+            cushion += ((vnoise(base, local, 6) - 0.5) * 0.10 + (vnoise(base, local, 2) - 0.5) * 0.05) * near;
+        }
         let moss = smoothstep(0.45, 0.85, n.y) * smoothstep(mix(0.08, 0.17, near), mix(0.30, 0.21, near), cushion) * clamp(1.5 - far / 20000.0, 0.0, 1.0);
         // (Tufted: lighter and darker by the same fine noise.)
-        c = mix(c, vec3<f32>(0.17, 0.25, 0.06) * (0.8 + 0.4 * vnoise(base, local, 3)), moss * 0.8);
+        if (moss > 0.0) {
+            c = mix(c, vec3<f32>(0.17, 0.25, 0.06) * (0.8 + 0.4 * vnoise(base, local, 3)), moss * 0.8);
+        }
         // (Its beds carry the tone: little of the general mottling on top.)
         return c * (1.0 + fine * 0.18 * fade + mid * 0.10 + big * 0.10);
     }
