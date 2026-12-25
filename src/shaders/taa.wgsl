@@ -13,7 +13,7 @@ struct Taa {
     forward: vec4<f32>,      // the way a pixel looks: forward + right * x + up * y, x and y from -1 to 1 across the picture; w: how many frames the last picture is made of
     right: vec4<f32>,
     up: vec4<f32>,
-    moving: array<vec4<f32>, BODIES>,   // round each piece of a cut tree on its way down (fall.rs): xyz its middle from the camera (cm), w how far it reaches (0: none)
+    moving: array<vec4<f32>, BODIES>,   // round each piece of a cut tree on its way down (falling.rs): xyz its middle from the camera (cm), w how far it reaches (0: none)
     sun: vec4<f32>,          // xyz: toward the sun; w: 0 if nothing moves
     was: array<mat4x4<f32>, BODIES>,    // what takes a place on each of those pieces to where it was in the last picture, both from the camera as it then was
 };

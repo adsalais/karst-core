@@ -6,8 +6,8 @@
 //! else (`cells`). And the leaf cards, which are triangles from the
 //! start (`with_cards`).
 
-use crate::octree::{Cell, Tree};
-use crate::rings::CHUNK;
+use crate::world::octree::{Cell, Tree};
+use crate::world::rings::CHUNK;
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 
@@ -188,10 +188,10 @@ fn gather(from: &[Taken], last: u32, leaves: bool, far: bool) -> (Vec<u32>, bool
     let (mut out, mut foliage, mut land) = (Vec::new(), false, far);
     for (tree, lo, hi, moved) in from {
         tree.cells(*lo, *hi, &mut |at, cell| {
-            if !leaves && crate::terrain::foliage(cell.material) {
+            if !leaves && crate::world::terrain::foliage(cell.material) {
                 return;
             }
-            foliage |= crate::terrain::foliage(cell.material);
+            foliage |= crate::world::terrain::foliage(cell.material);
             let at: [u32; 3] = std::array::from_fn(|axis| (at[axis] as i32 + moved[axis]) as u32);
             let (pos, normal) = vertex(&cell);
             let (p, n8) = ((pos.clamp(Vec3::ZERO, Vec3::ONE) * 255.0).round(), (normal * 127.0).round());
@@ -200,7 +200,7 @@ fn gather(from: &[Taken], last: u32, leaves: bool, far: bool) -> (Vec<u32>, bool
             let (own, edge) = (at.iter().all(|&c| c > 0), (0..3).any(|axis| at[axis] == 0 || at[axis] == last));
             out.push(at[0] | at[1] << 7 | at[2] << 14 | inside << 21 | (own as u32) << 25 | (edge as u32) << 26);
             out.push(p.x as u32 | (p.y as u32) << 8 | (p.z as u32) << 16 | (cell.axis as u32) << 24);
-            land &= cell.material == crate::terrain::LAND;
+            land &= cell.material == crate::world::terrain::LAND;
             out.push(bytemuck::cast([n8.x as i8, n8.y as i8, n8.z as i8, cell.material as i8]));
         });
     }
@@ -291,7 +291,7 @@ pub const COARSER: usize = 2;
 /// How many rings coarser than ring `l` the cells are that its surface
 /// is made from: `COARSER`, or as many as there are rings after it.
 pub fn coarser(l: usize) -> usize {
-    COARSER.min(crate::rings::RINGS - 1 - l)
+    COARSER.min(crate::world::rings::RINGS - 1 - l)
 }
 
 /// Whether the surface of ring `l` is made from a coarser ring's cells, not from its own.
@@ -322,12 +322,12 @@ pub fn wooded(l: usize) -> bool {
 /// With them, the ground had a hole wherever a mass shared a cell
 /// with it.
 pub fn bare(l: usize) -> bool {
-    (crate::rings::cell(l) as f32) < crate::trees::FOLIAGE_CELL && meshed(l) as f32 >= crate::trees::FOLIAGE_CELL
+    (crate::world::rings::cell(l) as f32) < crate::trees::FOLIAGE_CELL && meshed(l) as f32 >= crate::trees::FOLIAGE_CELL
 }
 
 /// How wide the cells are that the surface of ring `l` is made from (cm): its own, or a coarser ring's.
 pub fn meshed(l: usize) -> i32 {
-    crate::rings::cell(l + coarser(l))
+    crate::world::rings::cell(l + coarser(l))
 }
 
 /// Gives each of `cells`, cells of the next ring (`gather`), the mean

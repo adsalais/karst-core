@@ -1,0 +1,13 @@
+//! The world: how the land is made (terrain.rs), what has been changed of
+//! it (edits.rs, shapes.rs), and the octrees it is written into
+//! (land.rs, octree.rs), chunk by chunk and ring by ring round the camera
+//! (rings.rs, stream.rs).
+
+pub mod edits;
+pub mod ground;
+pub mod land;
+pub mod octree;
+pub mod rings;
+pub mod shapes;
+pub mod stream;
+pub mod terrain;

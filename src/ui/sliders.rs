@@ -3,8 +3,11 @@
 //! says under its track and where its ticks are, how it is drawn (as
 //! marks: title.rs), and where the mouse is on it.
 
-use crate::title::{FILL, SHADE, Sheet, dot, in_dots, wide};
-use crate::{gpu, rings, sky, weather};
+use crate::ui::title::{FILL, SHADE, Sheet, dot, in_dots, wide};
+use crate::gpu;
+use crate::world::rings;
+use crate::sky;
+use crate::sky::weather;
 
 /// What there is a slider for: the time of day, by minutes, the date, by
 /// days (30 to a month), the weather from clear to storm, the temperature
@@ -162,9 +165,9 @@ pub fn draw(on: &mut Sheet, size: (u32, u32), sliders: &[(Slider, f32)], now: No
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hud::glyph;
-    use crate::title::{LETTERS, MARKS_MOST, GLYPHS_MOST};
-    use crate::weather::Weather;
+    use crate::ui::hud::glyph;
+    use crate::ui::title::{LETTERS, MARKS_MOST, GLYPHS_MOST};
+    use crate::sky::weather::Weather;
 
     const ALL: [Slider; 9] = [Slider::Time, Slider::Date, Slider::Weather, Slider::Temp, Slider::Detail, Slider::Shadows, Slider::Snow, Slider::Seed, Slider::Age];
     const SIZES: [(u32, u32); 6] = [(640, 360), (1280, 720), (1920, 1080), (2560, 1440), (1000, 1000), (3440, 1440)];

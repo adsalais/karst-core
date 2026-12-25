@@ -10,9 +10,10 @@
 //! There is no tool yet to make one by hand: `arch` is here to try the
 //! store on.
 
-use crate::octree::{self, POINTS, UNIT, Voxels};
-use crate::rings::{self, RINGS};
-use crate::{compact, store};
+use crate::world::octree::{self, POINTS, UNIT, Voxels};
+use crate::world::rings::{self, RINGS};
+use crate::store::chunk_bytes;
+use crate::store;
 use glam::{DVec3, IVec3};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -64,7 +65,7 @@ pub fn keep(distance: impl Fn(DVec3) -> f32 + Sync, lo: IVec3, hi: IVec3, materi
                                 if matches!(voxels, Voxels::Empty) {
                                     continue;
                                 }
-                                let kept = compact::encode(&voxels);
+                                let kept = chunk_bytes::encode(&voxels);
                                 chunks.fetch_add(1, Ordering::Relaxed);
                                 bytes.fetch_add(kept.len(), Ordering::Relaxed);
                                 store::keep_shape(id, l, cx, cy, cz, kept);
@@ -84,7 +85,7 @@ pub fn holds(p: IVec3) -> bool {
     store::shapes_reaching(p, p).into_iter().any(|shape| {
         let (l, size) = (shape.finest as usize, rings::chunk_size(shape.finest as usize));
         let chunk = p.div_euclid(IVec3::splat(size));
-        let kept = store::shape(shape.id, l, chunk.x, chunk.y, chunk.z).map(|bytes| compact::decode(&bytes));
+        let kept = store::shape(shape.id, l, chunk.x, chunk.y, chunk.z).map(|bytes| chunk_bytes::decode(&bytes));
         kept.is_some_and(|voxels| voxels.distance((p - chunk * size).as_vec3() / rings::cell(l) as f32) < 0.0)
     })
 }
@@ -102,14 +103,14 @@ fn ring(p: DVec3, middle: DVec3, span: f32) -> f32 {
 pub fn arch(x: f64, y: f64, z: f64, span: f32, finest: usize) -> (usize, usize) {
     let (middle, thick) = (DVec3::new(x, y, z), span / 10.0);
     let reach = IVec3::new((span / 2.0 + thick) as i32 + 1, (span / 2.0 + thick) as i32 + 1, thick as i32 + 1);
-    keep(|p| ring(p, middle, span), middle.as_ivec3() - reach, middle.as_ivec3() + reach, crate::terrain::ROCK, 2.0 * thick, finest)
+    keep(|p| ring(p, middle, span), middle.as_ivec3() - reach, middle.as_ivec3() + reach, crate::world::terrain::ROCK, 2.0 * thick, finest)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::land::Column;
-    use crate::terrain;
+    use crate::world::land::Column;
+    use crate::world::terrain;
 
     /// A shape kept in the world's store is in the land that is made
     /// after: at the level it is kept from, at a coarser one, and at

@@ -1,4 +1,4 @@
-//! The frame's baked trees chosen on the graphics card (choose.wgsl),
+//! The frame's baked trees chosen on the graphics card (tree_culling.wgsl),
 //! and what it draws them from: each plant's place, the levels of the
 //! trees as meshes, and the lists the mesh pass is drawn by.
 //!
@@ -22,9 +22,9 @@
 //! graphics card 0.03 to 0.05 ms at 1920 x 1080 in the views tried, the
 //! mesh pass the same within 0.02 ms.)
 
-use crate::bake::LEVELS;
+use crate::trees::bake::LEVELS;
 use crate::gpu::enough;
-use crate::stream::Space;
+use crate::world::stream::Space;
 use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -36,10 +36,10 @@ pub const MESH_BITS: u32 = 19;
 
 /// How many levels of baked trees there are, each a mesh (`bake::count` times `LEVELS`; the shader's TREE_MESHES).
 pub fn meshes() -> usize {
-    crate::bake::count() * LEVELS
+    crate::trees::bake::count() * LEVELS
 }
 
-/// A baked tree as the shader is told of it (`Head` in choose.wgsl).
+/// A baked tree as the shader is told of it (`Head` in tree_culling.wgsl).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct TreeHead {
@@ -50,7 +50,7 @@ pub struct TreeHead {
     pub pad: [u32; 3],
 }
 
-/// What the passes are told of the frame (`Frame` in choose.wgsl).
+/// What the passes are told of the frame (`Frame` in tree_culling.wgsl).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Default)]
 pub struct Frame {
@@ -63,7 +63,7 @@ pub struct Frame {
     pub reach: [f32; 12],
 }
 
-/// The grid of the farthest things seen, a frame or more before, and the camera it was seen with (`Hidden` in choose.wgsl; occlusion.rs).
+/// The grid of the farthest things seen, a frame or more before, and the camera it was seen with (`Hidden` in tree_culling.wgsl; occlusion.rs).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Default)]
 pub struct Hidden {
@@ -79,7 +79,7 @@ pub struct Hidden {
     pub dims: [u32; 4],
 }
 
-/// A square's plants to go through (`Job` in choose.wgsl).
+/// A square's plants to go through (`Job` in tree_culling.wgsl).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct Job {
@@ -103,7 +103,7 @@ pub struct Report {
 
 /// What a round of the trees drawn as meshes has of its own: the grid
 /// it tests them against (`Hidden`), what it counted (`Tally` in
-/// choose.wgsl), the trees and the draws; and the bind groups over them.
+/// tree_culling.wgsl), the trees and the draws; and the bind groups over them.
 /// The first round is drawn first in the mesh pass; the second
 /// (`Chooser::encode_late`) is the trees the first left out as hidden
 /// behind what the last frame saw, that this one has not hidden after all.
@@ -196,7 +196,7 @@ pub struct Chooser {
     firsts: wgpu::ComputePipeline,
     place: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
-    /// The squares' plants (`Plant`, 32 bytes each), and of each the level it was last drawn at (choose.wgsl, `state`).
+    /// The squares' plants (`Plant`, 32 bytes each), and of each the level it was last drawn at (tree_culling.wgsl, `state`).
     plants: Pool,
     state: wgpu::Buffer,
     /// The trees' levels as meshes: the vertices of each part (wood, leaf cards, masses), and the indices of all.
@@ -244,7 +244,7 @@ fn tally_far() -> u64 {
 impl Chooser {
     /// `lacks`: what of `gpu::DRAW_FEATURES` the graphics card lacks.
     pub fn new(device: &wgpu::Device, numbers: &str, lacks: wgpu::Features) -> Chooser {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("choose"), source: wgpu::ShaderSource::Wgsl((numbers.to_string() + include_str!("shaders/choose.wgsl") + include_str!("shaders/hidden.wgsl")).into()) });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("choose"), source: wgpu::ShaderSource::Wgsl((numbers.to_string() + include_str!("../shaders/tree_culling.wgsl") + include_str!("../shaders/hidden.wgsl")).into()) });
         let entry = |binding: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None }, count: None };
         let read = wgpu::BufferBindingType::Storage { read_only: true };
         let write = wgpu::BufferBindingType::Storage { read_only: false };
@@ -284,12 +284,12 @@ impl Chooser {
             plants: Pool::new(device, "plants", PLANT, 1 << 15, U::STORAGE | U::VERTEX),
             state: buffer("plants' levels", (1 << 20) / PLANT as u64 * 4, U::STORAGE | U::COPY_SRC),
             vertices: [
-                Pool::new(device, "trees' wood", size_of::<crate::bake::WoodVertex>() as u32, 1 << 14, vertex),
-                Pool::new(device, "trees' leaf cards", size_of::<crate::mesh::Vertex>() as u32, 1 << 14, vertex),
-                Pool::new(device, "trees' masses", size_of::<crate::mesh::Vertex>() as u32, 1 << 14, vertex),
+                Pool::new(device, "trees' wood", size_of::<crate::trees::bake::WoodVertex>() as u32, 1 << 14, vertex),
+                Pool::new(device, "trees' leaf cards", size_of::<crate::gpu::mesh::Vertex>() as u32, 1 << 14, vertex),
+                Pool::new(device, "trees' masses", size_of::<crate::gpu::mesh::Vertex>() as u32, 1 << 14, vertex),
             ],
             indices: Pool::new(device, "trees' indices", 4, 1 << 16, U::INDEX),
-            heads: buffer("trees", crate::bake::count() as u64 * size_of::<TreeHead>() as u64, U::STORAGE),
+            heads: buffer("trees", crate::trees::bake::count() as u64 * size_of::<TreeHead>() as u64, U::STORAGE),
             table: buffer("trees' levels", n * 64, U::STORAGE),
             frame: buffer("trees' frame", size_of::<Frame>() as u64, U::UNIFORM),
             tiles: buffer("no grid", 16, U::STORAGE),
@@ -354,7 +354,7 @@ impl Chooser {
             if idx.is_empty() {
                 continue;
             }
-            let stride = if k == 0 { size_of::<crate::bake::WoodVertex>() } else { size_of::<crate::mesh::Vertex>() } as u32;
+            let stride = if k == 0 { size_of::<crate::trees::bake::WoodVertex>() } else { size_of::<crate::gpu::mesh::Vertex>() } as u32;
             assert!((verts.len() as u32 / stride) < 1 << MESH_BITS, "a tree's mesh of more vertices than MESH_BITS hold");
             let (vertices_at, grew) = self.vertices[k].take(device, queue, verts.len() as u32);
             let (indices_at, _) = self.indices.take(device, queue, idx.len() as u32);
@@ -550,7 +550,7 @@ impl Chooser {
             for (k, pipeline) in pipelines.into_iter().enumerate() {
                 pass.set_pipeline(pipeline);
                 // Without the first of an indirect draw's instances, a draw's base vertex is its mesh, over the vertex in it
-                // (choose.wgsl, `firsts_of`), and the shader reads the vertex and where the tree stands (`vs_pulled_cards` in mesh.wgsl).
+                // (tree_culling.wgsl, `firsts_of`), and the shader reads the vertex and where the tree stands (`vs_pulled_cards` in mesh.wgsl).
                 match &round.pulled_bind {
                     Some(binds) => pass.set_bind_group(1, &binds[k], &[]),
                     None => pass.set_vertex_buffer(0, self.vertices[k].buffer.slice(..)),

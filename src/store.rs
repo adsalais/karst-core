@@ -39,7 +39,9 @@
 //! All of it is compressed (lz4), each block or each large value by
 //! itself.
 
-use crate::edits::{Edit, Shape};
+pub mod chunk_bytes;
+
+use crate::world::edits::{Edit, Shape};
 use crate::trees::{Planted, Species};
 use std::collections::HashMap;
 use fjall::{CompressionType, Database, Keyspace, KeyspaceCreateOptions, KvSeparationOptions, PersistMode, Slice, config::CompressionPolicy};
@@ -92,7 +94,7 @@ enum Write {
     Planted(u64, Planted),
     /// A tree that was cut (felled.rs): under its square and its foot, as that one writes it.
     Cut([u8; 24], Vec<u8>),
-    /// What was baked of what is left of a cut tree (lumber.rs), of one level, or (none) no longer kept.
+    /// What was baked of what is left of a cut tree (cut_trees.rs), of one level, or (none) no longer kept.
     CutMesh([u8; 9], Option<Vec<u8>>),
     /// (And says when it is done.)
     Erase(Sender<()>),
@@ -484,7 +486,7 @@ pub fn shape_chunks(id: u32, l: usize, cx: i32, cz: i32) -> Vec<i32> {
     world.shapes.prefix(&shape_key(id, l, cx, 0, cz)[..13]).filter_map(|kept| kept.key().ok()).filter_map(|key| Some((u32::from_be_bytes(key.get(13..17)?.try_into().ok()?) ^ 1 << 31) as i32)).collect()
 }
 
-/// A chunk of a shape of the world's, as `compact::encode` wrote it.
+/// A chunk of a shape of the world's, as `chunk_bytes::encode` wrote it.
 pub fn shape(id: u32, l: usize, cx: i32, cy: i32, cz: i32) -> Option<Vec<u8>> {
     Some(WORLD.get()?.shapes.get(shape_key(id, l, cx, cy, cz)).ok()??.to_vec())
 }

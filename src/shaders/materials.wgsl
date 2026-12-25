@@ -1,6 +1,6 @@
 // What the land looks like finer than its cells: the colour of each ground
 // from where it is in the world, small relief that tilts the normal, and
-// detail read from three small textures (detail.rs). From Karst's
+// detail read from three small textures (detail_textures.rs). From Karst's
 // materials.wgsl and composite.wgsl. Nothing here is traced or stored: it
 // is worked out for the pixel from the place the mesh pass drew.
 // (rays.wgsl comes before this file, light.wgsl after.)

@@ -116,7 +116,7 @@ pub struct DepthReduce {
     /// The buffer this frame was captured into, until the frame is submitted.
     pending: Cell<Option<usize>>,
     size: (u32, u32),
-    /// The camera the grid on the graphics card was last made with (the trees are tested against it there: choose.rs).
+    /// The camera the grid on the graphics card was last made with (the trees are tested against it there: tree_culling.rs).
     last: Cell<Option<Seen>>,
     /// The chunks left out at first, tested again (`again`): the pass, and what it is told of the grid.
     again: wgpu::ComputePipeline,
@@ -127,7 +127,7 @@ pub struct DepthReduce {
 pub fn pipelines(device: &wgpu::Device) -> [wgpu::ComputePipeline; 2] {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("occlusion"),
-        source: wgpu::ShaderSource::Wgsl((format!("const TILE: u32 = {TILE}u;\n") + include_str!("shaders/occlusion.wgsl") + include_str!("shaders/hidden.wgsl")).into()),
+        source: wgpu::ShaderSource::Wgsl((format!("const TILE: u32 = {TILE}u;\n") + include_str!("../shaders/occlusion.wgsl") + include_str!("../shaders/hidden.wgsl")).into()),
     });
     crate::gpu::at_once(["reduce", "again"], |entry| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(entry), layout: None, module: &module, entry_point: Some(entry), compilation_options: Default::default(), cache: None }))
 }
@@ -139,7 +139,7 @@ impl DepthReduce {
         let uniform = buffer("occlusion view", 32, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
         let tiles = buffer("occlusion tiles", bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
         let read = [0, 1].map(|_| buffer("occlusion read", bytes, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST));
-        let again_told = buffer("chunks hidden, again", size_of::<crate::choose::Hidden>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+        let again_told = buffer("chunks hidden, again", size_of::<crate::gpu::tree_culling::Hidden>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("occlusion"),
             layout: &pipeline.get_bind_group_layout(0),
@@ -154,7 +154,7 @@ impl DepthReduce {
 
     /// Add the reducing pass for the frame being encoded (seen with `view`),
     /// and a copy to read back if a read-back buffer is free. (Each frame:
-    /// the trees are tested against it on the graphics card, choose.rs.)
+    /// the trees are tested against it on the graphics card, tree_culling.rs.)
     pub fn encode(&self, enc: &mut wgpu::CommandEncoder, queue: &wgpu::Queue, view: Seen) {
         let (w, h) = self.size;
         let (tw, th) = (w.div_ceil(TILE), h.div_ceil(TILE));
@@ -175,14 +175,14 @@ impl DepthReduce {
         self.pending.set(Some(i));
     }
 
-    /// The grid as the graphics card has it, and what the trees' shader is told of it for a camera now at `eye` (choose.rs).
-    pub fn on_the_card(&self, eye: DVec3) -> Option<(&wgpu::Buffer, crate::choose::Hidden)> {
+    /// The grid as the graphics card has it, and what the trees' shader is told of it for a camera now at `eye` (tree_culling.rs).
+    pub fn on_the_card(&self, eye: DVec3) -> Option<(&wgpu::Buffer, crate::gpu::tree_culling::Hidden)> {
         let (w, h) = self.size;
         let seen = self.last.get()?;
         let four = |v: Vec3, w: f32| [v.x, v.y, v.z, w];
         let from = (seen.pos - eye).as_vec3();
         // (The box tested is made larger by how far the camera has moved since, as in `Occluders::hides`.)
-        let told = crate::choose::Hidden { eye: four(from, from.length() + 2.0), fwd: four(seen.fwd, seen.tan_x), right: four(seen.right, seen.tan_y), up: four(seen.up, 1.0), dims: [w.div_ceil(TILE), h.div_ceil(TILE), w, h] };
+        let told = crate::gpu::tree_culling::Hidden { eye: four(from, from.length() + 2.0), fwd: four(seen.fwd, seen.tan_x), right: four(seen.right, seen.tan_y), up: four(seen.up, 1.0), dims: [w.div_ceil(TILE), h.div_ceil(TILE), w, h] };
         Some((&self.tiles, told))
     }
 

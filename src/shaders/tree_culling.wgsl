@@ -64,7 +64,7 @@ struct MeshInfo {
     parts: array<vec4<u32>, 3>,
 };
 
-// What a round counted (`Round` in choose.rs), the first's read back by the program: how many trees stand as each mesh, which meshes were wanted,
+// What a round counted (`Round` in tree_culling.rs), the first's read back by the program: how many trees stand as each mesh, which meshes were wanted,
 // the draw of the far pictures (four corners, how many), how many trees the first round left out as hidden, and how many of them the second drew.
 struct Tally {
     counts: array<atomic<u32>, TREE_MESHES>,

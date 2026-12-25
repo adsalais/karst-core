@@ -20,14 +20,14 @@
 //!
 //! A hole in a thing gives it back to the land: it is drawn here until
 //! the land has it, but where that shows its new chunks first
-//! (`Streamer::first`), as a baked tree that is dug into (fall.rs).
+//! (`Streamer::first`), as a baked tree that is dug into (falling.rs).
 
-use crate::bake::{self, Meshes};
-use crate::fall::{self, Places};
-use crate::felled::{self, Pose, Thing};
+use crate::trees::bake::{self, Meshes};
+use crate::trees::falling::{self, Places};
+use crate::trees::felled::{self, Pose, Thing};
 use crate::gpu::{Lumber as Drawing, Renderer};
 use crate::store;
-use crate::stream::Streamer;
+use crate::world::stream::Streamer;
 use crate::trees::{self, Skeleton};
 use glam::{DVec3, Vec3};
 use std::collections::{HashMap, HashSet};
@@ -71,7 +71,7 @@ impl About {
     pub fn new(grown: &Skeleton, lying: &Skeleton, foot: DVec3) -> About {
         let (lo, hi) = felled::reach(grown);
         let size = bake::size([lo.abs().max(hi.abs()).x.max(lo.abs().max(hi.abs()).z), hi.y - lo.y]);
-        About { middle: (lo + hi) * 0.5, reach: ((hi - lo) * 0.5).length() + trees::CARD_OUT, height: grown.height, last: bake::last_of(grown), size, places: fall::places(lying, foot) }
+        About { middle: (lo + hi) * 0.5, reach: ((hi - lo) * 0.5).length() + trees::CARD_OUT, height: grown.height, last: bake::last_of(grown), size, places: falling::places(lying, foot) }
     }
 }
 
@@ -140,7 +140,7 @@ impl Default for Lumber {
         let asked = Arc::new(Mutex::new(asked));
         for _ in 0..HANDS {
             let (asked, tell) = (asked.clone(), tell.clone());
-            fall::start("cut wood", move || {
+            falling::start("cut wood", move || {
                 loop {
                     let Ok(ask) = ({ asked.lock().unwrap().recv() }) else { return };
                     if tell.send(answer(ask)).is_err() {
@@ -215,12 +215,12 @@ impl Item {
         Item { thing, stamp, about: None, levels: HashMap::new(), asked: HashSet::new(), stage, far: false, holds: false }
     }
 
-    /// How far `eye` is from it, as a tree's level goes by (`fall::level_at`), and that level: none if it is too small there to be drawn.
+    /// How far `eye` is from it, as a tree's level goes by (`falling::level_at`), and that level: none if it is too small there to be drawn.
     fn level(&self, eye: DVec3, pixel: f64) -> Option<usize> {
         let about = self.about.as_ref()?;
         let (at, top) = self.stands(about);
         let far = eye.distance(at + (self.thing.pose.rot * (about.middle)).as_dvec3());
-        (about.size as f64 > far * pixel * bake::GONE_PIXELS as f64).then(|| fall::level_at(eye, at, top).min(about.last))
+        (about.size as f64 > far * pixel * bake::GONE_PIXELS as f64).then(|| falling::level_at(eye, at, top).min(about.last))
     }
 
     /// Where its tree's foot has got to, and its top from there.
@@ -293,7 +293,7 @@ impl Lumber {
             }
             (1..=bake::LEVELS).for_each(|l| store::keep_cut_mesh(item.stamp, l, None));
             if let Some(about) = item.about.as_ref().filter(|_| !ready) {
-                fall::remake(st, &about.places);
+                falling::remake(st, &about.places);
             }
             // (Not drawn yet: it goes without having been.)
             item.stage = Stage::Leaving(if matches!(item.stage, Stage::Shown) { st.firsts().0 } else { u64::MAX });
@@ -375,7 +375,7 @@ impl Lumber {
             if let Some(thing) = next.map(|next| self.land.remove(next)) {
                 self.baking.insert(thing.shape);
                 let tell = self.tell.clone();
-                fall::start("a cut tree being baked", move || {
+                falling::start("a cut tree being baked", move || {
                     let _ = tell.send(bake_one(thing));
                 });
             }
@@ -487,7 +487,7 @@ fn swap(item: &mut Item, st: &mut Streamer) {
     }
     item.thing.baked = item.stamp;
     if let Some(about) = &item.about {
-        fall::remake(st, &about.places);
+        falling::remake(st, &about.places);
     }
     item.stage = Stage::Swapping;
 }

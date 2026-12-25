@@ -7,9 +7,9 @@
 //! of the same places (`Title::at`, `Title::track`). The game's sliders
 //! are such marks too (sliders.rs).
 
-use crate::hud::glyph;
-use crate::rings;
-use crate::sliders::{self, Slider, Track};
+use crate::ui::hud::glyph;
+use crate::world::rings;
+use crate::ui::sliders::{self, Slider, Track};
 use bytemuck::{Pod, Zeroable};
 
 const NAME: &str = "KARST-CORE";
@@ -249,7 +249,7 @@ pub fn marks(size: (u32, u32), title: &Title, loading: &Loading, along: &dyn Fn(
     let mut on = Sheet::new(size, loading.veil);
     on.centred(6, 1.0, (0, top), NAME);
     // (Its K a wider one: so large, the font's could be read as an H.)
-    on.glyphs[0] = crate::hud::BIG_K;
+    on.glyphs[0] = crate::ui::hud::BIG_K;
     match title.page {
         Page::Start => {}
         Page::Erase => {

@@ -58,7 +58,7 @@ struct Globals {
     before: mat4x4<f32>,
     moved: vec4<f32>,
     // How each piece of a cut tree on its way down is turned about the
-    // foot of the tree it grew on (fall.rs, `turned` in mesh.wgsl).
+    // foot of the tree it grew on (falling.rs, `turned` in mesh.wgsl).
     // And after those, the pieces that lie nearest: `framed` below.
     frames: array<Frame, BODIES + LYING>,
     // The box in which the land already shows what a hole left of a tree, from the camera (cm): `fs_loose` in mesh.wgsl. w of the first: how much lower along each axis the surface of its chunks may lie.

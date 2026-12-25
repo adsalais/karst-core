@@ -81,10 +81,10 @@ var<private> lumber_turn: vec4<f32>;
 // A baked tree stands any of four ways (`trees::turned`, the same):
 // `turn` quarters of a turn about the upright through its foot. (A
 // chunk of the land is not turned: 0.) A piece of a cut tree on its way
-// down (fall.rs) is turned by its pose: `turn` 4 and up, the pose of
+// down (falling.rs) is turned by its pose: `turn` 4 and up, the pose of
 // `Globals.frames` 4 under it, and BODIES more for one drawn only
 // inside the box `first_lo` to `first_hi`, twice that outside it (`fs_loose`).
-// What is left of a cut tree and lies (lumber.rs) has LUMBER there and
+// What is left of a cut tree and lies (cut_trees.rs) has LUMBER there and
 // more, and its own turn beside it: `lumber_turn`, for as long as one vertex is worked out.
 fn turned(p: vec3<f32>, turn: f32) -> vec3<f32> {
     if (turn == 0.0) {
@@ -370,12 +370,12 @@ fn vertex_out(v: VIn) -> VOut {
 }
 
 // The baked trees' meshes where the graphics card cannot start an
-// indirect draw at any but the first instance (`TREES_PULLED`; choose.rs,
+// indirect draw at any but the first instance (`TREES_PULLED`; tree_culling.rs,
 // `Chooser::draw`): a draw's base vertex is its mesh, MESH_BITS up, over
 // the vertex in it, and the shader reads the vertex, and where the tree
 // stands, itself. `pulled_meshes`: of each mesh four, whether it is
 // there, then of each part how many indices, the first, and the first
-// vertex (`MeshInfo` in choose.wgsl); `pulled_firsts`: where each mesh's
+// vertex (`MeshInfo` in tree_culling.wgsl); `pulled_firsts`: where each mesh's
 // trees begin among the frame's.
 @group(1) @binding(4) var<storage, read> pulled_vertices: array<u32>;
 @group(1) @binding(5) var<storage, read> pulled_trees: array<vec4<f32>>;
@@ -475,7 +475,7 @@ fn fs(v: VOut) -> Drawn {
     return seen(v);
 }
 
-// A tree, or a piece of one, that is drawn apart from the land (fall.rs):
+// A tree, or a piece of one, that is drawn apart from the land (falling.rs):
 // while the land has only the chunks round a hole as the hole left them,
 // a piece that came away is drawn in their box alone, and a tree that is
 // becoming the land's own everywhere else.

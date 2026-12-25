@@ -43,8 +43,8 @@
 //! where the tree stands (`Column::grids`, `Grids`), and works out no
 //! distance to it.
 
-use crate::mesh::Vertex;
-use crate::rings::{self, CHUNK};
+use crate::gpu::mesh::Vertex;
+use crate::world::rings::{self, CHUNK};
 use crate::trees::{self, Skeleton, Species};
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Vec3};
@@ -176,7 +176,7 @@ pub struct Grid {
 /// well inside the wood, nothing: every point of it is solid.
 ///
 /// (First the chunks of the tree were kept, as the land keeps its own
-/// on disk, compact.rs, and a grid's rows made from them the first time
+/// on disk, chunk_bytes.rs, and a grid's rows made from them the first time
 /// a chunk of land wanted it: of 58 s that the threads spent writing
 /// the land's voxels in a load, 20 were spent on that, 6 making rows
 /// and 14 waiting for another thread to have made them. And before,
@@ -262,8 +262,8 @@ impl Rows {
 /// The rows of a tree at one level, from the chunks the tree was
 /// written in, and the box of its surface (`lo`, `hi`: lattice points,
 /// the last counted in).
-fn rows_of(lo: glam::IVec3, hi: glam::IVec3, chunks: &[([i32; 3], crate::octree::Voxels)]) -> Rows {
-    use crate::octree::{POINTS, UNIT, at};
+fn rows_of(lo: glam::IVec3, hi: glam::IVec3, chunks: &[([i32; 3], crate::world::octree::Voxels)]) -> Rows {
+    use crate::world::octree::{POINTS, UNIT, at};
     // Every point of every chunk that is not plain air, with its row and its place along it; then in order.
     // (A point on the side of two chunks is in both, or in the one that has anything: the nearer to the tree is kept.)
     let wide = hi - lo + 1;
@@ -390,7 +390,7 @@ impl Grid {
     /// and what the tree is made of there.
     pub fn within(&self, lo: glam::IVec3, hi: glam::IVec3, found: &mut impl FnMut(glam::IVec3, &[i16], &[[u8; 2]])) {
         // (What is given of a stretch that is all solid: as many points at a time as a chunk is wide.)
-        const INSIDE: ([i16; crate::octree::POINTS], [[u8; 2]; crate::octree::POINTS]) = ([-(crate::octree::UNIT as i16); crate::octree::POINTS], [[0; 2]; crate::octree::POINTS]);
+        const INSIDE: ([i16; crate::world::octree::POINTS], [[u8; 2]; crate::world::octree::POINTS]) = ([-(crate::world::octree::UNIT as i16); crate::world::octree::POINTS], [[0; 2]; crate::world::octree::POINTS]);
         let (lo, hi) = (lo.max(self.lo), hi.min(self.hi));
         if lo.cmpgt(hi).any() {
             return;
@@ -576,7 +576,7 @@ fn tubes(tree: &Skeleton, l: usize) -> (Vec<WoodVertex>, Vec<u32>) {
 fn cards(tree: &Skeleton, l: usize) -> (Vec<Vertex>, Vec<u32>) {
     let s = rings::cell(l) as f32;
     let cards: Vec<trees::Card> = tree.cards().iter().filter_map(|c| c.in_ring(s)).map(|c| trees::Card { foot: c.foot / s, along: c.along / s, across: c.across / s, ..c }).collect();
-    let mesh = crate::mesh::with_cards(&cards, s, Default::default());
+    let mesh = crate::gpu::mesh::with_cards(&cards, s, Default::default());
     (mesh.verts, mesh.idx)
 }
 
@@ -620,7 +620,7 @@ const CARVED_ERROR: f32 = 0.1;
 fn carved(tree: &Skeleton, l: usize, simpler: bool) -> (Vec<WoodVertex>, Vec<u32>) {
     const UNDER: f32 = 20.0;
     let Some(cut) = tree.cut_parts().map(Arc::new) else { return Default::default() };
-    let ((lo, hi), out) = (crate::felled::reach(&cut), 2.0 * rings::cell(l) as f32);
+    let ((lo, hi), out) = (crate::trees::felled::reach(&cut), 2.0 * rings::cell(l) as f32);
     let surface = surface(&cut, l, lo - out, hi + out, true);
     let (kept, idx) = if simpler {
         let mut simpler = Simpler::new(&surface);
@@ -645,13 +645,13 @@ fn surface(tree: &Arc<Skeleton>, l: usize, lo: Vec3, hi: Vec3, wood: bool) -> Su
     let mut cells: Vec<([i32; 3], u8)> = Vec::new();
     let mut vertex: HashMap<[i32; 3], u32> = HashMap::new();
     for (cx, cz) in columns(l, lo, hi) {
-        let column = crate::land::Column::alone(l, cx, cz, tree, wood, !wood);
+        let column = crate::world::land::Column::alone(l, cx, cz, tree, wood, !wood);
         for cy in column.chunks() {
             let voxels = column.voxels(cy);
             let Some(octree) = voxels.tree() else { continue };
             octree.cells([0; 3], [CHUNK as usize - 1; 3], &mut |at, cell| {
                 let place = [cx * CHUNK + at[0] as i32, cy * CHUNK + at[1] as i32, cz * CHUNK + at[2] as i32];
-                let (within, normal) = crate::mesh::vertex(&cell);
+                let (within, normal) = crate::gpu::mesh::vertex(&cell);
                 let inside = [0, 1, 2, 4].iter().enumerate().fold(0, |bits, (i, &c)| bits | ((cell.corners[c] < 0.0) as u8) << i);
                 vertex.insert(place, cells.len() as u32);
                 cells.push((place, inside));
@@ -891,7 +891,7 @@ fn far(tree: &Skeleton, reach: [f32; 2], cards: &[trees::Card], pos: &[Vec3], no
     let pixel = size(reach) / FAR_PIXELS;
     // (The wood as `wood_out` in mesh.wgsl draws it there: how thick, or not at all. A bush's thin stems, each as thick as it is,
     // filled the texels at its foot together, and it stood on a dark trunk that its mesh had nothing of.)
-    let seen_as = |r: f32| r.max(WOOD_LEAST * pixel) * crate::terrain::smoothstep(WOOD_GONE.0, WOOD_GONE.1, r / pixel);
+    let seen_as = |r: f32| r.max(WOOD_LEAST * pixel) * crate::world::terrain::smoothstep(WOOD_GONE.0, WOOD_GONE.1, r / pixel);
     let mut sticks = tree.wood_on(0.0, Vec3::ZERO, |_, _| 0.0, 0, trees::Wood::Trunk, None);
     let bark = sticks.first().map_or(0, |w| w.bark);
     for w in &mut sticks {
@@ -1202,7 +1202,7 @@ pub fn meshes(tree: &Arc<Skeleton>, last: usize) -> (Vec<Meshes>, (Vec<Vec3>, Ve
 }
 
 /// The meshes of a tree that is not one of those baked (a piece of a
-/// cut one, fall.rs), for as far as it is a mesh: the levels 1 to
+/// cut one, falling.rs), for as far as it is a mesh: the levels 1 to
 /// `mesh_last`, or only those before its masses of foliage (`near`).
 /// Those are quickly made: 19 ms for the whole of an old oak, where
 /// its masses made simpler take 2.4 s more (measured on the oak of
@@ -1313,7 +1313,7 @@ fn bake(species: Species, seed: u32, stage: usize) -> Vec<(u8, Vec<u8>)> {
         }
         let (mut chunks, mut within) = (Vec::new(), (glam::IVec3::MAX, glam::IVec3::MIN));
         for (cx, cz) in columns(l, lo - 4.0 * s, hi + 4.0 * s) {
-            let column = crate::land::Column::alone(l, cx, cz, &tree, true, true);
+            let column = crate::world::land::Column::alone(l, cx, cz, &tree, true, true);
             for cy in column.chunks() {
                 let voxels = column.voxels(cy);
                 if let Some(octree) = voxels.tree() {
@@ -1342,7 +1342,15 @@ fn bake(species: Species, seed: u32, stage: usize) -> Vec<(u8, Vec<u8>)> {
 /// number to be changed by hand with the trees would be forgotten, and
 /// the trees drawn as they no longer are.)
 pub fn version() -> u64 {
-    let sources = [include_str!("bake.rs"), include_str!("trees.rs"), include_str!("land.rs"), include_str!("octree.rs"), include_str!("mesh.rs"), include_str!("rings.rs"), include_str!("terrain.rs")];
+    let sources = [
+        include_str!("bake.rs"),
+        include_str!("../trees.rs"),
+        include_str!("../world/land.rs"),
+        include_str!("../world/octree.rs"),
+        include_str!("../gpu/mesh.rs"),
+        include_str!("../world/rings.rs"),
+        include_str!("../world/terrain.rs"),
+    ];
     // (FNV-1a.)
     let bytes = sources.iter().flat_map(|source| source.bytes());
     bytes.fold(0xCBF2_9CE4_8422_2325, |sum, byte| (sum ^ byte as u64).wrapping_mul(0x0100_0000_01B3))
@@ -1430,7 +1438,7 @@ impl Making {
         if self.named.is_none_or(|(_, since)| since.elapsed() >= NAMED_FOR) && let Some(id) = self.trees.iter().rposition(|state| state.load(Ordering::Relaxed) == 1) {
             self.named = Some((id, std::time::Instant::now()));
         }
-        let tree = |(species, seed, stage): (Species, u32, usize)| format!("{} - VERSION {seed} - {}", crate::viewer::name_of(species), trees::STAGE_NAMES[stage]);
+        let tree = |(species, seed, stage): (Species, u32, usize)| format!("{} - VERSION {seed} - {}", crate::app::viewer::name_of(species), trees::STAGE_NAMES[stage]);
         let longest = (0..count()).map(|id| tree(tree_of(id)).len()).max().unwrap();
         format!("BUILDING THE WORLD: GENERATING {:longest$}", self.named.map_or(String::new(), |(id, _)| tree(tree_of(id))))
     }
@@ -1506,7 +1514,7 @@ mod tests {
         let tree = Arc::new(trees::grow(Species::Oak, 1, trees::STAGES[1]));
         let s = rings::cell(GRIDS_FROM) as f32;
         let (cx, cz) = (0, 0);
-        let column = crate::land::Column::alone(GRIDS_FROM, cx, cz, &tree, true, true);
+        let column = crate::world::land::Column::alone(GRIDS_FROM, cx, cz, &tree, true, true);
         let chunks: Vec<_> = column.chunks().map(|cy| ([cx, cy, cz], column.voxels(cy))).filter(|(_, voxels)| voxels.tree().is_some()).collect();
         let (lo, hi) = (glam::IVec3::new(0, -8, 0), glam::IVec3::new(CHUNK, (tree.height / s) as i32, CHUNK));
         let rows = rows_of(lo, hi, &chunks);

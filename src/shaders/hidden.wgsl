@@ -1,10 +1,10 @@
 // What is hidden behind nearer things, on the graphics card: put after
-// choose.wgsl and occlusion.wgsl, each of which has the grid as
+// tree_culling.wgsl and occlusion.wgsl, each of which has the grid as
 // `tiles` and what it is told of it as `hidden`.
 
 // The grid of the farthest things seen in each tile of 16 x 16 pixels
 // (occlusion.wgsl), and the camera it was seen with (`Hidden` in
-// choose.rs): for the trees' first round the last frame's; for their
+// tree_culling.rs): for the trees' first round the last frame's; for their
 // second and the chunks' this one's, of all it has drawn but what the
 // first round left out.
 struct Hidden {
