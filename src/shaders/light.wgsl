@@ -16,11 +16,7 @@
 // A pixel of `first_at` is a leaf if its word is as much as this; and which way it faces (`facing_word` in first.wgsl).
 const LEAF_WORD: u32 = 1u << 22u;
 fn faces_of(word: u32) -> vec3<f32> {
-    let o = vec2<f32>(vec2<u32>(word & 2047u, (word >> 11u) & 2047u)) / 2047.0 * 2.0 - 1.0;
-    let down = 1.0 - abs(o.x) - abs(o.y);
-    let folded = (1.0 - abs(o.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), o >= vec2<f32>(0.0));
-    let across = select(o, folded, down < 0.0);
-    return normalize(vec3<f32>(across.x, down, across.y));
+    return unfolded(vec2<f32>(vec2<u32>(word & 2047u, (word >> 11u) & 2047u)) / 2047.0 * 2.0 - 1.0).xzy;
 }
 
 // How far apart (of the sun's whole light) the pixels around may be for
@@ -575,7 +571,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     var colour = look.colour;
     var relief = look.normal;
     var wet = 0.0;
-    if (material != 6u) {
+    if (material != SNOW) {
         let local = globals.eye_in_window[ring].xyz * at.w + at.xyz;
         let above = cam_alt() + at.y;
         // (Where the patches of snow and frost are laid: on a piece of a cut tree, from where it grew.)
@@ -613,13 +609,13 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // where they are not too steep.
         let fall = leaf_fall(globals.clock.y);
         // (Not where the snow hides them all: on snow they were 1.1 ms of the light pass for nothing.)
-        if (fall > 0.0 && snowy < 1.0 && n.y > 0.45 && (material == 1u || material == 3u || material == 5u)) {
+        if (fall > 0.0 && snowy < 1.0 && n.y > 0.45 && (material == GRASS || material == ROCK || material == SAND)) {
             // They do not lie evenly: the wind heaps them in drifts and
             // clumps, they slide off what slopes, and blow off stone.
             // (Evenly, a boulder under a crown was dotted all over with
             // leaves of one size at one spacing.)
             let heap = clamp(0.5 + 1.1 * (vnoise(base, local, 55) - 0.5) + 0.7 * (vnoise(base, local, 17) - 0.5), 0.0, 1.0);
-            let lie = mix(0.25, 1.0, heap) * smoothstep(0.45, 0.85, n.y) * select(1.0, 0.85, material == 3u);
+            let lie = mix(0.25, 1.0, heap) * smoothstep(0.45, 0.85, n.y) * select(1.0, 0.85, material == ROCK);
             // How far under the crowns: from the map of them (crowns.wgsl),
             // read between its columns, which come round (the place in
             // it is taken in whole numbers first). Toward the map's edge
@@ -692,7 +688,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // every ridge of the ground's grain, and every grain glinted alone.
     var shine = vec3<f32>(0.0);
     if (wet > 0.0 && !is_foliage(material)) {
-        let much = select(1.0, 0.35, material == 1u);
+        let much = select(1.0, 0.35, material == GRASS);
         let rough = mix(DRY_ROUGH, WET_ROUGH, 0.75 * wet * much);
         let level = normalize(3.0 * n + relief);
         let low = pow(1.0 - max(dot(level, -rd), 0.0), 5.0);

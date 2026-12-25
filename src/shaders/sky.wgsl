@@ -573,7 +573,7 @@ fn struck(c: vec3<f32>, rd: vec3<f32>, scene: f32) -> vec3<f32> {
 }
 
 fn pixel_jitter(px: vec2<f32>) -> f32 {
-    return fract(52.9829189 * fract(dot(floor(px), vec2<f32>(0.06711056, 0.00583715))));
+    return dither(floor(px));
 }
 
 // How many places along a view ray the sun's rays are looked at.

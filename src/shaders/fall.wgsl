@@ -27,15 +27,7 @@
 @group(1) @binding(1) var place: texture_2d<f32>;     // what mesh.wgsl drew
 @group(1) @binding(2) var picture: texture_2d<f32>;   // the finished picture
 
-const FALL_SIDE: u32 = 16u;          // cells along one side of the block round the camera
-const FALL_GRIDS: u32 = 3u;
-// (gpu.rs draws 2 kinds x FALL_GRIDS x FALL_SIDE^3 cells x 2 to a cell: `FALL_INSTANCES`.)
-
-fn pcg(v: u32) -> u32 {
-    let s = v * 747796405u + 2891336453u;
-    let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
-    return (w >> 22u) ^ w;
-}
+// (gpu.rs draws 2 kinds x FALL_GRIDS x FALL_SIDE^3 cells x 2 to a cell, FALL_SIDE along each side of the block round the camera: `FALL_INSTANCES`.)
 
 // (One round of mixing for a cell.)
 fn hash_cell3(c: vec3<i32>, seed: u32) -> u32 {

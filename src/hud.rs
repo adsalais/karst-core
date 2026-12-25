@@ -2,7 +2,7 @@
 //! viewer's menu. (And the title screen: title.rs. And the sliders: sliders.rs.)
 //! The lettering is drawn by shaders/blit.wgsl; the texts are here.
 
-use crate::title::{GLYPHS_MOST, Loading, MARKS_MOST, Mark, Marks};
+use crate::title::{FILL, FRAME, GLYPHS_MOST, LETTERS, Loading, MARKS_MOST, Mark, Marks, SHADE};
 use bytemuck::{Pod, Zeroable};
 
 /// The readout in the window's top left corner: lines of characters.
@@ -63,7 +63,7 @@ pub fn wgsl() -> String {
     let menu = crate::viewer::MENU;
     let lines: String = menu.iter().map(|e| format!("{:1$}", e.name(), menu_cols())).collect();
     let mut out = String::new();
-    for (name, value) in [("MARKS_MOST: u32", format!("{MARKS_MOST}u")), ("GLYPHS_MOST: u32", format!("{GLYPHS_MOST}u")), ("READOUT_COLS: u32", format!("{READOUT_COLS}u")), ("READOUT_ROWS: u32", format!("{READOUT_ROWS}u")), ("MENU_TOP: i32", MENU_TOP.to_string()), ("MENU_SHOWN: i32", MENU_SHOWN.to_string()), ("MENU_LINES: i32", menu.len().to_string()), ("MENU_COLS: i32", menu_cols().to_string()), (&format!("MENU_HEADINGS: array<u32, {}>", menu.len()), format!("array<u32, {}>({})", menu.len(), list(menu.iter().map(|e| format!("{}u", e.heading() as u32)).collect())))] {
+    for (name, value) in [("MARKS_MOST: u32", format!("{MARKS_MOST}u")), ("GLYPHS_MOST: u32", format!("{GLYPHS_MOST}u")), ("SHADE: u32", format!("{SHADE}u")), ("FILL: u32", format!("{FILL}u")), ("FRAME: u32", format!("{FRAME}u")), ("LETTERS: u32", format!("{LETTERS}u")), ("READOUT_COLS: u32", format!("{READOUT_COLS}u")), ("READOUT_ROWS: u32", format!("{READOUT_ROWS}u")), ("MENU_TOP: i32", MENU_TOP.to_string()), ("MENU_SHOWN: i32", MENU_SHOWN.to_string()), ("MENU_LINES: i32", menu.len().to_string()), ("MENU_COLS: i32", menu_cols().to_string()), (&format!("MENU_HEADINGS: array<u32, {}>", menu.len()), format!("array<u32, {}>({})", menu.len(), list(menu.iter().map(|e| format!("{}u", e.heading() as u32)).collect())))] {
         out += &format!("const {name} = {value};\n");
     }
     out + &lettering("WEATHER_WORDS", &words) + &lettering("MONTHS", MONTHS) + &lettering("MENU_NAMES", &lines)

@@ -16,12 +16,6 @@
 @group(1) @binding(4) var detail_sampler: sampler;
 @group(1) @binding(7) var fibre_detail: texture_3d<f32>;
 
-fn pcg(v: u32) -> u32 {
-    let s = v * 747796405u + 2891336453u;
-    let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
-    return (w >> 22u) ^ w;
-}
-
 fn pmod(a: i32, m: i32) -> i32 {
     return ((a % m) + m) % m;
 }
@@ -353,10 +347,10 @@ fn ground_colour(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f
     }
     let mid = vnoise(base, local, 64) - 0.5;
     let big = vnoise(base, local, 512) - 0.5;
-    if (m == 1u) {
+    if (m == GRASS) {
         // Grass: drift between a lush and a dry green.
         c = mix(c, season_grass(vec3<f32>(0.27, 0.32, 0.07)), clamp(0.15 + big * 2.2 + mid * 0.8, 0.0, 1.0) * 0.55);
-    } else if (m == 3u) {
+    } else if (m == ROCK) {
         // Limestone: beds, partings and joints.
         c = limestone(base, local, n, clamp(1.5 - far / 4000.0, 0.0, 1.0));
         // Lichen in broad patches.
@@ -407,23 +401,23 @@ fn bumped(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, wid
     var k = 0.0;
     var scale = 16;
     switch m {
-        case 1u: { k = 0.65; scale = 4; }    // grass
-        case 5u: { k = 0.5; }                // sand
-        case 3u: { k = 0.5; }                // rock
-        case 6u: { k = 0.25; scale = 8; }    // snow
+        case GRASS: { k = 0.65; scale = 4; }
+        case SAND: { k = 0.5; }
+        case ROCK: { k = 0.5; }
+        case SNOW: { k = 0.25; scale = 8; }
         default: {}
     }
     k *= clamp(1.0 - far / 4000.0, 0.0, 1.0);
     var g = vec3<f32>(0.0);
     // Rock gets creased relief (sharp ridges and cracks); everything else
     // rounded. (Limestone's relief runs along its beds: wide and low.)
-    let creased = m == 3u;
+    let creased = m == ROCK;
     let stretch = select(vec3<f32>(1.0), vec3<f32>(3.0, 0.625, 3.0), creased);
     if (k > 0.0) {
         // Two sizes of relief: fine grain and broader lumps. And on grass
         // a third, a quarter of the fine one's size (1 cm): the ground
         // at one's feet, where a pixel is a few millimetres wide.
-        let first = select(0, -1, m == 1u);
+        let first = select(0, -1, m == GRASS);
         for (var o = first; o < 2; o++) {
             let size = f32(scale << u32((o - first) * 2) >> u32(-first * 2));
             let keep = 1.0 - smoothstep(RELIEF_FROM * size, RELIEF_GONE * size, wide);
@@ -472,9 +466,9 @@ fn recipe(m: u32) -> Recipe {
     switch m {
         // Limestone: the lumps and creases are read four times as wide as
         // tall, so that the relief runs along the beds.
-        case 3u: { return Recipe(1u, vec3<i32>(72, 18, 72), 224, 1.7, 0.55, 0.40); }
-        case 5u: { return Recipe(2u, vec3<i32>(14), 126, 0.7, 0.22, 0.10); }    // sand
-        case 6u: { return Recipe(2u, vec3<i32>(20), 160, 0.5, 0.08, 0.0); }     // snow
+        case ROCK: { return Recipe(1u, vec3<i32>(72, 18, 72), 224, 1.7, 0.55, 0.40); }
+        case SAND: { return Recipe(2u, vec3<i32>(14), 126, 0.7, 0.22, 0.10); }
+        case SNOW: { return Recipe(2u, vec3<i32>(20), 160, 0.5, 0.08, 0.0); }
         default: { return Recipe(0u, vec3<i32>(32), 0, 0.0, 0.0, 0.0); }
     }
 }
@@ -738,16 +732,16 @@ fn ground_kind(base: vec3<i32>, local: vec3<f32>, off: vec2<f32>, pixel: f32) ->
     let part = fract(local.xz);
     let into = mix(into_rock(u32(which), whole, part), into_rock(min(u32(which) + 1u, GROUND_LEVELS - 1u), whole, part), fract(which));
     if (into > 0.5) {
-        return 3u;
+        return ROCK;
     }
     let y = f32(base.y) + local.y;
     if (y > SNOW_LINE) {
-        return 6u;
+        return SNOW;
     }
     if (y < SAND_UNDER) {
-        return 5u;
+        return SAND;
     }
-    return 1u;
+    return GRASS;
 }
 
 // The crowns' lumps (`far_wood`): a smooth noise over the ground, 0 to
@@ -829,7 +823,7 @@ const CROWN_RELIEF: f32 = 5.0;
 const CROWN_HIGH: f32 = 2500.0;
 const CROWN_SHADE: vec2<f32> = vec2<f32>(900.0, 150.0);
 fn far_wood(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, wide: f32) -> Look {
-    var grass = ground_colour(1u, base, local, n, far);
+    var grass = ground_colour(GRASS, base, local, n, far);
     let high = f32(base.y) + local.y;
     if (high < TREES_FROM || max(abs(n.x), abs(n.z)) > STEEPEST * n.y) {
         return Look(grass, n, 1.0);
@@ -925,11 +919,11 @@ fn far_wood(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, wide: f32
 fn look_of(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, eye: vec3<f32>, pixel: f32, axis: u32, woods: f32) -> Look {
     // (A surface seen at a slant: its pixels are longer.)
     let wide = pixel / sqrt(max(dot(n, eye), 0.08));
-    if (m == 1u && woods >= 1.0) {
+    if (m == GRASS && woods >= 1.0) {
         return far_wood(base, local, n, far, wide);
     }
     let own = own_look(m, base, local, n, far, eye, pixel, axis, wide);
-    if (m == 1u && woods > 0.0) {
+    if (m == GRASS && woods > 0.0) {
         let wood = far_wood(base, local, n, far, wide);
         return Look(mix(own.colour, wood.colour, woods), normalize(mix(own.normal, wood.normal, woods)), mix(own.sun, wood.sun, woods));
     }

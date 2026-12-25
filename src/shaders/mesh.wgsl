@@ -267,16 +267,6 @@ fn vs_far(@builtin(vertex_index) i: u32, p: VPlant) -> VFar {
     return o;
 }
 
-// The way a texel faces, from its two numbers (an octahedron unfolded).
-fn far_facing(told: vec2<f32>) -> vec3<f32> {
-    let f = told * 2.0 - 1.0;
-    var n = vec3<f32>(f, 1.0 - abs(f.x) - abs(f.y));
-    let under = max(-n.z, 0.0);
-    n.x += select(under, -under, n.x >= 0.0);
-    n.y += select(under, -under, n.y >= 0.0);
-    return normalize(n);
-}
-
 @fragment
 fn fs_far(v: VFar) -> Drawn {
     let level = v.which.w;
@@ -290,7 +280,7 @@ fn fs_far(v: VFar) -> Drawn {
         discard;
     }
     var card = texel.g;
-    var faces = turned(far_facing(vec2<f32>(f32(texel.b & 127u) / 127.0, f32(texel.a) / 255.0)), v.stands.x);
+    var faces = turned(unfolded(vec2<f32>(f32(texel.b & 127u) / 127.0, f32(texel.a) / 255.0) * 2.0 - 1.0), v.stands.x);
     var nearer = (f32(textureLoad(far_nearness, at, i32(v.which.x), i32(size)).r) / 255.0 * 2.0 - 1.0) * v.stands.w;
     let cover = leaf_cover_of(leaf_kind(material));
     if (is_broadleaf(material) && cover < 1.0) {
@@ -346,11 +336,7 @@ fn vertex_out(v: VIn) -> VOut {
         // (The corners, and not the pixels of the card at its largest:
         // that was 2.64 ms of mesh pass for 2.00, a tree 20 m off.)
         let told = vec2<f32>(f32(v.extra.x), f32(v.extra.w)) / 255.0 * 2.0 - 1.0;
-        var way = vec3<f32>(told.x, 1.0 - abs(told.x) - abs(told.y), told.y);
-        let under = max(-way.y, 0.0);
-        way.x += select(under, -under, way.x >= 0.0);
-        way.z += select(under, -under, way.z >= 0.0);
-        way = turned(normalize(way), v.ring.w);
+        let way = turned(unfolded(told).xzy, v.ring.w);
         let reach = (f32(v.extra.y >> 3u) + 0.5) / 32.0 * CARD_OUT;
         let middle = o.rel + way * reach;
         let ring = u32(v.ring.x);
@@ -509,10 +495,6 @@ fn fs_loose(v: VOut) -> Drawn {
         discard;
     }
     return drawn;
-}
-
-fn dither(pixel: vec2<f32>) -> f32 {
-    return fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
 }
 
 fn seen(v: VOut) -> Drawn {

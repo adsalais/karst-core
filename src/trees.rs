@@ -1822,6 +1822,11 @@ impl Skeleton {
     }
 }
 
+/// How far into the ground a tree stands (cm), `girth` thick at its foot: a little, for the slope. Its trunk's foot is level.
+pub fn sunk(girth: f32) -> f32 {
+    girth.min(20.0)
+}
+
 /// The thinnest wood of a birch that is white (its radius, cm).
 const BIRCH_WHITE: f32 = 3.6;
 
@@ -1857,10 +1862,9 @@ static PLANTED: Mutex<Option<Arc<Vec<(Arc<Skeleton>, DVec3)>>>> = Mutex::new(Non
 /// And round the wood, 15 m out of it, one tree of each species alone,
 /// each at another age, from a third grown to full grown.
 pub fn plant(count: usize, x: f64, z: f64, spacing: f32) {
-    const KINDS: [Species; 11] = [Species::Oak, Species::Fir, Species::TallOak, Species::Ginkgo, Species::Maple, Species::Cherry, Species::Birch, Species::Pine, Species::Bush, Species::Juniper, Species::Fern];
     let grow_one = |species, seed, age| Arc::new(grow(species, seed, age));
     // (Seeds 3, 5 and, for the bush, 4: its three habits.)
-    let grown: Vec<Arc<Skeleton>> = KINDS.iter().flat_map(|&species| [3, 5].map(|seed| grow_one(species, seed, 1.0))).chain([grow_one(Species::Bush, 4, 1.0)]).collect();
+    let grown: Vec<Arc<Skeleton>> = Species::ALL.iter().flat_map(|&species| [3, 5].map(|seed| grow_one(species, seed, 1.0))).chain([grow_one(Species::Bush, 4, 1.0)]).collect();
     let side = (count as f32).sqrt().ceil() as usize;
     let mut rng = Rng(0x5EED);
     let mut planted = Vec::new();
@@ -1868,7 +1872,7 @@ pub fn plant(count: usize, x: f64, z: f64, spacing: f32) {
     // A little into the ground, for the slope: its trunk's foot is level, and a bush's stub is not buried. Its roots follow the ground, `wood_on`.)
     let stand = |tree: Arc<Skeleton>, aside: Vec3| {
         let at = DVec3::new(((x + aside.x as f64) * 64.0).round() / 64.0, 0.0, ((z + aside.z as f64) * 64.0).round() / 64.0);
-        let sunk = tree.girth.min(20.0) as f64;
+        let sunk = sunk(tree.girth) as f64;
         (tree, at.with_y(crate::terrain::height(at.x as i32, at.z as i32) as f64 - sunk))
     };
     for i in 0..side * side {
@@ -2532,7 +2536,7 @@ impl Standing {
 
     /// Its foot (cm): sunk a little into the ground it stands on, as it is drawn.
     pub fn foot(&self) -> glam::DVec3 {
-        glam::DVec3::new(self.x, (self.y - self.grown().girth.min(20.0)) as f64, self.z)
+        glam::DVec3::new(self.x, (self.y - sunk(self.grown().girth)) as f64, self.z)
     }
 }
 
@@ -2613,7 +2617,7 @@ pub fn standing(s: i32, shown_as: i32, (x0, z0): (i32, i32), (x1, z1): (i32, i32
     }
     // (A little into the ground, for the slope: its trunk's foot is level, and a bush's stub is not buried. Its roots follow the ground, `wood_on`.)
     let stand = |tree: Arc<Skeleton>, x: f64, z: f64, ground: f32| {
-        let sunk = tree.girth.min(20.0);
+        let sunk = sunk(tree.girth);
         (tree, DVec3::new(x, (ground - sunk) as f64, z))
     };
     // (None whose foot was dug away or built over before the program started: `edits::left_standing`.)

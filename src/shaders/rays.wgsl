@@ -35,10 +35,7 @@ const NO_CELL: u32 = 0xFFFFFFFFu;
 // xyz: how fast the distance changes across the cell along each axis; w: the distance at the cell's corner of least x, y and z.
 fn plane(cell: u32) -> vec4<f32> {
     let word = nodes[cell];
-    let f = vec2<f32>(vec2<u32>(word >> 8u, word >> 16u) & vec2<u32>(255u)) / 127.5 - 1.0;
-    var n = vec3<f32>(f, 1.0 - abs(f.x) - abs(f.y));
-    let fold = max(-n.z, 0.0);
-    n = normalize(vec3<f32>(n.xy + select(vec2<f32>(fold), vec2<f32>(-fold), n.xy >= vec2<f32>(0.0)), n.z));
+    let n = unfolded(vec2<f32>(vec2<u32>(word >> 8u, word >> 16u) & vec2<u32>(255u)) / 127.5 - 1.0);
     let middle = (f32(word & 255u) / 127.5 - 1.0) * PLANE_REACH;
     return vec4<f32>(n, middle - 0.5 * (n.x + n.y + n.z)) * UNIT;
 }

@@ -11,10 +11,6 @@ struct Mark {
     bright: u32,     // 0 to 255
     first: u32,      // lettering: its first in `glyphs`
 };
-const SHADE: u32 = 0u;
-const FILL: u32 = 1u;
-const FRAME: u32 = 2u;
-const LETTERS: u32 = 3u;
 
 struct Hud {
     size: vec2<u32>,

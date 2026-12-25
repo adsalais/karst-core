@@ -96,10 +96,10 @@ pub struct Mark {
     first: u32,
 }
 
-/// The picture is darker there; it is lighter there; only its edge is; and lettering. (The same numbers in blit.wgsl.)
+/// The picture is darker there; it is lighter there; only its edge is; and lettering.
 pub const SHADE: u32 = 0;
 pub const FILL: u32 = 1;
-const FRAME: u32 = 2;
+pub const FRAME: u32 = 2;
 pub const LETTERS: u32 = 3;
 
 /// The most marks and glyphs there are at once.

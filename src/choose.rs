@@ -23,6 +23,7 @@
 //! mesh pass the same within 0.02 ms.)
 
 use crate::bake::LEVELS;
+use crate::gpu::enough;
 use crate::stream::Space;
 use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
@@ -157,15 +158,6 @@ fn grown(device: &wgpu::Device, queue: &wgpu::Queue, from: &wgpu::Buffer, label:
     encoder.copy_buffer_to_buffer(from, 0, &buffer, 0, from.size());
     queue.submit([encoder.finish()]);
     buffer
-}
-
-/// A buffer for one frame's things: made again, larger, when the frame has more of them.
-fn enough(device: &wgpu::Device, buffer: &mut wgpu::Buffer, label: &str, bytes: u64, usage: wgpu::BufferUsages) -> bool {
-    if buffer.size() >= bytes {
-        return false;
-    }
-    *buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: bytes.next_power_of_two(), usage, mapped_at_creation: false });
-    true
 }
 
 /// A level of a baked tree on the graphics card: of each of its parts (wood, leaf cards, masses), where its vertices are in their pool and its indices in theirs (bytes), and how many indices.

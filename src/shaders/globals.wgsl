@@ -140,3 +140,23 @@ fn in_grid(ring: u32, chunk: vec3<u32>) -> u32 {
     let wide = window_wide();
     return ((ring * wide + chunk.z) * wide + chunk.x) * wide + chunk.y;
 }
+
+// A number that says nothing of the one it is made from.
+fn pcg(v: u32) -> u32 {
+    let s = v * 747796405u + 2891336453u;
+    let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+    return (w >> 22u) ^ w;
+}
+
+// A direction from two numbers, -1 to 1: the eight faces of an
+// octahedron laid flat, z up.
+fn unfolded(f: vec2<f32>) -> vec3<f32> {
+    let up = 1.0 - abs(f.x) - abs(f.y);
+    let fold = max(-up, 0.0);
+    return normalize(vec3<f32>(f + select(vec2<f32>(fold), vec2<f32>(-fold), f >= vec2<f32>(0.0)), up));
+}
+
+// A pattern of numbers from 0 to 1 over the pixels, each unlike those beside it.
+fn dither(pixel: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
+}

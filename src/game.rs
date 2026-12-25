@@ -659,7 +659,7 @@ impl Game {
         let handed = self.falls.handed(&self.streamer);
         let (loose, frames, moving, movers) = self.falls.shown(self.eye, self.streamer.firsts().0);
         let aspect = r.width as f32 / r.height as f32;
-        let widest = ((FOV_Y * 0.5).tan() * (1.0 + aspect * aspect).sqrt()).atan();
+        let widest = gpu::widest(FOV_Y, aspect);
         let lumber = self.lumber.shown(self.eye, forward, widest, self.streamer.firsts().0);
         let first = self.streamer.firsts().1.map_or([[0.0; 4]; 2], |(lo, hi, cell)| [lo, hi].map(|p| (p.as_dvec3() - self.eye).as_vec3().extend(cell as f32).to_array()));
         let view = View { first, eye: self.eye, forward, up, fov_y: FOV_Y, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, shadows: self.shadows, occlusion: self.occlusion, taa: self.taa, exposure: self.exposure, ground: self.viewer.and_then(|line| MENU[line].ground()), loose, lumber, frames, moving, movers };
@@ -686,9 +686,8 @@ impl Game {
                 forest.hand(r, &handed);
             }
             let half = (FOV_Y * 0.5).tan();
-            let aspect = r.width as f32 / r.height as f32;
             let shown = !(self.bare && self.viewer.is_none()) && !self.voxels;
-            forest.frame(r, self.eye, forward, (half * (1.0 + aspect * aspect).sqrt()).atan(), r.height as f64 / (2.0 * half as f64), shown);
+            forest.frame(r, self.eye, forward, widest, r.height as f64 / (2.0 * half as f64), shown);
         }
         self.drawn = r.render(&view, &self.streamer.windows, draws, &screen);
         let (triangles, bytes) = r.lumber(&view.lumber);

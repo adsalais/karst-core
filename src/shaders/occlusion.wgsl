@@ -1,4 +1,4 @@
-// Occlusion culling, GPU side (see occlusion.rs): for each tile of 16x16
+// Occlusion culling, GPU side (see occlusion.rs): for each tile of TILE x TILE
 // pixels, how far along the view the farthest thing in it is. Sky is
 // infinitely far.
 
@@ -17,18 +17,18 @@ struct View {
 // The draws (`DrawIndexedIndirectArgs`, five numbers each), as many as there are boxes.
 @group(0) @binding(5) var<storage, read_write> late: array<u32>;
 
-var<workgroup> farthest: array<f32, 256>;
+var<workgroup> farthest: array<f32, TILE * TILE>;
 
 // A group a tile, a thread a pixel; then the farthest of them, by halves.
 // (A thread a tile, its 256 pixels one after the other, took 0.42 ms at
 // 1920 x 1080 from 300 m up; this, 0.10 ms.)
-@compute @workgroup_size(16, 16)
+@compute @workgroup_size(TILE, TILE)
 fn reduce(@builtin(workgroup_id) tile: vec3<u32>, @builtin(local_invocation_id) at: vec3<u32>, @builtin(local_invocation_index) t: u32) {
-    let p = min(tile.xy * 16u + at.xy, view.dims.zw - vec2<u32>(1u));
+    let p = min(tile.xy * TILE + at.xy, view.dims.zw - vec2<u32>(1u));
     let g = textureLoad(place, vec2<i32>(p), 0);
     farthest[t] = select(dot(g.xyz, view.fwd.xyz), 1e30, g.w < 0.5);
     workgroupBarrier();
-    for (var apart = 128u; apart > 0u; apart = apart / 2u) {
+    for (var apart = TILE * TILE / 2u; apart > 0u; apart = apart / 2u) {
         if (t < apart) {
             farthest[t] = max(farthest[t], farthest[t + apart]);
         }
