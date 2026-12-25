@@ -73,7 +73,9 @@ const COVER_N: u32 = 256;
 const COVER_SHIFT: u32 = 5;
 const COVER_ROWS: u32 = 8;
 /// The squares fall.wgsl draws: 2 kinds (rain, snow) x 3 grids x 16 x 16 x 16 cells x 2 to a cell.
-const FALL_INSTANCES: u32 = 2 * 3 * 16 * 16 * 16 * 2;
+const FALL_INSTANCES: u32 = 2 * FALL_GRIDS * FALL_SIDE.pow(3) * 2;
+const FALL_SIDE: u32 = 16;
+const FALL_GRIDS: u32 = 3;
 
 /// Where the broadleaf crowns stand, seen from above (crowns.wgsl): how far under them the ground is.
 const CROWNS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -609,8 +611,22 @@ fn storage(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None }, count: None }
 }
 
+/// The widest angle from the way the camera looks at which anything is seen: a corner of the picture. `fov_y`: how much is seen up and down, `aspect`: how many times wider than high the picture is.
+pub fn widest(fov_y: f32, aspect: f32) -> f32 {
+    ((fov_y * 0.5).tan() * (1.0 + aspect * aspect).sqrt()).atan()
+}
+
 fn buffer(device: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
+}
+
+/// A buffer for one frame's things: made again, larger, when the frame has more of them. Whether it was.
+pub fn enough(device: &wgpu::Device, had: &mut wgpu::Buffer, label: &str, bytes: u64, usage: wgpu::BufferUsages) -> bool {
+    let more = had.size() < bytes;
+    if more {
+        *had = buffer(device, label, bytes.next_power_of_two(), usage);
+    }
+    more
 }
 
 fn texture(device: &wgpu::Device, label: &str, format: wgpu::TextureFormat, usage: wgpu::TextureUsages, width: u32, height: u32) -> wgpu::Texture {
@@ -911,7 +927,6 @@ impl Renderer {
                 wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE, ..storage(3) },
             ],
         });
-        // (The numbers the shaders share with the program are written into them from here.)
         // The numbers the shaders share with the program, written before every shader: each is in one place.
         let numbers = [
             ("RINGS: u32", format!("{RINGS}u")),
@@ -958,7 +973,6 @@ impl Renderer {
             ("FACING_PIECE: u32", "64u".to_string()),
             ("LUMBER: u32", format!("{LUMBER}u")),
             ("LUMBER_OUTSIDE: u32", format!("{LUMBER_OUTSIDE}u")),
-            ("MOVERS: u32", format!("{MOVERS}u")),
             ("MOVER: u32", format!("{MOVER}u")),
             ("BOX: u32", format!("{}u", crate::movers::BOX)),
             ("TRIANGLE: u32", format!("{}u", crate::movers::TRIANGLE)),
@@ -973,6 +987,12 @@ impl Renderer {
             ("MASS_IN: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::MASS_IN.0, crate::trees::MASS_IN.1)),
             ("RING_OUT: f32", format!("{:?}", crate::trees::RING_OUT)),
             ("RING_IN: f32", format!("{:?}", crate::trees::RING_IN)),
+            ("GRASS: u32", format!("{}u", crate::terrain::GRASS)),
+            ("ROCK: u32", format!("{}u", crate::terrain::ROCK)),
+            ("SAND: u32", format!("{}u", crate::terrain::SAND)),
+            ("SNOW: u32", format!("{}u", crate::terrain::SNOW)),
+            ("FALL_SIDE: u32", format!("{FALL_SIDE}u")),
+            ("FALL_GRIDS: u32", format!("{FALL_GRIDS}u")),
             ("LAND: u32", format!("{}u", crate::terrain::LAND)),
             ("FAR_LAND: u32", format!("{}u", crate::terrain::FAR_LAND)),
             // (What the land's own ground shows, and the maps of where it is rock: `ground_kind` in materials.wgsl, ground.rs.)
@@ -1677,9 +1697,7 @@ impl Renderer {
             self.target_anew();
         }
         let told: Vec<Lumber> = view.lumber.iter().map(|l| l.1).collect();
-        if (told.len() * size_of::<Lumber>()) as u64 > self.lumber_instances.size() {
-            self.lumber_instances = buffer(&self.device, "what lies", (told.len().next_power_of_two() * size_of::<Lumber>()) as u64, wgpu::BufferUsages::VERTEX);
-        }
+        enough(&self.device, &mut self.lumber_instances, "what lies", (told.len() * size_of::<Lumber>()) as u64, wgpu::BufferUsages::VERTEX);
         self.queue.write_buffer(&self.lumber_instances, 0, bytemuck::cast_slice(&told));
         self.send();
         self.collect_times();
@@ -1785,9 +1803,7 @@ impl Renderer {
         self.tell_movers(&view.movers);
         self.before = blended.then_some((unshifted, view.eye, view.forward, view.up));
 
-        // The widest angle from the way the camera looks at which anything is seen: a corner of the picture.
-        let widest = (half * (1.0 + aspect * aspect).sqrt()).atan();
-        let (sin, cos) = widest.sin_cos();
+        let (sin, cos) = widest(view.fov_y, aspect).sin_cos();
         let (mut seen, mut late, mut drawn) = (Vec::new(), Vec::new(), Drawn::default());
         if let Some(grid) = self.reduce.collect() {
             self.occluders = Some(grid);
@@ -1835,9 +1851,7 @@ impl Renderer {
         let late_first = instances.len();
         instances.extend(late.iter().map(|&(instance, _, _)| instance));
         let bytes: &[u8] = bytemuck::cast_slice(&instances);
-        if self.instances.size() < bytes.len() as u64 {
-            self.instances = buffer(&self.device, "instances", bytes.len().next_power_of_two() as u64, wgpu::BufferUsages::VERTEX);
-        }
+        enough(&self.device, &mut self.instances, "instances", bytes.len() as u64, wgpu::BufferUsages::VERTEX);
         self.queue.write_buffer(&self.instances, 0, bytes);
         // The chunks' draws: of each pipeline and slab, all in one call,
         // nearest first. The surfaces first, then the places only, then
@@ -1870,9 +1884,7 @@ impl Renderer {
         let args: Vec<[u32; 5]> = parts.iter().map(|part| part.2).collect();
         if !a_call_each {
             let bytes: &[u8] = bytemuck::cast_slice(&args);
-            if self.chunk_draws.size() < bytes.len() as u64 {
-                self.chunk_draws = buffer(&self.device, "chunk draws", bytes.len().next_power_of_two() as u64, wgpu::BufferUsages::INDIRECT);
-            }
+            enough(&self.device, &mut self.chunk_draws, "chunk draws", bytes.len() as u64, wgpu::BufferUsages::INDIRECT);
             self.queue.write_buffer(&self.chunk_draws, 0, bytes);
         }
         // Those left out at first: their draws with no instance, given theirs on the graphics card where this frame's grid does not
@@ -1884,12 +1896,8 @@ impl Renderer {
             let bounds: Vec<[[f32; 4]; 2]> = late_parts.iter().map(|part| part.3).collect();
             let (bytes, boxes): (&[u8], &[u8]) = (bytemuck::cast_slice(&late_args), bytemuck::cast_slice(&bounds));
             // (Each by its own size: rounded up apart, one may have room where the other has not.)
-            if self.late_draws.size() < bytes.len() as u64 {
-                self.late_draws = buffer(&self.device, "chunk draws, late", bytes.len().next_power_of_two() as u64, wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::STORAGE);
-            }
-            if self.late_boxes.size() < boxes.len() as u64 {
-                self.late_boxes = buffer(&self.device, "chunks' boxes, late", boxes.len().next_power_of_two() as u64, wgpu::BufferUsages::STORAGE);
-            }
+            enough(&self.device, &mut self.late_draws, "chunk draws, late", bytes.len() as u64, wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::STORAGE);
+            enough(&self.device, &mut self.late_boxes, "chunks' boxes, late", boxes.len() as u64, wgpu::BufferUsages::STORAGE);
             self.queue.write_buffer(&self.late_draws, 0, bytes);
             self.queue.write_buffer(&self.late_boxes, 0, boxes);
         }

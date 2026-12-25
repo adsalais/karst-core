@@ -127,7 +127,7 @@ impl DepthReduce {
     pub fn new(device: &wgpu::Device, place: &wgpu::TextureView, w: u32, h: u32) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("occlusion"),
-            source: wgpu::ShaderSource::Wgsl((include_str!("shaders/occlusion.wgsl").to_string() + include_str!("shaders/hidden.wgsl")).into()),
+            source: wgpu::ShaderSource::Wgsl((format!("const TILE: u32 = {TILE}u;\n") + include_str!("shaders/occlusion.wgsl") + include_str!("shaders/hidden.wgsl")).into()),
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("occlusion"),

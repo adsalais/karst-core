@@ -175,7 +175,7 @@ impl Forest {
                     .filter(|p| !p.own)
                     .map(|p| {
                         let id = bake::id(p.species, p.seed, p.stage);
-                        Placed { x: p.x, y: p.y - heads[id].girth.min(20.0), z: p.z, id: id as u8, turn: p.turn }
+                        Placed { x: p.x, y: p.y - trees::sunk(heads[id].girth), z: p.z, id: id as u8, turn: p.turn }
                     })
                     .collect();
                 let (low, high) = plants.iter().fold((f32::MAX, f32::MIN), |(low, high), p| (low.min(p.y), high.max(p.y)));

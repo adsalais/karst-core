@@ -210,10 +210,10 @@ const CHERRY_OLD: f32 = 0.2;
 fn albedo(material: u32) -> vec3<f32> {
     switch material {
         // (The land's own ground too, where which it is of the four is not worked out: the voxel view.)
-        case 1u, LAND: { return season_grass(vec3<f32>(0.095, 0.235, 0.05)); }   // grass
-        case 3u: { return vec3<f32>(0.42, 0.40, 0.37); }     // rock
-        case 5u: { return vec3<f32>(0.62, 0.55, 0.40); }     // sand
-        case 6u: { return vec3<f32>(0.90, 0.93, 0.98); }     // snow
+        case GRASS, LAND: { return season_grass(vec3<f32>(0.095, 0.235, 0.05)); }
+        case ROCK: { return vec3<f32>(0.42, 0.40, 0.37); }
+        case SAND: { return vec3<f32>(0.62, 0.55, 0.40); }
+        case SNOW: { return vec3<f32>(0.90, 0.93, 0.98); }
         case BARK: { return vec3<f32>(0.285, 0.245, 0.20); }  // bark (Karst's)
         // (A birch's white with its dark marks in it: what it is from too far to tell them. See `bark`.)
         case BIRCH: { return mix(BIRCH_CHALK, BIRCH_MARK, BIRCH_MARKED); }
@@ -226,7 +226,7 @@ fn albedo(material: u32) -> vec3<f32> {
         case CHERRY_LEAVES: { return season_leaf_mean(4u); }
         case FERN_LEAVES: { return season_leaf_mean(5u); }
         case CHERRY_BARK: { return mix(mix(CHERRY_DARK, CHERRY_LINE, CHERRY_LINED), CHERRY_DARK * 0.62, CHERRY_OLD); }
-        case 15u: { return vec3<f32>(0.035, 0.10, 0.045); }  // needles (Karst's)
+        case NEEDLES: { return vec3<f32>(0.035, 0.10, 0.045); }  // (Karst's)
         case JUNIPER: { return vec3<f32>(0.075, 0.125, 0.115); }
         default: { return vec3<f32>(1.0, 0.0, 1.0); }
     }
