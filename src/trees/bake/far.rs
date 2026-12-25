@@ -64,14 +64,14 @@ struct Nearest {
 const NOTHING: Nearest = Nearest { depth: f32::MIN, material: 0, faces: Vec3::ZERO, card: 0 };
 
 /// What of a tree is in each texel of a side: how much of it is filled, and the nearest there.
-struct Layer {
+struct TexelLayer {
     filled: Vec<f32>,
     nearest: Vec<Nearest>,
 }
 
-impl Layer {
-    fn new(side: &Side) -> Layer {
-        Layer { filled: vec![0.0; side.n * side.n], nearest: vec![NOTHING; side.n * side.n] }
+impl TexelLayer {
+    fn new(side: &Side) -> TexelLayer {
+        TexelLayer { filled: vec![0.0; side.n * side.n], nearest: vec![NOTHING; side.n * side.n] }
     }
 }
 
@@ -95,9 +95,9 @@ impl Side {
 }
 
 /// The leaf cards. `pixel`: how wide one is where the picture takes over from the meshes.
-fn draw_cards(side: &Side, cards: &[trees::Card], pixel: f32) -> Layer {
+fn draw_cards(side: &Side, cards: &[trees::Card], pixel: f32) -> TexelLayer {
     let n = side.n;
-    let mut drawn = Layer::new(side);
+    let mut drawn = TexelLayer::new(side);
     for c in cards {
         let corners = [c.foot - c.across * 0.5, c.foot + c.across * 0.5, c.foot + c.along + c.across * 0.5, c.foot + c.along - c.across * 0.5].map(|p| side.seen(p));
         let (lo, hi) = (corners[0].min(corners[1]).min(corners[2]).min(corners[3]), corners[0].max(corners[1]).max(corners[2]).max(corners[3]));
@@ -161,10 +161,10 @@ fn draw_masses(side: &Side, leaf: u8, pos: &[Vec3], normal: &[Vec3], idx: &[u32]
 }
 
 /// The wood. The nearest is of what fills half a texel by itself.
-fn draw_limbs(side: &Side, sticks: &[trees::Stick]) -> Layer {
+fn draw_limbs(side: &Side, sticks: &[trees::Stick]) -> TexelLayer {
     let Side { n, to_eye, right, up, half, .. } = *side;
     let texel = 2.0 * half[0] / n as f32;
-    let mut drawn = Layer::new(side);
+    let mut drawn = TexelLayer::new(side);
     for w in sticks {
         let (a, b) = (side.seen(w.a), side.seen(w.b));
         // (A texel is not as high as it is wide: distances are taken in cm, and a texel's size across the part and along it.)
@@ -199,7 +199,7 @@ fn draw_limbs(side: &Side, sticks: &[trees::Stick]) -> Layer {
 }
 
 /// What a texel shows of the three, and whether there is wood in it, behind or not: `bark` where only much thin wood fills it.
-fn topmost(side: &Side, at: usize, cards: &Layer, masses: &[Nearest], limbs: &Layer, bark: u8) -> (Nearest, bool) {
+fn topmost(side: &Side, at: usize, cards: &TexelLayer, masses: &[Nearest], limbs: &TexelLayer, bark: u8) -> (Nearest, bool) {
     let mut top = masses[at];
     if cards.filled[at] >= FAR_FILL && cards.nearest[at].depth > top.depth {
         top = cards.nearest[at];

@@ -29,7 +29,7 @@ fn load(cache: &Cache, wooded: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Load
     use std::sync::atomic::Ordering::Relaxed;
     let column = cache.column((l, cx, cz));
     // (The columns before it along x, along z and along both: a chunk's mesh joins theirs. Not asked for unless a mesh is to be made.)
-    let before: [OnceLock<Arc<Column>>; 3] = Default::default();
+    let before: [OnceLock<Arc<CachedColumn>>; 3] = Default::default();
     let chunks = wanted
         .iter()
         .filter(|cy| (column.first..column.first + column.count).contains(cy))
@@ -71,7 +71,7 @@ fn load(cache: &Cache, wooded: &Cache, (l, cx, cz): Key, wanted: &[i32]) -> Load
                         }
                     }
                 }
-                // (What a surface is made from of a cube, with its masses of foliage or without: `Cube::bare`, `Made::bare`.)
+                // (What a surface is made from of a cube, with its masses of foliage or without: `Cube::bare`, `MadeChunk::bare`.)
                 fn voxels_of(cube: &Cube, leaves: bool) -> &Voxels {
                     let made = cube.made.get().unwrap();
                     cube.bare.get().and_then(Option::as_ref).filter(|_| !leaves).or(made.bare.as_ref()).unwrap_or(&made.voxels)

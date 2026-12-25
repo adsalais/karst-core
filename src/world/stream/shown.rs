@@ -22,14 +22,14 @@ pub(super) struct Chunk {
 /// those of the rings the camera had moved in took 0.13 ms a frame;
 /// `Streamer::follow`.)
 #[derive(Default)]
-pub(super) struct Columns(pub(super) [HashMap<(i32, i32), Stored>; RINGS]);
+pub(super) struct Columns(pub(super) [HashMap<(i32, i32), LoadedColumn>; RINGS]);
 
 impl Columns {
-    pub(super) fn get(&self, &(l, cx, cz): &Key) -> Option<&Stored> {
+    pub(super) fn get(&self, &(l, cx, cz): &Key) -> Option<&LoadedColumn> {
         self.0[l].get(&(cx, cz))
     }
 
-    pub(super) fn get_mut(&mut self, &(l, cx, cz): &Key) -> Option<&mut Stored> {
+    pub(super) fn get_mut(&mut self, &(l, cx, cz): &Key) -> Option<&mut LoadedColumn> {
         self.0[l].get_mut(&(cx, cz))
     }
 
@@ -37,23 +37,23 @@ impl Columns {
         self.0[l].contains_key(&(cx, cz))
     }
 
-    pub(super) fn insert(&mut self, (l, cx, cz): Key, stored: Stored) -> Option<Stored> {
+    pub(super) fn insert(&mut self, (l, cx, cz): Key, stored: LoadedColumn) -> Option<LoadedColumn> {
         self.0[l].insert((cx, cz), stored)
     }
 
-    pub(super) fn remove(&mut self, &(l, cx, cz): &Key) -> Option<Stored> {
+    pub(super) fn remove(&mut self, &(l, cx, cz): &Key) -> Option<LoadedColumn> {
         self.0[l].remove(&(cx, cz))
     }
 
-    fn iter(&self) -> impl Iterator<Item = (Key, &Stored)> {
+    fn iter(&self) -> impl Iterator<Item = (Key, &LoadedColumn)> {
         self.0.iter().enumerate().flat_map(|(l, ring)| ring.iter().map(move |(&(cx, cz), stored)| ((l, cx, cz), stored)))
     }
 
-    pub(super) fn values(&self) -> impl Iterator<Item = &Stored> {
+    pub(super) fn values(&self) -> impl Iterator<Item = &LoadedColumn> {
         self.0.iter().flat_map(|ring| ring.values())
     }
 
-    pub(super) fn values_mut(&mut self) -> impl Iterator<Item = &mut Stored> {
+    pub(super) fn values_mut(&mut self) -> impl Iterator<Item = &mut LoadedColumn> {
         self.0.iter_mut().flat_map(|ring| ring.values_mut())
     }
 
@@ -63,13 +63,13 @@ impl Columns {
 }
 
 /// What is loaded of a column: its first chunk and how many it has, and those of them that are loaded.
-pub(super) struct Stored {
+pub(super) struct LoadedColumn {
     pub(super) first: i32,
     pub(super) count: i32,
     pub(super) chunks: HashMap<i32, Chunk>,
 }
 
-impl Stored {
+impl LoadedColumn {
     /// The chunks of the column from `band.0` to `band.1` that it has not.
     pub(super) fn lacks(&self, band: (i32, i32)) -> Vec<i32> {
         (band.0.max(self.first)..=band.1.min(self.first + self.count - 1)).filter(|cy| !self.chunks.contains_key(cy)).collect()
@@ -245,7 +245,7 @@ impl Streamer {
             there[l].resize((width * width) as usize, There::default());
         }
         // Writes the places of a column, as none if it is not loaded: which column of its ring's window it is, if it is in it.
-        let mut write = |(l, cx, cz): Key, column: Option<&Stored>| {
+        let mut write = |(l, cx, cz): Key, column: Option<&LoadedColumn>| {
             let (at, low) = (in_window(windows, width, l, cx, cz)?, windows[l].y);
             let grid = &mut grids[l][at * width as usize..][..width as usize];
             grid.fill(MISSING);

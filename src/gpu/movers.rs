@@ -24,7 +24,7 @@ const FEW: usize = 4;
 const BINS: usize = 12;
 
 /// A mesh for the rays.
-pub struct Shape {
+pub struct RayMesh {
     /// The foliage it closes in; 0: it stops the rays.
     pub leaf: u8,
     /// How many boxes there are.
@@ -55,9 +55,9 @@ impl Bounds {
     }
 }
 
-impl Shape {
+impl RayMesh {
     /// Of these triangles; none if there are none.
-    pub fn new(leaf: u8, pos: &[Vec3], tris: &[[u32; 3]]) -> Option<Shape> {
+    pub fn new(leaf: u8, pos: &[Vec3], tris: &[[u32; 3]]) -> Option<RayMesh> {
         let mut all: Vec<([Vec3; 3], Bounds)> = tris.iter().map(|t| t.map(|v| pos[v as usize])).map(|t| (t, Bounds(t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2])))).collect();
         if all.is_empty() {
             return None;
@@ -66,7 +66,7 @@ impl Shape {
         divide(&mut all, 0, &mut words);
         let boxes = (words.len() / BOX) as u32;
         words.extend(all.iter().flat_map(|(t, _)| t.iter().flat_map(|v| v.to_array())).map(f32::to_bits));
-        Some(Shape { leaf, boxes, words })
+        Some(RayMesh { leaf, boxes, words })
     }
 }
 
@@ -125,9 +125,9 @@ fn bin(at: f32, lowest: f32, span: f32) -> usize {
 
 /// A tree's, or a piece's, from its foot, as it grew: its wood, and its
 /// masses of foliage.
-pub fn of_tree(tree: &Arc<Skeleton>) -> Vec<Shape> {
+pub fn of_tree(tree: &Arc<Skeleton>) -> Vec<RayMesh> {
     let ((wood, wood_tris), (masses, masses_tris)) = bake::for_rays(tree);
-    [Shape::new(0, &wood, &wood_tris), Shape::new(tree.leaf, &masses, &masses_tris)].into_iter().flatten().collect()
+    [RayMesh::new(0, &wood, &wood_tris), RayMesh::new(tree.leaf, &masses, &masses_tris)].into_iter().flatten().collect()
 }
 
 #[cfg(test)]
@@ -136,7 +136,7 @@ mod tests {
     use crate::trees;
 
     /// What a ray meets: each triangle's distance, and whether it goes in there. Through the boxes, as the shader goes, or through every triangle.
-    fn met(shape: &Shape, from: Vec3, way: Vec3, boxed: bool) -> Vec<(f32, bool)> {
+    fn met(shape: &RayMesh, from: Vec3, way: Vec3, boxed: bool) -> Vec<(f32, bool)> {
         let f = |i: usize| f32::from_bits(shape.words[i]);
         let v = |i: usize| Vec3::new(f(i), f(i + 1), f(i + 2));
         let (mut out, mut i) = (Vec::new(), 0);

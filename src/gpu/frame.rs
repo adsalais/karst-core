@@ -89,7 +89,7 @@ fn over<'a>(encoder: &'a mut wgpu::CommandEncoder, label: &str, views: &[&wgpu::
 
 impl Renderer {
     /// The frame's squares of trees (`Chooser::frame`).
-    pub fn trees(&mut self, told: crate::gpu::tree_culling::Frame, jobs: &[crate::gpu::tree_culling::Job], squares: &[(u32, u32)], forest_frame: u64) {
+    pub fn trees(&mut self, told: crate::gpu::tree_culling::CullFrame, jobs: &[crate::gpu::tree_culling::SquareJob], squares: &[(u32, u32)], forest_frame: u64) {
         self.choose.frame(&self.device, &self.queue, told, jobs, squares, forest_frame);
     }
 
@@ -120,8 +120,8 @@ impl Renderer {
             self.rays_apart = SHADOWS[view.shadows].1;
             self.target_anew();
         }
-        let told: Vec<Lumber> = view.lumber.iter().map(|l| l.1).collect();
-        enough(&self.device, &mut self.lumber_instances, "what lies", (told.len() * size_of::<Lumber>()) as u64, wgpu::BufferUsages::VERTEX);
+        let told: Vec<LyingThing> = view.lumber.iter().map(|l| l.1).collect();
+        enough(&self.device, &mut self.lumber_instances, "what lies", (told.len() * size_of::<LyingThing>()) as u64, wgpu::BufferUsages::VERTEX);
         self.queue.write_buffer(&self.lumber_instances, 0, bytemuck::cast_slice(&told));
         self.send();
         self.collect_times();
@@ -263,7 +263,7 @@ impl Renderer {
         let right = view.forward.cross(view.up) * half * aspect;
         self.rays_layer = 1 - self.rays_layer;
         // Where each piece on its way down was in the frame before.
-        let (eye_then, frames_then) = self.frames_before.unwrap_or((view.eye, [Frame::default(); BODIES]));
+        let (eye_then, frames_then) = self.frames_before.unwrap_or((view.eye, [PieceFrame::default(); BODIES]));
         let came = (view.eye - eye_then).as_vec3();
         let was = std::array::from_fn(|b| view.frames[b].from_before(&frames_then[b], came).to_cols_array_2d());
         self.frames_before = Some((view.eye, std::array::from_fn(|b| view.frames[b])));

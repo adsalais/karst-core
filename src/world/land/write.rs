@@ -7,7 +7,7 @@ use super::*;
 const SLEEVE: f32 = 2.0;
 
 /// How high a point is over the ground, made shorter by the slope: about the distance straight to it (cm).
-pub(super) fn height_over(origin: Vec3, s: f32, g: &Ground, y: usize) -> f32 {
+pub(super) fn height_over(origin: Vec3, s: f32, g: &GroundPoint, y: usize) -> f32 {
     (origin.y + y as f32 * s - g.height) * g.normal.y
 }
 
@@ -42,7 +42,7 @@ impl<'a> Writing<'a> {
 
     pub(super) fn boulders(&mut self) {
         let Writing { column, origin, s, ref mut lattice, ref mut made } = *self;
-        let from_ground = |g: &Ground, y: usize| height_over(origin, s, g, y);
+        let from_ground = |g: &GroundPoint, y: usize| height_over(origin, s, g, y);
         let kept = |d: f32| kept(d / s);
         for b in column.boulders.iter() {
             let lo = ((b.centre - b.radii - origin) / s).floor().max(Vec3::ZERO);
@@ -66,7 +66,7 @@ impl<'a> Writing<'a> {
 
     pub(super) fn foliage(&mut self, over_the_ground: bool) {
         let Writing { column, origin, s, ref mut lattice, ref mut made } = *self;
-        let from_ground = |g: &Ground, y: usize| height_over(origin, s, g, y);
+        let from_ground = |g: &GroundPoint, y: usize| height_over(origin, s, g, y);
         let kept = |d: f32| kept(d / s);
         for (tree, foot, leaf) in column.foliage.iter().filter(|(tree, foot, _)| tree.foliage.touches(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s)) {
             tree.foliage.near(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s, s, &mut |[x, y, z], run, d| {
@@ -89,7 +89,7 @@ impl<'a> Writing<'a> {
     /// The wood, after the foliage: where both are, it is wood.
     pub(super) fn wood(&mut self, wood: &[WoodBlock]) {
         let Writing { column, origin, s, ref mut lattice, ref mut made } = *self;
-        let from_ground = |g: &Ground, y: usize| height_over(origin, s, g, y);
+        let from_ground = |g: &GroundPoint, y: usize| height_over(origin, s, g, y);
         let kept = |d: f32| kept(d / s);
         let sleeve = SLEEVE * s;
         for (i, (d, bark)) in points(wood).filter(|(_, w)| w.0 < sleeve) {

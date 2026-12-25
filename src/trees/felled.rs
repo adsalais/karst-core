@@ -105,18 +105,18 @@ pub struct Piece {
 /// box that is in and where that puts it. Two pieces whose boxes meet
 /// have two numbers, unless they lie as one piece did before it was cut.
 #[derive(Clone)]
-pub struct Frame {
+pub struct LyingFrame {
     pub number: u8,
     pub pose: Pose,
     pub foot: DVec3,
     pub lo: DVec3,
     pub hi: DVec3,
-    of: Key,
+    of: TreeKey,
     /// When it left, if it has: the land shows it a while yet.
     left: Option<Instant>,
 }
 
-static FRAMES: Mutex<Vec<Frame>> = Mutex::new(Vec::new());
+static FRAMES: Mutex<Vec<LyingFrame>> = Mutex::new(Vec::new());
 
 /// How long the frame of a piece that has left is kept (s): longer than the land takes to be made again.
 const LEFT_FOR: f32 = 30.0;
@@ -139,7 +139,7 @@ fn frame(record: &mut Record) {
         }
         if piece.frame > 0 {
             all.retain(|f| !(f.of == of && f.number == piece.frame && f.pose == piece.pose && f.lo == lo && f.hi == hi));
-            all.push(Frame { number: piece.frame, pose: piece.pose, foot, lo, hi, of, left: None });
+            all.push(LyingFrame { number: piece.frame, pose: piece.pose, foot, lo, hi, of, left: None });
         }
     }
 }
@@ -149,8 +149,8 @@ fn frame(record: &mut Record) {
 /// those that left first, whose frames are then forgotten. (They kept
 /// theirs for all of `LEFT_FOR`: a log cut again and again took a new
 /// one each time it fell, and before long there was none left there.)
-fn free(all: &mut Vec<Frame>, lo: DVec3, hi: DVec3) -> Option<u8> {
-    let meets = |f: &Frame, n: u8| f.number == n && f.lo.cmple(hi).all() && f.hi.cmpge(lo).all();
+fn free(all: &mut Vec<LyingFrame>, lo: DVec3, hi: DVec3) -> Option<u8> {
+    let meets = |f: &LyingFrame, n: u8| f.number == n && f.lo.cmple(hi).all() && f.hi.cmpge(lo).all();
     // (Of each number, when the last of those that had it left: none if there were none, and not at all if one is there still.)
     let last = |n: u8| all.iter().filter(|f| meets(f, n)).try_fold(None, |last: Option<Instant>, f| f.left.map(|left| Some(last.map_or(left, |last| last.max(left)))));
     let n = (1..=crate::world::terrain::FRAMES).filter_map(|n| last(n).map(|left| (left, n))).min()?.1;
@@ -159,7 +159,7 @@ fn free(all: &mut Vec<Frame>, lo: DVec3, hi: DVec3) -> Option<u8> {
 }
 
 /// The frames of the pieces that lie nearest `eye`, no more than `most`; those that have left after the others.
-pub fn frames(eye: DVec3, most: usize) -> Vec<Frame> {
+pub fn frames(eye: DVec3, most: usize) -> Vec<LyingFrame> {
     let mut near = FRAMES.lock().unwrap().clone();
     near.sort_by_cached_key(|f| (f.left.is_some(), eye.distance_squared(eye.clamp(f.lo, f.hi)) as u64));
     near.truncate(most);
@@ -253,9 +253,9 @@ impl Record {
 }
 
 /// A tree's record is found by where its foot is, to the cm.
-type Key = (i64, i64);
+type TreeKey = (i64, i64);
 
-fn key(tree: &Standing) -> Key {
+fn key(tree: &Standing) -> TreeKey {
     (tree.x.round() as i64, tree.z.round() as i64)
 }
 
@@ -272,7 +272,7 @@ fn region(x: f64, z: f64) -> Region {
 }
 
 /// The squares that have been read.
-static ALL: LazyLock<RwLock<HashMap<Region, HashMap<Key, Arc<Record>>>>> = LazyLock::new(Default::default);
+static ALL: LazyLock<RwLock<HashMap<Region, HashMap<TreeKey, Arc<Record>>>>> = LazyLock::new(Default::default);
 /// Whether any tree has been cut: not known yet (it is asked of the stores), no, or yes.
 static ANY: AtomicU8 = AtomicU8::new(0);
 /// How many records have been made or changed.
@@ -317,10 +317,10 @@ fn with<T>(lo: (f64, f64), hi: (f64, f64), ask: impl Fn(&mut dyn Iterator<Item =
     for region in regions() {
         all.entry(region).or_insert_with(|| {
             // (The save's after the world's: of a tree in both, the player's.)
-            let read: HashMap<Key, Record> = store::cut_trees(region).iter().filter_map(|bytes| from_bytes(bytes)).map(|record| (key(&record.tree), record)).collect();
+            let read: HashMap<TreeKey, Record> = store::cut_trees(region).iter().filter_map(|bytes| from_bytes(bytes)).map(|record| (key(&record.tree), record)).collect();
             let mut falling = FALLING.lock().unwrap();
             // (In one order: those that find their frames taken are the same each time.)
-            let mut read: Vec<(Key, Record)> = read.into_iter().collect();
+            let mut read: Vec<(TreeKey, Record)> = read.into_iter().collect();
             READ.fetch_add(!read.is_empty() as u64, Ordering::Relaxed);
             read.sort_by_key(|read| read.0);
             read.into_iter().map(|(key, mut record)| {
@@ -400,12 +400,12 @@ type Numbered = (u64, bool);
 /// asked for again was made again though a hundred columns had it, each
 /// with its leaf cards: a wood of 300 cut trees took more than 10 GB.)
 #[derive(Default)]
-struct Shapes {
+struct PieceShapes {
     there: HashMap<Numbered, Weak<Skeleton>>,
     last: Vec<(Numbered, Arc<OnceLock<Arc<Skeleton>>>)>,
 }
 
-static SHAPED: LazyLock<Mutex<Shapes>> = LazyLock::new(Default::default);
+static SHAPED: LazyLock<Mutex<PieceShapes>> = LazyLock::new(Default::default);
 
 /// A number for a shape no other has.
 fn new_shape() -> u64 {
@@ -949,8 +949,8 @@ mod tests {
     fn numbers_of_pieces_that_left_are_used_again() {
         let (lo, hi) = (DVec3::ZERO, DVec3::splat(100.0));
         let now = Instant::now();
-        let all = |left: &dyn Fn(u8) -> Option<Instant>| -> Vec<Frame> {
-            (1..=crate::world::terrain::FRAMES).map(|number| Frame { number, pose: Pose::GROWN, foot: lo, lo, hi, of: key(&oak()), left: left(number) }).collect()
+        let all = |left: &dyn Fn(u8) -> Option<Instant>| -> Vec<LyingFrame> {
+            (1..=crate::world::terrain::FRAMES).map(|number| LyingFrame { number, pose: Pose::GROWN, foot: lo, lo, hi, of: key(&oak()), left: left(number) }).collect()
         };
         let mut full = all(&|_| None);
         assert!(free(&mut full, lo, hi).is_none() && full.len() == crate::world::terrain::FRAMES as usize);

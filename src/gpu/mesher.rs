@@ -28,7 +28,7 @@ const CHECKS: usize = 8;
 const WIDE: usize = crate::world::rings::CHUNK as usize + 1;
 
 /// A mesh the card has made, still in the mesher's own buffers.
-pub struct Made {
+pub struct MadeMesh {
     pub ticket: u32,
     /// Where its vertices and its indices are (bytes), and how many bytes of each.
     pub vertices: (u64, u64),
@@ -128,7 +128,7 @@ impl Mesher {
     /// The meshes of the batch that was on the card, once the card has
     /// said how many indices each has. They are to be copied from
     /// `vertices` and `indices` before `send` is called again.
-    pub fn made(&mut self) -> Vec<Made> {
+    pub fn made(&mut self) -> Vec<MadeMesh> {
         if self.state.load(Ordering::Acquire) != 2 {
             return Vec::new();
         }
@@ -142,7 +142,7 @@ impl Mesher {
                 before += counts[slot] as u64;
                 // (A mesh of places only: three numbers a vertex of the five there is room for, and two indices in each number, the last number whole.)
                 let (vertex, index) = if place_only { (12, 2) } else { (20, 4) };
-                Made { ticket, vertices: (first as u64 * 20, counts[SLOTS + slot] as u64 * vertex), indices: (at * 4, (counts[slot] as u64 * index).next_multiple_of(4)), place_only, count: counts[slot] }
+                MadeMesh { ticket, vertices: (first as u64 * 20, counts[SLOTS + slot] as u64 * vertex), indices: (at * 4, (counts[slot] as u64 * index).next_multiple_of(4)), place_only, count: counts[slot] }
             }).collect()
         };
         self.read.unmap();

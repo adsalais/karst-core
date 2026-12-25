@@ -5,7 +5,7 @@
 //! The program sends the squares of plants once, as they are found
 //! (`upload_plants`), and the levels of the trees as they are read from
 //! the store (`upload_tree`). Each frame it says which squares are near
-//! enough for any of their trees to be a mesh (`Job`), and which are
+//! enough for any of their trees to be a mesh (`SquareJob`), and which are
 //! all far pictures; the graphics card then goes through the plants of
 //! the near ones: how far each is, its level, whether it is in view,
 //! and what it is drawn as. All the trees drawn as meshes are three
@@ -50,10 +50,10 @@ pub struct TreeHead {
     pub pad: [u32; 3],
 }
 
-/// What the passes are told of the frame (`Frame` in tree_culling.wgsl).
+/// What the passes are told of the frame (`CullFrame` in tree_culling.wgsl).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Default)]
-pub struct Frame {
+pub struct CullFrame {
     pub eye_square: [i32; 2],
     pub pixel: f32,
     pub jobs: u32,
@@ -79,10 +79,10 @@ pub struct Hidden {
     pub dims: [u32; 4],
 }
 
-/// A square's plants to go through (`Job` in tree_culling.wgsl).
+/// A square's plants to go through (`SquareJob` in tree_culling.wgsl).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-pub struct Job {
+pub struct SquareJob {
     pub first: u32,
     pub count: u32,
     pub scratch: u32,
@@ -291,7 +291,7 @@ impl Chooser {
             indices: Pool::new(device, "trees' indices", 4, 1 << 16, U::INDEX),
             heads: buffer("trees", crate::trees::bake::count() as u64 * size_of::<TreeHead>() as u64, U::STORAGE),
             table: buffer("trees' levels", n * 64, U::STORAGE),
-            frame: buffer("trees' frame", size_of::<Frame>() as u64, U::UNIFORM),
+            frame: buffer("trees' frame", size_of::<CullFrame>() as u64, U::UNIFORM),
             tiles: buffer("no grid", 16, U::STORAGE),
             jobs: buffer("squares of trees", 1 << 12, U::STORAGE),
             choice: buffer("trees chosen", 1 << 12, U::STORAGE),
@@ -383,11 +383,11 @@ impl Chooser {
     }
 
     /// The frame's squares: those to go through plant by plant, and those drawn whole as far pictures (the first of their plants, and how many).
-    pub fn frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, mut told: Frame, jobs: &[Job], squares: &[(u32, u32)], forest_frame: u64) {
+    pub fn frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, mut told: CullFrame, jobs: &[SquareJob], squares: &[(u32, u32)], forest_frame: u64) {
         use wgpu::BufferUsages as U;
         let plants = jobs.last().map_or(0, |job| job.scratch + job.count) as u64;
         told.jobs = jobs.len() as u32;
-        let mut anew = enough(device, &mut self.jobs, "squares of trees", (jobs.len() * size_of::<Job>()) as u64, U::STORAGE | U::COPY_DST);
+        let mut anew = enough(device, &mut self.jobs, "squares of trees", (jobs.len() * size_of::<SquareJob>()) as u64, U::STORAGE | U::COPY_DST);
         anew |= enough(device, &mut self.choice, "trees chosen", plants * 4, U::STORAGE | U::COPY_DST);
         anew |= enough(device, &mut self.far_out, "far trees", plants * PLANT as u64, U::STORAGE | U::VERTEX | U::COPY_DST);
         for (round, label) in self.rounds.iter_mut().zip(["trees", "trees, late"]) {

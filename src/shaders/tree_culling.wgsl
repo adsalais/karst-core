@@ -3,7 +3,7 @@
 // mesh, how far it is, the level it is drawn at, whether it is in
 // view, and whether it is a mesh (which) or its far picture; and from
 // that the lists the mesh pass draws them by, three draws for all the
-// meshes. The program sends the squares (`Job`), and reads back which
+// meshes. The program sends the squares (`SquareJob`), and reads back which
 // meshes were wanted (`Tally.needed`), which it then reads from the
 // store. (Only the numbers shared with the program are put before this
 // file, not globals.wgsl and the rest.)
@@ -12,7 +12,7 @@
 // (where each mesh's trees begin among the frame's, and the draws),
 // `place` (each plant drawn as a mesh, where it stands from the eye).
 
-struct Frame {
+struct CullFrame {
     // The eye's square (`forest::TILE` wide, TREE_SQUARE), how far off (cm) a pixel is 1 cm wide, and how many squares are sent.
     eye_square: vec2<i32>,
     pixel: f32,
@@ -27,7 +27,7 @@ struct Frame {
 };
 
 // A square's plants: from which of them, how many, and from where in `choice`.
-struct Job {
+struct SquareJob {
     first: u32,
     count: u32,
     scratch: u32,
@@ -73,8 +73,8 @@ struct Tally {
     hidden: array<atomic<u32>, 4>,
 };
 
-@group(0) @binding(0) var<uniform> frame: Frame;
-@group(0) @binding(1) var<storage, read> jobs: array<Job>;
+@group(0) @binding(0) var<uniform> frame: CullFrame;
+@group(0) @binding(1) var<storage, read> jobs: array<SquareJob>;
 @group(0) @binding(2) var<storage, read> plants: array<PlantIn>;
 // Of each plant, the level it was last drawn at (4 bits, 0: not yet) and 16 if as its picture.
 @group(0) @binding(3) var<storage, read_write> state: array<u32>;

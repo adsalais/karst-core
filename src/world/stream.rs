@@ -238,7 +238,7 @@ impl Streamer {
                         let wanted = rings::band(l, x, z, eye, 1.0);
                         // (A column that was here before: what is still on the graphics card of it is taken back, and it is asked for only if that is not all.)
                         if let Some((first, count)) = shared.cache.kept((l, x, z)).map(|c| (c.first, c.count)) {
-                            let mut stored = Stored { first, count, chunks: HashMap::new() };
+                            let mut stored = LoadedColumn { first, count, chunks: HashMap::new() };
                             for cy in stored.lacks(wanted) {
                                 if let Some(chunk) = parked.remove(&(l, x, cy, z)) {
                                     *parked_bytes -= chunk.bytes();

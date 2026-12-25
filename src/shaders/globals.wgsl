@@ -3,8 +3,8 @@
 // and after it seasons.wgsl, air.wgsl, leaves.wgsl and rays.wgsl: every
 // such pass has them all.)
 
-// Where a piece of a cut tree is against where it grew (told.rs, `Frame`).
-struct Frame {
+// Where a piece of a cut tree is against where it grew (told.rs, `PieceFrame`).
+struct PieceFrame {
     turn: mat3x3<f32>,   // about the foot of its tree
     at: vec4<f32>,       // xyz: where that foot (its whole cm) has got to, from the camera (cm), w: the number its cells tell it by (`told_by`), 0 on its way down
     foot: vec4<i32>,     // where the foot was in the world, in whole cm
@@ -60,7 +60,7 @@ struct Globals {
     // How each piece of a cut tree on its way down is turned about the
     // foot of the tree it grew on (falling.rs, `turned` in mesh.wgsl).
     // And after those, the pieces that lie nearest: `framed` below.
-    frames: array<Frame, BODIES + LYING>,
+    frames: array<PieceFrame, BODIES + LYING>,
     // The box in which the land already shows what a hole left of a tree, from the camera (cm): `fs_loose` in mesh.wgsl. w of the first: how much lower along each axis the surface of its chunks may lie.
     first_lo: vec4<f32>,
     first_hi: vec4<f32>,
@@ -103,7 +103,7 @@ fn frame_of(piece: u32, at: vec3<f32>, cell: f32) -> i32 {
     return -1;
 }
 
-// Where a place was as the tree grew, from `Frame.foot` (cm).
+// Where a place was as the tree grew, from `PieceFrame.foot` (cm).
 fn as_grown(frame: i32, at: vec3<f32>) -> vec3<f32> {
     return (at - globals.frames[frame].at.xyz) * globals.frames[frame].turn;
 }

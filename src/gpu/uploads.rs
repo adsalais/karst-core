@@ -47,7 +47,7 @@ pub(super) const PLACE_BYTES: u32 = 12;
 /// from the slab's start, and so do the indices: a chunk is drawn from
 /// the whole slab, from its first vertex and index (`Renderer::render`).
 #[derive(Clone, Copy)]
-pub(super) struct Part {
+pub(super) struct SlabPart {
     pub(super) slab: usize,
     at: u32,
     vertex_bytes: u32,
@@ -56,7 +56,7 @@ pub(super) struct Part {
     pub(super) place_only: bool,
 }
 
-impl Part {
+impl SlabPart {
     fn bytes(&self) -> u64 {
         // (The indices end on a whole number of four bytes, as they are copied.)
         self.vertex_bytes as u64 + (self.indices as u64 * self.index_bytes()).next_multiple_of(4)
@@ -81,7 +81,7 @@ impl Part {
 /// (`Renderer::surface`).
 #[derive(Clone)]
 pub struct ChunkMesh {
-    pub(super) parts: [Option<Part>; 2],
+    pub(super) parts: [Option<SlabPart>; 2],
     /// The mesher's ticket for its surface, while it has not come.
     waiting: Option<u32>,
     /// Whether any of it is a tree's foliage.
@@ -92,7 +92,7 @@ pub struct ChunkMesh {
 
 impl ChunkMesh {
     pub fn bytes(&self) -> u64 {
-        self.parts.iter().flatten().map(Part::bytes).sum()
+        self.parts.iter().flatten().map(SlabPart::bytes).sum()
     }
 
     pub fn indices(&self) -> u32 {
@@ -124,7 +124,7 @@ impl Renderer {
             let (verts, idx): (&[u8], &[u8]) = (bytemuck::cast_slice(&mesh.verts), bytemuck::cast_slice(&mesh.idx));
             let (slab, at) = self.room((verts.len() + idx.len()) as u32, size_of::<Vertex>() as u32);
             self.gather(slab, at, &[verts, idx]);
-            made.parts[0] = Some(Part { slab, at, vertex_bytes: verts.len() as u32, indices: mesh.idx.len() as u32, place_only: false });
+            made.parts[0] = Some(SlabPart { slab, at, vertex_bytes: verts.len() as u32, indices: mesh.idx.len() as u32, place_only: false });
         }
         // (Its surface is the graphics card's to make.)
         if !mesh.cells.is_empty() {
@@ -255,7 +255,7 @@ impl Renderer {
                     let (slab, at) = self.room((made.vertices.1 + made.indices.1) as u32, if made.place_only { PLACE_BYTES } else { size_of::<Vertex>() as u32 });
                     encoder.copy_buffer_to_buffer(&self.mesher.vertices, made.vertices.0, &self.slabs[slab].0, at as u64, made.vertices.1);
                     encoder.copy_buffer_to_buffer(&self.mesher.indices, made.indices.0, &self.slabs[slab].0, at as u64 + made.vertices.1, made.indices.1);
-                    Part { slab, at, vertex_bytes: made.vertices.1 as u32, indices: made.count, place_only: made.place_only }
+                    SlabPart { slab, at, vertex_bytes: made.vertices.1 as u32, indices: made.count, place_only: made.place_only }
                 });
                 if self.unwanted.remove(&made.ticket) {
                     if let Some(part) = part {

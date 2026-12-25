@@ -14,20 +14,20 @@ pub(super) const MOVER: usize = 16;
 pub type Mover = (usize, Vec3, glam::Quat);
 
 /// The shapes that move, on the graphics card: `MOVERS` of them told of, then their numbers.
-pub(super) struct Shapes {
+pub(super) struct MoverShapes {
     pub(super) words: wgpu::Buffer,
     room: crate::world::stream::Space,
     /// Each one: where its numbers are, how many, and the rest of it.
-    there: Vec<Option<(u32, u32, crate::gpu::movers::Shape)>>,
+    there: Vec<Option<(u32, u32, crate::gpu::movers::RayMesh)>>,
 }
 
 /// How many numbers there is room for at first: an old oak's are 747 000.
 const SHAPES_ROOM: u32 = 1 << 20;
 const SHAPES_FROM: u32 = ((MOVERS + 1) * MOVER) as u32;
 
-impl Shapes {
-    pub(super) fn new(device: &wgpu::Device) -> Shapes {
-        Shapes { words: Shapes::of(device, SHAPES_ROOM), room: crate::world::stream::Space { free: vec![(SHAPES_FROM, SHAPES_ROOM - SHAPES_FROM)] }, there: Vec::new() }
+impl MoverShapes {
+    pub(super) fn new(device: &wgpu::Device) -> MoverShapes {
+        MoverShapes { words: MoverShapes::of(device, SHAPES_ROOM), room: crate::world::stream::Space { free: vec![(SHAPES_FROM, SHAPES_ROOM - SHAPES_FROM)] }, there: Vec::new() }
     }
 
     fn of(device: &wgpu::Device, room: u32) -> wgpu::Buffer {
@@ -38,7 +38,7 @@ impl Shapes {
 /// What is left of a cut tree, drawn from what was baked of it (cut_trees.rs): an `Instance`, and how it is turned.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-pub struct Lumber {
+pub struct LyingThing {
     at: Instance,
     /// A quaternion.
     turn: [f32; 4],
@@ -48,10 +48,10 @@ pub struct Lumber {
 pub(super) const LUMBER: u32 = 64;
 pub(super) const LUMBER_OUTSIDE: u32 = 32;
 
-impl Lumber {
-    pub fn new(foot: Vec3, level: usize, turn: glam::Quat, frame: u8, outside: bool) -> Lumber {
+impl LyingThing {
+    pub fn new(foot: Vec3, level: usize, turn: glam::Quat, frame: u8, outside: bool) -> LyingThing {
         let told = LUMBER + frame as u32 + if outside { LUMBER_OUTSIDE } else { 0 };
-        Lumber { at: Instance { chunk: foot.extend(rings::cell(level) as f32).to_array(), ring: [level as f32, 0.0, 1.0, told as f32] }, turn: turn.to_array() }
+        LyingThing { at: Instance { chunk: foot.extend(rings::cell(level) as f32).to_array(), ring: [level as f32, 0.0, 1.0, told as f32] }, turn: turn.to_array() }
     }
 }
 
@@ -101,7 +101,7 @@ impl Renderer {
     }
 
     /// Puts the triangles of something that moves on the graphics card (movers.rs): its number, for `View::movers`.
-    pub fn add_shape(&mut self, mut shape: crate::gpu::movers::Shape) -> usize {
+    pub fn add_shape(&mut self, mut shape: crate::gpu::movers::RayMesh) -> usize {
         let len = shape.words.len() as u32;
         let at = loop {
             if let Some(at) = self.movers.room.take(len) {
@@ -109,7 +109,7 @@ impl Renderer {
             }
             // (Twice the room, and what is there brought over.)
             let was = self.movers.words.size();
-            let words = Shapes::of(&self.device, (was / 2) as u32);
+            let words = MoverShapes::of(&self.device, (was / 2) as u32);
             let mut encoder = self.device.create_command_encoder(&Default::default());
             encoder.copy_buffer_to_buffer(&self.movers.words, 0, &words, 0, was);
             self.queue.submit([encoder.finish()]);
@@ -155,7 +155,7 @@ impl Renderer {
     }
 
     /// Draws what is left of the cut trees: the wood of all of them, then their leaf cards, then their masses.
-    pub(super) fn draw_lumber<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, shown: &[(usize, Lumber)]) {
+    pub(super) fn draw_lumber<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, shown: &[(usize, LyingThing)]) {
         if shown.is_empty() {
             return;
         }
@@ -172,7 +172,7 @@ impl Renderer {
     }
 
     /// How many triangles they are, and how many bytes of meshes there are of cut trees on the graphics card.
-    pub fn lumber(&self, shown: &[(usize, Lumber)]) -> (u64, u64) {
+    pub fn lumber(&self, shown: &[(usize, LyingThing)]) -> (u64, u64) {
         let parts = |loose: &Loose| loose.levels.iter().flatten().flatten().fold((0, 0), |(n, bytes), (v, i, count)| (n + *count as u64 / 3, bytes + v.size() + i.size()));
         let drawn = shown.iter().filter_map(|(k, _)| self.loose.get(*k)?.as_ref()).map(|loose| parts(loose).0).sum();
         (drawn, self.loose.iter().flatten().map(|loose| parts(loose).1).sum())

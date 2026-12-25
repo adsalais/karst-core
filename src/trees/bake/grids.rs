@@ -50,13 +50,13 @@ pub struct Grid {
 pub(super) struct Rows {
     /// For each row, y by y and z by z in each: where its stretches begin in `stretches`, and after the last row where they end.
     pub(super) first: Vec<u32>,
-    pub(super) stretches: Vec<Stretch>,
+    pub(super) stretches: Vec<RowStretch>,
     pub(super) lattice: Vec<i16>,
     made: Vec<[u8; 2]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) struct Stretch {
+pub(super) struct RowStretch {
     /// Where it begins along x, from the box's side.
     x: u16,
     /// How many points.
@@ -65,7 +65,7 @@ pub(super) struct Stretch {
     pub(super) at: u32,
 }
 
-/// (In `Stretch::at`: every point of the stretch is inside the tree, a cell or more from its surface, and of no cell that has a material.)
+/// (In `RowStretch::at`: every point of the stretch is inside the tree, a cell or more from its surface, and of no cell that has a material.)
 pub(super) const SOLID: u32 = u32::MAX;
 
 impl Rows {
@@ -115,7 +115,7 @@ impl Rows {
             let (solid, len) = (long >> 15 == 1, long & 0x7FFF);
             let at = if solid { SOLID } else { next };
             next += if solid { 0 } else { len as u32 };
-            Stretch { x, len, at }
+            RowStretch { x, len, at }
         });
         Rows { first, stretches: stretches.collect(), lattice: low.iter().zip(high).map(|(&low, &high)| i16::from_le_bytes([low, high])).collect(), made: material.iter().zip(way).map(|(&material, &way)| [material, way]).collect() }
     }
@@ -160,7 +160,7 @@ pub(super) fn rows_of(lo: glam::IVec3, hi: glam::IVec3, chunks: &[([i32; 3], cra
         let solid = d == -(UNIT as i16) && of == [0, 0];
         match rows.stretches.last_mut().filter(|stretch| last == Some(x.wrapping_sub(1)) && (stretch.at == SOLID) == solid) {
             Some(stretch) => stretch.len += 1,
-            None => rows.stretches.push(Stretch { x, len: 1, at: if solid { SOLID } else { rows.lattice.len() as u32 } }),
+            None => rows.stretches.push(RowStretch { x, len: 1, at: if solid { SOLID } else { rows.lattice.len() as u32 } }),
         }
         if !solid {
             rows.lattice.push(d);
@@ -196,7 +196,7 @@ impl Grid {
         for y in lo.y..=hi.y {
             for z in lo.z..=hi.z {
                 let row = ((z - self.lo.z) + wide.z * (y - self.lo.y)) as usize;
-                for &Stretch { x, len, at } in &rows.stretches[rows.first[row] as usize..rows.first[row + 1] as usize] {
+                for &RowStretch { x, len, at } in &rows.stretches[rows.first[row] as usize..rows.first[row + 1] as usize] {
                     let begins = self.lo.x + x as i32;
                     let (from, to) = (begins.max(lo.x), (begins + len as i32 - 1).min(hi.x));
                     if from > to {
