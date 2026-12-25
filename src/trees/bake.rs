@@ -282,7 +282,7 @@ mod tests {
     /// A leaf card is not full in a picture: an oak's spray covers 0.22 of it as the mesh pass draws it, and no species' half of it.
     #[test]
     fn a_card_in_a_picture_is_its_spray() {
-        use crate::terrain as t;
+        use crate::world::terrain as t;
         let covers = |material: u8| (0..40_000).filter(|i| on_spray(material, ((i % 200) as f32 + 0.5) / 200.0, ((i / 200) as f32 + 0.5) / 200.0, 0.02)).count() as f32 / 40_000.0;
         let oak = covers(t::LEAVES);
         assert!((oak - 0.22).abs() < 0.02, "an oak's spray covers {oak:.3} of its card");

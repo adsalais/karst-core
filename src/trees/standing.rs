@@ -168,7 +168,7 @@ const FERNS: usize = 5;
 /// oaks: each comes in groves some tens of metres across, and each
 /// species has its own places (`salt`).
 fn grove(x: i32, z: i32, salt: u32) -> f32 {
-    use crate::terrain as t;
+    use crate::world::terrain as t;
     t::smoothstep(GROVE_EDGES.0, GROVE_EDGES.1, t::noise(x, z, GROVE_WIDE, t::SEED ^ salt) + 0.25 * t::noise(x, z, 900, t::SEED ^ salt ^ 0x100))
 }
 
@@ -209,7 +209,7 @@ pub const STEEPEST: f32 = 0.55;
 /// is more and more likely to be a fir, and where a band ends is
 /// itself uneven from place to place.
 fn species_at(x: i32, z: i32, ground: f32, h: u32) -> Species {
-    use crate::terrain as t;
+    use crate::world::terrain as t;
     let part = |shift: u32| (h >> shift & 1023) as f32 / 1023.0;
     let uneven = t::noise(x, z, UNEVEN_NOISE.0, UNEVEN_NOISE.1) * BANDS_UNEVEN;
     if part(4) < t::smoothstep(FIRS.0, FIRS.1, ground + uneven) {
@@ -281,7 +281,7 @@ pub const FAR_CROWNS: (f32, f32) = (3.5, 4.0);
 /// The ground's height where a tree can stand: out of the water and
 /// its shore, under the treeline, and not on a steep slope.
 fn ground_for_tree(x: i32, z: i32) -> Option<f32> {
-    use crate::terrain as t;
+    use crate::world::terrain as t;
     let ground = t::height(x, z);
     if !(t::WATER + SHORE..t::treeline(x, z)).contains(&ground) {
         return None;
@@ -299,7 +299,7 @@ fn ground_for_tree(x: i32, z: i32) -> Option<f32> {
 /// 16 in all, with those the treeline stunts): a forest is grown from
 /// a few tens of trees, each standing in many places.
 fn tree_at(li: usize, gx: i32, gz: i32) -> Option<Plant> {
-    use crate::terrain as t;
+    use crate::world::terrain as t;
     let layer = &LAYERS[li];
     let g = layer.cell;
     let h = t::hash3(gx, 91, gz, t::SEED ^ 0x7EE ^ layer.salt);
@@ -360,7 +360,7 @@ type Plant = (Species, u32, f32, i32, i32, f32, u8);
 
 /// What grows in a cell of layer `li` at (x, z), where the ground is `ground` high and the treeline at `line`.
 fn plant_of(li: usize, x: i32, z: i32, ground: f32, line: f32, h: u32, h2: u32) -> Plant {
-    use crate::terrain as t;
+    use crate::world::terrain as t;
     // (Three sizes.)
     let size = (h2 >> 10) % 3;
     let between = |young: f32, old: f32| young + (old - young) * size as f32 * 0.5;

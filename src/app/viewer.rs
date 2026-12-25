@@ -40,7 +40,7 @@
 //!   --snow CM                  how much snow lies
 //!   --scroll N                 the menu turned N lines down
 
-use crate::Start;
+use crate::app::Start;
 use crate::app::game::Game;
 use crate::gpu::Renderer;
 use crate::ui::hud;
@@ -205,11 +205,11 @@ pub struct Viewer {
 
 impl Viewer {
     pub fn new(args: &[String]) -> Viewer {
-        let (texture, tree): (Option<String>, Option<String>) = (crate::arg(args, "--texture"), crate::arg(args, "--tree"));
+        let (texture, tree): (Option<String>, Option<String>) = (crate::app::options::arg(args, "--texture"), crate::app::options::arg(args, "--tree"));
         let picked = tree.as_ref().map_or_else(|| line_called(texture.as_deref().unwrap_or("grass"), false), |name| line_called(name, true));
         // (A tree is looked at from further.)
-        let orbit = crate::numbers(args, "--orbit", 3).unwrap_or(if tree.is_some() { vec![0.5, -0.1, 22.0] } else { vec![0.5, -0.35, 4.5] });
-        Viewer { orbit: Orbit { yaw: orbit[0] as f32, pitch: orbit[1] as f32, far: orbit[2] as f32 * 100.0, high: crate::arg::<f32>(args, "--look").map(|m| m * 100.0), moved: crate::numbers(args, "--moved", 3).map_or(Vec3::ZERO, |m| Vec3::new(m[0] as f32, m[1] as f32, m[2] as f32) * 100.0) }, picked, tree: (crate::arg(args, "--seed").unwrap_or(1), crate::arg(args, "--age").unwrap_or(1.0)), snow: crate::arg(args, "--snow").unwrap_or(0.0), scroll: crate::arg(args, "--scroll").unwrap_or(0) }
+        let orbit = crate::app::options::numbers(args, "--orbit", 3).unwrap_or(if tree.is_some() { vec![0.5, -0.1, 22.0] } else { vec![0.5, -0.35, 4.5] });
+        Viewer { orbit: Orbit { yaw: orbit[0] as f32, pitch: orbit[1] as f32, far: orbit[2] as f32 * 100.0, high: crate::app::options::arg::<f32>(args, "--look").map(|m| m * 100.0), moved: crate::app::options::numbers(args, "--moved", 3).map_or(Vec3::ZERO, |m| Vec3::new(m[0] as f32, m[1] as f32, m[2] as f32) * 100.0) }, picked, tree: (crate::app::options::arg(args, "--seed").unwrap_or(1), crate::app::options::arg(args, "--age").unwrap_or(1.0)), snow: crate::app::options::arg(args, "--snow").unwrap_or(0.0), scroll: crate::app::options::arg(args, "--scroll").unwrap_or(0) }
     }
 
     /// Makes `game` the viewer's: its scene is terrain.rs's (set before the game was made).

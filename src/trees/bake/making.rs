@@ -159,7 +159,7 @@ impl Making {
         // (Once one write has failed, all after it are refused: `Poisoned`. The one that failed says why.)
         let failed = self.threads.drain(..).filter_map(|thread| thread.join().expect("the trees, made").err());
         if let Some(error) = failed.min_by_key(|error| matches!(error, fjall::Error::Poisoned)) {
-            crate::refuse(format!("the trees cannot be kept in the world's store: {error}. They take 720 MB of the disk"));
+            crate::app::options::refuse(format!("the trees cannot be kept in the world's store: {error}. They take 720 MB of the disk"));
         }
         true
     }
