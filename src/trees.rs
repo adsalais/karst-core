@@ -1811,7 +1811,7 @@ impl Skeleton {
                 // is seen of them, the tubes of bake.rs, does not: the swelling, some cm on a trunk, held the tube inside
                 // it, and the rays to the sun started in the wood. The sunlit side of every trunk near by was in the dark.)
                 // (What was cut off it. Such a part does not swell: it would, over the edge of the hole.)
-                let cut = (!self.cuts.ends.is_empty() && self.is_cut(i)).then(|| {
+                let cut = self.is_cut(i).then(|| {
                     let holes = self.cuts.holes.iter().filter(|&&(at, r)| p.away(at) < r + 3.0 * cell && 2.0 * r >= cell).map(|&(at, r)| (place(at, false), r)).collect();
                     let ends = self.cuts.ends.iter().filter(|end| end.0 == i as u32).map(|&(_, at, out)| (place(at, false), place(at + out * 64.0, false) - place(at, false))).map(|(at, out)| (at, out.normalize())).collect();
                     Arc::new(Cut { holes, ends })
@@ -2703,6 +2703,19 @@ mod tests {
             }
         }
         assert!(compared > 1000, "{compared} sticks compared");
+    }
+
+    /// A trunk with a hole in its side and no end sawn off has the hole in its wood as the land and `bake::carved` read it.
+    #[test]
+    fn a_notch_is_in_the_wood() {
+        let tree = grow(Species::Oak, 1, 1.0);
+        let (n, trunk) = tree.parts.iter().enumerate().find(|(_, p)| p.order == 0 && p.a.y <= 100.0 && p.b.y > 100.0).unwrap();
+        let hole = (trunk.a.lerp(trunk.b, 0.5) + Vec3::X * trunk.ra, trunk.ra * 0.8);
+        let all: Vec<(u32, f32, f32)> = (0..tree.parts.len() as u32).map(|part| (part, 0.0, 1.0)).collect();
+        let notched = tree.of(&all, &[hole], false);
+        assert!(notched.cuts.ends.is_empty() && notched.is_cut(n));
+        let sticks = notched.wood_on(2.0, Vec3::ZERO, |_, _| 0.0, 0, Wood::Trunk, None);
+        assert!(sticks.iter().filter_map(|stick| stick.cut.as_ref()).any(|cut| !cut.holes.is_empty()));
     }
 
     #[test]
