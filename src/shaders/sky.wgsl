@@ -3,7 +3,7 @@
 // the weather's clouds, their shadows and the sun's rays in the haze.
 // From Karst. (materials.wgsl comes before this file.)
 
-// The noise Karst's clouds are carved from (clouds.rs): here the Milky
+// The noise Karst's clouds are carved from (cloud_noise.rs): here the Milky
 // Way's mottling and the moon's face are made of it.
 @group(1) @binding(6) var cloud_tex: texture_3d<f32>;
 
@@ -443,7 +443,7 @@ fn clouds(at: vec2<f32>, alt: f32, rd: vec3<f32>, t_max: f32, steps: i32, jitter
         start = to;
         let p = vec3<f32>(at.x + rd.x * t, alt + rd.y * t, at.y + rd.z * t);
         // The billows are read no finer than the steps are long (a texel
-        // of the noise is CLOUD_TILE / 64 across): see `clouds.rs`.
+        // of the noise is CLOUD_TILE / 64 across): see `cloud_noise.rs`.
         let coarse = max(log2(dt * 64.0 / CLOUD_TILE), 0.0);
         let d = cloud_density(p, t < 2.5e6 && coarse < 1.0, coarse);
         if (d <= 0.0) {

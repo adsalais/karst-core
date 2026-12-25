@@ -1,9 +1,9 @@
 //! The window: the keys and the mouse, and a frame after another.
 
 use crate::Start;
-use crate::game::Game;
+use crate::app::game::Game;
 use crate::gpu::Renderer;
-use crate::title;
+use crate::ui::title;
 use glam::Vec3;
 use std::collections::HashSet;
 use std::sync::Arc;

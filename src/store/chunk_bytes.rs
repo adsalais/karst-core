@@ -42,8 +42,8 @@
 //!
 //! The shapes added to the world are kept so (shapes.rs, store.rs).
 
-use crate::octree::{self, POINTS, Tree, Voxels, at};
-use crate::rings::CHUNK_BITS;
+use crate::world::octree::{self, POINTS, Tree, Voxels, at};
+use crate::world::rings::CHUNK_BITS;
 
 /// Goes through a tree's nodes in the order `octree::build` made them,
 /// for a tree whose cells' places are told `wide` (see octree.rs).
@@ -154,7 +154,7 @@ pub fn decode(bytes: &[u8]) -> Voxels {
                 next += 1;
             }
         }
-        foliage |= crate::terrain::foliage(materials[which]);
+        foliage |= crate::world::terrain::foliage(materials[which]);
         tree[1 + nodes + 3 * place..][..3].copy_from_slice(&octree::pack(corners.map(|point| lattice[point]), materials[which], axes[which]));
     }
     tree[0] = octree::head(nodes, wide, foliage);
@@ -164,8 +164,9 @@ pub fn decode(bytes: &[u8]) -> Voxels {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::land::Column;
-    use crate::{rings, terrain};
+    use crate::world::land::Column;
+    use crate::world::rings;
+    use crate::world::terrain;
 
     /// A chunk comes back from its bytes the same, number for number:
     /// the land round Karst's start at three sizes of cell, a chunk made

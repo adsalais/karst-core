@@ -24,17 +24,17 @@
 //! and never sent again: where all of a square is too far for meshes it
 //! is drawn from there, whole, as far pictures (`vs_far` in mesh.wgsl);
 //! the squares nearer than that the graphics card goes through plant by
-//! plant each frame (choose.rs), and tells which levels of which trees
+//! plant each frame (tree_culling.rs), and tells which levels of which trees
 //! it wanted, which are then read from the store. What is left here is
 //! square by square. (Plant by plant here, 0.41 ms a frame flying low
 //! over a wood, 812 trees drawn as meshes; 0.4 ms standing at the start
 //! and 0.7 running at 7 m/s, for 1.8 and 2.7 when every plant that was
 //! drawn was gone through, and sent.)
 
-use crate::bake::{self, LEVELS};
-use crate::choose::{Job, Report, TreeHead};
+use crate::trees::bake::{self, LEVELS};
+use crate::gpu::tree_culling::{Job, Report, TreeHead};
 use crate::gpu::{Plant, Plants, Renderer, TreeMesh};
-use crate::rings;
+use crate::world::rings;
 use crate::trees;
 use glam::{DVec3, Vec3};
 use std::collections::HashMap;
@@ -60,7 +60,7 @@ struct Placed {
     x: f64,
     y: f32,
     z: f64,
-    /// Which baked tree, and how it is turned. (The level it was last drawn at is the graphics card's: choose.wgsl.)
+    /// Which baked tree, and how it is turned. (The level it was last drawn at is the graphics card's: tree_culling.wgsl.)
     id: u8,
     turn: u8,
 }
@@ -110,7 +110,7 @@ pub struct Forest {
     /// The squares the graphics card goes through this frame, and those it draws whole as far pictures (the first plant, how many).
     jobs: Vec<Job>,
     squares: Vec<(u32, u32)>,
-    /// The latest of what the graphics card found that has come back (choose.rs); and the last frame something changed that it would find otherwise.
+    /// The latest of what the graphics card found that has come back (tree_culling.rs); and the last frame something changed that it would find otherwise.
     report: Option<Report>,
     changed: u64,
     frame: u64,
@@ -339,7 +339,7 @@ impl Forest {
         let (ex, ez) = (tile_of(eye.x), tile_of(eye.z));
         let ends: [f32; 12] = std::array::from_fn(|l| if l <= LEVELS { rings::reach_cm(l) as f32 } else { 0.0 });
         let reaches: [f32; 12] = std::array::from_fn(|l| if l <= LEVELS { (trees::pixel_at(l) as f64 * pixel) as f32 } else { 0.0 });
-        let told = crate::choose::Frame {
+        let told = crate::gpu::tree_culling::Frame {
             eye_square: [ex as i32, ez as i32],
             pixel: pixel as f32,
             jobs: 0,

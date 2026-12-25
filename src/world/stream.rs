@@ -23,12 +23,12 @@
 //! chunks, 4 708 of them with anything in them, in 63 s of the
 //! threads' time, for 3 601 chunks and 10 s on bare land.)
 
-use crate::edits::Edit;
+use crate::world::edits::Edit;
 use crate::gpu::{ChunkMesh, Draw, Renderer};
-use crate::land;
-use crate::mesh::{self, Mesh};
-use crate::octree::{Tree, Voxels};
-use crate::rings::{self, RINGS};
+use crate::world::land;
+use crate::gpu::mesh::{self, Mesh};
+use crate::world::octree::{Tree, Voxels};
+use crate::world::rings::{self, RINGS};
 use glam::{DVec3, IVec3};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -397,7 +397,7 @@ impl Cache {
             }
             // (In the rings finer than the baked trees' grids the octrees have a tree's wood whoever draws it. For the
             // land to make the oak of seed 1, whole, for a hole in it, these were 7000 of 7300 chunks.)
-            let handed = l < crate::bake::GRIDS_FROM && !self.wooded && self.only_handed(&cube.made.get().unwrap().version, l, reach((l, cx, cy, cz), false));
+            let handed = l < crate::trees::bake::GRIDS_FROM && !self.wooded && self.only_handed(&cube.made.get().unwrap().version, l, reach((l, cx, cy, cz), false));
             cube = cubes.entry((l, cx, cy, cz)).or_insert_with(|| Arc::new(Cube { was: Mutex::new(handed.then_some(cube)), ..Default::default() })).clone();
         }
         cube.made.get_or_init(|| {
@@ -876,7 +876,7 @@ pub struct Streamer {
     /// While above nought, the chunks made again are not shown, though
     /// all have come: what a cut tree lets fall leaves the land, and its
     /// meshes are drawn in its place from the frame that shows the land
-    /// without it, once they are made (fall.rs).
+    /// without it, once they are made (falling.rs).
     held: usize,
     /// Where what is made again is shown first, as soon as it has come
     /// and before all the rest (`first`): in the rings up to the first
@@ -1312,7 +1312,7 @@ impl Streamer {
         // longer waited for: its column is gone, or has no such chunk
         // now, or the camera has left it behind. (One the column has
         // no more, shown: a piece of a cut tree has left the column,
-        // fall.rs, which is lower now. It goes when the others are
+        // falling.rs, which is lower now. It goes when the others are
         // shown. Waited for, as it was, it never came, and
         // nothing made again was ever shown.)
         remade.retain(|&(l, cx, cy, cz), come| {
@@ -1491,7 +1491,7 @@ impl Streamer {
     /// this way. And with every hole dug before that was over, there was
     /// more to wait for: nine, three to a second, showed nothing for 3.8 to 4.7 s. What
     /// is outside the box is drawn as it was meanwhile, and what the
-    /// land's old chunks had in it is drawn by fall.rs.
+    /// land's old chunks had in it is drawn by falling.rs.
     ///
     /// Nothing is begun until `all_told`. (A tree is asked for after
     /// the hole in it: what was begun between the two was made without

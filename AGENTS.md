@@ -6,6 +6,18 @@ beside it, as the source to take from and the picture to compare with.
 This file holds rules, not a history: what was made, and what each thing
 measured, is in the commit messages. Keep it short.
 
+## Where things are
+
+- `src/world/`: the land, the octrees it is written into, the rings round the
+  camera and the loading of them.
+- `src/trees/`: how trees grow, stand, are baked, are cut and fall.
+- `src/gpu/`: the graphics card: meshes, textures, what is hidden, the passes.
+- `src/shaders/`: the passes themselves.
+- `src/sky/`: the sun, the moon, the stars and the weather.
+- `src/store/`: what is kept on the disk.
+- `src/ui/`: what is written over the picture.
+- `src/app/`: the game, the viewer, the window, and pictures without one.
+
 ## Flickering and clipping are the worst enemies
 
 A picture that flickers, standing or walking, and a thing that changes at

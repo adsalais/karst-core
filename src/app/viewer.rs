@@ -41,10 +41,10 @@
 //!   --scroll N                 the menu turned N lines down
 
 use crate::Start;
-use crate::game::Game;
+use crate::app::game::Game;
 use crate::gpu::Renderer;
-use crate::hud;
-use crate::terrain::{BARK, FLOOR, GRASS, LEAVES, ROCK, SAND, SNOW};
+use crate::ui::hud;
+use crate::world::terrain::{BARK, FLOOR, GRASS, LEAVES, ROCK, SAND, SNOW};
 use crate::trees::{self, Species};
 use glam::{DVec3, Vec3};
 use std::sync::Arc;

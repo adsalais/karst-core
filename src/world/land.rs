@@ -4,13 +4,13 @@
 //! trees' leaf cards, chunk by chunk.
 
 use crate::store::Stored;
-use crate::octree::{self, POINTS, UNIT, Voxels, at};
-use crate::rings::{self, CHUNK};
-use crate::terrain::{self, Boulder};
+use crate::world::octree::{self, POINTS, UNIT, Voxels, at};
+use crate::world::rings::{self, CHUNK};
+use crate::world::terrain::{self, Boulder};
 use crate::trees::{self, Skeleton, Stick};
 use std::sync::Arc;
 
-use crate::edits::Edit;
+use crate::world::edits::Edit;
 use glam::{IVec3, Vec3};
 
 /// The ground at a lattice point.
@@ -235,7 +235,7 @@ pub struct Column {
     foliage: Arc<Vec<(Arc<Skeleton>, Vec3, u8)>>,
     /// The wood, with its `known`, and the foliage of what is left of
     /// cut trees where that is drawn from what was baked of it
-    /// (lumber.rs): for the rays, as the grids are.
+    /// (cut_trees.rs): for the rays, as the grids are.
     apart: Arc<Apart>,
     /// The leaf cards whose feet are in it, as its ring draws them.
     cards: Arc<Vec<trees::Card>>,
@@ -278,7 +278,7 @@ type Apart = (Vec<Stick>, Vec<f32>, Vec<(Arc<Skeleton>, Vec3, u8)>);
 /// point of the tree is one of the land.
 #[derive(Clone, Copy)]
 struct Stands {
-    grid: &'static crate::bake::Grid,
+    grid: &'static crate::trees::bake::Grid,
     /// Its foot in the column's cells: from the column's corner, and from the world's zero upward.
     foot: IVec3,
     turn: u8,
@@ -339,7 +339,7 @@ impl Column {
         let (mut sticks, mut foliage, mut cards) = (Vec::new(), Vec::new(), Vec::new());
         // (Of baked trees, in the land that is lit and in the rings finer than their grids': their trunks and limbs for the rays, written
         // from their skeletons as the land's own trees are. A ray goes 10 m in those rings before it comes to the grids'.)
-        let whole = trees::baked() && !wooded && l < crate::bake::GRIDS_FROM;
+        let whole = trees::baked() && !wooded && l < crate::trees::bake::GRIDS_FROM;
         let mut trunks = Vec::new();
         let reaches = |lo: Vec3, hi: Vec3| hi.x >= 0.0 && lo.x <= far as f32 && hi.z >= 0.0 && lo.z <= far as f32;
         // (Where the trees are drawn from what was baked of them, forest.rs, the land holds their roots alone: each turned as its tree is.)
@@ -356,17 +356,17 @@ impl Column {
             let shown_as = trees::held_as(l, wooded) as f32;
             let found = trees::baked_plants(&|layer| layer == 255 || shown_as <= trees::layer_shown_to(layer) as f32, s, true, (x0, z0), (x0 + far, z0 + far));
             let mut standing: Vec<_> = found.into_iter().map(|p| if !p.own {
-                (p.grown(), p.foot(), p.turn, Some(crate::bake::id(p.species, p.seed, p.stage)), 0, None, UPRIGHT, false)
-            } else if let Some(stump) = crate::felled::standing(&p, false) {
-                let (whole, apart) = (stump.clone(), crate::felled::of(&p).is_some_and(|record| record.baked != 0));
-                (stump, p.foot(), 0, None, 0, Some(Box::new(move || crate::felled::standing(&p, true).unwrap_or(whole.clone())) as Box<dyn Fn() -> Arc<Skeleton>>), UPRIGHT, apart)
+                (p.grown(), p.foot(), p.turn, Some(crate::trees::bake::id(p.species, p.seed, p.stage)), 0, None, UPRIGHT, false)
+            } else if let Some(stump) = crate::trees::felled::standing(&p, false) {
+                let (whole, apart) = (stump.clone(), crate::trees::felled::of(&p).is_some_and(|record| record.baked != 0));
+                (stump, p.foot(), 0, None, 0, Some(Box::new(move || crate::trees::felled::standing(&p, true).unwrap_or(whole.clone())) as Box<dyn Fn() -> Arc<Skeleton>>), UPRIGHT, apart)
             } else {
                 (p.as_it_stands(), p.foot(), 0, None, 0, None, UPRIGHT, false)
             }).collect();
             // (And the pieces of cut trees that lie in it, wherever they grew: felled.rs.)
             if shown_as <= trees::layer_shown_to(0) as f32 {
                 let out = (4 * s) as f64 + trees::Foliage::reach(s as f32) as f64;
-                standing.extend(crate::felled::lying((x0 as f64 - out, z0 as f64 - out), ((x0 + far) as f64 + out, (z0 + far) as f64 + out)).into_iter().map(|(tree, foot, since, (of, _, piece))| {
+                standing.extend(crate::trees::felled::lying((x0 as f64 - out, z0 as f64 - out), ((x0 + far) as f64 + out, (z0 + far) as f64 + out)).into_iter().map(|(tree, foot, since, (of, _, piece))| {
                     let (frame, apart) = ((piece.frame, piece.pose.rot), piece.baked != 0);
                     (tree, foot, 0, None, since, Some(Box::new(move || piece.lying(&of, true)) as Box<dyn Fn() -> Arc<Skeleton>>), frame, apart)
                 }));
@@ -379,7 +379,7 @@ impl Column {
         for (tree, foot, turn, id, since, leafy, (frame, lies), apart) in standing {
             let foot = Vec3::new((foot.x - x0 as f64) as f32, foot.y as f32, (foot.z - z0 as f64) as f32);
             // (What was baked of it for the rays, in the land that is lit: not in the land a finer ring's surface is made from.)
-            if let Some(grid) = id.filter(|_| !wooded).and_then(|id| crate::bake::grid(id, l)) {
+            if let Some(grid) = id.filter(|_| !wooded).and_then(|id| crate::trees::bake::grid(id, l)) {
                 let at = (foot / s as f32).round().as_ivec3();
                 let (a, b) = (turned(grid.lo, turn), turned(grid.hi, turn));
                 let (lo, hi) = (a.min(b) + at, a.max(b) + at);
@@ -464,7 +464,7 @@ impl Column {
         // rings too fine for its masses, as far as the leaf cards: as far as the masses there too, the columns under a crown
         // were as tall as the tree, and for a hole in an oak in a thick wood 5083 chunks were made again, 4720 so.)
         if s as f32 >= trees::FOLIAGE_CELL {
-            let further = trees::Foliage::reach(crate::mesh::meshed(l) as f32);
+            let further = trees::Foliage::reach(crate::gpu::mesh::meshed(l) as f32);
             for (lo, hi) in foliage.iter().filter_map(|(tree, foot, _)| tree.foliage.bounds().map(|(lo, hi)| (lo.y + foot.y - further, hi.y + foot.y + further))) {
                 (low, top) = (low.min(lo), top.max(hi));
             }
@@ -530,7 +530,7 @@ impl Column {
         // What was changed by hand: a hole may go under the lowest ground, and a block stand over all the rest.
         // (One cell further out than its shape: a distance is told that far.)
         let reach = IVec3::new(s, 0, s);
-        let (numbers, edits): (Vec<u64>, Vec<(Vec3, Edit)>) = crate::edits::numbered(IVec3::new(x0, i32::MIN, z0) - reach, IVec3::new(x0 + far, i32::MAX, z0 + far) + reach, s).into_iter().map(|(number, edit)| (number, ((edit.at - IVec3::new(x0, 0, z0)).as_vec3(), edit))).unzip();
+        let (numbers, edits): (Vec<u64>, Vec<(Vec3, Edit)>) = crate::world::edits::numbered(IVec3::new(x0, i32::MIN, z0) - reach, IVec3::new(x0 + far, i32::MAX, z0 + far) + reach, s).into_iter().map(|(number, edit)| (number, ((edit.at - IVec3::new(x0, 0, z0)).as_vec3(), edit))).unzip();
         for (at, edit) in &edits {
             low = low.min(at.y - edit.size);
             if edit.material.is_some() {
@@ -557,7 +557,7 @@ impl Column {
             if !chunks.contains(&within.y) {
                 continue;
             }
-            let kept = |found: &mut Vec<_>| match crate::store::shape(shape.id, *read, within.x, within.y, within.z).map(|bytes| crate::compact::decode(&bytes)) {
+            let kept = |found: &mut Vec<_>| match crate::store::shape(shape.id, *read, within.x, within.y, within.z).map(|bytes| crate::store::chunk_bytes::decode(&bytes)) {
                 Some(Voxels::Tree(tree)) => Some(tree.lattice()),
                 Some(Voxels::Solid) => {
                     found.push(None);
@@ -681,7 +681,7 @@ impl Column {
         let size = rings::chunk_size(self.l) as f32;
         // (A cell further: of those the surface is made from, which may be a coarser ring's and four
         // times as wide, `mesh::coarser`. A chunk the column had not would have none of its surface drawn.)
-        let s = crate::mesh::meshed(self.l) as f32;
+        let s = crate::gpu::mesh::meshed(self.l) as f32;
         ((self.low - s) / size).floor() as i32..=((self.high + s) / size).floor() as i32
     }
 
@@ -1111,7 +1111,7 @@ mod tests {
     /// wide for them to count, the land is as it was.
     #[test]
     fn a_hole_and_a_block_are_written_into_the_land() {
-        use crate::edits::{self, Shape};
+        use crate::world::edits::{self, Shape};
         // (Far from where the other tests look: the list of changes is the program's one. And without
         // the land's own trees: where the cells are 5.12 m wide, the air over the ground there is a crown.)
         trees::BARE.set(true);

@@ -97,41 +97,20 @@
 //!                              foot, in real time, and say how the loading kept up
 //!   --back                     with --run: and back again the same way
 
-mod bake;
-mod choose;
-mod clouds;
-mod compact;
-mod detail;
-mod edits;
-mod fall;
-mod felled;
-mod forest;
-mod game;
+mod app;
 mod gpu;
-mod ground;
-mod hud;
-mod land;
-mod lumber;
-mod mesh;
-mod mesher;
-mod movers;
-mod occlusion;
-mod octree;
-mod rings;
-mod shapes;
 mod sky;
-mod sliders;
 mod store;
-mod stream;
-mod walk;
-mod weather;
-mod terrain;
-mod title;
 mod trees;
-mod viewer;
-mod window;
+mod ui;
+mod world;
 
-use game::Game;
+use app::game::{self, Game};
+use app::{viewer, window};
+use sky::weather;
+use trees::bake;
+use ui::title;
+use world::{rings, shapes, stream, terrain};
 use glam::Vec3;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};

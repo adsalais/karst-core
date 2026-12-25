@@ -2,7 +2,7 @@
 //! viewer's menu. (And the title screen: title.rs. And the sliders: sliders.rs.)
 //! The lettering is drawn by shaders/blit.wgsl; the texts are here.
 
-use crate::title::{FILL, FRAME, GLYPHS_MOST, LETTERS, Loading, MARKS_MOST, Mark, Marks, SHADE};
+use crate::ui::title::{FILL, FRAME, GLYPHS_MOST, LETTERS, Loading, MARKS_MOST, Mark, Marks, SHADE};
 use bytemuck::{Pod, Zeroable};
 
 /// The readout in the window's top left corner: lines of characters.
@@ -18,19 +18,19 @@ pub const MENU_SHOWN: usize = 12;
 
 /// How many characters wide the viewer's menu is.
 fn menu_cols() -> usize {
-    crate::viewer::MENU.iter().map(|e| e.name().len()).max().unwrap()
+    crate::app::viewer::MENU.iter().map(|e| e.name().len()).max().unwrap()
 }
 
 /// How far down the menu can be turned: the most lines that can be above the first one shown.
 pub fn menu_scroll_most() -> usize {
-    crate::viewer::MENU.len().saturating_sub(MENU_SHOWN)
+    crate::app::viewer::MENU.len().saturating_sub(MENU_SHOWN)
 }
 
 /// Which line of the viewer's menu, turned `scroll` lines down, is at (x, y) of a window `h` high.
 pub fn menu_at(h: u32, x: f64, y: f64, scroll: usize) -> Option<usize> {
     let dot = (h / 360).max(1) as f64;
     let line = ((y - MENU_TOP as f64 * dot) / (14.0 * dot)).floor();
-    (x >= 6.0 * dot && x < (10 + (menu_cols() * 4 + 1) * 2) as f64 * dot && line >= 0.0 && (line as usize) < MENU_SHOWN.min(crate::viewer::MENU.len())).then_some(line as usize + scroll)
+    (x >= 6.0 * dot && x < (10 + (menu_cols() * 4 + 1) * 2) as f64 * dot && line >= 0.0 && (line as usize) < MENU_SHOWN.min(crate::app::viewer::MENU.len())).then_some(line as usize + scroll)
 }
 
 /// A character's place in the font of blit.wgsl: the digits, the letters,
@@ -58,9 +58,9 @@ fn lettering(name: &str, text: &str) -> String {
 
 /// The constants blit.wgsl takes from here: the texts and their measures.
 pub fn wgsl() -> String {
-    let words: String = crate::weather::NAMES.iter().map(|l| format!("{l:>8}")).collect();
+    let words: String = crate::sky::weather::NAMES.iter().map(|l| format!("{l:>8}")).collect();
     let list = |v: Vec<String>| v.join(", ");
-    let menu = crate::viewer::MENU;
+    let menu = crate::app::viewer::MENU;
     let lines: String = menu.iter().map(|e| format!("{:1$}", e.name(), menu_cols())).collect();
     let mut out = String::new();
     for (name, value) in [("MARKS_MOST: u32", format!("{MARKS_MOST}u")), ("GLYPHS_MOST: u32", format!("{GLYPHS_MOST}u")), ("SHADE: u32", format!("{SHADE}u")), ("FILL: u32", format!("{FILL}u")), ("FRAME: u32", format!("{FRAME}u")), ("LETTERS: u32", format!("{LETTERS}u")), ("READOUT_COLS: u32", format!("{READOUT_COLS}u")), ("READOUT_ROWS: u32", format!("{READOUT_ROWS}u")), ("MENU_TOP: i32", MENU_TOP.to_string()), ("MENU_SHOWN: i32", MENU_SHOWN.to_string()), ("MENU_LINES: i32", menu.len().to_string()), ("MENU_COLS: i32", menu_cols().to_string()), (&format!("MENU_HEADINGS: array<u32, {}>", menu.len()), format!("array<u32, {}>({})", menu.len(), list(menu.iter().map(|e| format!("{}u", e.heading() as u32)).collect())))] {

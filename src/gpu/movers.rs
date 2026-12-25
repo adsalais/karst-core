@@ -8,9 +8,9 @@
 //! and the sky by how far the ray goes between them; on itself and on
 //! all else.
 //!
-//! The pieces of cut trees on their way down (fall.rs) are the first.
+//! The pieces of cut trees on their way down (falling.rs) are the first.
 
-use crate::bake;
+use crate::trees::bake;
 use crate::trees::Skeleton;
 use glam::Vec3;
 use std::sync::Arc;

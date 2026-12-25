@@ -34,6 +34,12 @@
 //!
 //! Lengths are in centimetres, from the tree's foot.
 
+pub mod bake;
+pub mod cut_trees;
+pub mod falling;
+pub mod felled;
+pub mod forest;
+
 use glam::{DVec3, Vec3};
 use std::sync::{Arc, Mutex};
 
@@ -71,25 +77,25 @@ impl Species {
     /// What its bark is.
     fn bark(self) -> u8 {
         match self {
-            Species::Birch => crate::terrain::BIRCH,
-            Species::Pine => crate::terrain::PINE_BARK,
-            Species::Cherry => crate::terrain::CHERRY_BARK,
-            Species::Ginkgo => crate::terrain::GINKGO_BARK,
-            _ => crate::terrain::BARK,
+            Species::Birch => crate::world::terrain::BIRCH,
+            Species::Pine => crate::world::terrain::PINE_BARK,
+            Species::Cherry => crate::world::terrain::CHERRY_BARK,
+            Species::Ginkgo => crate::world::terrain::GINKGO_BARK,
+            _ => crate::world::terrain::BARK,
         }
     }
 
     /// What its foliage is made of.
     fn leaf(self) -> u8 {
         match self {
-            Species::Fir | Species::Pine => crate::terrain::NEEDLES,
-            Species::Juniper => crate::terrain::JUNIPER,
-            Species::Fern => crate::terrain::FERN_LEAVES,
-            Species::Birch => crate::terrain::BIRCH_LEAVES,
-            Species::Ginkgo => crate::terrain::GINKGO_LEAVES,
-            Species::Maple => crate::terrain::MAPLE_LEAVES,
-            Species::Cherry => crate::terrain::CHERRY_LEAVES,
-            _ => crate::terrain::LEAVES,
+            Species::Fir | Species::Pine => crate::world::terrain::NEEDLES,
+            Species::Juniper => crate::world::terrain::JUNIPER,
+            Species::Fern => crate::world::terrain::FERN_LEAVES,
+            Species::Birch => crate::world::terrain::BIRCH_LEAVES,
+            Species::Ginkgo => crate::world::terrain::GINKGO_LEAVES,
+            Species::Maple => crate::world::terrain::MAPLE_LEAVES,
+            Species::Cherry => crate::world::terrain::CHERRY_LEAVES,
+            _ => crate::world::terrain::LEAVES,
         }
     }
 }
@@ -417,7 +423,7 @@ pub const PIXELS: f32 = 1.5;
 
 /// How wide a pixel is (cm) where ring `l` ends, in that picture.
 pub fn pixel_at(l: usize) -> f32 {
-    2.0 * crate::rings::cell(l) as f32 / PIXELS
+    2.0 * crate::world::rings::cell(l) as f32 / PIXELS
 }
 
 /// The size of a pixel (cm) between which leaf cards dissolve into the
@@ -487,7 +493,7 @@ pub struct Foliage {
     /// The box all of it is in.
     bounds: Option<(Vec3, Vec3)>,
     /// The masses as the rings with wider cells than `FOLIAGE_CELL` take them (`lumps`), by the ring: made when first asked for.
-    lumps: [std::sync::OnceLock<Vec<Lump>>; crate::rings::RINGS],
+    lumps: [std::sync::OnceLock<Vec<Lump>>; crate::world::rings::RINGS],
     /// The formula on a grid of `FOLIAGE_CELL`, from `bounds.0`: for the rings with cells that wide and finer. Made when first asked for. (A byte a point, 127 for two cells out: a quarter of a centimetre a step.)
     grid: std::sync::OnceLock<([usize; 3], Vec<i8>)>,
 }
@@ -1553,7 +1559,7 @@ impl Skeleton {
         // Where in a mass its twigs start (-1 its bottom, 1 its top), the
         // three elevations they leave at, and the size of its cards. An
         // oak's rise; a fir's sprays lie flat along the branch. (Karst's `shade_kind`.)
-        let (hub_at, tiers, card_scale) = if crate::terrain::needles(self.leaf) { (0.0, [-0.20, 0.0, 0.22], 0.8) } else if self.leaf == crate::terrain::FERN_LEAVES {
+        let (hub_at, tiers, card_scale) = if crate::world::terrain::needles(self.leaf) { (0.0, [-0.20, 0.0, 0.22], 0.8) } else if self.leaf == crate::world::terrain::FERN_LEAVES {
             // (A fern's fronds leave from the foot of the tuft, steeply, and arch out.)
             (-0.9, [0.35, 0.6, 0.9], 1.0)
         } else { (-0.35, [0.05, 0.45, 0.95], 1.0) };
@@ -1703,7 +1709,7 @@ impl Skeleton {
             let p = turned(p, turn);
             let out = ((p.x.hypot(p.z) / self.girth - 0.3) / 0.85).clamp(0.0, 1.0);
             // (`exact`: the same wood whichever column's corner `foot` is from.)
-            let p = crate::terrain::exact(p);
+            let p = crate::world::terrain::exact(p);
             if !root || out == 0.0 {
                 return p + foot;
             }
@@ -1747,7 +1753,7 @@ impl Skeleton {
         if let Some(far) = within {
             let counts = |i: usize, most: f32| {
                 let p = &self.parts[i];
-                let (a, b, out) = (place(p.a, false), place(p.b, false), p.ra.max(least) + crate::land::FILLET * most + 3.0 * cell);
+                let (a, b, out) = (place(p.a, false), place(p.b, false), p.ra.max(least) + crate::world::land::FILLET * most + 3.0 * cell);
                 let (lo, hi) = (a.min(b) - out, a.max(b) + out);
                 hi.x >= 0.0 && lo.x <= far && hi.z >= 0.0 && lo.z <= far
             };
@@ -1806,7 +1812,7 @@ impl Skeleton {
                 let (p, axis) = (&self.parts[i], bark[i]);
                 let (a, b) = ends(p);
                 // (A birch is white where its wood is stout; its twigs are dark, as Karst's.)
-                let bark = if self.bark == crate::terrain::BIRCH && p.ra < BIRCH_WHITE { crate::terrain::BARK } else { self.bark };
+                let bark = if self.bark == crate::world::terrain::BIRCH && p.ra < BIRCH_WHITE { crate::world::terrain::BARK } else { self.bark };
                 // (A baked tree's trunk and limbs do not swell where they join. They are in the octrees for the rays alone, and what
                 // is seen of them, the tubes of bake.rs, does not: the swelling, some cm on a trunk, held the tube inside
                 // it, and the rays to the sun started in the wood. The sunlit side of every trunk near by was in the dark.)
@@ -1873,7 +1879,7 @@ pub fn plant(count: usize, x: f64, z: f64, spacing: f32) {
     let stand = |tree: Arc<Skeleton>, aside: Vec3| {
         let at = DVec3::new(((x + aside.x as f64) * 64.0).round() / 64.0, 0.0, ((z + aside.z as f64) * 64.0).round() / 64.0);
         let sunk = sunk(tree.girth) as f64;
-        (tree, at.with_y(crate::terrain::height(at.x as i32, at.z as i32) as f64 - sunk))
+        (tree, at.with_y(crate::world::terrain::height(at.x as i32, at.z as i32) as f64 - sunk))
     };
     for i in 0..side * side {
         let aside = Vec3::new(((i % side) as f32 - side as f32 * 0.5 + 0.15 + 0.7 * rng.next()) * spacing, 0.0, ((i / side) as f32 - side as f32 * 0.5 + 0.15 + 0.7 * rng.next()) * spacing);
@@ -2063,7 +2069,7 @@ impl Skeleton {
     /// masses of foliage, with the chunks whose meshes join theirs; and
     /// those its leaf cards' feet are in (`land::Column::cards`).
     pub fn chunks(&self, foot: DVec3, l: usize) -> Vec<[i32; 3]> {
-        let (cell, size, out) = (crate::rings::cell(l) as f32, crate::rings::chunk_size(l), crate::mesh::meshed(l) as f64);
+        let (cell, size, out) = (crate::world::rings::cell(l) as f32, crate::world::rings::chunk_size(l), crate::gpu::mesh::meshed(l) as f64);
         let mut found = std::collections::HashSet::new();
         let mut add = |(from, to): (glam::IVec3, glam::IVec3)| {
             for cz in from.z..=to.z {
@@ -2088,7 +2094,7 @@ impl Skeleton {
         }
         for (c, shown) in self.cards().iter().filter_map(|c| Some((c, c.in_ring(cell)?))) {
             // (A hair either way: the column adds these up from its own corner.)
-            let at = crate::terrain::exact(c.foot).with_y(shown.foot.y);
+            let at = crate::world::terrain::exact(c.foot).with_y(shown.foot.y);
             add((chunk(at, -0.02), chunk(at, 0.02)));
         }
         if cell >= FOLIAGE_CELL {
@@ -2101,7 +2107,7 @@ impl Skeleton {
     /// Whether the change `edit` reaches the tree, its foot at `foot`
     /// (cm) and turned `turn` quarters: any of its wood above the
     /// ground, or the box of one of its masses of foliage.
-    pub fn reached(&self, foot: DVec3, turn: u8, edit: &crate::edits::Edit) -> bool {
+    pub fn reached(&self, foot: DVec3, turn: u8, edit: &crate::world::edits::Edit) -> bool {
         // (The edit's middle as the tree has it, not turned.)
         let at = turned((edit.at.as_dvec3() - foot).as_vec3(), 4 - turn % 4);
         let wood = self.parts.iter().filter(|p| p.order != ROOT).any(|p| {
@@ -2206,7 +2212,7 @@ const LAYERS: [Layer; 6] = [
     // Birch groves: close together, only inside a grove (`grove`).
     Layer { cell: 270, salt: 0xA5, chance: |_| 0.62, shown_to: 256, tallest: 1800.0 },
     // Ferns, under thick forest.
-    Layer { cell: 120, salt: 0xA6, chance: |d| 0.45 * crate::terrain::smoothstep(0.45, 0.75, d), shown_to: NEAR_LEAVES, tallest: 85.0 },
+    Layer { cell: 120, salt: 0xA6, chance: |d| 0.45 * crate::world::terrain::smoothstep(0.45, 0.75, d), shown_to: NEAR_LEAVES, tallest: 85.0 },
 ];
 const BUSHES: usize = 3;
 const BIRCHES: usize = 4;
@@ -2233,7 +2239,7 @@ pub const GROVE_SHARE: f32 = 0.9;
 fn birch_grove(x: i32, z: i32) -> f32 {
     let grove = grove(x, z, BIRCH_GROVES);
     // (Most of the land is in no grove: the forest is not asked there.)
-    if grove == 0.0 { 0.0 } else { grove * (1.0 - crate::terrain::smoothstep(BIRCH_EDGES.0, BIRCH_EDGES.1, crate::terrain::forest(x, z))) }
+    if grove == 0.0 { 0.0 } else { grove * (1.0 - crate::world::terrain::smoothstep(BIRCH_EDGES.0, BIRCH_EDGES.1, crate::world::terrain::forest(x, z))) }
 }
 
 /// Between which heights (cm) the trees go from none a fir to all firs (`species_at`). The shaders have it for the woods seen from afar.
@@ -2246,7 +2252,7 @@ pub const CHERRIES: u32 = 0x7C1;
 pub const GINKGOS: u32 = 0x7C2;
 /// How far the heights the firs' and the pines' bands go by wander (cm), and the noise they wander by.
 pub const BANDS_UNEVEN: f32 = 1500.0;
-pub const UNEVEN_NOISE: (i32, u32) = (2600, crate::terrain::SEED ^ 0x7B2);
+pub const UNEVEN_NOISE: (i32, u32) = (2600, crate::world::terrain::SEED ^ 0x7B2);
 /// A tree stands this high above the water at least (cm), and on no slope steeper than this.
 pub const SHORE: f32 = 190.0;
 pub const STEEPEST: f32 = 0.55;
@@ -2287,28 +2293,28 @@ fn species_at(x: i32, z: i32, ground: f32, h: u32) -> Species {
 /// they are sent. No ring, where the land's trees are not asked for.
 pub fn woods_from() -> usize {
     if !of_the_land() {
-        return crate::rings::RINGS;
+        return crate::world::rings::RINGS;
     }
-    (0..crate::rings::RINGS).find(|&l| LAYERS.iter().all(|layer| crate::rings::cell(l) > layer.shown_to)).unwrap_or(crate::rings::RINGS)
+    (0..crate::world::rings::RINGS).find(|&l| LAYERS.iter().all(|layer| crate::world::rings::cell(l) > layer.shown_to)).unwrap_or(crate::world::rings::RINGS)
 }
 
 /// Whether the land has its own plants: not the viewer's scene, nor the land with a trial wood planted on it.
 pub fn of_the_land() -> bool {
-    !crate::terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed) && PLANTED.lock().unwrap().is_none()
+    !crate::world::terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed) && PLANTED.lock().unwrap().is_none()
 }
 
 /// Whether ring `l` draws all of the land's own plants that ring
 /// `finer` draws: the cells of the one can then be the surface of the
 /// other as they are (`mesh::wooded`).
 pub fn drawn_alike(finer: usize, l: usize) -> bool {
-    !of_the_land() || LAYERS.iter().all(|layer| crate::rings::cell(finer) > layer.shown_to || crate::rings::cell(l) <= layer.shown_to)
+    !of_the_land() || LAYERS.iter().all(|layer| crate::world::rings::cell(finer) > layer.shown_to || crate::world::rings::cell(l) <= layer.shown_to)
 }
 
 /// The cells (cm) whose plants the land of ring `l` is written with
 /// (`standing`): its own, or if it is `wooded`, written for the
 /// surface of the ring `mesh::COARSER` rings finer, that ring's.
 pub fn held_as(l: usize, wooded: bool) -> i32 {
-    crate::rings::cell(if wooded { l.saturating_sub(crate::mesh::COARSER) } else { l })
+    crate::world::rings::cell(if wooded { l.saturating_sub(crate::gpu::mesh::COARSER) } else { l })
 }
 
 /// For the woods drawn on the grass: the chance of a tree in a cell of
@@ -2387,7 +2393,7 @@ fn tree_at(li: usize, gx: i32, gz: i32) -> Option<Plant> {
         let around = (t::height(x + 5000, z) + t::height(x - 5000, z) + t::height(x, z + 5000) + t::height(x, z - 5000)) * 0.25;
         let exposed = t::smoothstep(500.0, 1700.0, ground - around);
         // (And not where a shape of the world's stands on its place. That is asked of the disk: once, like the rest.)
-        (roll < chance * (1.0 - thin) * (1.0 - exposed) && !crate::shapes::holds(glam::IVec3::new(x, ground as i32 + 5, z))).then_some((ground, line))
+        (roll < chance * (1.0 - thin) * (1.0 - exposed) && !crate::world::shapes::holds(glam::IVec3::new(x, ground as i32 + 5, z))).then_some((ground, line))
     })();
     let found = found.map(|(ground, line)| plant_of(li, x, z, ground, line, h, h2));
     let mut all = FOUND.write().unwrap();
@@ -2522,7 +2528,7 @@ impl Standing {
     /// changes wholly under the foot, which can reach the trunk all the
     /// same, rounded under it: an oak dug there had no trunk, and only
     /// its roots, until the next start.
-    pub fn reached(&self, edit: &crate::edits::Edit) -> bool {
+    pub fn reached(&self, edit: &crate::world::edits::Edit) -> bool {
         let (lo, hi) = self.bounds();
         edit.reaches(lo, hi) && self.grown().reached(self.foot(), self.turn, edit)
     }
@@ -2561,11 +2567,11 @@ pub fn shown_to_widest() -> i32 {
 /// `s` cm wide. As `standing` finds them, each the baked tree nearest
 /// to what would stand there.
 pub fn baked_plants(wanted: &dyn Fn(u8) -> bool, s: i32, reach: bool, (x0, z0): (i32, i32), (x1, z1): (i32, i32)) -> Vec<Standing> {
-    let left = |x: f64, z: f64, ground: f32| crate::edits::left_standing(x.floor() as i32, ground as i32, z.floor() as i32);
+    let left = |x: f64, z: f64, ground: f32| crate::world::edits::left_standing(x.floor() as i32, ground as i32, z.floor() as i32);
     let within = |x: f64, z: f64| reach || (x >= x0 as f64 && x < x1 as f64 && z >= z0 as f64 && z < z1 as f64);
     let out = if reach { TALLEST as f64 + 4.0 * s as f64 } else { 0.0 };
     let by_hand = crate::store::planted((x0 as f64 - out, z0 as f64 - out), (x1 as f64 + out, z1 as f64 + out));
-    let by_hand = by_hand.into_iter().filter(|_| wanted(255)).map(|p| (p, crate::terrain::height(p.x as i32, p.z as i32))).filter(|(p, ground)| within(p.x, p.z) && left(p.x, p.z, *ground));
+    let by_hand = by_hand.into_iter().filter(|_| wanted(255)).map(|p| (p, crate::world::terrain::height(p.x as i32, p.z as i32))).filter(|(p, ground)| within(p.x, p.z) && left(p.x, p.z, *ground));
     // (Of one planted by hand its seed says which tree it is, and after the last of them, the same ones turned a quarter more.)
     let mut all: Vec<Standing> = by_hand.map(|(p, ground)| Standing { species: p.species, seed: 1 + p.seed.wrapping_sub(1) % VARIANTS, stage: stage(p.age), x: p.x, y: ground, z: p.z, turn: (p.seed.wrapping_sub(1) / VARIANTS % 4) as u8, own: false }).collect();
     for (li, layer) in LAYERS.iter().enumerate().filter(|(li, _)| wanted(*li as u8)) {
@@ -2585,12 +2591,12 @@ pub fn baked_plants(wanted: &dyn Fn(u8) -> bool, s: i32, reach: bool, (x0, z0): 
         return all;
     }
     let far = glam::IVec3::new(TALLEST as i32, 0, TALLEST as i32);
-    let any = !crate::edits::reaching(glam::IVec3::new(x0, i32::MIN / 2, z0) - far - out as i32, glam::IVec3::new(x1, i32::MAX / 2, z1) + far + out as i32, 1).is_empty();
+    let any = !crate::world::edits::reaching(glam::IVec3::new(x0, i32::MIN / 2, z0) - far - out as i32, glam::IVec3::new(x1, i32::MAX / 2, z1) + far + out as i32, 1).is_empty();
     // (Then for each plant those near it. Each plant was tried with every change of the whole box: with a million
     // changes in the 9 km round the start the world had not loaded after 500 s, for 8 s.)
     for plant in all.iter_mut().filter(|_| any) {
         let (lo, hi) = plant.bounds();
-        plant.own = crate::edits::reaching(lo, hi, 1).iter().any(|edit| plant.reached(edit));
+        plant.own = crate::world::edits::reaching(lo, hi, 1).iter().any(|edit| plant.reached(edit));
     }
     all
 }
@@ -2612,8 +2618,8 @@ thread_local! {
 /// wide show them, which is `s` but for `land::Column::new_as`
 /// (`held_as`).
 pub fn standing(s: i32, shown_as: i32, (x0, z0): (i32, i32), (x1, z1): (i32, i32)) -> Vec<(Arc<Skeleton>, DVec3)> {
-    if crate::terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed) {
-        return shown().into_iter().map(|tree| (tree, DVec3::new(0.0, crate::terrain::FLOOR as f64, 0.0))).collect();
+    if crate::world::terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed) {
+        return shown().into_iter().map(|tree| (tree, DVec3::new(0.0, crate::world::terrain::FLOOR as f64, 0.0))).collect();
     }
     // (A little into the ground, for the slope: its trunk's foot is level, and a bush's stub is not buried. Its roots follow the ground, `wood_on`.)
     let stand = |tree: Arc<Skeleton>, x: f64, z: f64, ground: f32| {
@@ -2621,10 +2627,10 @@ pub fn standing(s: i32, shown_as: i32, (x0, z0): (i32, i32), (x1, z1): (i32, i32
         (tree, DVec3::new(x, (ground - sunk) as f64, z))
     };
     // (None whose foot was dug away or built over before the program started: `edits::left_standing`.)
-    let left = |x: f64, z: f64, ground: f32| crate::edits::left_standing(x.floor() as i32, ground as i32, z.floor() as i32);
+    let left = |x: f64, z: f64, ground: f32| crate::world::edits::left_standing(x.floor() as i32, ground as i32, z.floor() as i32);
     let out = TALLEST as f64 + 4.0 * s as f64;
     let by_hand = crate::store::planted((x0 as f64 - out, z0 as f64 - out), (x1 as f64 + out, z1 as f64 + out));
-    let by_hand = by_hand.into_iter().map(|p| (p, crate::terrain::height(p.x as i32, p.z as i32))).filter(|(p, ground)| left(p.x, p.z, *ground));
+    let by_hand = by_hand.into_iter().map(|p| (p, crate::world::terrain::height(p.x as i32, p.z as i32))).filter(|(p, ground)| left(p.x, p.z, *ground));
     let mut all: Vec<_> = by_hand.map(|(p, ground)| stand(grown(p.species, p.seed, p.age), p.x, p.z, ground)).collect();
     if let Some(planted) = PLANTED.lock().unwrap().as_ref() {
         all.extend(planted.iter().cloned());
@@ -2702,7 +2708,7 @@ mod tests {
                     let mut all = tree.wood_on(cell, foot, ground, turn, which, None);
                     let most = all.iter().map(|w| w.blend).fold(0.0, f32::max);
                     all.retain(|w| {
-                        let out = w.ra + crate::land::FILLET * most + 3.0 * cell;
+                        let out = w.ra + crate::world::land::FILLET * most + 3.0 * cell;
                         let (lo, hi) = (w.a.min(w.b) - out, w.a.max(w.b) + out);
                         hi.x >= 0.0 && lo.x <= far && hi.z >= 0.0 && lo.z <= far
                     });
@@ -2740,7 +2746,7 @@ mod tests {
                     let Some(parent) = p.parent else { continue };
                     assert!((parent as usize) < i, "part {i} comes before its parent");
                     let on = &tree.parts[parent as usize];
-                    let stick = Stick { a: on.a, b: on.b, ra: on.ra, rb: on.rb, axis: 1, bark: crate::terrain::BARK, blend: 0.0, cut: None };
+                    let stick = Stick { a: on.a, b: on.b, ra: on.ra, rb: on.rb, axis: 1, bark: crate::world::terrain::BARK, blend: 0.0, cut: None };
                     assert!(stick.distance(p.a) < 0.0, "{species:?} seed {seed}: part {i} starts {} cm out of its parent's wood", stick.distance(p.a));
                     assert!(p.ra <= on.ra + 1e-3, "{species:?} seed {seed}: part {i} is thicker than its parent");
                 }
@@ -2754,26 +2760,26 @@ mod tests {
         // land that ring's surface is made from. The same ones, for every ring with plants.
         let (x0, z0, wide) = (-30_000, 30_000, 10_000);
         let feet = |l: usize, wooded: bool| -> Vec<(u64, u64)> {
-            let found = standing(crate::rings::cell(l), held_as(l, wooded), (x0, z0), (x0 + wide, z0 + wide));
+            let found = standing(crate::world::rings::cell(l), held_as(l, wooded), (x0, z0), (x0 + wide, z0 + wide));
             let inside = |foot: &DVec3| foot.x >= x0 as f64 && foot.x < (x0 + wide) as f64 && foot.z >= z0 as f64 && foot.z < (z0 + wide) as f64;
             let mut feet: Vec<_> = found.iter().filter(|(_, foot)| inside(foot)).map(|(_, foot)| (foot.x.to_bits(), foot.z.to_bits())).collect();
             feet.sort_unstable();
             feet
         };
         let woods = woods_from();
-        assert!(woods > 4 && woods + 1 < crate::rings::RINGS, "the land's trees end in ring {woods}");
+        assert!(woods > 4 && woods + 1 < crate::world::rings::RINGS, "the land's trees end in ring {woods}");
         let (mut counts, mut written) = (Vec::new(), 0);
         for l in 0..woods {
-            let from = l + crate::mesh::coarser(l);
-            assert_eq!(feet(l, false), feet(from, crate::mesh::wooded(l)), "ring {l}, made from ring {from}");
+            let from = l + crate::gpu::mesh::coarser(l);
+            assert_eq!(feet(l, false), feet(from, crate::gpu::mesh::wooded(l)), "ring {l}, made from ring {from}");
             // (Written for it only where that ring's own land would not do.)
-            assert_eq!(crate::mesh::wooded(l), feet(l, false) != feet(from, false), "ring {l}, made from ring {from}");
+            assert_eq!(crate::gpu::mesh::wooded(l), feet(l, false) != feet(from, false), "ring {l}, made from ring {from}");
             counts.push(feet(l, false).len());
-            written += crate::mesh::wooded(l) as usize;
+            written += crate::gpu::mesh::wooded(l) as usize;
         }
         // (The finest ring draws every layer and the last one only the tall trees: fewer, and some. No ring past them draws any.)
         assert!(counts[0] > 4 * counts[woods - 1] && counts[woods - 1] > 20 && written >= 2, "{counts:?}, {written} written for another");
-        assert!((woods..crate::rings::RINGS).all(|l| feet(l, false).is_empty() && !crate::mesh::wooded(l)));
+        assert!((woods..crate::world::rings::RINGS).all(|l| feet(l, false).is_empty() && !crate::gpu::mesh::wooded(l)));
     }
 
     #[test]

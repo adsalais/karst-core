@@ -13,12 +13,12 @@
 //! stands, that is never changed once made (a change makes a new one):
 //! the land asks for it on every thread, for every tree, and asking
 //! takes no lock for long. A piece is lying (where it grew, until it
-//! falls, then where it came to rest), on its way down (fall.rs moves
+//! falls, then where it came to rest), on its way down (falling.rs moves
 //! and draws it; the land leaves it out), or gone.
 //!
 //! A piece that lies holds to nothing: it has no roots, and lies on
 //! what is under it. A hole that goes through it leaves two pieces or
-//! more, each lying where it was (`dig`), and fall.rs says which of
+//! more, each lying where it was (`dig`), and falling.rs says which of
 //! them, and of those that lay on it, do not stay there.
 //!
 //! A record is kept in the save as it changes, and read again by place as
@@ -32,7 +32,7 @@
 //! (Karst's, `felled.rs`, told the pieces apart by which of its sticks
 //! touched which: a tree here knows what each part grows from.)
 
-use crate::edits::{Edit, Shape};
+use crate::world::edits::{Edit, Shape};
 use crate::store;
 use crate::trees::{ROOT, Skeleton, Species, Standing};
 use glam::{DVec3, Quat, Vec3};
@@ -60,7 +60,7 @@ pub struct Stretch {
 pub enum State {
     /// At rest where `pose` puts it: the land makes it there.
     Lying,
-    /// On its way down: fall.rs has it, and the land leaves it out.
+    /// On its way down: falling.rs has it, and the land leaves it out.
     Moving,
     /// No longer anywhere.
     Gone,
@@ -95,7 +95,7 @@ pub struct Piece {
     since: u64,
     /// Its shape's number, as it lies (`shape_of`).
     shape: u64,
-    /// What was baked of it as it is (`stamp`), if that is drawn in its place: the land then has it for the rays alone (lumber.rs). 0: the land makes its surface.
+    /// What was baked of it as it is (`stamp`), if that is drawn in its place: the land then has it for the rays alone (cut_trees.rs). 0: the land makes its surface.
     pub baked: u64,
     /// By which number its cells say whose they are (`terrain::framed`), from 1; 0 if it has none: it lies as it grew, or all are taken round it.
     pub frame: u8,
@@ -153,7 +153,7 @@ fn free(all: &mut Vec<Frame>, lo: DVec3, hi: DVec3) -> Option<u8> {
     let meets = |f: &Frame, n: u8| f.number == n && f.lo.cmple(hi).all() && f.hi.cmpge(lo).all();
     // (Of each number, when the last of those that had it left: none if there were none, and not at all if one is there still.)
     let last = |n: u8| all.iter().filter(|f| meets(f, n)).try_fold(None, |last: Option<Instant>, f| f.left.map(|left| Some(last.map_or(left, |last| last.max(left)))));
-    let n = (1..=crate::terrain::FRAMES).filter_map(|n| last(n).map(|left| (left, n))).min()?.1;
+    let n = (1..=crate::world::terrain::FRAMES).filter_map(|n| last(n).map(|left| (left, n))).min()?.1;
     all.retain(|f| !meets(f, n));
     Some(n)
 }
@@ -215,7 +215,7 @@ impl Thing {
 
 /// `Thing::stamp`, of these stretches of a tree with these holes.
 fn stamp(t: &Standing, which: Option<usize>, stretches: &[Stretch], holes: &[(Vec3, f32)]) -> u64 {
-    static VERSION: LazyLock<u64> = LazyLock::new(crate::bake::version);
+    static VERSION: LazyLock<u64> = LazyLock::new(crate::trees::bake::version);
     let tree = [*VERSION, t.species as u64, t.seed as u64, t.stage as u64, t.turn as u64, t.x.to_bits(), t.z.to_bits(), which.map_or(0, |k| k as u64 + 1)];
     let wood = stretches.iter().flat_map(|s| [s.part as u64, s.from.to_bits() as u64, s.to.to_bits() as u64]);
     let cut = holes.iter().flat_map(|(at, r)| [at.x, at.y, at.z, *r]).map(|v| v.to_bits() as u64);
@@ -493,7 +493,7 @@ pub fn lies(tree: &Standing, k: usize, pose: Pose) -> bool {
 /// How far from a hole a piece lies that may have rested on what was there (cm).
 const BY: f64 = 30.0;
 
-/// A piece too slight to fall or to lie, which fades where it is (fall.rs).
+/// A piece too slight to fall or to lie, which fades where it is (falling.rs).
 pub struct Slight {
     pub foot: DVec3,
     pub pose: Pose,
@@ -588,7 +588,7 @@ impl Piece {
         if let Some(made) = lying {
             shape_of((self.shape, true), || made);
         }
-        ((self.lo, self.hi), self.since) = (reach(&self.lying(tree, false)), crate::edits::next());
+        ((self.lo, self.hi), self.since) = (reach(&self.lying(tree, false)), crate::world::edits::next());
     }
 
     /// There is no more of it: only its number is kept, for those after it.
@@ -627,7 +627,7 @@ pub fn cut(tree: &Standing) -> (Vec<usize>, Vec<usize>) {
     let old = of(tree);
     let foot = tree.foot();
     let (lo, hi) = reach(&whole);
-    let edits = crate::edits::reaching((foot + lo.as_dvec3()).floor().as_ivec3(), (foot + hi.as_dvec3()).ceil().as_ivec3(), 1);
+    let edits = crate::world::edits::reaching((foot + lo.as_dvec3()).floor().as_ivec3(), (foot + hi.as_dvec3()).ceil().as_ivec3(), 1);
     if !edits.iter().any(|edit| edit.material.is_none()) {
         return Default::default();
     }
@@ -862,7 +862,7 @@ fn from_bytes(bytes: &[u8]) -> Option<Record> {
     // (None at all in a save from before there were any.)
     if !rest.is_empty() {
         for p in &mut pieces {
-            p.frame = take::<1>(rest)?[0].min(crate::terrain::FRAMES);
+            p.frame = take::<1>(rest)?[0].min(crate::world::terrain::FRAMES);
         }
     }
     let mut stands = 0;
@@ -874,7 +874,7 @@ fn from_bytes(bytes: &[u8]) -> Option<Record> {
     // (By another program: the land's, and to be baked again.)
     let right = |baked: &mut u64, now: u64| {
         if *baked != 0 && *baked != now {
-            (1..=crate::bake::LEVELS).for_each(|l| store::keep_cut_mesh(*baked, l, None));
+            (1..=crate::trees::bake::LEVELS).for_each(|l| store::keep_cut_mesh(*baked, l, None));
             *baked = 0;
         }
     };
@@ -950,10 +950,10 @@ mod tests {
         let (lo, hi) = (DVec3::ZERO, DVec3::splat(100.0));
         let now = Instant::now();
         let all = |left: &dyn Fn(u8) -> Option<Instant>| -> Vec<Frame> {
-            (1..=crate::terrain::FRAMES).map(|number| Frame { number, pose: Pose::GROWN, foot: lo, lo, hi, of: key(&oak()), left: left(number) }).collect()
+            (1..=crate::world::terrain::FRAMES).map(|number| Frame { number, pose: Pose::GROWN, foot: lo, lo, hi, of: key(&oak()), left: left(number) }).collect()
         };
         let mut full = all(&|_| None);
-        assert!(free(&mut full, lo, hi).is_none() && full.len() == crate::terrain::FRAMES as usize);
+        assert!(free(&mut full, lo, hi).is_none() && full.len() == crate::world::terrain::FRAMES as usize);
         assert_eq!(free(&mut full, hi + 1.0, hi + 2.0), Some(1));
         let mut some = all(&|n| (n == 5 || n == 9).then(|| now - std::time::Duration::from_secs(n as u64)));
         assert_eq!(free(&mut some, lo, hi), Some(9));

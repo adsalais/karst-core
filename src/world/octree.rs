@@ -39,7 +39,7 @@
 //! The graphics card has the same tree with one number a cell, for the
 //! rays: the plane nearest to the cell's corners (`Tree::for_rays`).
 
-use crate::rings::{CHUNK, CHUNK_BITS};
+use crate::world::rings::{CHUNK, CHUNK_BITS};
 use glam::Vec3;
 
 /// Lattice points along a chunk's edge: the corners of its cells.
@@ -201,7 +201,7 @@ pub fn build_with(lattice: &[i16], material: impl Fn(usize, usize, usize) -> (u8
                         word |= 1 << c;
                         if level == 1 {
                             let (material, axis) = material(x, y, z);
-                            foliage |= crate::terrain::foliage(material);
+                            foliage |= crate::world::terrain::foliage(material);
                             cells.extend(pack(corners([x, y, z]), material, axis));
                         } else {
                             to_do.push((nodes.len(), [x, y, z], level - 1));
@@ -366,7 +366,7 @@ impl Tree {
                 o = (1.0 - glam::Vec2::new(o.y.abs(), o.x.abs())) * glam::Vec2::new(if o.x < 0.0 { -1.0 } else { 1.0 }, if o.y < 0.0 { -1.0 } else { 1.0 });
             }
             let byte = |v: f32| ((v * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u32;
-            byte(middle / PLANE_REACH) | byte(o.x) << 8 | byte(o.y) << 16 | (crate::terrain::unframed(cell.material) as u32) << 24
+            byte(middle / PLANE_REACH) | byte(o.x) << 8 | byte(o.y) << 16 | (crate::world::terrain::unframed(cell.material) as u32) << 24
         }));
         out
     }

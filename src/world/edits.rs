@@ -15,7 +15,7 @@
 //! read from there a region at a time as the land round it is made. The
 //! regions far from the camera leave the memory again (`forget_far`).
 
-use crate::rings;
+use crate::world::rings;
 use crate::store::{self, Square};
 use glam::{DVec3, IVec3, Vec3};
 use std::collections::{BTreeMap, HashMap};
@@ -281,7 +281,7 @@ pub fn forget_far(eye: DVec3) {
     }
     let forget = move || {
         let Some(made) = LOG.read().unwrap().as_ref().map(|log| log.next) else { return };
-        let cut = crate::felled::kept();
+        let cut = crate::trees::felled::kept();
         store::written(store::players());
         let kept = |class: u8| {
             let widest = (crate::trees::shown_to_widest() as i64).max(1 << class);
@@ -289,7 +289,7 @@ pub fn forget_far(eye: DVec3) {
             // (And the trees that reach into the last column, and the way to the next call.)
             (rings::window_for(ring) / 2) as f64 * rings::chunk_size(ring) as f64 + crate::trees::TALLEST as f64 + FORGET_EACH
         };
-        crate::felled::forget_far(eye, kept(0), cut);
+        crate::trees::felled::forget_far(eye, kept(0), cut);
         // (Let go of once no one waits for the list. Not if a change was made meanwhile: the next time, then.)
         let _far = LOG.write().unwrap().as_mut().filter(|log| log.next == made).map(|log| log.take_far(eye, &kept));
     };

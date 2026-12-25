@@ -39,14 +39,14 @@
 //!
 //! Lengths in the physics are metres from the tree's foot; the world's are cm.
 
-use crate::bake;
-use crate::edits::{Edit, Shape};
-use crate::felled::{self, Slight, Lain, Pose, State};
-use crate::movers;
-use crate::lumber::{self, About, Lumber};
+use crate::trees::bake;
+use crate::world::edits::{Edit, Shape};
+use crate::trees::felled::{self, Slight, Lain, Pose, State};
+use crate::gpu::movers;
+use crate::trees::cut_trees::{self, About, Lumber};
 use crate::gpu::{self, BODIES, Instance, Renderer};
-use crate::rings;
-use crate::stream::Streamer;
+use crate::world::rings;
+use crate::world::stream::Streamer;
 use crate::trees::{self, Skeleton, Standing};
 use glam::{DVec3, Quat, Vec3};
 use rapier3d::prelude::*;
@@ -123,7 +123,7 @@ enum Stage {
     /// At rest: where it lies is being worked out (on a thread), the
     /// tree it is posed so and the land it is in.
     Resting(Receiver<(Arc<Skeleton>, Arc<About>)>),
-    /// The land is being made again with it lying. (For the rays: it is drawn from what was baked of it from then on, lumber.rs.)
+    /// The land is being made again with it lying. (For the rays: it is drawn from what was baked of it from then on, cut_trees.rs.)
     Settling,
     Done,
 }
@@ -463,8 +463,8 @@ impl Falls {
                     Stage::Resting(ref rx) => {
                         if let Ok((lying, about)) = rx.try_recv() {
                             felled::set(&b.tree, b.piece, State::Lying, b.pose, Some(lying));
-                            // (If they are not all made yet, the land shows it, and lumber.rs bakes it in its turn.)
-                            let thing = b.kept.then(|| lumber::settled(&b.tree, b.piece, &std::mem::take(&mut b.all))).flatten();
+                            // (If they are not all made yet, the land shows it, and cut_trees.rs bakes it in its turn.)
+                            let thing = b.kept.then(|| cut_trees::settled(&b.tree, b.piece, &std::mem::take(&mut b.all))).flatten();
                             remake(st, about.places());
                             if let Some(thing) = thing {
                                 lumber.rests(thing, about, st);
@@ -521,7 +521,7 @@ impl Falls {
                 let Some((k, levels)) = b.loose else { continue };
                 frames[b.slot] = gpu::Frame::new(eye, b.foot, b.pose, 0, (eye, eye));
                 let at = b.foot + b.pose.shift.as_dvec3();
-                // (Its level as a baked tree's, choose.wgsl: by how far the nearest point of its axis is, from its foot to as high
+                // (Its level as a baked tree's, tree_culling.wgsl: by how far the nearest point of its axis is, from its foot to as high
                 // as it is, turned as it is; a finer one while that is not made. Measured to its box, the oak was drawn a level
                 // finer than as it stood, whose leaf cards are gone from 14 m: a bare tree fell from 30 m off.)
                 let top = (b.pose.rot * Vec3::Y * b.grown.height).as_dvec3();
@@ -943,7 +943,7 @@ fn around(origin: DVec3, lo: Vec3, hi: Vec3, holds: &[f32], but: &[(Standing, us
     for iz in 0..n {
         for ix in 0..n {
             let (x, z) = (lo.x + (hi.x - lo.x) * ix as f32 / (n - 1) as f32, lo.z + (hi.z - lo.z) * iz as f32 / (n - 1) as f32);
-            heights[(iz, ix)] = (crate::terrain::height((origin.x + x as f64).floor() as i32, (origin.z + z as f64).floor() as i32) as f64 - origin.y) as f32 * 0.01;
+            heights[(iz, ix)] = (crate::world::terrain::height((origin.x + x as f64).floor() as i32, (origin.z + z as f64).floor() as i32) as f64 - origin.y) as f32 * 0.01;
         }
     }
     let middle = (lo + hi) * 0.005;
@@ -1054,13 +1054,13 @@ fn lean(tree: &Standing, piece: &Skeleton) -> Option<Vec3> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::felled::Stretch;
+    use crate::trees::felled::Stretch;
     use crate::trees::Species;
 
     /// The old oak of seed 1 as `cut`: its world, and the piece above the cut falling.
     fn cut_oak() -> Falling {
         let (x, z) = (-8400.0, 46100.0);
-        let tree = Standing { species: Species::Oak, seed: 1, stage: 3, x, y: crate::terrain::height(x as i32, z as i32), z, turn: 0, own: true };
+        let tree = Standing { species: Species::Oak, seed: 1, stage: 3, x, y: crate::world::terrain::height(x as i32, z as i32), z, turn: 0, own: true };
         let whole = tree.as_it_stands();
         let all: Vec<Stretch> = (0..whole.parts.len() as u32).map(|part| Stretch { part, from: 0.0, to: 1.0 }).collect();
         let trunk = whole.parts.iter().find(|p| p.order == 0 && p.a.y <= 100.0 && p.b.y > 100.0).unwrap();
@@ -1114,7 +1114,7 @@ mod tests {
         let (tree, holds) = (oak.bodies[0].tree, oak.bodies[0].grown.clone());
         // (A pine 5 m beside it, let fall toward it from a lean of 15 degrees.)
         let (x, z) = (tree.x + 500.0, tree.z);
-        let pine = Standing { species: Species::Pine, seed: 3, stage: 3, x, y: crate::terrain::height(x as i32, z as i32), z, turn: 0, own: true };
+        let pine = Standing { species: Species::Pine, seed: 3, stage: 3, x, y: crate::world::terrain::height(x as i32, z as i32), z, turn: 0, own: true };
         let whole = pine.as_it_stands();
         let all: Vec<(u32, f32, f32)> = (0..whole.parts.len() as u32).filter(|&i| whole.parts[i as usize].order != trees::ROOT).map(|i| (i, 0.0, 1.0)).collect();
         let leaning = Arc::new(whole.of(&all, &[], true));
@@ -1170,7 +1170,7 @@ mod tests {
         let (lo, hi) = g.ground.1;
         let far = Vec3::new(0.0, 0.0, -6000.0);
         assert!(far.z < lo.z || far.z > hi.z, "the ground made with it reaches {lo} to {hi}");
-        let ground = crate::terrain::height((g.foot.x + far.x as f64) as i32, (g.foot.z + far.z as f64) as i32) - g.foot.y as f32;
+        let ground = crate::world::terrain::height((g.foot.x + far.x as f64) as i32, (g.foot.z + far.z as f64) as i32) - g.foot.y as f32;
         let handle = g.bodies[0].handle.unwrap();
         g.world.as_mut().unwrap().bodies[handle].set_translation(v((far + Vec3::Y * (ground + 300.0)) * 0.01), true);
         let lost = fall(&mut g);

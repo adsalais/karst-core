@@ -70,7 +70,7 @@
 //! at a map's edge count for nothing in the picture, so one that is a
 //! frame late does not show.
 
-use crate::terrain;
+use crate::world::terrain;
 use glam::{DVec3, IVec2};
 use std::sync::mpsc;
 
@@ -93,7 +93,7 @@ pub const REACH: i32 = (N / 2 - 4) * CELL;
 /// How many maps there are: the last reaches as far as the window of the last ring ever does. (Asked before the rings are first
 /// made wider or narrower: seven, unless `--rings` asks for a last ring wider than any by name.)
 pub fn levels() -> u32 {
-    levels_to(crate::rings::farthest())
+    levels_to(crate::world::rings::farthest())
 }
 
 /// And how many for the last to reach `far` (cm).
@@ -380,7 +380,7 @@ mod tests {
     #[test]
     fn a_map_is_as_many_levels_as_the_rings_reach() {
         for width in [28, 36, 44, 60] {
-            let far = width / 2 * crate::rings::chunk_size(crate::rings::RINGS - 1) as i64;
+            let far = width / 2 * crate::world::rings::chunk_size(crate::world::rings::RINGS - 1) as i64;
             let levels = levels_to(far);
             assert!((REACH as i64) << (levels - 1) >= far && ((REACH as i64) << (levels - 2)) < far, "{levels} maps for windows {width} chunks wide");
         }

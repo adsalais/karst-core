@@ -61,7 +61,7 @@ pub fn set(asked: &[i32]) -> Result<(), String> {
     if asked.len() > RINGS {
         return Err(format!("there are {RINGS} rings, not {}", asked.len()));
     }
-    let most = 2 * (crate::stream::WIDEST / 2 - ROUND);
+    let most = 2 * (crate::world::stream::WIDEST / 2 - ROUND);
     if let Some(l) = (0..RINGS).find(|&l| !(0..=most).contains(&wide[l])) {
         return Err(format!("the ring with cells of {} cm cannot be {} chunks wide, only 0 to {most}", cell(l), wide[l]));
     }

@@ -1,22 +1,23 @@
 //! The camera and the world round it: what the window and the pictures share.
 
-use crate::bake;
-use crate::forest::Forest;
-use crate::{felled, trees};
-use crate::edits::{self, Edit, Shape};
-use crate::ground;
+use crate::trees::bake;
+use crate::trees::forest::Forest;
+use crate::trees::felled;
+use crate::trees;
+use crate::world::edits::{self, Edit, Shape};
+use crate::world::ground;
 use crate::gpu::{self, Drawn, Renderer, View};
-use crate::hud::{Clock, Screen};
-use crate::sliders::{self, Slider};
-use crate::viewer::{Entry, MENU};
-use crate::rings;
+use crate::ui::hud::{Clock, Screen};
+use crate::ui::sliders::{self, Slider};
+use crate::app::viewer::{Entry, MENU};
+use crate::world::rings;
 use crate::store::{self, Player};
 use crate::sky;
-use crate::stream::Streamer;
-use crate::terrain;
-use crate::title::{self, Button, Loading, Page, Title};
-use crate::weather::{self, Weather};
-use crate::walk::Walker;
+use crate::world::stream::Streamer;
+use crate::world::terrain;
+use crate::ui::title::{self, Button, Loading, Page, Title};
+use crate::sky::weather::{self, Weather};
+use crate::app::walk::Walker;
 use glam::{DVec3, Vec3};
 use std::time::Duration;
 use winit::keyboard::KeyCode;
@@ -106,8 +107,8 @@ pub struct Game {
     drawn: Drawn,
     /// The pieces of cut trees on their way down.
     /// What is left of the cut trees, drawn from what was baked of it.
-    pub lumber: crate::lumber::Lumber,
-    falls: crate::fall::Falls,
+    pub lumber: crate::trees::cut_trees::Lumber,
+    falls: crate::trees::falling::Falls,
     /// The changes clicked while one before them is still to be shown (`click`).
     waiting: Vec<Edit>,
 }
@@ -223,7 +224,7 @@ impl Game {
         };
         edits::add(edit);
         self.streamer.first(&edit);
-        // The trees a hole cuts through: what of them no longer holds to the ground comes away (felled.rs) and falls (fall.rs),
+        // The trees a hole cuts through: what of them no longer holds to the ground comes away (felled.rs) and falls (falling.rs),
         // and with it what lay on that, or on what the hole took. (Before the land is made again: it makes what still stands of them.)
         if edit.material.is_none() && self.forest.is_some() {
             let (by, cut, mut slight) = felled::dig(&edit);

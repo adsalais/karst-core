@@ -7,17 +7,24 @@
 //! pass shows the result, in the window or in a picture, with what is
 //! written over it.
 
-use crate::hud::{self, Hud, Screen};
-use crate::mesh::{Mesh, Vertex};
-use crate::rings::{self, RINGS};
-use crate::stream;
+use crate::ui::hud::{self, Hud, Screen};
+use crate::gpu::mesh::{Mesh, Vertex};
+use crate::world::rings::{self, RINGS};
+use crate::world::stream;
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, IVec3, Mat4, Vec2, Vec3};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use winit::window::Window;
 
+pub mod cloud_noise;
+pub mod detail_textures;
+pub mod mesh;
+pub mod mesher;
+pub mod movers;
+pub mod occlusion;
 mod pipelines;
+pub mod tree_culling;
 pub use pipelines::at_once;
 use pipelines::Pipelines;
 
@@ -125,7 +132,7 @@ struct Globals {
     was: [[[f32; 4]; 4]; BODIES],
 }
 
-/// How many pieces of cut trees can be on their way down at once (fall.rs): each has its pose in `Globals.frames`.
+/// How many pieces of cut trees can be on their way down at once (falling.rs): each has its pose in `Globals.frames`.
 pub const BODIES: usize = 8;
 
 /// How many of the pieces that lie have their frame told (`felled::frames`): the nearest. The look of one further off is laid from the world.
@@ -149,7 +156,7 @@ pub struct Frame {
 }
 
 impl Frame {
-    pub fn new(eye: DVec3, foot: DVec3, pose: crate::felled::Pose, number: u8, (lo, hi): (DVec3, DVec3)) -> Frame {
+    pub fn new(eye: DVec3, foot: DVec3, pose: crate::trees::felled::Pose, number: u8, (lo, hi): (DVec3, DVec3)) -> Frame {
         let (whole, turn) = (foot.floor(), glam::Mat3::from_quat(pose.rot));
         let at = (foot - eye + pose.shift.as_dvec3()).as_vec3() - turn * (foot - whole).as_vec3();
         let whole = whole.as_ivec3();
@@ -190,9 +197,9 @@ pub type Mover = (usize, Vec3, glam::Quat);
 /// The shapes that move, on the graphics card: `MOVERS` of them told of, then their numbers.
 struct Shapes {
     words: wgpu::Buffer,
-    room: crate::stream::Space,
+    room: crate::world::stream::Space,
     /// Each one: where its numbers are, how many, and the rest of it.
-    there: Vec<Option<(u32, u32, crate::movers::Shape)>>,
+    there: Vec<Option<(u32, u32, crate::gpu::movers::Shape)>>,
 }
 
 /// How many numbers there is room for at first: an old oak's are 747 000.
@@ -201,7 +208,7 @@ const SHAPES_FROM: u32 = ((MOVERS + 1) * MOVER) as u32;
 
 impl Shapes {
     fn new(device: &wgpu::Device) -> Shapes {
-        Shapes { words: Shapes::of(device, SHAPES_ROOM), room: crate::stream::Space { free: vec![(SHAPES_FROM, SHAPES_ROOM - SHAPES_FROM)] }, there: Vec::new() }
+        Shapes { words: Shapes::of(device, SHAPES_ROOM), room: crate::world::stream::Space { free: vec![(SHAPES_FROM, SHAPES_ROOM - SHAPES_FROM)] }, there: Vec::new() }
     }
 
     fn of(device: &wgpu::Device, room: u32) -> wgpu::Buffer {
@@ -209,7 +216,7 @@ impl Shapes {
     }
 }
 
-/// What is left of a cut tree, drawn from what was baked of it (lumber.rs): an `Instance`, and how it is turned.
+/// What is left of a cut tree, drawn from what was baked of it (cut_trees.rs): an `Instance`, and how it is turned.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct Lumber {
@@ -229,7 +236,7 @@ impl Lumber {
     }
 }
 
-/// A piece of a cut tree on its way down (fall.rs), on the graphics
+/// A piece of a cut tree on its way down (falling.rs), on the graphics
 /// card: of each level as far as it is a mesh (`bake::meshes_of`), its
 /// wood's, its leaf cards' and its masses' vertices and indices, with
 /// how many indices.
@@ -276,7 +283,7 @@ pub struct Instance {
     pub ring: [f32; 4],
 }
 
-/// What the shaders are told of a plant, where it stands (`VPlant` in mesh.wgsl, `PlantIn` in choose.wgsl).
+/// What the shaders are told of a plant, where it stands (`VPlant` in mesh.wgsl, `PlantIn` in tree_culling.wgsl).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct Plant {
@@ -286,7 +293,7 @@ pub struct Plant {
     pub which: u32,
 }
 
-pub use crate::choose::{Plants, TreeMesh};
+pub use crate::gpu::tree_culling::{Plants, TreeMesh};
 
 /// Bytes on their way to a buffer, gathered so that what follows on in
 /// the buffer goes in one write. The chunks that come in a frame are
@@ -322,7 +329,7 @@ impl ToSend {
 /// How many bytes a slab of meshes holds (`Renderer::upload`).
 const SLAB: u32 = 64 << 20;
 
-/// What the baked trees are drawn with where the graphics card has it: draws told by the graphics card, how many and from which of the frame's trees (choose.rs).
+/// What the baked trees are drawn with where the graphics card has it: draws told by the graphics card, how many and from which of the frame's trees (tree_culling.rs).
 /// (The chunks are drawn with the second too: a draw says which chunk it is.) A card without them (a browser's, a phone's; or as one, `--without`)
 /// draws them another way (`Renderer::lacks`): the chunks a call each, the trees' meshes as many draws as there are on the card, read by the shader.
 const DRAW_FEATURES: wgpu::Features = wgpu::Features::INDIRECT_FIRST_INSTANCE.union(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT);
@@ -443,7 +450,7 @@ pub struct View {
     /// (`Renderer::add_loose`), the level drawn, and where it is (its
     /// `ring.w` 4 and up: which of `frames` turns it).
     pub loose: Vec<(usize, usize, Instance)>,
-    /// What lies, and the stumps, drawn from what was baked of them (lumber.rs): the number of a mesh (`Renderer::add_loose`, of one level), and where it is.
+    /// What lies, and the stumps, drawn from what was baked of them (cut_trees.rs): the number of a mesh (`Renderer::add_loose`, of one level), and where it is.
     pub lumber: Vec<(usize, Lumber)>,
     pub frames: [Frame; BODIES + LYING],
     /// The box in which the land already shows what a hole left, from the eye (cm): `fs_loose` in mesh.wgsl.
@@ -465,7 +472,7 @@ const CLOCK_TURN: f64 = 4096.0;
 /// What a frame was drawn of.
 #[derive(Default, Clone, Copy)]
 pub struct Drawn {
-    /// What is left of cut trees that is drawn from what was baked of it (lumber.rs): how many things, their triangles, and the bytes of all such meshes.
+    /// What is left of cut trees that is drawn from what was baked of it (cut_trees.rs): how many things, their triangles, and the bytes of all such meshes.
     pub lumber: (usize, u64, u64),
     pub chunks: usize,
     pub triangles: usize,
@@ -475,7 +482,7 @@ pub struct Drawn {
     /// Baked trees drawn as meshes, and as their far pictures (with those of the squares that are partly out of view, or too far to be drawn).
     pub trees: usize,
     pub far: usize,
-    /// Trees in view left out for being hidden behind nearer things (choose.rs, `Chooser::encode_late`). (`trees` is
+    /// Trees in view left out for being hidden behind nearer things (tree_culling.rs, `Chooser::encode_late`). (`trees` is
     /// of those drawn first: not the few drawn late, which the last frame hid and this one does not.)
     pub trees_hidden: usize,
 }
@@ -488,7 +495,7 @@ struct Timer {
     /// 0: idle, 1: waiting for the times to come back, 2: they are back.
     state: Arc<AtomicU8>,
     ns_per_tick: f32,
-    /// Milliseconds: the mesh pass, the light pass (or the voxel view), the display pass, and the passes that choose the trees (choose.rs).
+    /// Milliseconds: the mesh pass, the light pass (or the voxel view), the display pass, and the passes that choose the trees (tree_culling.rs).
     ms: [f32; 4],
 }
 
@@ -596,8 +603,8 @@ pub struct Renderer {
     rays_apart: [u32; 2],
     targets: Targets,
     /// Occlusion culling (occlusion.rs): the pass that reduces each frame's depth, and the last grid that came back.
-    reduce: crate::occlusion::DepthReduce,
-    occluders: Option<crate::occlusion::Occluders>,
+    reduce: crate::gpu::occlusion::DepthReduce,
+    occluders: Option<crate::gpu::occlusion::Occluders>,
     timer: Option<Timer>,
     frame: u32,
     nodes: wgpu::Buffer,
@@ -614,12 +621,12 @@ pub struct Renderer {
     late_boxes: wgpu::Buffer,
     /// What of `DRAW_FEATURES` the graphics card lacks, or is to do as if it lacked (`--without`).
     lacks: wgpu::Features,
-    /// The baked trees: where they stand, their levels as meshes, and the passes that choose the frame's (choose.rs).
-    choose: crate::choose::Chooser,
+    /// The baked trees: where they stand, their levels as meshes, and the passes that choose the frame's (tree_culling.rs).
+    choose: crate::gpu::tree_culling::Chooser,
     /// The buffers the chunks' meshes are in, and the room left in each (`upload`).
     slabs: Vec<(wgpu::Buffer, stream::Space)>,
     meshes_to_send: ToSend,
-    mesher: crate::mesher::Mesher,
+    mesher: crate::gpu::mesher::Mesher,
     /// The surfaces the graphics card has made, by the mesher's ticket (none: it has no triangle), until `surface` takes them; and the tickets of those no longer wanted.
     meshed: std::collections::HashMap<u32, Option<Part>>,
     unwanted: std::collections::HashSet<u32>,
@@ -835,7 +842,7 @@ fn read_layers(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None }
 }
 
-/// One of the fine-detail textures (`detail.rs`), read between its numbers.
+/// One of the fine-detail textures (`detail_textures.rs`), read between its numbers.
 fn detail_texture(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D3, multisampled: false }, count: None }
 }
@@ -845,15 +852,15 @@ struct Detail {
     rock: wgpu::TextureView,
     grain: wgpu::TextureView,
     fibre: wgpu::TextureView,
-    /// The noise of clouds.rs, read the same way.
+    /// The noise of cloud_noise.rs, read the same way.
     clouds: wgpu::TextureView,
     sampler: wgpu::Sampler,
 }
 
 impl Detail {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Detail {
-        let detail = crate::detail::SIZE as u32;
-        let made: [(&str, u32, fn() -> Vec<Vec<u8>>); 4] = [("rock detail", detail, crate::detail::rock), ("grain detail", detail, crate::detail::grain), ("fibre detail", detail, crate::detail::fibre), ("cloud noise", crate::clouds::SIZE as u32, crate::clouds::levels)];
+        let detail = crate::gpu::detail_textures::SIZE as u32;
+        let made: [(&str, u32, fn() -> Vec<Vec<u8>>); 4] = [("rock detail", detail, crate::gpu::detail_textures::rock), ("grain detail", detail, crate::gpu::detail_textures::grain), ("fibre detail", detail, crate::gpu::detail_textures::fibre), ("cloud noise", crate::gpu::cloud_noise::SIZE as u32, crate::gpu::cloud_noise::levels)];
         let [rock, grain, fibre, clouds] = pipelines::at_once(made, |(label, n, levels)| {
             let levels = levels();
             let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -964,9 +971,9 @@ impl Renderer {
             ],
         });
         let told = pipelines::numbers(lacks);
-        let choose = crate::choose::Chooser::new(&device, &told, lacks);
+        let choose = crate::gpu::tree_culling::Chooser::new(&device, &told, lacks);
         let (pipelines, mesher, detail) = std::thread::scope(|threads| {
-            let mesher = threads.spawn(|| crate::mesher::Mesher::new(&device));
+            let mesher = threads.spawn(|| crate::gpu::mesher::Mesher::new(&device));
             let detail = threads.spawn(|| Detail::new(&device, &queue));
             let pipelines = Pipelines::new(&device, &layout, &told, format, choose.pulled_layout());
             (pipelines, mesher.join().expect("the mesher"), detail.join().expect("the fine detail"))
@@ -979,7 +986,7 @@ impl Renderer {
             exposure: [0, 1].map(|_| map("meter", METER, 1, 1)),
             ground: device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("ground"),
-                size: wgpu::Extent3d { width: crate::ground::N as u32, height: crate::ground::N as u32, depth_or_array_layers: crate::ground::levels() },
+                size: wgpu::Extent3d { width: crate::world::ground::N as u32, height: crate::world::ground::N as u32, depth_or_array_layers: crate::world::ground::levels() },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -1014,7 +1021,7 @@ impl Renderer {
             ns_per_tick: queue.get_timestamp_period(),
             ms: [0.0; 4],
         });
-        let reduce = crate::occlusion::DepthReduce::new(&device, &pipelines.occlusion, &targets.place, width, height);
+        let reduce = crate::gpu::occlusion::DepthReduce::new(&device, &pipelines.occlusion, &targets.place, width, height);
         Renderer { mesher, device, queue, target, pipelines, maps, lumber_instances, far_bind: None, globals, layout, bind, hud, taa_told, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, chunk_draws, late_draws, late_boxes, lacks, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, movers, moved_over: Vec::new(), frames_before: None, width, height }
     }
 
@@ -1034,7 +1041,7 @@ impl Renderer {
     fn target_anew(&mut self) {
         let (width, height) = (self.width, self.height);
         self.targets = Targets::new(&self.device, &self.pipelines, &self.maps, &self.hud, &self.taa_told, width, height, self.rays_apart);
-        (self.reduce, self.occluders) = (crate::occlusion::DepthReduce::new(&self.device, &self.pipelines.occlusion, &self.targets.place, width, height), None);
+        (self.reduce, self.occluders) = (crate::gpu::occlusion::DepthReduce::new(&self.device, &self.pipelines.occlusion, &self.targets.place, width, height), None);
         (self.before, self.rays_before) = (None, None);
     }
 
@@ -1074,7 +1081,7 @@ impl Renderer {
         self.meshes_to_send.add(&self.queue, &self.slabs[slab].0, at as u64, parts);
     }
 
-    /// Puts level `which` of a baked tree on the graphics card (choose.rs).
+    /// Puts level `which` of a baked tree on the graphics card (tree_culling.rs).
     pub fn upload_tree(&mut self, which: u32, parts: [(&[u8], &[u8]); 3]) -> TreeMesh {
         self.choose.upload_tree(&self.device, &self.queue, which, parts)
     }
@@ -1083,7 +1090,7 @@ impl Renderer {
         self.choose.free_tree(&self.queue, which, mesh);
     }
 
-    /// Puts a square's plants on the graphics card (there is one at the least: choose.rs).
+    /// Puts a square's plants on the graphics card (there is one at the least: tree_culling.rs).
     pub fn upload_plants(&mut self, plants: &[Plant]) -> Plants {
         self.choose.upload_plants(&self.device, &self.queue, plants)
     }
@@ -1093,12 +1100,12 @@ impl Renderer {
     }
 
     /// The baked trees, as the shader that chooses the frame's is told of them.
-    pub fn tree_heads(&mut self, heads: &[crate::choose::TreeHead]) {
+    pub fn tree_heads(&mut self, heads: &[crate::gpu::tree_culling::TreeHead]) {
         self.choose.heads(&self.queue, heads);
     }
 
     /// The frame's squares of trees (`Chooser::frame`).
-    pub fn trees(&mut self, told: crate::choose::Frame, jobs: &[crate::choose::Job], squares: &[(u32, u32)], forest_frame: u64) {
+    pub fn trees(&mut self, told: crate::gpu::tree_culling::Frame, jobs: &[crate::gpu::tree_culling::Job], squares: &[(u32, u32)], forest_frame: u64) {
         self.choose.frame(&self.device, &self.queue, told, jobs, squares, forest_frame);
     }
 
@@ -1108,7 +1115,7 @@ impl Renderer {
     }
 
     /// What the frames' trees came to, the latest that has come back since this was last asked (`Chooser::report`).
-    pub fn tree_report(&mut self) -> Option<crate::choose::Report> {
+    pub fn tree_report(&mut self) -> Option<crate::gpu::tree_culling::Report> {
         let _ = self.device.poll(wgpu::PollType::Poll);
         self.choose.report()
     }
@@ -1116,7 +1123,7 @@ impl Renderer {
     /// Takes the baked trees' far pictures (bake.rs, `far`): each tree's, at every size, in the order of `bake::id`.
     /// (Two textures: what each texel shows, four bytes, and how near it is, one.)
     pub fn far_trees(&mut self, pictures: &[Vec<u8>]) {
-        use crate::bake::{FAR_MIPS, FAR_TEXELS, FAR_VIEWS};
+        use crate::trees::bake::{FAR_MIPS, FAR_TEXELS, FAR_VIEWS};
         let (wide, high) = ((FAR_VIEWS.0 * FAR_TEXELS) as u32, (FAR_VIEWS.1 * FAR_TEXELS) as u32);
         let views = [(wgpu::TextureFormat::Rgba8Uint, 4), (wgpu::TextureFormat::R8Uint, 1)].map(|(format, bytes)| {
             let texture = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -1279,7 +1286,7 @@ impl Renderer {
     }
 
     /// Writes some cells of a map of the ground (ground.rs).
-    pub fn write_ground(&self, patch: &crate::ground::Patch) {
+    pub fn write_ground(&self, patch: &crate::world::ground::Patch) {
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &self.maps.ground, mip_level: 0, origin: wgpu::Origin3d { x: patch.at[0], y: patch.at[1], z: patch.level }, aspect: wgpu::TextureAspect::All },
             &patch.cells,
@@ -1314,8 +1321,8 @@ impl Renderer {
     /// `windows` is each ring's window, as the grid was written for it.
     ///
     /// And the trees drawn from what was baked of them, as the forest last told of them (`trees`).
-    /// Puts the meshes of a piece of a cut tree on the graphics card (fall.rs): its number.
-    pub fn add_loose(&mut self, meshes: &[crate::bake::Meshes]) -> usize {
+    /// Puts the meshes of a piece of a cut tree on the graphics card (falling.rs): its number.
+    pub fn add_loose(&mut self, meshes: &[crate::trees::bake::Meshes]) -> usize {
         let made = |label: &str, vertices: &[u8], indices: &[u32]| {
             (!indices.is_empty()).then(|| {
                 let (v, i) = (buffer(&self.device, label, vertices.len() as u64, wgpu::BufferUsages::VERTEX), buffer(&self.device, label, (indices.len() * 4) as u64, wgpu::BufferUsages::INDEX));
@@ -1334,7 +1341,7 @@ impl Renderer {
     }
 
     /// Puts the triangles of something that moves on the graphics card (movers.rs): its number, for `View::movers`.
-    pub fn add_shape(&mut self, mut shape: crate::movers::Shape) -> usize {
+    pub fn add_shape(&mut self, mut shape: crate::gpu::movers::Shape) -> usize {
         let len = shape.words.len() as u32;
         let at = loop {
             if let Some(at) = self.movers.room.take(len) {
@@ -1477,7 +1484,7 @@ impl Renderer {
         if view.occlusion && !view.voxels {
             let right = view.forward.cross(view.up).normalize();
             let half = (view.fov_y * 0.5).tan();
-            self.reduce.encode(&mut encoder, &self.queue, crate::occlusion::Seen { pos: view.eye, fwd: view.forward, right, up: right.cross(view.forward), tan_x: half * self.aspect(), tan_y: half });
+            self.reduce.encode(&mut encoder, &self.queue, crate::gpu::occlusion::Seen { pos: view.eye, fwd: view.forward, right, up: right.cross(view.forward), tan_x: half * self.aspect(), tan_y: half });
         }
         if late && let Some((_, hidden)) = self.reduce.on_the_card(view.eye) {
             self.draw_late(&mut encoder, view, &late_chunks, hidden);
@@ -1751,7 +1758,7 @@ impl Renderer {
     }
 
     /// The chunks and the trees left out as hidden behind what an earlier frame saw, that this one has not hidden: drawn after the rest.
-    fn draw_late(&mut self, encoder: &mut wgpu::CommandEncoder, view: &View, chunks: &ChunkDraws, hidden: crate::choose::Hidden) {
+    fn draw_late(&mut self, encoder: &mut wgpu::CommandEncoder, view: &View, chunks: &ChunkDraws, hidden: crate::gpu::tree_culling::Hidden) {
         self.reduce.again(&self.device, &self.queue, encoder, view.eye, &self.late_boxes, &self.late_draws, chunks.args.len() as u32);
         self.choose.encode_late(&self.device, &self.queue, encoder, hidden);
         let kept = |view| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } });
@@ -1910,7 +1917,7 @@ mod tests {
     /// A place on a piece that has turned and moved, seen from an eye that has moved too, was where the piece had it.
     #[test]
     fn a_place_on_a_falling_piece_is_found_where_it_was() {
-        use crate::felled::Pose;
+        use crate::trees::felled::Pose;
         let foot = DVec3::new(1_630_320.4, 5_712.7, 20_000.2);
         let (eye, eye_then) = (foot + DVec3::new(900.0, 170.0, -300.0), foot + DVec3::new(905.0, 171.0, -310.0));
         let pose = |a: f32, shift: Vec3| Pose { rot: glam::Quat::from_rotation_z(a) * glam::Quat::from_rotation_x(0.3 * a), shift };
