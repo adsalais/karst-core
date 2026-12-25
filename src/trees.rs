@@ -34,6 +34,11 @@
 //!
 //! Lengths are in centimetres, from the tree's foot.
 
+pub mod bake;
+pub mod cut_trees;
+pub mod falling;
+pub mod felled;
+pub mod forest;
 mod cards;
 mod foliage;
 mod growing;
@@ -47,12 +52,6 @@ pub use growing::*;
 pub use skeleton::*;
 pub use species::*;
 pub use standing::*;
-
-pub mod bake;
-pub mod cut_trees;
-pub mod falling;
-pub mod felled;
-pub mod forest;
 
 #[cfg(test)]
 mod tests {

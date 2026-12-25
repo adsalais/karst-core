@@ -79,7 +79,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> Maps {
     let own = crown_over(middle);
     all += leaves_crown;
     whose = (whose + leaves_kinds) / max(all, 1e-3);
-    // (And what moves over it, whose columns are made again each frame: `over_columns` in gpu.rs.)
+    // (And what moves over it, whose columns are made again each frame: `over_columns` in pieces.rs.)
     if (movers[0] > 0u) {
         let met = through_movers(vec3<f32>(middle.x, crown_top(), middle.y), vec3<f32>(0.0, -1.0, 0.0), true);
         if (met.leaves > 0.0) {

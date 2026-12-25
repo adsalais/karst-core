@@ -34,7 +34,7 @@ struct Job {
     _pad: u32,
 };
 
-// A plant where it stands (`Plant` in gpu.rs, `VPlant` in mesh.wgsl).
+// A plant where it stands (`Plant` in told.rs, `VPlant` in mesh.wgsl).
 struct PlantIn {
     foot_x: f32,
     foot_y: f32,
@@ -47,7 +47,7 @@ struct PlantIn {
     which: u32,
 };
 
-// A baked tree (`TreeHead` in gpu.rs): how far and how high its pictures reach, its height, its size (`bake::size`), and the last level it is a mesh at (`bake::mesh_last`).
+// A baked tree (`TreeHead` in tree_culling.rs): how far and how high its pictures reach, its height, its size (`bake::size`), and the last level it is a mesh at (`bake::mesh_last`).
 struct Head {
     far: vec2<f32>,
     height: f32,
@@ -84,7 +84,7 @@ struct Tally {
 // Of each plant of the jobs, the mesh it is drawn as and which of its trees it is there, or NONE.
 @group(0) @binding(7) var<storage, read_write> choice: array<u32>;
 @group(0) @binding(8) var<storage, read_write> far_out: array<PlantIn>;
-// The trees drawn as meshes, by mesh (`Instance` in gpu.rs: two vec4 each).
+// The trees drawn as meshes, by mesh (`Instance` in told.rs: two vec4 each).
 @group(0) @binding(9) var<storage, read_write> instances: array<vec4<f32>>;
 // The draws, of each part TREE_MESHES at the most (`DrawIndexedIndirectArgs`, five numbers each), and how many there are of each part.
 @group(0) @binding(10) var<storage, read_write> args: array<u32>;
