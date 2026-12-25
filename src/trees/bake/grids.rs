@@ -185,6 +185,7 @@ impl Grid {
     /// points that are not plain air, where it begins, and of each
     /// point along x from there how far it is from the tree's surface
     /// and what the tree is made of there.
+    #[inline]
     pub fn within(&self, lo: glam::IVec3, hi: glam::IVec3, found: &mut impl FnMut(glam::IVec3, &[i16], &[[u8; 2]])) {
         // (What is given of a stretch that is all solid: as many points at a time as a chunk is wide.)
         const INSIDE: ([i16; crate::world::octree::POINTS], [[u8; 2]; crate::world::octree::POINTS]) = ([-(crate::world::octree::UNIT as i16); crate::world::octree::POINTS], [[0; 2]; crate::world::octree::POINTS]);
