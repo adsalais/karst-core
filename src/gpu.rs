@@ -1404,9 +1404,12 @@ impl Renderer {
         for part in mesh.parts.iter().flatten() {
             self.slabs[part.slab].1.give(part.at, part.bytes() as u32);
         }
-        // (Its surface, when it comes, is given back too.)
+        // (Its surface is given back too: now if it has come and was not taken yet, else when it comes.)
         if let Some(ticket) = mesh.waiting {
-            self.unwanted.insert(ticket);
+            match self.meshed.remove(&ticket) {
+                Some(made) => made.iter().for_each(|part| self.slabs[part.slab].1.give(part.at, part.bytes() as u32)),
+                None => _ = self.unwanted.insert(ticket),
+            }
         }
     }
 
