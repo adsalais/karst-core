@@ -2122,8 +2122,9 @@ pub fn handings() -> u64 {
     HANDED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The baked trees turned, each made once (`Standing::as_it_stands`).
-static TURNED: Mutex<Option<std::collections::HashMap<(Species, u32, u32, u8), Arc<Skeleton>>>> = Mutex::new(None);
+/// The baked trees turned (`Standing::as_it_stands`), each made once for all who have it at a time, and let go with the last of them.
+/// (They were kept for good, with their leaf cards: 423 MB for all of them each of three ways round. To turn one again takes 0.13 ms.)
+static TURNED: Mutex<Option<std::collections::HashMap<(Species, u32, u32, u8), std::sync::Weak<Skeleton>>>> = Mutex::new(None);
 
 fn grown(species: Species, seed: u32, age: f32) -> Arc<Skeleton> {
     let key = (species, seed, age.to_bits());
@@ -2496,11 +2497,17 @@ impl Standing {
         if key.3 == 0 {
             return tree;
         }
-        if let Some(turned) = TURNED.lock().unwrap().get_or_insert_default().get(&key) {
-            return turned.clone();
-        }
-        let turned = Arc::new(tree.turned(key.3));
-        TURNED.lock().unwrap().get_or_insert_default().entry(key).or_insert(turned).clone()
+        let had = || TURNED.lock().unwrap().get_or_insert_default().get(&key).and_then(std::sync::Weak::upgrade);
+        had().unwrap_or_else(|| {
+            let turned = Arc::new(tree.turned(key.3));
+            // (Another thread may have turned it meanwhile: the first one's is kept.)
+            let mut all = TURNED.lock().unwrap();
+            let kept = all.get_or_insert_default().entry(key).or_default();
+            kept.upgrade().unwrap_or_else(|| {
+                *kept = Arc::downgrade(&turned);
+                turned
+            })
+        })
     }
 
     /// Whether the change `edit` reaches it (`Skeleton::reached`).
