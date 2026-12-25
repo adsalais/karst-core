@@ -139,8 +139,13 @@ fn strip(inside: f32, half: f32, blur: f32) -> f32 {
 // How much a leaf `len` long that points along `dir` covers `d`
 // (measured from its stalk), blurred over `blur`.
 fn leaf(kind: u32, d: vec2<f32>, dir: vec2<f32>, len: f32, blur: f32) -> f32 {
+    let aside = abs(d.x * dir.y - d.y * dir.x);
+    // (Further aside than the widest any leaf is: an oak's 0.18 of its length, a birch's 0.38, a ginkgo's 0.55, a maple's 0.48, a cherry's 0.13.)
+    if (aside >= len * array<f32, 5>(0.18, 0.38, 0.56, 0.49, 0.14)[min(kind, 4u)] + max(blur, 1e-5)) {
+        return 0.0;
+    }
     let half = len * leaf_half(kind, dot(d, dir) / len);
-    return strip(half - abs(d.x * dir.y - d.y * dir.x), half, blur) * f32(half > 0.0);
+    return strip(half - aside, half, blur) * f32(half > 0.0);
 }
 
 // Which of a spray's leaves `shoot_soft` last found at the place it was

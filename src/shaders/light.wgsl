@@ -321,11 +321,14 @@ fn leaf_shade_in(cm: f32, begins: f32, needles: bool, at: vec3<f32>, world: vec3
         // (As blurred as the sun's width makes it from that far: a
         // layer is `LEAF_LAYER` further than the one before it.)
         let blur = SUN * (begins + f32(k) * LEAF_LAYER / thin) / LEAF_CARD * 1.05;
-        var covered = 0.0;
-        if (needles) {
-            covered = fir_spray_soft(on, blur);
-        } else {
-            covered = shoot_soft(0u, on, blur);
+        // (From 0.3 on that share is all that counts: the spray is not worked out.)
+        var covered = cover;
+        if (blur < 0.3) {
+            if (needles) {
+                covered = fir_spray_soft(on, blur);
+            } else {
+                covered = shoot_soft(0u, on, blur);
+            }
         }
         // (Blurred wider than a leaf, a spray is its square's even
         // share: the blurred forms lose some, an oak's 0.173 of 0.20
@@ -524,7 +527,10 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             } else if (count > 0.0) {
                 from_them = theirs;
             }
-            sunlight *= from_them.x * leaf_shade(from_them.y, from_them.z, from_them.w > 0.5, at.xyz, frame);
+            sunlight *= from_them.x;
+            if (sunlight > 0.0) {
+                sunlight *= leaf_shade(from_them.y, from_them.z, from_them.w > 0.5, at.xyz, frame);
+            }
             if (globals.meter.z > 0.0) {
                 return vec4<f32>(0.25, 0.0, 0.25, 1.0);
             }
@@ -662,10 +668,14 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         }
         let cold = globals.wx[1].x - LAPSE * above;
         // Hoar frost in the cold, where no snow lies: a pale bloom on what faces up.
-        let frost = (1.0 - smoothstep(-5.0, -0.5, cold)) * (1.0 - snowy) * smoothstep(0.1, 0.7, n.y) * (0.35 + 0.65 * vnoise(laid_base, laid, 21));
-        colour = mix(colour, vec3<f32>(0.78, 0.84, 0.90), frost * 0.42);
+        if (cold < -0.5 && snowy < 1.0) {
+            let frost = (1.0 - smoothstep(-5.0, -0.5, cold)) * (1.0 - snowy) * smoothstep(0.1, 0.7, n.y) * (0.35 + 0.65 * vnoise(laid_base, laid, 21));
+            colour = mix(colour, vec3<f32>(0.78, 0.84, 0.90), frost * 0.42);
+        }
         // (A little blue in the hollows of the snow's surface, so that it is not one flat white.)
-        colour = mix(colour, vec3<f32>(0.90, 0.93, 0.98) * (0.93 + 0.07 * vnoise(laid_base, laid, 60)), snowy);
+        if (snowy > 0.0) {
+            colour = mix(colour, vec3<f32>(0.90, 0.93, 0.98) * (0.93 + 0.07 * vnoise(laid_base, laid, 60)), snowy);
+        }
         relief = normalize(mix(relief, n, snowy * 0.8));
         // Rain: wet things are darker, and shine (below). Where the rain
         // gets to: not under a roof, and under foliage by how much of it
@@ -678,7 +688,9 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // leaves face every way, and it was sent for it whichever way it faces.)
     sunlight *= select(max(dot(relief, globals.sun.xyz), 0.0) / max(dot(n, globals.sun.xyz), 1e-3), 1.0, mass) * look.sun;
     // (The clouds' shadows move over the ground.)
-    sunlight *= cloud_shadow(at.xz, cam_alt() + at.y);
+    if (sunlight > 0.0) {
+        sunlight *= cloud_shadow(at.xz, cam_alt() + at.y);
+    }
     let rd = at.xyz / far;
     // (And the sky lights a leaf card from either side as well: the side that faces up.)
     let turned = select(1.0, sign(n.y), axis != 0u && is_foliage(material));
