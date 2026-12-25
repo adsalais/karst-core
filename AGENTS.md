@@ -51,7 +51,7 @@ is behind it.
 **What is drawn is made steady, not the picture afterwards.** No flicker is
 hidden by blending more frames, nothing is random from frame to frame, and
 nothing is denoised. Whatever moves is told to the blending of the frames
-(`Frame::from_before`), or it leaves a trail.
+(`PieceFrame::from_before`), or it leaves a trail.
 
 What is done against a flicker or a step says so in a comment where it is
 done, with what was measured.
