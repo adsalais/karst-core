@@ -100,24 +100,34 @@ fn cell_at(ring: u32, p: vec3<f32>) -> u32 {
 // is, and less so where it was made from wider cells
 // (`mesh::coarser`): the cell is looked for at the place, then a little
 // under it and over it, further each time.
+//
+// (A mesh is not made the same twice, and by the mesh's normals two
+// pictures from one place, from two runs, were 2.23 levels apart from 4
+// to 16 km; by the cells' 1.76. No cell of ground is found for 6 pixels
+// of the picture from 1500 m up at 1920 x 1080, 10 from 400 m, none from
+// the ground. The reading is 3.13 to 3.15 ms of light pass for 2.95 to
+// 3.00 from 1500 m up, where the far land is most of the picture, and
+// nothing that could be measured from the ground. A ray back into the
+// ground in its place: 3.24 to 3.29 ms, and 108 pixels with no cell.)
 struct Ground {
     // The way the land faces there, by the cell's own plane: the mesh's way where none of the places is in a cell of ground.
     faces: vec3<f32>,
-    // How far along `n` the cell was found (cells).
-    off: f32,
+    // Where, as `at`, but in the cell: the sun's ray starts from the land, not from a mesh that may be cells off it.
+    at: vec4<f32>,
 };
 
-fn ground_under(at: vec4<f32>, n: vec3<f32>, ring: u32) -> Ground {
+fn ground_under(at: vec4<f32>, n: vec3<f32>) -> Ground {
+    let ring = u32(log2(at.w) + 0.5);
     let p = at.xyz / at.w + globals.eye_in_window[ring].xyz;
     for (var i = 0; i < LAND_PROBES; i++) {
         let off = f32((i + 1) / 2) * select(LAND_PROBE, -LAND_PROBE, (i & 1) == 1);
         let cell = cell_at(ring, p + n * off);
         if (cell != NO_CELL && cell_material(cell) == LAND) {
             let faces = normalize(plane(cell).xyz);
-            return Ground(faces * sign(dot(faces, n)), off);
+            return Ground(faces * sign(dot(faces, n)), vec4<f32>(at.xyz + n * off * at.w, at.w));
         }
     }
-    return Ground(n, 0.0);
+    return Ground(n, at);
 }
 const LAND_PROBES: i32 = 11;
 const LAND_PROBE: f32 = 0.7;

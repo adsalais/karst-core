@@ -366,23 +366,11 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     var surface = textureLoad(facing, vec2<i32>(fc.xy), 0);
     let piece = u32(surface.w) / FACING_PIECE;
     surface.w = f32(u32(surface.w) % FACING_PIECE);
-    // The far land, whose mesh gives a place and nothing else
-    // (`FAR_LAND`: mesh.rs): the way it faces is the octree's own
-    // cell's at the place (`ground_under` in rays.wgsl). A mesh is not
-    // made the same twice, and by the mesh's normals two pictures from
-    // one place, from two runs, were 2.23 levels apart from 4 to
-    // 16 km; by the cells' 1.76. Where no cell of ground is found it
-    // faces as the mesh does: 6 pixels of the picture from 1500 m up
-    // at 1920 x 1080, 10 from 400 m, none from the ground. The reading
-    // is 3.13 to 3.15 ms of light pass for 2.95 to 3.00 from 1500 m
-    // up, where the far land is most of the picture, and nothing that
-    // could be measured from the ground. (A ray back into the ground
-    // in its place: 3.24 to 3.29 ms, and 108 pixels with no cell.)
+    // (The far land's place and the way it faces are its octree's.)
     var n = surface.xyz;
     if (u32(surface.w) == FAR_LAND) {
-        let found = ground_under(at, n, u32(log2(at.w) + 0.5));
-        // (And the place is the cell's: the sun's ray starts from the land, not from a mesh that may be cells off it.)
-        at = vec4<f32>(at.xyz + n * found.off * at.w, at.w);
+        let found = ground_under(at, n);
+        at = found.at;
         n = found.faces;
     }
     // The piece of a cut tree it is of, if it is of one.
