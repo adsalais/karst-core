@@ -233,6 +233,23 @@ impl Forest {
     pub fn frame(&mut self, r: &mut Renderer, eye: DVec3, forward: Vec3, widest: f32, pixel: f64, shown: bool) {
         let started = std::time::Instant::now();
         self.frame += 1;
+        self.take_in(r);
+        self.hear(r);
+        self.look_for_squares(r, eye, pixel);
+        self.choose(eye, forward, widest, pixel, shown);
+        self.tell(r, eye, forward, widest, pixel);
+        self.waiting = self.finding + self.meshes.iter().filter(|mesh| matches!(mesh, Some(Mesh::Asked))).count();
+        if !self.jobs.is_empty() && self.report.as_ref().is_none_or(|report| report.frame < self.changed.max(1)) {
+            self.waiting += 1;
+        }
+        if self.frame % 64 == 0 {
+            self.let_go(r);
+        }
+        self.took = started.elapsed().as_secs_f32() * 1e3;
+    }
+
+    /// Puts on the graphics card what the threads have found and read since the last frame.
+    fn take_in(&mut self, r: &mut Renderer) {
         if !self.pictures.is_empty() {
             r.far_trees(&std::mem::take(&mut self.pictures));
             let heads: Vec<TreeHead> = bake::heads().iter().map(|head| TreeHead { far: head.far, height: head.height, size: bake::size(head.far), last: bake::mesh_last(bake::size(head.far)) as u32, pad: [0; 3] }).collect();
@@ -254,7 +271,10 @@ impl Forest {
             self.meshes[which as usize] = Some(Mesh::Here(mesh, self.frame));
             self.changed = self.frame;
         }
-        // The levels the graphics card wanted, read from the store when they are not there; and those it drew, kept.
+    }
+
+    /// The levels the graphics card wanted, read from the store when they are not there; and those it drew, kept.
+    fn hear(&mut self, r: &mut Renderer) {
         if let Some(report) = r.tree_report() {
             for (which, mesh) in self.meshes.iter_mut().enumerate() {
                 if report.needed[which] == 0 && report.counts[which] == 0 {
@@ -276,36 +296,43 @@ impl Forest {
                 self.report = Some(report);
             }
         }
-        // The squares of each kind within reach of its last level, the nearest asked for first; those two squares past it are let go.
-        // (Looked for again when the camera has moved a 64th of a square: they are asked for a good part of a square before they are within reach.)
+    }
+
+    /// The squares of each kind within reach of its last level, the nearest asked for first; those two squares past it are let go.
+    /// (Looked for again when the camera has moved a 64th of a square: they are asked for a good part of a square before they are within reach.)
+    fn look_for_squares(&mut self, r: &mut Renderer, eye: DVec3, pixel: f64) {
         let kinds = self.kinds.clone();
         let reach = |kind: usize| trees::pixel_at(kinds[kind]) as f64 * pixel;
         let off = |(_, tx, tz): (usize, i32, i32)| ((tx as f64 + 0.5) * TILE as f64 - eye.x).hypot((tz as f64 + 0.5) * TILE as f64 - eye.z);
-        if self.looked.is_none_or(|(from, then)| then != pixel || from.distance(eye) > TILE as f64 / 64.0) {
-            self.looked = Some((eye, pixel));
-            let tile_of = |v: f64| (v / TILE as f64).floor() as i32;
-            let mut wanted = Vec::new();
-            for kind in 0..kinds.len() {
-                let reach = reach(kind);
-                let (x0, x1, z0, z1) = (tile_of(eye.x - reach), tile_of(eye.x + reach), tile_of(eye.z - reach), tile_of(eye.z + reach));
-                wanted.extend((x0..=x1).flat_map(|tx| (z0..=z1).map(move |tz| (kind, tx, tz))).filter(|&place| off(place) < reach + TILE as f64 && !self.tiles.contains_key(&place)));
-            }
-            wanted.sort_by(|a, b| off(*a).total_cmp(&off(*b)));
-            self.finding += wanted.len();
-            for place in wanted {
-                self.tiles.insert(place, None);
-                self.tiles_asked.send(place).ok();
-            }
-            self.tiles.retain(|&place, tile| {
-                let stays = tile.is_none() || off(place) < reach(place.0) + 3.0 * TILE as f64;
-                if !stays && let Some(plants) = tile.as_mut().and_then(|tile| tile.sent.take()) {
-                    r.free_plants(plants);
-                }
-                stays
-            });
+        if self.looked.is_some_and(|(from, then)| then == pixel && from.distance(eye) <= TILE as f64 / 64.0) {
+            return;
         }
-        // The squares near enough for any of their trees to be a mesh, all of them, in view or not (a tree behind the camera keeps its
-        // level, and its mesh is ready when the camera turns); and those too far for that, drawn whole as far pictures where in view.
+        self.looked = Some((eye, pixel));
+        let tile_of = |v: f64| (v / TILE as f64).floor() as i32;
+        let mut wanted = Vec::new();
+        for kind in 0..kinds.len() {
+            let reach = reach(kind);
+            let (x0, x1, z0, z1) = (tile_of(eye.x - reach), tile_of(eye.x + reach), tile_of(eye.z - reach), tile_of(eye.z + reach));
+            wanted.extend((x0..=x1).flat_map(|tx| (z0..=z1).map(move |tz| (kind, tx, tz))).filter(|&place| off(place) < reach + TILE as f64 && !self.tiles.contains_key(&place)));
+        }
+        wanted.sort_by(|a, b| off(*a).total_cmp(&off(*b)));
+        self.finding += wanted.len();
+        for place in wanted {
+            self.tiles.insert(place, None);
+            self.tiles_asked.send(place).ok();
+        }
+        self.tiles.retain(|&place, tile| {
+            let stays = tile.is_none() || off(place) < reach(place.0) + 3.0 * TILE as f64;
+            if !stays && let Some(plants) = tile.as_mut().and_then(|tile| tile.sent.take()) {
+                r.free_plants(plants);
+            }
+            stays
+        });
+    }
+
+    /// The squares near enough for any of their trees to be a mesh, all of them, in view or not (a tree behind the camera keeps its
+    /// level, and its mesh is ready when the camera turns); and those too far for that, drawn whole as far pictures where in view.
+    fn choose(&mut self, eye: DVec3, forward: Vec3, widest: f32, pixel: f64, shown: bool) {
         self.jobs.clear();
         self.squares.clear();
         let far_corner = TILE as f32 * std::f32::consts::FRAC_1_SQRT_2;
@@ -335,6 +362,11 @@ impl Forest {
             self.report = None;
             self.changed = 0;
         }
+    }
+
+    /// Has the graphics card choose among them.
+    fn tell(&mut self, r: &mut Renderer, eye: DVec3, forward: Vec3, widest: f32, pixel: f64) {
+        let (sin, cos) = widest.sin_cos();
         let tile_of = |v: f64| (v / TILE as f64).floor();
         let (ex, ez) = (tile_of(eye.x), tile_of(eye.z));
         let ends: [f32; 12] = std::array::from_fn(|l| if l <= LEVELS { rings::reach_cm(l) as f32 } else { 0.0 });
@@ -349,20 +381,16 @@ impl Forest {
             reach: reaches,
         };
         r.trees(told, &self.jobs, &self.squares, self.frame);
-        self.waiting = self.finding + self.meshes.iter().filter(|mesh| matches!(mesh, Some(Mesh::Asked))).count();
-        if !self.jobs.is_empty() && self.report.as_ref().is_none_or(|report| report.frame < self.changed.max(1)) {
-            self.waiting += 1;
-        }
-        // The meshes that nothing has been drawn as, nor wanted, for a while are let go.
-        if self.frame % 64 == 0 {
-            for (which, kept) in self.meshes.iter_mut().enumerate().filter(|(_, mesh)| matches!(mesh, Some(Mesh::Here(_, used)) if used + UNUSED < self.frame)) {
-                if let Some(Mesh::Here(mesh, _)) = kept.take() {
-                    self.bytes -= mesh.bytes();
-                    r.free_tree(which as u32, mesh);
-                }
+    }
+
+    /// The meshes that nothing has been drawn as, nor wanted, for a while are let go.
+    fn let_go(&mut self, r: &mut Renderer) {
+        for (which, kept) in self.meshes.iter_mut().enumerate().filter(|(_, mesh)| matches!(mesh, Some(Mesh::Here(_, used)) if used + UNUSED < self.frame)) {
+            if let Some(Mesh::Here(mesh, _)) = kept.take() {
+                self.bytes -= mesh.bytes();
+                r.free_tree(which as u32, mesh);
             }
         }
-        self.took = started.elapsed().as_secs_f32() * 1e3;
     }
 
     /// Of the last frame the graphics card has told of, level by level: how many trees were drawn at it, and their triangles.

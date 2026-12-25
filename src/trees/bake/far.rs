@@ -37,6 +37,182 @@ pub(super) fn reach(tree: &Skeleton) -> [f32; 2] {
     reach
 }
 
+/// One of a picture's sides, as it is drawn: the way it is seen from.
+struct Side {
+    /// How many texels it is each way.
+    n: usize,
+    /// The way to the eye, and the picture's two ways.
+    to_eye: Vec3,
+    right: Vec3,
+    up: Vec3,
+    /// How far it reaches from its middle, across and up, and that middle (cm).
+    half: [f32; 2],
+    centre: Vec3,
+    /// The most anything of it can be in front of the square or behind it (cm): as `vs_far` has it.
+    deep: f32,
+}
+
+/// The nearest thing in a texel: how near the eye it is, what it is of, the way it faces, and its card's number.
+#[derive(Clone, Copy)]
+struct Nearest {
+    depth: f32,
+    material: u8,
+    faces: Vec3,
+    card: u8,
+}
+
+const NOTHING: Nearest = Nearest { depth: f32::MIN, material: 0, faces: Vec3::ZERO, card: 0 };
+
+/// What of a tree is in each texel of a side: how much of it is filled, and the nearest there.
+struct Layer {
+    filled: Vec<f32>,
+    nearest: Vec<Nearest>,
+}
+
+impl Layer {
+    fn new(side: &Side) -> Layer {
+        Layer { filled: vec![0.0; side.n * side.n], nearest: vec![NOTHING; side.n * side.n] }
+    }
+}
+
+impl Side {
+    /// Side `a` round and `e` up, `n` texels wide. (The way to the eye and the picture's two ways are the same as `vs_far` has them.)
+    fn new(a: usize, e: usize, n: usize, reach: [f32; 2]) -> Side {
+        let (el, az) = ((e as f32 * 30.0).to_radians(), (a as f32 * 360.0 / FAR_VIEWS.0 as f32).to_radians());
+        let to_eye = Vec3::new(el.cos() * az.cos(), el.sin(), el.cos() * az.sin());
+        let right = Vec3::new(az.sin(), 0.0, -az.cos());
+        let up = to_eye.cross(right);
+        let half = [reach[0], reach[1] * 0.5 * el.cos() + reach[0] * el.sin()];
+        let deep = reach[0] * el.cos() + reach[1] * 0.5 * el.sin();
+        Side { n, to_eye, right, up, half, centre: Vec3::new(0.0, reach[1] * 0.5, 0.0), deep }
+    }
+
+    /// Where a place is in the picture, in texels, and how near the eye.
+    fn seen(&self, p: Vec3) -> Vec3 {
+        let (q, n) = (p - self.centre, self.n as f32);
+        Vec3::new((q.dot(self.right) / self.half[0] * 0.5 + 0.5) * n, (0.5 - q.dot(self.up) / self.half[1] * 0.5) * n, q.dot(self.to_eye))
+    }
+}
+
+/// The leaf cards. `pixel`: how wide one is where the picture takes over from the meshes.
+fn draw_cards(side: &Side, cards: &[trees::Card], pixel: f32) -> Layer {
+    let n = side.n;
+    let mut drawn = Layer::new(side);
+    for c in cards {
+        let corners = [c.foot - c.across * 0.5, c.foot + c.across * 0.5, c.foot + c.along + c.across * 0.5, c.foot + c.along - c.across * 0.5].map(|p| side.seen(p));
+        let (lo, hi) = (corners[0].min(corners[1]).min(corners[2]).min(corners[3]), corners[0].max(corners[1]).max(corners[2]).max(corners[3]));
+        let (wide, long) = ((corners[1] - corners[0]).truncate(), (corners[3] - corners[0]).truncate());
+        let area = wide.perp_dot(long);
+        if area.abs() < 1e-6 {
+            continue;
+        }
+        let of_card = pixel / c.across.length();
+        let within = |x: f32, y: f32| {
+            // (Where on the card: across it, and from its foot up.)
+            let p = glam::Vec2::new(x, y) - corners[0].truncate();
+            let (u, v) = (p.perp_dot(long) / area, wide.perp_dot(p) / area);
+            (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) && on_spray(c.material, u, v, of_card)
+        };
+        let depth = (corners[0].z + corners[2].z) * 0.5;
+        for j in (lo.y.floor().max(0.0) as usize)..(hi.y.ceil().clamp(0.0, n as f32) as usize) {
+            for i in (lo.x.floor().max(0.0) as usize)..(hi.x.ceil().clamp(0.0, n as f32) as usize) {
+                // (Nine places in the texel.)
+                let inside = (0..9).filter(|k| within(i as f32 + (k % 3) as f32 / 3.0 + 1.0 / 6.0, j as f32 + (k / 3) as f32 / 3.0 + 1.0 / 6.0)).count();
+                if inside == 0 {
+                    continue;
+                }
+                drawn.filled[j * n + i] += inside as f32 / 9.0;
+                if depth > drawn.nearest[j * n + i].depth {
+                    drawn.nearest[j * n + i] = Nearest { depth, material: c.material, faces: c.normal, card: c.hash };
+                }
+            }
+        }
+    }
+    drawn
+}
+
+/// The masses of foliage: a mesh, each texel the triangle at its middle.
+fn draw_masses(side: &Side, leaf: u8, pos: &[Vec3], normal: &[Vec3], idx: &[u32]) -> Vec<Nearest> {
+    let n = side.n;
+    let mut top = vec![NOTHING; n * n];
+    for t in idx.chunks_exact(3) {
+        let [p0, p1, p2] = [side.seen(pos[t[0] as usize]), side.seen(pos[t[1] as usize]), side.seen(pos[t[2] as usize])];
+        let area = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
+        if area.abs() < 1e-9 {
+            continue;
+        }
+        let (lo, hi) = (p0.min(p1).min(p2), p0.max(p1).max(p2));
+        for j in (lo.y.floor().max(0.0) as usize)..(hi.y.ceil().min(n as f32) as usize) {
+            for i in (lo.x.floor().max(0.0) as usize)..(hi.x.ceil().min(n as f32) as usize) {
+                let (x, y) = (i as f32 + 0.5, j as f32 + 0.5);
+                let w0 = ((p1.x - x) * (p2.y - y) - (p1.y - y) * (p2.x - x)) / area;
+                let w1 = ((p2.x - x) * (p0.y - y) - (p2.y - y) * (p0.x - x)) / area;
+                let w2 = 1.0 - w0 - w1;
+                let depth = w0 * p0.z + w1 * p1.z + w2 * p2.z;
+                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 || depth <= top[j * n + i].depth {
+                    continue;
+                }
+                let faces = normal[t[0] as usize] * w0 + normal[t[1] as usize] * w1 + normal[t[2] as usize] * w2;
+                top[j * n + i] = Nearest { depth, material: leaf, faces, card: 0 };
+            }
+        }
+    }
+    top
+}
+
+/// The wood. The nearest is of what fills half a texel by itself.
+fn draw_limbs(side: &Side, sticks: &[trees::Stick]) -> Layer {
+    let Side { n, to_eye, right, up, half, .. } = *side;
+    let texel = 2.0 * half[0] / n as f32;
+    let mut drawn = Layer::new(side);
+    for w in sticks {
+        let (a, b) = (side.seen(w.a), side.seen(w.b));
+        // (A texel is not as high as it is wide: distances are taken in cm, and a texel's size across the part and along it.)
+        let tall = 2.0 * half[1] / n as f32;
+        let widest = (w.ra.max(w.rb) / texel.min(tall)).ceil() + 1.0;
+        let (lo, hi) = (a.min(b) - widest, a.max(b) + widest);
+        let cm = |x: f32, y: f32| glam::Vec2::new(x * texel, y * tall);
+        let (a2, b2) = (cm(a.x, a.y), cm(b.x, b.y));
+        let runs = (b2 - a2).normalize_or(glam::Vec2::X);
+        let (wide, long) = (runs.y.abs() * texel + runs.x.abs() * tall, runs.x.abs() * texel + runs.y.abs() * tall);
+        for j in (lo.y.floor().max(0.0) as usize)..(hi.y.ceil().clamp(0.0, n as f32) as usize) {
+            for i in (lo.x.floor().max(0.0) as usize)..(hi.x.ceil().clamp(0.0, n as f32) as usize) {
+                let p = cm(i as f32 + 0.5, j as f32 + 0.5);
+                let along = if (b2 - a2).length_squared() > 0.0 { ((p - a2).dot(b2 - a2) / (b2 - a2).length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+                let off = p - a2.lerp(b2, along);
+                let thick = w.ra + (w.rb - w.ra) * along;
+                // (Across the part, how much of the texel it covers; along it, how much of the texel it is long.)
+                let across = (thick + 0.5 * wide - off.length()).clamp(0.0, (2.0 * thick).min(wide)) / wide;
+                if across <= 0.0 {
+                    continue;
+                }
+                drawn.filled[j * n + i] += across * (((b2 - a2).length() + 2.0 * thick) / long).min(1.0);
+                let depth = a.z + (b.z - a.z) * along + thick;
+                if across >= 0.5 && depth > drawn.nearest[j * n + i].depth {
+                    let aside = (right * off.x - up * off.y) / thick.max(off.length());
+                    drawn.nearest[j * n + i] = Nearest { depth, material: w.bark, faces: aside + to_eye * (1.0 - aside.length_squared()).max(0.0).sqrt(), card: 0 };
+                }
+            }
+        }
+    }
+    drawn
+}
+
+/// What a texel shows of the three, and whether there is wood in it, behind or not: `bark` where only much thin wood fills it.
+fn topmost(side: &Side, at: usize, cards: &Layer, masses: &[Nearest], limbs: &Layer, bark: u8) -> (Nearest, bool) {
+    let mut top = masses[at];
+    if cards.filled[at] >= FAR_FILL && cards.nearest[at].depth > top.depth {
+        top = cards.nearest[at];
+    }
+    let behind = limbs.filled[at] >= FAR_FILL;
+    if behind && limbs.nearest[at].depth > top.depth {
+        top = limbs.nearest[at];
+    } else if behind && top.material == 0 {
+        top = Nearest { depth: 0.0, material: bark, faces: Vec3::new(side.to_eye.x, 0.0, side.to_eye.z), card: top.card };
+    }
+    (top, behind)
+}
+
 /// The pictures of a tree that stand for it far off: what its last
 /// level of meshes shows, seen from `FAR_VIEWS` sides, each
 /// `FAR_TEXELS` texels across and again at each smaller size, one
@@ -79,142 +255,21 @@ pub(super) fn far(tree: &Skeleton, reach: [f32; 2], cards: &[trees::Card], pos: 
         (w.ra, w.rb) = (seen_as(w.ra), seen_as(w.rb));
     }
     sticks.retain(|w| w.ra.max(w.rb) > 0.0);
-    let centre = Vec3::new(0.0, reach[1] * 0.5, 0.0);
     let mut bytes = Vec::with_capacity(FAR_BYTES);
     for mip in 0..FAR_MIPS {
         let n = FAR_TEXELS >> mip;
         let (wide, high) = (FAR_VIEWS.0 * n, FAR_VIEWS.1 * n);
         let mut picture = vec![0u8; wide * high * 4];
         let mut nearness = vec![128u8; wide * high];
-        for e in 0..FAR_VIEWS.1 {
-            for a in 0..FAR_VIEWS.0 {
-                // (The way to the eye, and the picture's two ways: the same as `vs_far` has them.)
-                let (el, az) = ((e as f32 * 30.0).to_radians(), (a as f32 * 360.0 / FAR_VIEWS.0 as f32).to_radians());
-                let to_eye = Vec3::new(el.cos() * az.cos(), el.sin(), el.cos() * az.sin());
-                let right = Vec3::new(az.sin(), 0.0, -az.cos());
-                let up = to_eye.cross(right);
-                let half = [reach[0], reach[1] * 0.5 * el.cos() + reach[0] * el.sin()];
-                let texel = 2.0 * half[0] / n as f32;
-                // (The most anything of it can be in front of the square or behind it: as `vs_far` has it.)
-                let deep = reach[0] * el.cos() + reach[1] * 0.5 * el.sin();
-                // (In the picture, in texels, and how near the eye.)
-                let seen = |p: Vec3| {
-                    let q = p - centre;
-                    Vec3::new((q.dot(right) / half[0] * 0.5 + 0.5) * n as f32, (0.5 - q.dot(up) / half[1] * 0.5) * n as f32, q.dot(to_eye))
-                };
-                let mut near = vec![f32::MIN; n * n];
-                // (What is nearest: its material, the way it faces, and its card's number.)
-                let mut top = vec![(0u8, Vec3::ZERO, 0u8); n * n];
-                // (How much of each texel the leaf cards fill, and the nearest of them there.)
-                let mut leaves = vec![0.0f32; n * n];
-                let mut card = vec![(f32::MIN, 0u8, Vec3::ZERO, 0u8); n * n];
-                for c in cards {
-                    let corners = [c.foot - c.across * 0.5, c.foot + c.across * 0.5, c.foot + c.along + c.across * 0.5, c.foot + c.along - c.across * 0.5].map(seen);
-                    let (lo, hi) = (corners[0].min(corners[1]).min(corners[2]).min(corners[3]), corners[0].max(corners[1]).max(corners[2]).max(corners[3]));
-                    let (wide, long) = ((corners[1] - corners[0]).truncate(), (corners[3] - corners[0]).truncate());
-                    let area = wide.perp_dot(long);
-                    if area.abs() < 1e-6 {
-                        continue;
-                    }
-                    let of_card = pixel / c.across.length();
-                    let within = |x: f32, y: f32| {
-                        // (Where on the card: across it, and from its foot up.)
-                        let p = glam::Vec2::new(x, y) - corners[0].truncate();
-                        let (u, v) = (p.perp_dot(long) / area, wide.perp_dot(p) / area);
-                        (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) && on_spray(c.material, u, v, of_card)
-                    };
-                    let depth = (corners[0].z + corners[2].z) * 0.5;
-                    for j in (lo.y.floor().max(0.0) as usize)..(hi.y.ceil().clamp(0.0, n as f32) as usize) {
-                        for i in (lo.x.floor().max(0.0) as usize)..(hi.x.ceil().clamp(0.0, n as f32) as usize) {
-                            // (Nine places in the texel.)
-                            let inside = (0..9).filter(|k| within(i as f32 + (k % 3) as f32 / 3.0 + 1.0 / 6.0, j as f32 + (k / 3) as f32 / 3.0 + 1.0 / 6.0)).count();
-                            if inside == 0 {
-                                continue;
-                            }
-                            leaves[j * n + i] += inside as f32 / 9.0;
-                            if depth > card[j * n + i].0 {
-                                card[j * n + i] = (depth, c.material, c.normal, c.hash);
-                            }
-                        }
-                    }
-                }
-                // (How much of each texel the wood fills, and the nearest of it that fills half a texel by itself.)
-                let mut wood = vec![0.0f32; n * n];
-                let mut limb = vec![(f32::MIN, Vec3::ZERO, 0u8); n * n];
-                for t in idx.chunks_exact(3) {
-                    let [p0, p1, p2] = [seen(pos[t[0] as usize]), seen(pos[t[1] as usize]), seen(pos[t[2] as usize])];
-                    let area = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
-                    if area.abs() < 1e-9 {
-                        continue;
-                    }
-                    let (lo, hi) = (p0.min(p1).min(p2), p0.max(p1).max(p2));
-                    for j in (lo.y.floor().max(0.0) as usize)..(hi.y.ceil().min(n as f32) as usize) {
-                        for i in (lo.x.floor().max(0.0) as usize)..(hi.x.ceil().min(n as f32) as usize) {
-                            let (x, y) = (i as f32 + 0.5, j as f32 + 0.5);
-                            let w0 = ((p1.x - x) * (p2.y - y) - (p1.y - y) * (p2.x - x)) / area;
-                            let w1 = ((p2.x - x) * (p0.y - y) - (p2.y - y) * (p0.x - x)) / area;
-                            let w2 = 1.0 - w0 - w1;
-                            let depth = w0 * p0.z + w1 * p1.z + w2 * p2.z;
-                            if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 || depth <= near[j * n + i] {
-                                continue;
-                            }
-                            near[j * n + i] = depth;
-                            let faces = normal[t[0] as usize] * w0 + normal[t[1] as usize] * w1 + normal[t[2] as usize] * w2;
-                            top[j * n + i] = (tree.leaf, faces, 0);
-                        }
-                    }
-                }
-                for w in &sticks {
-                    let (a, b) = (seen(w.a), seen(w.b));
-                    // (A texel is not as high as it is wide: distances are taken in cm, and a texel's size across the part and along it.)
-                    let tall = 2.0 * half[1] / n as f32;
-                    let widest = (w.ra.max(w.rb) / texel.min(tall)).ceil() + 1.0;
-                    let (lo, hi) = (a.min(b) - widest, a.max(b) + widest);
-                    let cm = |x: f32, y: f32| glam::Vec2::new(x * texel, y * tall);
-                    let (a2, b2) = (cm(a.x, a.y), cm(b.x, b.y));
-                    let runs = (b2 - a2).normalize_or(glam::Vec2::X);
-                    let (wide, long) = (runs.y.abs() * texel + runs.x.abs() * tall, runs.x.abs() * texel + runs.y.abs() * tall);
-                    for j in (lo.y.floor().max(0.0) as usize)..(hi.y.ceil().clamp(0.0, n as f32) as usize) {
-                        for i in (lo.x.floor().max(0.0) as usize)..(hi.x.ceil().clamp(0.0, n as f32) as usize) {
-                            let p = cm(i as f32 + 0.5, j as f32 + 0.5);
-                            let along = if (b2 - a2).length_squared() > 0.0 { ((p - a2).dot(b2 - a2) / (b2 - a2).length_squared()).clamp(0.0, 1.0) } else { 0.0 };
-                            let off = p - a2.lerp(b2, along);
-                            let thick = w.ra + (w.rb - w.ra) * along;
-                            // (Across the part, how much of the texel it covers; along it, how much of the texel it is long.)
-                            let across = (thick + 0.5 * wide - off.length()).clamp(0.0, (2.0 * thick).min(wide)) / wide;
-                            if across <= 0.0 {
-                                continue;
-                            }
-                            wood[j * n + i] += across * (((b2 - a2).length() + 2.0 * thick) / long).min(1.0);
-                            let depth = a.z + (b.z - a.z) * along + thick;
-                            if across >= 0.5 && depth > limb[j * n + i].0 {
-                                let aside = (right * off.x - up * off.y) / thick.max(off.length());
-                                limb[j * n + i] = (depth, aside + to_eye * (1.0 - aside.length_squared()).max(0.0).sqrt(), w.bark);
-                            }
-                        }
-                    }
-                }
-                for j in 0..n {
-                    for i in 0..n {
-                        let at = j * n + i;
-                        let (mut material, mut faces, mut number) = top[at];
-                        let mut nearest = near[at];
-                        if leaves[at] >= FAR_FILL && card[at].0 > nearest {
-                            (nearest, material, faces, number) = (card[at].0, card[at].1, card[at].2, card[at].3);
-                        }
-                        let behind = wood[at] >= FAR_FILL;
-                        if behind && limb[at].0 > nearest {
-                            (material, faces, number) = (limb[at].2, limb[at].1, 0);
-                            nearest = limb[at].0;
-                        } else if behind && material == 0 {
-                            (material, faces, nearest) = (bark, Vec3::new(to_eye.x, 0.0, to_eye.z), 0.0);
-                        }
-                        let to = (e * n + j) * wide + a * n + i;
-                        picture[to * 4..to * 4 + 4].copy_from_slice(&far_texel(material, number, faces.normalize_or(to_eye), behind));
-                        if material != 0 {
-                            nearness[to] = ((nearest / deep * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
-                        }
-                    }
+        for (e, a) in (0..FAR_VIEWS.1).flat_map(|e| (0..FAR_VIEWS.0).map(move |a| (e, a))) {
+            let side = Side::new(a, e, n, reach);
+            let (leaves, masses, wood) = (draw_cards(&side, cards, pixel), draw_masses(&side, tree.leaf, pos, normal, idx), draw_limbs(&side, &sticks));
+            for (j, i) in (0..n).flat_map(|j| (0..n).map(move |i| (j, i))) {
+                let (top, wood_behind) = topmost(&side, j * n + i, &leaves, &masses, &wood, bark);
+                let to = (e * n + j) * wide + a * n + i;
+                picture[to * 4..to * 4 + 4].copy_from_slice(&far_texel(top.material, top.card, top.faces.normalize_or(side.to_eye), wood_behind));
+                if top.material != 0 {
+                    nearness[to] = ((top.depth / side.deep * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
                 }
             }
         }

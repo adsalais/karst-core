@@ -3,15 +3,22 @@
 //! as distances from their surface at the corners of the cells. And the
 //! trees' leaf cards, chunk by chunk.
 
+mod gather;
+mod wood;
+mod write;
+
+use gather::*;
+use wood::*;
+use write::*;
+
 use crate::store::Stored;
+use crate::trees::{self, Skeleton, Stick};
+use crate::world::edits::Edit;
 use crate::world::octree::{self, POINTS, UNIT, Voxels, at};
 use crate::world::rings::{self, CHUNK};
 use crate::world::terrain::{self, Boulder};
-use crate::trees::{self, Skeleton, Stick};
-use std::sync::Arc;
-
-use crate::world::edits::Edit;
 use glam::{IVec3, Vec3};
+use std::sync::Arc;
 
 /// The ground at a lattice point.
 #[derive(Clone)]
@@ -25,137 +32,6 @@ struct Ground {
 /// the other's `blend`s: the two are run together where they are less
 /// than a blend apart, and that takes a quarter of a blend off the nearer.
 pub const FILLET: f32 = 1.25;
-
-/// How far out of its surface each stick's distance counts, in a ring
-/// with cells `s` cm wide. Where two sticks join, the wood swells out of
-/// both by up to a quarter of the later one's `blend`, where they are
-/// less than `blend` apart: so it counts as far as `FILLET` times the
-/// largest blend of the sticks near it, itself included. (Each was
-/// dropped two cells out of its own surface, and the hollow of a join
-/// was cut off there: a cliff in the wood where a root leaves the trunk,
-/// in terraces as large as the cells close up, and not in the same place
-/// from ring to ring, which the hand-over showed as a stipple of the two.)
-fn known(sticks: &[Stick], s: f32) -> Vec<f32> {
-    let bounds = |w: &Stick, out: f32| (w.a.min(w.b) - (w.ra + 2.0 * s + out), w.a.max(w.b) + (w.ra + 2.0 * s + out));
-    sticks
-        .iter()
-        .map(|w| {
-            sticks.iter().fold(FILLET * w.blend, |known, other| {
-                let out = FILLET * other.blend;
-                let ((lo, hi), (other_lo, other_hi)) = (bounds(w, out), bounds(other, out));
-                if out > known && lo.cmple(other_hi).all() && other_lo.cmple(hi).all() { out } else { known }
-            })
-        })
-        .collect()
-}
-
-/// How far each lattice point of the chunk at `origin` is from the wood
-/// (cm, negative inside) and which way the wood runs there; `f32::MAX`
-/// where it is further than counts (two cells, or anything more), and
-/// nothing if no stick comes near.
-/// Each stick is run into those before it where they meet
-/// (`Stick::blend`): a limb leaves its trunk, and a root the foot, by a
-/// rounded hollow, not a crease.
-///
-/// What comes back is kept by blocks of `BLOCK` points each way, and
-/// only for the blocks near wood: each with its first and last point,
-/// and for its points (x first, then z, then y, `BLOCK` to a row
-/// whatever the block holds) how far the wood is and which way it runs.
-/// (As one array for the whole chunk it was 2.2 MB to fill and to read
-/// again for a twig, and the threads of a load wait for memory more
-/// than for arithmetic.)
-fn wood(sticks: &[Stick], known: &[f32], origin: Vec3, s: f32) -> Vec<WoodBlock> {
-    let sleeve = 2.0 * s;
-    // The sticks whose boxes come into the chunk.
-    let boxed: Vec<(&Stick, f32, Vec3, Vec3)> = sticks
-        .iter()
-        .zip(known)
-        .filter_map(|(w, &known)| {
-            let out = w.ra + known + sleeve;
-            let lo = ((w.a.min(w.b) - out - origin) / s).floor().max(Vec3::ZERO);
-            let hi = ((w.a.max(w.b) + out - origin) / s).ceil().min(Vec3::splat(POINTS as f32 - 1.0));
-            (!hi.cmplt(lo).any()).then_some((w, known, lo, hi))
-        })
-        .collect();
-    if boxed.is_empty() {
-        return Vec::new();
-    }
-    // Most of a stick's box is air that nothing is written in: a point
-    // counts only if it ends up less than `sleeve` from the wood, and
-    // each stick that joins takes at most a quarter of its blend off the
-    // nearest (a fir's whorl is many at one place). So the chunk is gone
-    // over in blocks of `BLOCK` points first, by their middles, with the
-    // block's half width and the sticks' taper allowed for (`reach`):
-    // - a block further from every stick than that is left out;
-    // - a block deep in one stick, three cells and more at every point,
-    //   is wood through and through: no cell there has a surface, and it
-    //   is filled without being measured;
-    // - in the others, a stick further off than the nearest by more than
-    //   the largest blend there neither is the wood there nor joins it,
-    //   and is left out of that block.
-    // What is written is the same wherever it is less than `sleeve`.
-    // (Every point of every box was worked out for every stick: 19.3 s
-    // of the threads' time for the oak's foot from 1.6 m, 10.0 s so.)
-    let blocks = POINTS.div_ceil(BLOCK);
-    let reach = BLOCK as f32 * 0.5 * s * 3.0f32.sqrt() * 1.5;
-    let mut wood: Vec<WoodBlock> = Vec::new();
-    let within = |[x, y, z]: [usize; 3], first: [usize; 3]| x - first[0] + BLOCK * (z - first[2] + BLOCK * (y - first[1]));
-    let mut here: Vec<(usize, f32)> = Vec::new();
-    for i in 0..blocks * blocks * blocks {
-        let first = [i % blocks, i / (blocks * blocks), i / blocks % blocks].map(|b| b * BLOCK);
-        let last = first.map(|f| (f + BLOCK - 1).min(POINTS - 1));
-        let (from, to) = (Vec3::from_array(first.map(|f| f as f32)), Vec3::from_array(last.map(|f| f as f32)));
-        let middle = origin + (from + BLOCK as f32 * 0.5) * s;
-        let (mut nearest, mut most, mut joins, mut bark) = (f32::MAX, 0.0f32, 0.0f32, (0, 0));
-        here.clear();
-        for (k, &(w, _, lo, hi)) in boxed.iter().enumerate() {
-            if from.cmple(hi).all() && to.cmpge(lo).all() {
-                let d = w.distance(middle);
-                if d < nearest {
-                    (nearest, bark) = (d, (w.bark, w.axis));
-                }
-                most = most.max(w.blend);
-                joins += 0.25 * w.blend;
-                here.push((k, d));
-            }
-        }
-        let deep = nearest + reach < -3.0 * s;
-        if !deep && nearest - reach - joins >= sleeve {
-            continue;
-        }
-        if deep {
-            wood.push((first, last, vec![(-3.0 * s, bark); BLOCK * BLOCK * BLOCK]));
-            continue;
-        }
-        let mut block = vec![(f32::MAX, (0, 0)); BLOCK * BLOCK * BLOCK];
-        for &(k, d) in here.iter().filter(|(_, d)| d - reach <= nearest + reach + most) {
-            let (w, known, lo, hi) = boxed[k];
-            if d - reach >= sleeve + known {
-                continue;
-            }
-            let (lo, hi) = (lo.max(from), hi.min(to));
-            for y in lo.y as usize..=hi.y as usize {
-                for z in lo.z as usize..=hi.z as usize {
-                    for x in lo.x as usize..=hi.x as usize {
-                        let d = w.distance(origin + Vec3::new(x as f32, y as f32, z as f32) * s);
-                        let (was, bark) = block[within([x, y, z], first)];
-                        if d < sleeve + known && d < was + w.blend {
-                            // (Where the two are less than `blend` apart, less far than either.)
-                            let near = if w.blend > 0.0 { (w.blend - (d - was).abs()).max(0.0) / w.blend } else { 0.0 };
-                            block[within([x, y, z], first)] = (d.min(was) - near * near * w.blend * 0.25, if d < was { (w.bark, w.axis) } else { bark });
-                        }
-                    }
-                }
-            }
-        }
-        wood.push((first, last, block));
-    }
-    wood
-}
-
-/// A block of a chunk's points near wood: see `wood`.
-type WoodBlock = ([usize; 3], [usize; 3], Vec<(f32, (u8, u8))>);
-const BLOCK: usize = 8;
 
 /// How far each lattice point of a chunk is from the surface, as the
 /// octree keeps it, and of what shape it is where that is nearer than
@@ -181,13 +57,6 @@ fn octree_of(points: &Option<Points>) -> Voxels {
             || (terrain::LAND, 0),
             |i| made[i],
         )
-    })
-}
-
-/// The points of the blocks, each with its place in the chunk's lattice.
-fn points(wood: &[WoodBlock]) -> impl Iterator<Item = (usize, (f32, (u8, u8)))> + '_ {
-    wood.iter().flat_map(|(first, last, block)| {
-        (first[1]..=last[1]).flat_map(move |y| (first[2]..=last[2]).flat_map(move |z| (first[0]..=last[0]).map(move |x| (at(x, y, z), block[x - first[0] + BLOCK * (z - first[2] + BLOCK * (y - first[1]))]))))
     })
 }
 
@@ -314,177 +183,42 @@ impl Column {
     /// The same, with the ground and the boulders of `before`, the column as it was: no change by hand moves them.
     fn with_ground(l: usize, cx: i32, cz: i32, wooded: bool, before: Option<&Column>) -> Column {
         let s = rings::cell(l);
-        let (x0, z0) = (cx * CHUNK * s, cz * CHUNK * s);
-        // (The heights one point further out all round, for the slopes at the edge.)
-        let wide = POINTS + 2;
-        let grounds = || -> Vec<Ground> {
-            let heights: Vec<f32> = (0..wide * wide).map(|i| terrain::height(x0 + ((i % wide) as i32 - 1) * s, z0 + ((i / wide) as i32 - 1) * s)).collect();
-            (0..POINTS * POINTS)
-                .map(|i| {
-                    let h = |dx: usize, dz: usize| heights[i % POINTS + dx + wide * (i / POINTS + dz)];
-                    Ground { height: h(1, 1), normal: Vec3::new(h(0, 1) - h(2, 1), 2.0 * s as f32, h(1, 0) - h(1, 2)).normalize() }
-                })
-                .collect()
-        };
-        let far = POINTS as i32 * s;
-        let stones = || {
-            let mut boulders = terrain::boulders((x0, z0), (x0 + far, z0 + far), s as f32);
-            if terrain::CLUTTER.load(std::sync::atomic::Ordering::Relaxed) {
-                boulders.extend(terrain::clutter((x0, z0), (x0 + far, z0 + far), s as f32));
-            }
-            boulders
-        };
-        let (ground, boulders) = before.map_or_else(|| (Arc::new(grounds()), Arc::new(stones())), |before| (before.ground.clone(), before.boulders.clone()));
-        // The trees (`trees::standing`): the land's own, those planted by hand, or the viewer's. Each ring writes what its cells can show of them.
-        let (mut sticks, mut foliage, mut cards) = (Vec::new(), Vec::new(), Vec::new());
-        // (Of baked trees, in the land that is lit and in the rings finer than their grids': their trunks and limbs for the rays, written
-        // from their skeletons as the land's own trees are. A ray goes 10 m in those rings before it comes to the grids'.)
-        let whole = trees::baked() && !wooded && l < crate::trees::bake::GRIDS_FROM;
-        let mut trunks = Vec::new();
-        let reaches = |lo: Vec3, hi: Vec3| hi.x >= 0.0 && lo.x <= far as f32 && hi.z >= 0.0 && lo.z <= far as f32;
-        // (Where the trees are drawn from what was baked of them, forest.rs, the land holds their roots alone: each turned as its tree is.)
-        let baked = trees::baked();
-        let mut grids = Vec::new();
+        let place = Square { l, s, x0: cx * CHUNK * s, z0: cz * CHUNK * s, far: POINTS as i32 * s, wooded };
+        let (ground, boulders) = before.map_or_else(|| (Arc::new(place.ground()), Arc::new(place.boulders())), |before| (before.ground.clone(), before.boulders.clone()));
         // (Counted before the trees are found: the land has those handings at least.)
         let handings = trees::handings();
-        // (With which baked tree each is; none for one the land makes itself, turned as it stood: `Standing::own`.)
-        // (And of what is left of a cut tree, which is here without its leaf cards, what gives it with them: only the columns near enough to draw them ask.)
-        type Leafy = Option<Box<dyn Fn() -> Arc<Skeleton>>>;
-        // (Of what stands, or lies as it grew: no number, and not turned.)
-        const UPRIGHT: (u8, glam::Quat) = (0, glam::Quat::IDENTITY);
-        let standing: Vec<(Arc<Skeleton>, glam::DVec3, u8, Option<usize>, u64, Leafy, (u8, glam::Quat), bool)> = if baked {
-            let shown_as = trees::held_as(l, wooded) as f32;
-            let found = trees::baked_plants(&|layer| layer == 255 || shown_as <= trees::layer_shown_to(layer) as f32, s, true, (x0, z0), (x0 + far, z0 + far));
-            let mut standing: Vec<_> = found.into_iter().map(|p| if !p.own {
-                (p.grown(), p.foot(), p.turn, Some(crate::trees::bake::id(p.species, p.seed, p.stage)), 0, None, UPRIGHT, false)
-            } else if let Some(stump) = crate::trees::felled::standing(&p, false) {
-                let (whole, apart) = (stump.clone(), crate::trees::felled::of(&p).is_some_and(|record| record.baked != 0));
-                (stump, p.foot(), 0, None, 0, Some(Box::new(move || crate::trees::felled::standing(&p, true).unwrap_or(whole.clone())) as Box<dyn Fn() -> Arc<Skeleton>>), UPRIGHT, apart)
-            } else {
-                (p.as_it_stands(), p.foot(), 0, None, 0, None, UPRIGHT, false)
-            }).collect();
-            // (And the pieces of cut trees that lie in it, wherever they grew: felled.rs.)
-            if shown_as <= trees::layer_shown_to(0) as f32 {
-                let out = (4 * s) as f64 + trees::Foliage::reach(s as f32) as f64;
-                standing.extend(crate::trees::felled::lying((x0 as f64 - out, z0 as f64 - out), ((x0 + far) as f64 + out, (z0 + far) as f64 + out)).into_iter().map(|(tree, foot, since, (of, _, piece))| {
-                    let (frame, apart) = ((piece.frame, piece.pose.rot), piece.baked != 0);
-                    (tree, foot, 0, None, since, Some(Box::new(move || piece.lying(&of, true)) as Box<dyn Fn() -> Arc<Skeleton>>), frame, apart)
-                }));
-            }
-            standing
-        } else {
-            crate::trees::standing(s, trees::held_as(l, wooded), (x0, z0), (x0 + far, z0 + far)).into_iter().map(|(tree, foot)| (tree, foot, 0, None, 0, None, UPRIGHT, false)).collect()
-        };
-        let (mut fallen, mut apart_wood, mut apart_leaves) = (Vec::new(), Vec::new(), Vec::new());
-        for (tree, foot, turn, id, since, leafy, (frame, lies), apart) in standing {
-            let foot = Vec3::new((foot.x - x0 as f64) as f32, foot.y as f32, (foot.z - z0 as f64) as f32);
-            // (What was baked of it for the rays, in the land that is lit: not in the land a finer ring's surface is made from.)
-            if let Some(grid) = id.filter(|_| !wooded).and_then(|id| crate::trees::bake::grid(id, l)) {
-                let at = (foot / s as f32).round().as_ivec3();
-                let (a, b) = (turned(grid.lo, turn), turned(grid.hi, turn));
-                let (lo, hi) = (a.min(b) + at, a.max(b) + at);
-                if hi.x >= 0 && lo.x < POINTS as i32 && hi.z >= 0 && lo.z < POINTS as i32 {
-                    grids.push(Stands { grid, foot: at, turn, lo, hi });
-                }
-            }
-            // Not a tree that is nowhere near: none of it is further from its foot than `spread`, and its
-            // wood and foliage are written a little past themselves (`out` and `further` below). By its
-            // height, as this went first, a juniper 67 cm tall with limbs over a metre long had no wood,
-            // leaves or cards in the columns of the finest rings past 67 cm from its foot.
-            let all = Vec3::new(tree.spread, 0.0, tree.spread) + tree.girth + 4.0 * s as f32 + trees::Foliage::reach(s as f32);
-            if !reaches(foot - all, foot + all) {
-                continue;
-            }
-            // (The viewer's tree stands on a floor, not on land.)
-            let viewer = terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed);
-            let on = |x: f32, z: f32| if viewer { foot.y } else { terrain::height((x0 as f64 + x as f64) as i32, (z0 as f64 + z as f64) as i32) };
-            // (A baked tree, not one the land makes itself.)
-            let baked = id.is_some();
-            let mut wood = tree.wood_on(s as f32, foot, on, turn, if baked || apart { trees::Wood::Roots } else { trees::Wood::All }, Some(far as f32));
-            wood.iter_mut().for_each(|w| w.bark = terrain::framed(w.bark, frame));
-            // (Its bark runs as it grew, for the shaders to turn by its frame. One that has none is laid from the world, and its
-            // bark is turned here.)
-            if frame == 0 && lies != glam::Quat::IDENTITY {
-                wood.iter_mut().filter(|w| w.axis != 0).for_each(|w| w.axis = trees::axis_code(lies * trees::axis_of(w.axis)));
-            }
-            if since > 0 && !wood.is_empty() {
-                let known = known(&wood, s as f32);
-                fallen.push((since, wood, known));
-            } else {
-                sticks.extend(wood);
-            }
-            if whole && baked {
-                trunks.extend(tree.wood_on(s as f32, foot, on, turn, trees::Wood::Trunk, Some(far as f32)));
-            }
-            let further = trees::Foliage::reach(s as f32);
-            if apart {
-                if !wooded {
-                    apart_wood.extend(tree.wood_on(s as f32, foot, on, turn, trees::Wood::Trunk, Some(far as f32)));
-                    if s as f32 >= trees::FOLIAGE_CELL && tree.foliage.bounds().is_some_and(|(lo, hi)| reaches(lo + foot - further, hi + foot + further)) {
-                        let leaf = tree.leaf;
-                        apart_leaves.push((tree, foot, leaf));
-                    }
-                }
-                continue;
-            }
-            if !baked && tree.foliage.bounds().is_some_and(|(lo, hi)| reaches(lo + foot - further, hi + foot + further)) {
-                let inside = |p: Vec3| p.x >= 0.0 && p.x < far as f32 && p.z >= 0.0 && p.z < far as f32;
-                if (s as f32) <= trees::FOLIAGE_CELL && tree.foliage.bounds().is_some_and(|(lo, hi)| reaches(lo + foot, hi + foot)) {
-                    // (Those nowhere near left out first: of an oak's 100 000, all but a few.)
-                    let near = |p: Vec3| p.x > -1.0 && p.x < far as f32 + 1.0 && p.z > -1.0 && p.z < far as f32 + 1.0;
-                    let with_cards = leafy.map_or_else(|| tree.clone(), |leafy| leafy());
-                    cards.extend(with_cards.cards().iter().filter(|c| near(c.foot + foot) && inside(terrain::exact(c.foot) + foot)).filter_map(|c| c.in_ring(s as f32)).map(|c| trees::Card { foot: terrain::exact(c.foot) + foot, material: terrain::framed(c.material, frame), ..c }));
-                }
-                let leaf = terrain::framed(tree.leaf, frame);
-                foliage.push((tree, foot, leaf));
-            }
+        let mut found = Found::default();
+        for stood in place.standing() {
+            found.take(&place, stood);
         }
-        let known = known(&sticks, s as f32);
-        let trunks_known = self::known(&trunks, s as f32);
-        let trunks = Arc::new((trunks, trunks_known));
-        let mut low = ground.iter().map(|g| g.height).fold(f32::MAX, f32::min);
-        let mut high = ground.iter().map(|g| g.height).fold(f32::MIN, f32::max);
-        if terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed) {
-            // (The viewer's scene has no land: only its shapes count, and a column without any has no chunk.)
-            (low, high) = (boulders.iter().map(|b| b.centre.y - b.radii.y).fold(f32::MAX, f32::min), f32::MIN);
-            low = sticks.iter().map(|w| w.a.y.min(w.b.y) - w.ra).fold(low, f32::min);
+        found.fallen.sort_by_key(|lot| lot.0);
+        let (low, high) = found.heights(&place, &ground, &boulders);
+        let (shapes, low, high) = place.shapes(low, high);
+        let Found { sticks, trunks, fallen, grids, foliage, cards, wood_apart, leaves_apart } = found;
+        let known = |sticks: &[Stick]| known(sticks, s as f32);
+        let (trunks_known, apart_known) = (known(&trunks), known(&wood_apart));
+        Column {
+            l,
+            corner: (place.x0, place.z0),
+            ground,
+            boulders,
+            known: Arc::new(known(&sticks)),
+            sticks: Arc::new(sticks),
+            fallen: Arc::new(fallen),
+            trunks: Arc::new((trunks, trunks_known)),
+            handings,
+            foliage: Arc::new(foliage),
+            apart: Arc::new((wood_apart, apart_known, leaves_apart)),
+            cards: Arc::new(cards),
+            grids: Arc::new(grids),
+            shapes: Arc::new(shapes),
+            made: (low, high),
+            edits: Vec::new(),
+            numbers: Vec::new(),
+            low,
+            high,
         }
-        let top = boulders.iter().map(|b| b.centre.y + b.radii.y).fold(high, f32::max);
-        fallen.sort_by_key(|lot: &(u64, Vec<Stick>, Vec<f32>)| lot.0);
-        let mut top = sticks.iter().chain(&trunks.0).chain(fallen.iter().flat_map(|lot| &lot.1)).map(|w| w.a.y.max(w.b.y) + w.ra + w.blend * 0.25).fold(top, f32::max);
-        top = apart_wood.iter().map(|w: &Stick| w.a.y.max(w.b.y) + w.ra + w.blend * 0.25).fold(top, f32::max);
-        top = apart_leaves.iter().filter_map(|(tree, foot, _): &(Arc<Skeleton>, Vec3, u8)| tree.foliage.bounds().map(|(_, hi)| hi.y + foot.y + trees::Foliage::reach(s as f32))).fold(top, f32::max);
-        let apart = (apart_wood, apart_leaves);
-        let apart = {
-            let known = self::known(&apart.0, s as f32);
-            Arc::new((apart.0, known, apart.1))
-        };
-        top = grids.iter().map(|g: &Stands| (g.hi.y * s) as f32).fold(top, f32::max);
-        // (As far as the foliage goes in the cells the surface is made from, which may be a coarser ring's: `chunks`. In the
-        // rings too fine for its masses, as far as the leaf cards: as far as the masses there too, the columns under a crown
-        // were as tall as the tree, and for a hole in an oak in a thick wood 5083 chunks were made again, 4720 so.)
-        if s as f32 >= trees::FOLIAGE_CELL {
-            let further = trees::Foliage::reach(crate::gpu::mesh::meshed(l) as f32);
-            for (lo, hi) in foliage.iter().filter_map(|(tree, foot, _)| tree.foliage.bounds().map(|(lo, hi)| (lo.y + foot.y - further, hi.y + foot.y + further))) {
-                (low, top) = (low.min(lo), top.max(hi));
-            }
-        } else {
-            (low, top) = cards.iter().fold((low, top), |(low, top), c: &trees::Card| (low.min(c.foot.y), top.max(c.foot.y)));
-        }
-        // (The chunks the world has a shape in are the column's too, whatever the land does there.)
-        let mut shapes = Vec::new();
-        let reach = IVec3::new(s, 0, s);
-        for shape in crate::store::shapes_reaching(IVec3::new(x0, i32::MIN, z0) - reach, IVec3::new(x0 + rings::chunk_size(l), i32::MAX, z0 + rings::chunk_size(l)) + reach) {
-            // (Land of wider cells than any it is kept in does not show it.)
-            let read = l.max(shape.finest as usize);
-            let size = rings::chunk_size(read);
-            let chunks = if l > shape.coarsest as usize { Vec::new() } else { crate::store::shape_chunks(shape.id, read, x0.div_euclid(size), z0.div_euclid(size)) };
-            if let (Some(&lowest), Some(&highest)) = (chunks.iter().min(), chunks.iter().max()) {
-                (low, top) = (low.min((lowest * size + s) as f32), top.max(((highest + 1) * size - 2 * s) as f32));
-                shapes.push((shape, read, chunks));
-            }
-        }
-        Column { l, shapes: Arc::new(shapes), corner: (x0, z0), ground, boulders, sticks: Arc::new(sticks), known: Arc::new(known), fallen: Arc::new(fallen), trunks, handings, foliage: Arc::new(foliage), cards: Arc::new(cards), grids: Arc::new(grids), apart, made: (low, top), edits: Vec::new(), numbers: Vec::new(), low, high: top }.with_changes()
+        .with_changes()
     }
 
     /// The column with the changes by hand as they are now: the land
@@ -813,9 +547,6 @@ impl Column {
     fn points(&self, cy: i32, leaves: bool) -> Option<Points> {
         let s = rings::cell(self.l) as f32;
         let origin = Vec3::new(0.0, (cy * CHUNK) as f32, 0.0) * s;
-        // How far every lattice point is from the surface, as the octree
-        // keeps it. From the ground: its height above it, made shorter by
-        // the slope, which is about the distance straight to it.
         // A chunk that is all in a hole dug by hand, and a cell further
         // in, with nothing built in it since: air, whatever was there.
         let (lo, hi) = (origin - s, origin + (POINTS as f32) * s);
@@ -824,8 +555,6 @@ impl Column {
         if fallen.is_empty() && dug.is_some_and(|dug| self.edits[dug + 1..].iter().all(|(at, edit)| edit.material.is_none() || edit.distance(at.clamp(lo, hi) - *at) > 0.0)) {
             return None;
         }
-        let from_ground = |g: &Ground, y: usize| (origin.y + y as f32 * s - g.height) * g.normal.y;
-        let kept = |d: f32| kept(d / s);
         // The land is a height: over each point of the ground only the
         // few lattice points next to the surface are less than a cell
         // from it, and only those are worked out (with one more each way,
@@ -847,8 +576,6 @@ impl Column {
         // or wider: the rays read it from there, `leaves_near` in rays.wgsl.)
         let touches = |(tree, foot, _): &(Arc<Skeleton>, Vec3, u8)| tree.foliage.touches(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s);
         let leafy = leaves && s >= trees::FOLIAGE_CELL && self.foliage.iter().any(touches);
-        // (The wood is known this much further out than it is written, to clear the foliage from round it: below.)
-        let sleeve = 2.0 * s;
         let wood = wood(&self.sticks, &self.known, origin, s);
         let over_the_ground = near.iter().all(|&(_, hi)| hi < 0);
         let reaches = |lo: Vec3, hi: Vec3| lo.cmple(origin + (POINTS - 1) as f32 * s).all() && hi.cmpge(origin).all();
@@ -857,145 +584,26 @@ impl Column {
         if over_the_ground && !leafy && !built && wood.iter().chain(fallen.iter().flat_map(|lot| &lot.1)).all(|w| w.2.iter().all(|w| w.0 >= s)) && !self.boulders.iter().any(|b| reaches(b.centre - b.radii, b.centre + b.radii)) {
             return None;
         }
-        // (Each array is written once, and only if the chunk needs it:
-        // what a chunk waits for is the memory it goes through.)
-        let mut lattice = if over_the_ground {
-            vec![UNIT as i16; POINTS * POINTS * POINTS]
-        } else {
-            let mut lattice = Vec::with_capacity(POINTS * POINTS * POINTS);
-            for y in 0..POINTS {
-                lattice.extend(self.ground.iter().zip(&near).map(|(g, &(lo, hi))| if (y as i32) < lo { -(UNIT as i16) } else if y as i32 > hi { UNIT as i16 } else { kept(from_ground(g, y)) }));
-            }
-            lattice
-        };
         // A shape's own material, where it is nearer than the ground, and
         // for wood its direction: none where the chunk is land alone.
         let shapes = leafy || !wood.is_empty() || !fallen.is_empty() || !self.boulders.is_empty() || !self.edits.is_empty() || !stored.is_empty();
-        let mut made = vec![(0u8, 0u8); if shapes { lattice.len() } else { 0 }];
-        for b in self.boulders.iter() {
-            let lo = ((b.centre - b.radii - origin) / s).floor().max(Vec3::ZERO);
-            let hi = ((b.centre + b.radii - origin) / s).ceil().min(Vec3::splat(POINTS as f32 - 1.0));
-            if hi.cmplt(lo).any() {
-                continue;
-            }
-            for y in lo.y as usize..=hi.y as usize {
-                for z in lo.z as usize..=hi.z as usize {
-                    for x in lo.x as usize..=hi.x as usize {
-                        let d = b.distance(origin + Vec3::new(x as f32, y as f32, z as f32) * s);
-                        if d < from_ground(&self.ground[x + POINTS * z], y) && kept(d) <= lattice[at(x, y, z)] {
-                            lattice[at(x, y, z)] = kept(d);
-                            made[at(x, y, z)] = (b.material, 0);
-                        }
-                    }
-                }
-            }
+        let mut written = Writing::ground(self, origin, s, (!over_the_ground).then_some(&near), shapes);
+        written.boulders();
+        if leafy {
+            written.foliage(over_the_ground);
         }
-        for (tree, foot, leaf) in self.foliage.iter().filter(|tree| leafy && touches(tree)) {
-            tree.foliage.near(s, origin - *foot, origin - *foot + (POINTS - 1) as f32 * s, s, &mut |[x, y, z], run, d| {
-                // (A row deep in a mass, in a chunk the ground does not reach: nothing to compare.)
-                if run > 1 && over_the_ground {
-                    lattice[at(x, y, z)..at(x + run, y, z)].fill(-(UNIT as i16));
-                    made[at(x, y, z)..at(x + run, y, z)].fill((*leaf, 0));
-                    return;
-                }
-                for x in x..x + run {
-                    if d < s && d < from_ground(&self.ground[x + POINTS * z], y) && kept(d) <= lattice[at(x, y, z)] {
-                        lattice[at(x, y, z)] = kept(d);
-                        made[at(x, y, z)] = (*leaf, 0);
-                    }
-                }
-            });
-        }
-        // The wood, after the foliage: where both are, it is wood.
-        for (i, (d, bark)) in self::points(&wood).filter(|(_, w)| w.0 < sleeve) {
-            // Wood inside a mass of foliage: taken together they are one
-            // solid, with no surface where the wood is, and where the mass
-            // is not drawn (near, where the leaf cards are; anywhere, when
-            // the leaves have fallen) the limbs stopped short at each mass
-            // they went into and came out of it as pieces hanging in the
-            // air. So the foliage gives way: within two cells of wood it
-            // is the wood's own distance that is kept, air round a limb.
-            // (In every ring: a far mass has a hollow along the twig that
-            // bears it, which does not show from outside it.)
-            if terrain::foliage(made[i].0) {
-                lattice[i] = kept(d);
-                made[i] = if d < s { bark } else { (0, 0) };
-                continue;
-            }
-            if d >= s {
-                continue;
-            }
-            if d < from_ground(&self.ground[i % POINTS + POINTS * (i / POINTS % POINTS)], i / (POINTS * POINTS)) && kept(d) <= lattice[i] {
-                lattice[i] = kept(d);
-                made[i] = bark;
-            }
-        }
-        // The world's shapes: each is there wherever it is nearer
-        // than what the land has, like a boulder. (A chunk that is
-        // all inside one is solid, with no material: what a hole lays
-        // bare of it is rock.)
-        for shape in &stored {
-            match shape {
-                None => lattice.fill(-(UNIT as i16)),
-                Some((theirs, of)) => {
-                    for i in 0..lattice.len() {
-                        if theirs[i] < lattice[i] {
-                            (lattice[i], made[i]) = (theirs[i], of[i]);
-                        }
-                    }
-                }
-            }
-        }
-        // What was changed by hand, last and in the order it was made:
-        // a block is one more shape, and a hole takes away whatever is
-        // there, the ground, a boulder or a tree's wood. What a hole
-        // lays bare of the ground is rock, not the grass that was on it.
-        // (A piece of a cut tree that has come to lie, after those made before it came: see `fallen`.)
-        let lay = |lot: &Vec<WoodBlock>, lattice: &mut Vec<i16>, made: &mut Vec<(u8, u8)>| {
-            for (i, (d, bark)) in self::points(lot).filter(|(_, w)| w.0 < sleeve) {
-                if terrain::foliage(made[i].0) || (d < s && kept(d) <= lattice[i]) {
-                    (lattice[i], made[i]) = (kept(d), if d < s { bark } else { (0, 0) });
-                }
-            }
-        };
-        let mut lying = fallen.iter().peekable();
-        for ((middle, edit), number) in self.edits.iter().zip(&self.numbers) {
-            while let Some((_, lot)) = lying.next_if(|lot| lot.0 <= *number) {
-                lay(lot, &mut lattice, &mut made);
-            }
-            let lo = ((*middle - edit.size - origin) / s - 1.0).floor().max(Vec3::ZERO);
-            let hi = ((*middle + edit.size - origin) / s + 1.0).ceil().min(Vec3::splat(POINTS as f32 - 1.0));
-            if hi.cmplt(lo).any() {
-                continue;
-            }
-            for y in lo.y as usize..=hi.y as usize {
-                for z in lo.z as usize..=hi.z as usize {
-                    for x in lo.x as usize..=hi.x as usize {
-                        let (i, d) = (at(x, y, z), edit.distance(origin + Vec3::new(x as f32, y as f32, z as f32) * s - *middle));
-                        match edit.material {
-                            Some(material) if kept(d) < lattice[i] => (lattice[i], made[i]) = (kept(d), (material, 0)),
-                            None if kept(-d) > lattice[i] => {
-                                lattice[i] = kept(-d);
-                                if made[i].0 == 0 {
-                                    made[i] = (terrain::ROCK, 0);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
-        }
-        for (_, lot) in lying {
-            lay(lot, &mut lattice, &mut made);
-        }
-        Some((lattice, made))
+        written.wood(&wood);
+        written.stored(&stored);
+        written.changes(&fallen);
+        Some((written.lattice, written.made))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::trees;
+    use crate::world::terrain;
 
     /// The wood at every point of a chunk, far where no block says.
     fn whole(wood: &[WoodBlock]) -> Vec<(f32, (u8, u8))> {
