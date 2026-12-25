@@ -440,7 +440,7 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
 }
 
 // (By how many rings coarser than the foliage's own `leaves_near` goes
-// through it: `NEAR_COARSER`, from trees.rs.)
+// through it: `NEAR_COARSER`, from foliage.rs.)
 
 // The foliage a ray from `start` toward `dir` comes through in its first
 // `upto` cm, read from the ring whose cells are as wide as the foliage's
