@@ -200,7 +200,8 @@ pub fn height(x: i32, z: i32) -> f32 {
     // Rocky outcrops: sharp ridges a few metres high, in patches, stepped
     // into ledges about 1.3 m high, like layered rock.
     let patch = smoothstep(0.05, 0.40, fbm(x.wrapping_add(16_384), z.wrapping_sub(16_384), 16384, 2, SEED ^ 0x0C));
-    let step = (ridged(x, z, 4096, 3, SEED ^ 0x0D) - 0.45).max(0.0) * 900.0 * patch / 130.0;
+    // (No noise worked out where it then counts for nothing: nor the mountains' below.)
+    let step = if patch > 0.0 { (ridged(x, z, 4096, 3, SEED ^ 0x0D) - 0.45).max(0.0) * 900.0 * patch / 130.0 } else { 0.0 };
     let outcrop = (step.floor() + smoothstep(0.30, 0.70, step - step.floor())) * 130.0;
     let bumps = noise(x, z, 1024, SEED ^ 0x801) * 60.0 + noise(x, z, 512, SEED ^ 0x802) * 24.0;
     wide_height(x, z) + outcrop + bumps
@@ -213,7 +214,7 @@ pub fn wide_height(x: i32, z: i32) -> f32 {
     let mountains = smoothstep(-0.12, 0.28, fbm(x.wrapping_add(131_072), z.wrapping_sub(65_536), 65536, 3, SEED ^ 0xAB));
     // Above 125 m the land climbs faster and faster: the hills round the
     // lakes stay hills, and the ranges behind them are mountains.
-    let low = hills + mountains * ridged(x, z, 32768, 5, SEED ^ 0x77) * 13000.0;
+    let low = if mountains > 0.0 { hills + mountains * ridged(x, z, 32768, 5, SEED ^ 0x77) * 13000.0 } else { hills };
     let high = (low - 12500.0).max(0.0);
     (low + high * high / 9000.0).clamp(400.0, 42000.0)
 }

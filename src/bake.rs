@@ -640,8 +640,10 @@ fn carved(tree: &Skeleton, l: usize, simpler: bool) -> (Vec<WoodVertex>, Vec<u32
 fn surface(tree: &Arc<Skeleton>, l: usize, lo: Vec3, hi: Vec3, wood: bool) -> Surface {
     let s = rings::cell(l) as f32;
     let mut surface = Surface::default();
-    // (Each cell: which vertex is its own, and whether its first corner and the next along x, y and z are inside.)
-    let mut cells: HashMap<[i32; 3], (u32, u8)> = HashMap::new();
+    // (Each cell, one for each vertex: whether its first corner and the next along x, y and z are inside. And which vertex is a cell's.
+    // The triangles are made in the order of the vertices: gone through as the map has the cells, a tree was not baked the same twice.)
+    let mut cells: Vec<([i32; 3], u8)> = Vec::new();
+    let mut vertex: HashMap<[i32; 3], u32> = HashMap::new();
     for (cx, cz) in columns(l, lo, hi) {
         let column = crate::land::Column::alone(l, cx, cz, tree, wood, !wood);
         for cy in column.chunks() {
@@ -651,23 +653,24 @@ fn surface(tree: &Arc<Skeleton>, l: usize, lo: Vec3, hi: Vec3, wood: bool) -> Su
                 let place = [cx * CHUNK + at[0] as i32, cy * CHUNK + at[1] as i32, cz * CHUNK + at[2] as i32];
                 let (within, normal) = crate::mesh::vertex(&cell);
                 let inside = [0, 1, 2, 4].iter().enumerate().fold(0, |bits, (i, &c)| bits | ((cell.corners[c] < 0.0) as u8) << i);
-                cells.insert(place, (surface.pos.len() as u32, inside));
+                vertex.insert(place, cells.len() as u32);
+                cells.push((place, inside));
                 surface.pos.push((Vec3::new(place[0] as f32, place[1] as f32, place[2] as f32) + within.clamp(Vec3::ZERO, Vec3::ONE)) * s);
                 surface.normal.push(normal);
                 surface.of.push((cell.material, cell.axis));
             });
         }
     }
-    for (place, &(own, inside)) in &cells {
+    for (own, &(place, inside)) in (0u32..).zip(&cells) {
         for axis in 0..3 {
             if (inside & 1 != 0) == (inside >> (axis + 1) & 1 != 0) {
                 continue;
             }
             let (b, c) = ((axis + 1) % 3, (axis + 2) % 3);
             let beside = |db: i32, dc: i32| {
-                let mut other = *place;
+                let mut other = place;
                 (other[b], other[c]) = (other[b] - db, other[c] - dc);
-                cells.get(&other).map(|found| found.0)
+                vertex.get(&other).copied()
             };
             let (Some(q1), Some(q2), Some(q3)) = (beside(1, 0), beside(1, 1), beside(0, 1)) else { continue };
             // (Facing out of what is inside: along the edge, if its start is inside.)
@@ -703,8 +706,11 @@ struct Simpler {
     /// How many times each vertex has taken another in: a joining weighed before the last is weighed again.
     version: Vec<u32>,
     gone: Vec<bool>,
-    heap: BinaryHeap<std::cmp::Reverse<(u64, u32, u32, u32, u32)>>,
+    heap: BinaryHeap<Joining>,
 }
+
+/// One vertex becoming another: what it costs (the bits of it), the two, and the `version` each had when it was weighed. The cheapest comes first.
+type Joining = std::cmp::Reverse<(u64, u32, u32, u32, u32)>;
 
 const NO_TRIANGLE: [u32; 3] = [u32::MAX; 3];
 
@@ -725,9 +731,14 @@ impl Simpler {
             }
         }
         let mut simpler = Simpler { version: vec![0; pos.len()], gone: vec![false; pos.len()], pos, planes, weight, made: surface.of.iter().map(|of| of.0).collect(), tris: surface.tris.clone(), of, heap: BinaryHeap::new() };
+        // (Each two vertices once, and all of them put in order together.)
+        let mut all = Vec::with_capacity(surface.tris.len() * 3);
         for v in 0..simpler.pos.len() as u32 {
-            simpler.weigh(v);
+            for other in simpler.beside(v).into_iter().filter(|&other| other > v) {
+                all.extend(simpler.joinings(v, other));
+            }
         }
+        simpler.heap = BinaryHeap::from(all);
         simpler
     }
 
@@ -747,15 +758,17 @@ impl Simpler {
         (squares.max(0.0) / (self.weight[u as usize] + self.weight[v as usize]).max(1e-9)).sqrt()
     }
 
-    /// Weighs the joinings of `v` with each vertex beside it, either way.
+    /// The joinings of two vertices, either way, weighed; none if they are of different things.
+    fn joinings(&self, v: u32, other: u32) -> impl Iterator<Item = Joining> {
+        let alike = self.made[v as usize] == self.made[other as usize];
+        [(v, other), (other, v)].into_iter().filter(move |_| alike).map(|(u, v)| std::cmp::Reverse((self.cost(u, v).to_bits(), u, v, self.version[u as usize], self.version[v as usize])))
+    }
+
+    /// Weighs the joinings of `v` with each vertex beside it.
     fn weigh(&mut self, v: u32) {
         for other in self.beside(v) {
-            if self.made[v as usize] != self.made[other as usize] {
-                continue;
-            }
-            for (u, v) in [(v, other), (other, v)] {
-                self.heap.push(std::cmp::Reverse((self.cost(u, v).to_bits(), u, v, self.version[u as usize], self.version[v as usize])));
-            }
+            let joinings: Vec<Joining> = self.joinings(v, other).collect();
+            self.heap.extend(joinings);
         }
     }
 
@@ -1426,6 +1439,20 @@ impl Making {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tree is baked the same each time: its foliage's surface, made and made simpler twice, is the same vertices and triangles in the same order.
+    #[test]
+    fn a_tree_is_baked_the_same_twice() {
+        let tree = Arc::new(crate::trees::grow(Species::Oak, 1, 0.3));
+        let (lo, hi) = tree.foliage.bounds().unwrap();
+        let once = || {
+            let mut simpler = Simpler::new(&surface(&tree, 4, lo - 32.0, hi + 32.0, false));
+            simpler.to(8.0);
+            simpler.left()
+        };
+        let first = once();
+        assert!(first.1.len() > 300 && first == once());
+    }
 
     /// A fern's picture is of fronds with room between them, and not one filled lump.
     #[test]
