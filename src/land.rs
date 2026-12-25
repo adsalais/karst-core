@@ -655,13 +655,7 @@ impl Column {
             foliage.push((tree.clone(), foot, tree.leaf));
         }
         if wood {
-            let mut wood = tree.wood_on(s as f32, foot, |_, _| foot.y, 0, trees::Wood::Trunk, None);
-            let most = wood.iter().map(|w: &Stick| w.blend).fold(0.0, f32::max);
-            wood.retain(|w: &Stick| {
-                let out = w.ra + FILLET * most + 3.0 * s as f32;
-                reaches(w.a.min(w.b) - out, w.a.max(w.b) + out)
-            });
-            sticks = wood;
+            sticks = tree.wood_on(s as f32, foot, |_, _| foot.y, 0, trees::Wood::Trunk, Some(far));
         }
         let known = known(&sticks, s as f32);
         let (mut low, mut top) = (f32::MAX, f32::MIN);
