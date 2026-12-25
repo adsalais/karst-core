@@ -63,21 +63,7 @@ fn crown_pixel(ring: u32, far: f32) -> f32 {
     return clamp(end + line.x * past + line.y * max(past, 0.0) + line.z * max(line.w - far, 0.0), 0.25 * end, 2.0 * end);
 }
 
-// Where the mass of a crown fades in, in the ring whose cells are the
-// foliage's own (`fs`): from where a pixel is this many times as wide
-// as where the ring before it ends, to where it is whole. That ring has
-// no mass, only leaf cards; a tree is drawn by one or the other ring as
-// far as `TREE_KEPT` past where they meet, either way, and its crown
-// reaches further off than its nearest point, by which it is chosen.
-// (The mass faded in from 0.75 times as wide to 1.125, and was three
-// quarters drawn already where the ring took a tree over: a birch 56 m
-// off went at one step from its sprays alone, lit, to dark lumps with
-// the sprays on them, as the camera went back a few centimetres, and
-// back again some metres nearer. The camera going back 12 m through
-// where the rings meet for it, at 1289 x 721, at most 15 and 14 pixels
-// of it, in two runs, changed by more than 24 levels from one frame to
-// the next, for 193 and 166 so.)
-const MASS_IN: vec2<f32> = vec2<f32>(1.25, 1.6);
+// (Where the mass of a crown fades in: `MASS_IN`, from trees.rs.)
 
 // One leaf card in how many is drawn where a pixel is that wide (`Card::fewer` in trees.rs, the same).
 fn fewer_at(pixel: f32) -> f32 {

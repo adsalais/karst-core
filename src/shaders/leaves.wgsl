@@ -1,12 +1,6 @@
 // Foliage: how much light it lets through, and the leaves on a card.
 // (air.wgsl comes before this file.)
 
-// The size of a pixel (cm) between which leaf cards dissolve into the
-// mass of foliage behind them, before their leaves are a pixel wide and
-// sparkle (Karst's). mesh.wgsl drops the cards, light.wgsl's materials
-// give the mass its full colour.
-const LEAVES_GO: vec2<f32> = vec2<f32>(4.5, 7.5);
-
 // Foliage is not a wall to a ray toward the sun (as in Karst): the mass
 // is the room the leaf cards fill, and the sun gets through it, losing
 // part of its light with depth (`through_leaves`), so that the leaves
