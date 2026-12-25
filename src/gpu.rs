@@ -512,6 +512,9 @@ pub struct Renderer {
     far_bind: Option<wgpu::BindGroup>,
     first_rays: wgpu::ComputePipeline,
     meter: wgpu::RenderPipeline,
+    /// The exposure, the frame before's and this one's (`metered`). Not of the `targets`: made again with those, it began anew, and
+    /// the picture was at an exposure of 1 for a frame each time the window changed size or the shadows' slider was moved.
+    exposure: [wgpu::TextureView; 2],
     /// What is overhead (cover.wgsl, and the picture its two maps are
     /// kept in); and the falling rain and snow: the finished picture
     /// again, and the drops and flakes over it (fall.wgsl).
@@ -675,8 +678,7 @@ struct Targets {
     first_binds: [wgpu::BindGroup; 2],
     first_size: [u32; 2],
     /// The exposure, in two pictures of one pixel: each frame reads one and writes the other.
-    /// light_bind[k] and meter_bind[k] read meter[k].
-    meter: [wgpu::TextureView; 2],
+    /// light_bind[k] and meter_bind[k] read exposure[k].
     meter_bind: [wgpu::BindGroup; 2],
     /// The light pass's, to what the mesh pass drew and the first rays found.
     light_bind: [wgpu::BindGroup; 2],
@@ -696,7 +698,7 @@ struct Targets {
 
 impl Targets {
     #[allow(clippy::too_many_arguments)]
-    fn new(device: &wgpu::Device, first_rays: &wgpu::ComputePipeline, light: &wgpu::RenderPipeline, blit: &wgpu::RenderPipeline, hud: &wgpu::Buffer, taa: &wgpu::RenderPipeline, taa_told: &wgpu::Buffer, meter_pipeline: &wgpu::RenderPipeline, fall: &wgpu::RenderPipeline, cover: &wgpu::TextureView, crowns: &wgpu::TextureView, sky: &wgpu::TextureView, ground: &wgpu::TextureView, detail: &Detail, width: u32, height: u32, rays_apart: [u32; 2]) -> Targets {
+    fn new(device: &wgpu::Device, first_rays: &wgpu::ComputePipeline, light: &wgpu::RenderPipeline, blit: &wgpu::RenderPipeline, hud: &wgpu::Buffer, taa: &wgpu::RenderPipeline, taa_told: &wgpu::Buffer, meter_pipeline: &wgpu::RenderPipeline, meter: &[wgpu::TextureView; 2], fall: &wgpu::RenderPipeline, cover: &wgpu::TextureView, crowns: &wgpu::TextureView, sky: &wgpu::TextureView, ground: &wgpu::TextureView, detail: &Detail, width: u32, height: u32, rays_apart: [u32; 2]) -> Targets {
         let drawn_and_read = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let target = |label, format, usage| texture(device, label, format, usage, width, height).create_view(&Default::default());
         let (place, facing, scene) = (target("place", PLACE, drawn_and_read), target("facing", FACING, drawn_and_read), target("scene", SCENE, drawn_and_read));
@@ -711,7 +713,6 @@ impl Targets {
             let view = |binding, view| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) };
             device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("first"), layout: &first_rays.get_bind_group_layout(1), entries: &[view(0, &place), view(1, &facing), view(2, &first[k]), view(3, &first_at[k])] })
         });
-        let meter = [0, 1].map(|_| texture(device, "meter", METER, drawn_and_read, 1, 1).create_view(&Default::default()));
         let meter_bind = [0, 1].map(|k| device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("meter"),
             layout: &meter_pipeline.get_bind_group_layout(1),
@@ -770,7 +771,7 @@ impl Targets {
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: hud.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(shown) }],
             })
         });
-        Targets { place, facing, depth: target("depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), scene, first_binds, first_size: [wide, high], meter, meter_bind, light_bind, kept, taa_bind, blit_bind, wet, fall_bind }
+        Targets { place, facing, depth: target("depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), scene, first_binds, first_size: [wide, high], meter_bind, light_bind, kept, taa_bind, blit_bind, wet, fall_bind }
     }
 }
 
@@ -1243,7 +1244,8 @@ impl Renderer {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        let targets = Targets::new(&device, &first_rays, &light, &blit, &hud, &taa, &taa_told, &meter, &fall, &cover, &crowns, &sky, &layers(&ground), &detail, width, height, SHADOWS[SHADOWS_AT_FIRST].1);
+        let exposure = [0, 1].map(|_| texture(&device, "meter", METER, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, 1, 1).create_view(&Default::default()));
+        let targets = Targets::new(&device, &first_rays, &light, &blit, &hud, &taa, &taa_told, &meter, &exposure, &fall, &cover, &crowns, &sky, &layers(&ground), &detail, width, height, SHADOWS[SHADOWS_AT_FIRST].1);
         let timer = device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| Timer {
             set: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("pass timers"), ty: wgpu::QueryType::Timestamp, count: 8 }),
             resolve: buffer(&device, "timer resolve", 64, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
@@ -1253,7 +1255,7 @@ impl Renderer {
             ms: [0.0; 4],
         });
         let reduce = crate::occlusion::DepthReduce::new(&device, &targets.place, width, height);
-        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, loose_pipelines, lumber_pipelines, lumber_instances, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, chunk_draws, late_draws, late_boxes, lacks, pulled_pipelines, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, movers, moved_over: Vec::new(), frames_before: None, width, height }
+        Renderer { mesher: crate::mesher::Mesher::new(&device), device, queue, target, pipeline, cards_pipeline, place_pipeline, wood_pipeline, loose_pipelines, lumber_pipelines, lumber_instances, far_pipeline, far_bind_layout, far_bind: None, first_rays, light, voxels, globals, layout, bind, blit, hud, taa, taa_told, meter, exposure, cover_pipeline, cover, fall_picture, fall, crowns_pipeline, crowns, sky, ground, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, detail, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, chunk_draws, late_draws, late_boxes, lacks, pulled_pipelines, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, movers, moved_over: Vec::new(), frames_before: None, width, height }
     }
 
     /// The window has changed size.
@@ -1271,7 +1273,7 @@ impl Renderer {
     /// The passes' targets made again, for the size the picture has and for how far apart the sun's rays are.
     fn target_anew(&mut self) {
         let (width, height) = (self.width, self.height);
-        self.targets = Targets::new(&self.device, &self.first_rays, &self.light, &self.blit, &self.hud, &self.taa, &self.taa_told, &self.meter, &self.fall, &self.cover, &self.crowns, &self.sky, &layers(&self.ground), &self.detail, width, height, self.rays_apart);
+        self.targets = Targets::new(&self.device, &self.first_rays, &self.light, &self.blit, &self.hud, &self.taa, &self.taa_told, &self.meter, &self.exposure, &self.fall, &self.cover, &self.crowns, &self.sky, &layers(&self.ground), &self.detail, width, height, self.rays_apart);
         (self.reduce, self.occluders) = (crate::occlusion::DepthReduce::new(&self.device, &self.targets.place, width, height), None);
         (self.before, self.rays_before) = (None, None);
     }
@@ -2030,7 +2032,7 @@ impl Renderer {
         }
         if !view.voxels && !view.steps {
             // The exposure for the next frame, from this one's picture.
-            let mut pass = over(&mut encoder, "meter", &[&self.targets.meter[1 - self.metered]], &self.timer, None, None);
+            let mut pass = over(&mut encoder, "meter", &[&self.exposure[1 - self.metered]], &self.timer, None, None);
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_bind_group(1, &self.targets.meter_bind[self.metered], &[]);
             pass.set_pipeline(&self.meter);
