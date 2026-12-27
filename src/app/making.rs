@@ -1,7 +1,7 @@
 //! Generated worlds: where they are kept, and having world-builder make
 //! one while something says how far it is.
 //!
-//! A world is a folder named after its seed: `tiles`, its store
+//! A world is a folder with all that belongs to it, named after its seed: `tiles`, its store
 //! (atlas.rs), `world.png`, its map, and `world.txt`, its wonders. It is
 //! made in a folder beside it that ends in `.part`, and has its own name
 //! only once it is whole.
@@ -38,8 +38,7 @@ pub fn kept(folder: &Path) -> Vec<Kept> {
 
 /// The map of the world in `folder`, wherever that is.
 pub fn map_of(folder: &Path) -> PathBuf {
-    let trial = Path::new(TRIAL_WORLD);
-    if folder.canonicalize().is_ok_and(|folder| trial.canonicalize().is_ok_and(|trial| trial == folder)) { trial.with_extension("png") } else { folder.join("world.png") }
+    folder.join("world.png")
 }
 
 pub fn of_seed(folder: &Path, seed: u64) -> Kept {
@@ -85,7 +84,7 @@ impl Job {
         let atlas = folder.join("world.npz");
         let first = builder("world-builder", &["--seed", &seed.to_string(), "--progress", "--out"], &atlas);
         let mut second = builder("bake", &[], &atlas);
-        second.arg("2").arg(folder.join("tiles")).arg("--progress");
+        second.arg("2").arg(&folder).arg("--progress");
         // (68 s of 386.)
         Job::start(folder, vec![(first, 0.18), (second, 1.0)], move |folder| {
             // (108 MB, that nothing reads any more: the seed gives it again.)
