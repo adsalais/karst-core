@@ -68,7 +68,7 @@ pub fn numbers(lacks: wgpu::Features) -> String {
     let air: (f32, f32) = if atlas.is_some() { (4.0e6, 1.5e5) } else { (2.6e5, 1.2e4) };
     let numbers = [
         ("RINGS: u32", format!("{RINGS}u")),
-        ("MESH_WIDER: f32", format!("{:?}", (1 << crate::gpu::mesh::COARSER) as f32)),
+        ("MESH_WIDER: f32", format!("{:?}", (1 << crate::gpu::mesh::coarser_most()) as f32)),
         ("FAR_VIEWS: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::bake::FAR_VIEWS.0 as f32, crate::trees::bake::FAR_VIEWS.1 as f32)),
         ("FAR_TEXELS: f32", format!("{:?}", crate::trees::bake::FAR_TEXELS as f32)),
         ("FAR_MIPS: f32", format!("{:?}", crate::trees::bake::FAR_MIPS as f32)),
@@ -97,7 +97,7 @@ pub fn numbers(lacks: wgpu::Features) -> String {
         ("BIAS: f32", format!("{:?}", crate::gpu::mesh::TOLERANCE + 0.15)),
         ("BIAS_COARSER: f32", format!("{:?}", 2.0 * crate::gpu::mesh::TOLERANCE_COARSER + 0.05)),
         ("FAR_CELL: f32", format!("{:?}", (1u64 << crate::gpu::mesh::FAR_FROM) as f32)),
-        ("BIAS_FAR: f32", format!("{:?}", 2.0 * crate::gpu::mesh::TOLERANCE_FAR + 0.05)),
+        ("BIAS_FAR: f32", format!("{:?}", 2.0 * crate::gpu::mesh::tolerance_far() + 0.05)),
         ("UNIT: f32", format!("{}.0", crate::world::octree::UNIT)),
         ("PLANE_REACH: f32", format!("{:?}", crate::world::octree::PLANE_REACH)),
         ("LAPSE: f32", format!("{:?}", crate::sky::weather::lapse())),
