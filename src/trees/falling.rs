@@ -969,7 +969,14 @@ fn around(origin: DVec3, lo: Vec3, hi: Vec3, holds: &[f32], but: &[(Standing, us
 /// through each other there: a tree that hung in another's crown.
 fn fit(world: &mut PhysicsWorld, ground: Vec<Collider>) -> Vec<ColliderHandle> {
     let mut handles: Vec<ColliderHandle> = ground.into_iter().map(|c| world.colliders.insert(c)).collect();
+    let asleep: Vec<RigidBodyHandle> = world.bodies.iter().filter(|(_, body)| body.is_sleeping()).map(|(handle, _)| handle).collect();
     world.detect_collisions(&(), &());
+    // (That wakes what lies against something, and takes the bodies for known to the steps, which have not seen the new ones: `iter_mut` marks each for them again.)
+    for (handle, body) in world.bodies.iter_mut() {
+        if asleep.contains(&handle) {
+            body.sleep();
+        }
+    }
     let (mut out, mut apart) = (Vec::new(), Vec::new());
     for pair in world.contact_pairs().filter(|pair| pair.has_any_active_contact()) {
         let depth = pair.manifolds().iter().flat_map(|m| m.points.iter()).map(|p| p.dist).fold(0.0, f32::min);

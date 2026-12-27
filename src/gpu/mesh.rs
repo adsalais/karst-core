@@ -97,10 +97,9 @@ pub const TOLERANCE_FAR: f32 = 1.0;
 /// The same in a generated world. Its hills are a few cells wide, and
 /// a whole cell of tolerance took their gullies away. Seen from
 /// straight above with each ring's own cells (`coarser`), the slopes of
-/// what is 130 to 180 m wide have so much of their true strength:
-///
-///     from 8 km up: 0.67 before, 0.89 with own cells, 0.99 with this too
-///     from 16 km up: 0.46 before, 0.66 with own cells, 0.78 with this too
+/// what is 130 to 180 m wide have so much of their true strength: from
+/// 8 km up 0.67 before, 0.89 with own cells and 0.99 with this too; from
+/// 16 km up 0.46, 0.66 and 0.78.
 ///
 /// Over mountains, at 1280 x 720: 1.83 M triangles drawn for 0.46 M,
 /// 223 MB on the graphics card for 126, a mesh pass of 0.40 ms for 0.19
