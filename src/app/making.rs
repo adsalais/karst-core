@@ -29,16 +29,22 @@ pub struct Kept {
 /// The worlds in `folder`, by their seeds, after the one to try things on.
 pub fn kept(folder: &Path) -> Vec<Kept> {
     let trial = PathBuf::from(TRIAL_WORLD);
-    let trial = trial.exists().then(|| Kept { name: "TEST WORLD 42".into(), map: trial.with_file_name("aligned-42.png"), folder: trial });
+    let trial = trial.exists().then(|| Kept { name: "TEST WORLD 42".into(), map: map_of(&trial), folder: trial });
     let names = std::fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok());
     let mut seeds: Vec<u64> = names.filter_map(|name| name.parse().ok()).collect();
     seeds.sort_unstable();
     trial.into_iter().chain(seeds.into_iter().map(|seed| of_seed(folder, seed))).collect()
 }
 
+/// The map of the world in `folder`, wherever that is.
+pub fn map_of(folder: &Path) -> PathBuf {
+    let trial = Path::new(TRIAL_WORLD);
+    if folder.canonicalize().is_ok_and(|folder| trial.canonicalize().is_ok_and(|trial| trial == folder)) { trial.with_file_name("aligned-42.png") } else { folder.join("world.png") }
+}
+
 pub fn of_seed(folder: &Path, seed: u64) -> Kept {
     let own = folder.join(seed.to_string());
-    Kept { name: format!("WORLD {seed}"), map: own.join("world.png"), folder: own }
+    Kept { name: format!("WORLD {seed}"), map: map_of(&own), folder: own }
 }
 
 /// How far a job is.

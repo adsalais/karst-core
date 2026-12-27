@@ -143,6 +143,8 @@ pub struct Renderer {
     bind: wgpu::BindGroup,
     /// What the pass that shows the picture is told (`Hud`).
     hud: wgpu::Buffer,
+    /// A flat picture shown in place of the world: the map (map.rs).
+    instead: Option<wgpu::BindGroup>,
     /// What the pass that blends the frames is told (taa.wgsl), which
     /// of the two kept pictures the last frame wrote, and the view and the
     /// eye it was drawn from (none: there is no last picture).
@@ -286,7 +288,7 @@ impl Renderer {
             ms: [0.0; 4],
         });
         let reduce = crate::gpu::occlusion::DepthReduce::new(&device, &pipelines.occlusion, &targets.place, width, height);
-        Renderer { mesher, device, queue, target, pipelines, maps, lumber_instances, far_bind: None, globals, layout, bind, hud, taa_told, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, chunk_draws, late_draws, late_boxes, lacks, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, movers, moved_over: Vec::new(), frames_before: None, width, height }
+        Renderer { mesher, device, queue, target, pipelines, maps, lumber_instances, far_bind: None, globals, layout, bind, hud, instead: None, taa_told, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, chunk_draws, late_draws, late_boxes, lacks, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, movers, moved_over: Vec::new(), frames_before: None, width, height }
     }
 
     /// The window has changed size.
@@ -304,6 +306,15 @@ impl Renderer {
         self.targets = Targets::new(&self.device, &self.pipelines, &self.maps, &self.hud, &self.taa_told, width, height, self.rays_apart);
         (self.reduce, self.occluders) = (crate::gpu::occlusion::DepthReduce::new(&self.device, &self.pipelines.occlusion, &self.targets.place, width, height), None);
         (self.before, self.rays_before) = (None, None);
+    }
+
+    /// Shows a picture in place of the world from now on, a pixel of it (four bytes) to each of the window's; or the world again.
+    pub fn show_instead(&mut self, pixels: Option<&[u8]>) {
+        self.instead = pixels.map(|pixels| {
+            let picture = canvas::flat(&self.device, (self.width, self.height));
+            self.queue.write_texture(picture.as_image_copy(), pixels, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(self.width * 4), rows_per_image: None }, picture.size());
+            pipelines::blit_given(&self.device, &self.pipelines.blit, &self.hud, &picture.create_view(&Default::default()))
+        });
     }
 
     /// Waits until the card has done all it was sent.

@@ -68,7 +68,17 @@ impl Play {
         if !self.game.entered {
             return self.game.title_key(code, &mut self.renderer);
         }
+        if self.game.map.is_some() {
+            if matches!(code, KeyCode::Escape | KeyCode::Tab | KeyCode::KeyM) {
+                self.game.turn_map();
+            }
+            return;
+        }
         match code {
+            KeyCode::KeyM => {
+                self.set_grab(false);
+                self.game.turn_map();
+            }
             KeyCode::KeyV => self.game.voxels = !self.game.voxels,
             KeyCode::KeyR => self.game.steps = !self.game.steps,
             KeyCode::KeyT => self.game.taa = !self.game.taa,
@@ -85,7 +95,7 @@ impl Play {
 
     /// Moves the camera and the sun by the keys held down, for `dt` seconds.
     fn update(&mut self, dt: f32) {
-        if !self.game.entered {
+        if !self.game.entered || self.game.map.is_some() {
             return;
         }
         let held = |code| self.keys.contains(&code);
@@ -163,7 +173,8 @@ impl Play {
             }
             // With the mouse free, a slider can be dragged; a click anywhere else takes the mouse.
             WindowEvent::MouseInput { state: ElementState::Pressed, .. } if self.game.entered && !self.grabbed => {
-                if !self.slide(true) {
+                let (taken, gone) = self.last_cursor.map_or((false, false), |at| self.game.map_click(self.size(), at));
+                if gone || (!taken && !self.slide(true)) {
                     self.set_grab(true);
                 }
             }

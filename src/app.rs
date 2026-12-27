@@ -2,6 +2,7 @@
 
 pub mod game;
 mod making;
+mod map;
 mod menu;
 pub mod options;
 mod picture;
@@ -28,7 +29,7 @@ const PARKED_MB: u64 = 1000;
 const KEPT_MB: usize = 100;
 
 /// How high over the start the camera is in a generated world (m).
-const FIRST_ABOVE: f64 = 300.0;
+pub(crate) const FIRST_ABOVE: f64 = 300.0;
 
 /// The programs there are.
 #[derive(Clone, Copy, PartialEq)]
@@ -52,6 +53,8 @@ pub struct Start {
     haze: [Option<f32>; 3],
     /// How many bytes the streamer's cache may hold (`--cache`, MB), and the chunks it keeps on the graphics card when no ring shows them (`--parked`, MB).
     cache: (usize, u64),
+    /// The picture of a generated world's map (map.rs).
+    map: Option<PathBuf>,
     /// The viewer, not the game (viewer.rs).
     viewer: Option<viewer::Viewer>,
     /// The game in the save is gone on with, if there is one.
@@ -71,6 +74,7 @@ impl Start {
         let mut game = Game::new(cam[0], cam[1], cam[2], cam[3] as f32, cam[4] as f32, (sun[0] as f32, sun[1] as f32), if self.viewer.is_some() { viewer::RINGS } else { rings::RINGS }, self.cache);
         (game.hour, game.month) = (self.hour, self.month);
         game.weather = weather::Weather::new(self.month, self.hour, self.weather, self.temp);
+        game.map_file = self.map.clone();
         game.weather.held = self.haze;
         game.weather.hold();
         if let Some(viewer) = &self.viewer {
@@ -227,6 +231,7 @@ pub fn run(program: Program) {
 /// Where and how a program starts: the viewer, or the game, in the generated world of that folder if one is given. Opens the world, and the save.
 fn starting(args: &[String], viewer: bool, world: Option<PathBuf>) -> Start {
     let generated = world.is_some();
+    let map = world.as_deref().map(making::map_of);
     // (Karst's start: on the slope above the lake.)
     let begin = world.map_or(vec![-92.0, 1.8, 461.0, -0.62, 0.03], |world| open_atlas(args, &world));
     let cam = numbers(args, "--cam", 5).unwrap_or(begin);
@@ -243,7 +248,7 @@ fn starting(args: &[String], viewer: bool, world: Option<PathBuf>) -> Start {
     set_rings(args);
     let shadows = arg::<String>(args, "--shadows").map(|asked| gpu::SHADOWS.iter().position(|named| named.0 == asked).unwrap_or_else(|| refuse(format!("--shadows {asked}: not one of {}", gpu::SHADOWS.map(|named| named.0).join(", ")))));
     let kept = if generated { (KEPT_MB, KEPT_MB as u64) } else { (CACHE_MB, PARKED_MB) };
-    let mut start = Start { cam, sun, hour: arg(args, "--hour"), month: arg(args, "--month").unwrap_or(5.5), weather: arg(args, "--weather"), temp: arg(args, "--temp"), haze: [arg(args, "--mist"), arg(args, "--fog"), arg(args, "--rays")], cache: (arg::<usize>(args, "--cache").unwrap_or(kept.0) << 20, arg::<u64>(args, "--parked").unwrap_or(kept.1) << 20), viewer: None, resume: false, detail: false, shadows, without: without(args) };
+    let mut start = Start { cam, sun, hour: arg(args, "--hour"), month: arg(args, "--month").unwrap_or(5.5), weather: arg(args, "--weather"), temp: arg(args, "--temp"), haze: [arg(args, "--mist"), arg(args, "--fog"), arg(args, "--rays")], cache: (arg::<usize>(args, "--cache").unwrap_or(kept.0) << 20, arg::<u64>(args, "--parked").unwrap_or(kept.1) << 20), map, viewer: None, resume: false, detail: false, shadows, without: without(args) };
     if viewer {
         // (Its scene in place of the land; a clock that runs, at ten in
         // the morning, and a clear sky, if nothing else is asked.)

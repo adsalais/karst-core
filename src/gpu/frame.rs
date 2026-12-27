@@ -534,7 +534,7 @@ impl Renderer {
         {
             let mut pass = over(encoder, "blit", &[shown], &self.timer, (!blended).then_some(4), Some(5));
             pass.set_pipeline(&self.pipelines.blit);
-            pass.set_bind_group(0, &self.targets.blit_bind[showing], &[]);
+            pass.set_bind_group(0, self.instead.as_ref().unwrap_or(&self.targets.blit_bind[showing]), &[]);
             pass.draw(0..3, 0..1);
         }
     }

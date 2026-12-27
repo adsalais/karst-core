@@ -11,14 +11,17 @@ measured, is in the commit messages. Keep it short.
 - `src/world/`: the land, the octrees it is written into, the rings round the
   camera and the loading of them.
 - `src/world/atlas.rs`: the land of a generated world, read from its store on the
-  disk. `src/bin/karst-world.rs` is the game in such a world: no trees, nothing
-  dug or built. world-builder, which must be beside this folder, makes the worlds and
+  disk, its mountains made taller than they are there (`tall`: `STEEPER` says by how
+  much). `src/bin/karst-world.rs` is the game in such a world: no trees, nothing dug
+  or built. world-builder, which must be beside this folder, makes the worlds and
   holds the store's crate. Shaders tell the two games apart by `GENERATED`: what one
   does not need goes behind it, or the other pays for it.
 - `src/app/menu.rs`: the menu of `karst-world`, before any world is open: it asks for
   a world or a seed. `src/app/making.rs` has world-builder make one, as programs of
   their own, and reads how far they are. They are looked for beside the game, then
   in `../world-builder/target/release`: build them there first.
+- `src/app/map.rs`: the map of a generated world, for that menu and, over the game
+  (Esc then MAP, or M), to go where one clicks on it. `--page map` pictures it.
 - `src/trees/`: how trees grow, stand, are baked, are cut and fall.
 - `src/gpu/`: the graphics card: meshes, textures, what is hidden, the passes.
 - `src/shaders/`: the passes themselves.

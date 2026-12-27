@@ -28,7 +28,7 @@ pub const KEYS: [&str; 7] = [
 ];
 
 /// That line of them in a generated world, where nothing is dug or built yet (atlas.rs).
-const WONDERS: &str = "N              FLY TO THE NEXT NATURAL WONDER     SHIFT  THE ONE BEFORE";
+const WONDERS: &str = "N  SHIFT N     NEXT WONDER OR LAST    M  MAP: CLICK TO GO THERE";
 
 pub fn keys() -> [&'static str; 7] {
     let generated = crate::world::atlas::there().is_some();
@@ -121,6 +121,9 @@ pub fn dot((w, h): (u32, u32)) -> i32 {
     (h / 360).min(w / 640).max(1) as i32
 }
 
+/// How high a button is.
+pub const BUTTON: i32 = 22;
+
 /// How far down the name is: the buttons and the settings go by it. (Dots.)
 fn top(size: (u32, u32)) -> i32 {
     size.1 as i32 / dot(size) / 5
@@ -180,7 +183,7 @@ impl Title {
             Page::Settings => (60, Title::title_of(self.sliders().len()) + UNDER.1),
         };
         let y = top(size) + under + 28 * k as i32;
-        (half, y, y + 22)
+        (half, y, y + BUTTON)
     }
 
     /// Which of the sliders and buttons (counted after them) is at `at` in a window of `size`.

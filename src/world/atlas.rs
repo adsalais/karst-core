@@ -13,6 +13,9 @@
 //! origin. Its sea stands as high as the lakes of the land that is worked
 //! out (`terrain::WATER`): the weather counts its heights from there.
 //!
+//! Mountains are drawn higher than they are in the store (`tall`): their
+//! slopes are gentle there, and seen from the ground they were hills.
+//!
 //! Nothing read is kept: a tile is read again each time it is asked for.
 
 use crate::world::terrain::{GRASS, ROCK, SAND, SNOW, WATER, WATER_TOP};
@@ -91,6 +94,20 @@ pub fn spent() -> [f64; 2] {
     [&MAKING, &READING].map(|ns| ns.load(Relaxed) as f64 / 1e6)
 }
 
+/// How much steeper the highest land is made: this much more than it is, when it is far above `HILLS`.
+const STEEPER: f32 = 0.73;
+/// Where land begins to be mountains (m): there it gains half as much as the highest.
+const HILLS: f32 = 1500.0;
+
+/// How high land `z` metres above the sea stands in the game: the higher it
+/// is, the more it gains, and the sea and the shore stay where they are. A
+/// peak of 3300 m comes to 5000 and a plain at 100 m to 105. (It goes by the
+/// height alone and never turns back: lakes stay level, rivers still go down.)
+fn tall(z: f32) -> f32 {
+    let up = z.max(0.0);
+    z + STEEPER * up * up / (up + HILLS)
+}
+
 /// How much each of three cells in a row counts for a place `f` of a cell into the middle one.
 fn weights(f: f32) -> [f32; 3] {
     [0.5 * (1.0 - f) * (1.0 - f), 0.75 - (f - 0.5) * (f - 0.5), 0.5 * f * f]
@@ -118,6 +135,11 @@ impl Atlas {
     /// Where a place of the map (metres from its south-west corner) is in the world (cm).
     pub fn place(&self, [east, north]: [f64; 2]) -> DVec3 {
         DVec3::new(self.half[0] as f64 - east * 100.0, 0.0, self.half[1] as f64 - north * 100.0)
+    }
+
+    /// Which share of the way across the map a place of the world is, from its west and from its south.
+    pub fn share(&self, at: DVec3) -> [f64; 2] {
+        [0.5 - 0.5 * at.x / self.half[0] as f64, 0.5 - 0.5 * at.z / self.half[1] as f64]
     }
 
     /// How far the map goes from west to east and from south to north (km).
@@ -152,7 +174,7 @@ impl Atlas {
                 let (i, j) = (i - (f < 0.5) as i64, j - (g < 0.5) as i64);
                 let water = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| water.at(i + di, j + dj)).into_iter().max().unwrap();
                 let wet = water != DRY && water as f32 >= ground;
-                out.push(Surface { height: WATER + if wet { water as f32 } else { ground } * STEP * 100.0, water: wet });
+                out.push(Surface { height: WATER + tall(if wet { water as f32 } else { ground } * STEP) * 100.0, water: wet });
             }
         }
         out
@@ -260,7 +282,7 @@ mod tests {
         let (atlas, folder) = made();
         let cell = 1i32 << atlas.about.finest;
         // The height the land was given at a place, `k` finest cells east and north of the corner.
-        let given = |east: f64, north: f64| WATER as f64 + 100.0 * (east - 0.5 - 100.0 + 0.25 * (north - 0.5));
+        let given = |east: f64, north: f64| WATER as f64 + 100.0 * tall((east - 0.5 - 100.0 + 0.25 * (north - 0.5)) as f32) as f64;
         let at = |east: f64, north: f64| {
             let p = atlas.place([east, north].map(|v| v * cell as f64 / 100.0));
             (p.x as i32, p.z as i32)
@@ -286,6 +308,13 @@ mod tests {
         assert_eq!((land.iter().filter(|&&b| b == 1).count(), water.iter().filter(|&&b| b == 0).count()), (206 + PAST_SHORE, 50 + PAST_SHORE));
         drop(atlas);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn mountains_are_taller_and_the_shore_stays() {
+        assert_eq!([-900.0, 0.0].map(tall), [-900.0, 0.0]);
+        assert!((4900.0..5100.0).contains(&tall(3320.0)) && tall(100.0) < 106.0);
+        assert!((-10..4000).all(|z| tall(z as f32 + 1.0) >= tall(z as f32) + 0.99));
     }
 
     /// Two columns beside each other have the same ground along the side they share, or the land has a crack there.
