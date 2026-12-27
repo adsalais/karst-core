@@ -552,14 +552,18 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     var material = u32(surface.w);
     let here = globals.eye_in_window[ring].xyz * at.w + at.xyz;
     var tint = vec3<f32>(1.0);
+    // (And how much of another ground's colour, where both are to be seen in one pixel.)
+    var other = vec4<f32>(0.0);
     // (Only a generated world has any. Said without it, the light pass of the other took 8.4 ms for 7.7.)
     let water = GENERATED && material == WATER_TOP;
     if (material == LAND || material == FAR_LAND) {
-        material = ground_kind(base, here, at.xz, far * globals.up.w);
         if (GENERATED) {
-            let biome = biome_ground(base, here, material == ROCK);
+            let biome = biome_ground(base, here, rock_share(base, here, at.xz, far * globals.up.w));
             material = biome.material;
             tint = biome.tint;
+            other = vec4<f32>(biome.other, biome.others);
+        } else {
+            material = ground_kind(base, here, at.xz, far * globals.up.w);
         }
     }
     // (Of a piece of a cut tree, from where it was as the tree grew, and turned as it then was: its bark and its leaves go with it.)
@@ -572,7 +576,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         look.normal = turn * look.normal;
     } else {
         look = look_of(material, base, here, n, far, -at.xyz / far, far * globals.up.w, axis, select(woods_share(far), 1.0, ring >= WOODS_FROM) * f32(!GENERATED));
-        look.colour *= tint;
+        look.colour = mix(look.colour * tint, other.rgb, other.a);
     }
     // The sky's light: by the foliage over it.
     let here_whole = vec3<i32>(floor(here));

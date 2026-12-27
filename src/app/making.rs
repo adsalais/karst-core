@@ -39,7 +39,7 @@ pub fn kept(folder: &Path) -> Vec<Kept> {
 /// The map of the world in `folder`, wherever that is.
 pub fn map_of(folder: &Path) -> PathBuf {
     let trial = Path::new(TRIAL_WORLD);
-    if folder.canonicalize().is_ok_and(|folder| trial.canonicalize().is_ok_and(|trial| trial == folder)) { trial.with_file_name("aligned-42.png") } else { folder.join("world.png") }
+    if folder.canonicalize().is_ok_and(|folder| trial.canonicalize().is_ok_and(|trial| trial == folder)) { trial.with_extension("png") } else { folder.join("world.png") }
 }
 
 pub fn of_seed(folder: &Path, seed: u64) -> Kept {

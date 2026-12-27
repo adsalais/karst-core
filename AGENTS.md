@@ -11,8 +11,8 @@ measured, is in the commit messages. Keep it short.
 - `src/world/`: the land, the octrees it is written into, the rings round the
   camera and the loading of them.
 - `src/world/atlas.rs`: the land of a generated world, read from its store on the
-  disk, its mountains made taller than they are there (`tall`: `STEEPER` says by how
-  much). `src/bin/karst-world.rs` is the game in such a world: no trees, nothing dug
+  disk, and where it is bare rock (`bare`), which cannot be worked out from slopes as wider
+  cells have gentler ones. Only worlds of format 1 have their mountains made taller (`tall`). `src/bin/karst-world.rs` is the game in such a world: no trees, nothing dug
   or built. world-builder, which must be beside this folder, makes the worlds and
   holds the store's crate. Shaders tell the two games apart by `GENERATED`: what one
   does not need goes behind it, or the other pays for it.

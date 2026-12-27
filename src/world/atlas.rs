@@ -13,8 +13,12 @@
 //! origin. Its sea stands as high as the lakes of the land that is worked
 //! out (`terrain::WATER`): the weather counts its heights from there.
 //!
-//! Mountains are drawn higher than they are in the store (`tall`): their
-//! slopes are gentle there, and seen from the ground they were hills.
+//! Where the ground is bare rock is in the store too (`Layer::Bare`), as
+//! the share of each cell: worked out here from slopes, a mountain had
+//! the less rock the further it was, as wider cells have gentler slopes.
+//!
+//! Worlds of the first format have low mountains and nothing about bare
+//! rock: they are drawn higher than they are (`tall`).
 //!
 //! Nothing read is kept: a tile is read again each time it is asked for.
 
@@ -25,7 +29,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 use world_store::about::About;
-use world_store::tiles::{ATLAS, DRY, Layer, STEP, SIDE, Store, TOP};
+use world_store::tiles::{ALL_BARE, ATLAS, DRY, Layer, STEP, SIDE, Store, TOP};
 
 pub struct Atlas {
     store: Store,
@@ -174,10 +178,33 @@ impl Atlas {
                 let (i, j) = (i - (f < 0.5) as i64, j - (g < 0.5) as i64);
                 let water = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| water.at(i + di, j + dj)).into_iter().max().unwrap();
                 let wet = water != DRY && water as f32 >= ground;
-                out.push(Surface { height: WATER + tall(if wet { water as f32 } else { ground } * STEP) * 100.0, water: wet });
+                let up = if wet { water as f32 } else { ground } * STEP;
+                out.push(Surface { height: WATER + if self.true_heights() { up } else { tall(up) } * 100.0, water: wet });
             }
         }
         out
+    }
+
+    /// Has the world mountains as high as they are to be drawn, and does it say where they are bare rock?
+    pub fn true_heights(&self) -> bool {
+        self.about.format > 1
+    }
+
+    /// How much of the ground is bare rock (0 to 1) over `wide` by `high` places, as `surface` takes them.
+    pub fn bare(&self, (x, z): (i32, i32), step: i32, wide: usize, high: usize) -> Vec<f32> {
+        let level = (step.max(1) as u32).ilog2().clamp(self.about.finest, TOP);
+        let cell = 1i64 << level;
+        let columns = along(self.half[0] - x as i64, -(step as i64), wide, cell);
+        let rows = along(self.half[1] - z as i64, -(step as i64), high, cell);
+        let ends = |places: &[(i64, f32)]| (places[places.len() - 1].0 - 1, places[0].0 + 1);
+        let ((west, east), (south, north)) = (ends(&columns), ends(&rows));
+        let bare = self.cells(Layer::Bare, level, [west, south], [(east - west + 1) as usize, (north - south + 1) as usize]);
+        let at = |&(j, g): &(i64, f32), &(i, f): &(i64, f32)| {
+            let (across, down) = (weights(f), weights(g));
+            let sum: f32 = (0..9).map(|k| across[k % 3] * down[k / 3] * bare.at(i - 1 + k as i64 % 3, j - 1 + k as i64 / 3) as f32).sum();
+            (sum / ALL_BARE as f32).clamp(0.0, 1.0)
+        };
+        rows.iter().flat_map(|row| columns.iter().map(move |column| at(row, column))).collect()
     }
 
     /// The height at one place (cm).
@@ -189,7 +216,10 @@ impl Atlas {
     fn cells(&self, layer: Layer, level: u32, first: [i64; 2], size: [usize; 2]) -> Cells {
         let began = Instant::now();
         let side = SIDE as i64;
-        let past = if layer == Layer::Water { 0 } else { -1600 };
+        let past = match layer {
+            Layer::Water | Layer::Bare => 0,
+            _ => -1600,
+        };
         let mut values = vec![past; size[0] * size[1]];
         let tiles = |axis: usize| first[axis].div_euclid(side)..=(first[axis] + size[axis] as i64 - 1).div_euclid(side);
         // (A disk that cannot be read is no land to go on with.)
@@ -271,7 +301,7 @@ mod tests {
             store.close(&all).unwrap();
         }
         let biome = |name: &str| Biome { name: name.into(), rgb: [255, 0, 0] };
-        let about = About { seed: 1, size: [wide, wide], finest, start: [0.0; 2], biomes: vec![biome("ocean"), biome("hot desert")], wonders: Vec::new() };
+        let about = About { format: 1, seed: 1, size: [wide, wide], finest, start: [0.0; 2], biomes: vec![biome("ocean"), biome("hot desert")], wonders: Vec::new() };
         store.describe(&about).unwrap();
         let half = about.size.map(|cells| (cells as i64) << (ATLAS - 1));
         (Atlas { store, about, half }, folder)
