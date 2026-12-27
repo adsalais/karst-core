@@ -734,32 +734,44 @@ fn rock_there(base: vec3<i32>, local: vec3<f32>, off: vec2<f32>, pixel: f32) -> 
     let which = clamp(max(log2(out / GROUND_REACH) + 1.0, log2(2.0 * pixel / GROUND_CELL)), 0.0, f32(GROUND_LEVELS - 1u));
     let whole = base.xz + vec2<i32>(floor(local.xz));
     let part = fract(local.xz);
-    return mix(into_rock(u32(which), whole, part), into_rock(min(u32(which) + 1u, GROUND_LEVELS - 1u), whole, part), fract(which));
+    // (`floor` must stay: `u32(which)` alone rounds down too, but that rounding was lost on the way to the number of the
+    // texture's layer (seen on an RTX 3060), which the card rounds to the nearest. So for each half of the way from one
+    // map to the next, the first was read from the wrong layer: bands of wrong rock, that moved with the camera.)
+    let first = floor(which);
+    return mix(into_rock(u32(first), whole, part), into_rock(min(u32(first) + 1u, GROUND_LEVELS - 1u), whole, part), which - first);
 }
 
 // How much of what a pixel shows of a generated world is rock, 0 to 1.
 // The maps say how much of the ground round a place is (ground.rs), and
-// noises of three widths say which part of it: the place is rock where
-// that share is more than they are. A noise narrower than some pixels is
-// left out and the border is as much wider, so that as much rock is seen
-// from everywhere, and from far off its colour goes over into the rest.
+// noises of four widths say which part of it. A noise narrower than some
+// pixels is not drawn, and what it would have done is in the mean.
+//
+// That mean is the point of it: the noises added up are as good as normal,
+// each with its part of their variance, so the share is told as the place
+// `level` on the normal's curve under which that much of it lies. The noises that are
+// drawn move the level, and those that are not are the width of what is left.
+// However many are drawn, as much rock is seen. (Taking the share less the noises
+// as it was, 65 % of rock was 83 near by and 65 far off, and 30 was 10: a
+// mountain changed as one flew to it.)
 fn rock_share(base: vec3<i32>, local: vec3<f32>, off: vec2<f32>, pixel: f32) -> f32 {
     let share = rock_there(base, local, off, pixel);
     if (share <= 0.004 || share >= 0.996) {
         return round(share);
     }
-    var level = 0.5;
-    var wide = 0.06;
-    for (var k = 0u; k < 3u; k++) {
-        let period = 6400 >> (2u * k);
+    // (The normal's curve and its inverse, by the logistic one: at most a hundredth off.)
+    var level = log(share / (1.0 - share)) / 1.702;
+    var left = 0.004;
+    // (How much of the variance each has, and how far it goes from 0: 0.2133 is that of `land_noise`.)
+    var parts = array<f32, 4>(0.35, 0.3, 0.2, 0.15);
+    for (var k = 0u; k < 4u; k++) {
+        let period = 25600 >> (2u * k);
         let seen = 1.0 - smoothstep(0.12, 0.4, pixel / f32(period));
-        let much = 0.62 / f32(1u << k);
         if (seen > 0.0) {
-            level += seen * much * land_noise(base.xz, local.xz, period, 271u + k);
+            level -= seen * sqrt(parts[k]) / 0.2133 * land_noise(base.xz, local.xz, period, 271u + k);
         }
-        wide += (1.0 - seen) * much * 0.42;
+        left += parts[k] * (1.0 - seen * seen);
     }
-    return clamp((share - level) / (2.0 * wide) + 0.5, 0.0, 1.0);
+    return 1.0 / (1.0 + exp(-1.702 * level / sqrt(left)));
 }
 
 fn ground_kind(base: vec3<i32>, local: vec3<f32>, off: vec2<f32>, pixel: f32) -> u32 {

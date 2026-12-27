@@ -12,7 +12,8 @@ measured, is in the commit messages. Keep it short.
   camera and the loading of them.
 - `src/world/atlas.rs`: the land of a generated world, read from its store on the
   disk, and where it is bare rock (`bare`), which cannot be worked out from slopes as wider
-  cells have gentler ones. Only worlds of format 1 have their mountains made taller (`tall`). `src/bin/karst-world.rs` is the game in such a world: no trees, nothing dug
+  cells have gentler ones. `rock_share` in `materials.wgsl` then breaks that share into rock and
+  ground by noises, so that as much rock is seen from any distance: keep that when noises change. Only worlds of format 1 have their mountains made taller (`tall`). `src/bin/karst-world.rs` is the game in such a world: no trees, nothing dug
   or built. world-builder, which must be beside this folder, makes the worlds and
   holds the store's crate. Shaders tell the two games apart by `GENERATED`: what one
   does not need goes behind it, or the other pays for it.
