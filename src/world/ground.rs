@@ -63,6 +63,12 @@
 //! changes, not as the field to be compared in the light pass. Snow and
 //! sand go by the height, which is the same in every ring.
 //!
+//! In a generated world a map holds the share of the ground that is rock,
+//! which its store tells for every width of cell (`Atlas::bare`): from
+//! any distance a mountain has as much rock. The light pass frays it with
+//! noise where that is wider than the pixels, and mixes the colours of
+//! rock and of what lies round it where it is not (`rock_share`).
+//!
 //! A cell keeps its place in its map as the camera moves (the map comes
 //! round, as crowns.wgsl's does), and only the cells that come into a
 //! map are made: here, on a thread of its own, from the land's heights
@@ -218,8 +224,15 @@ fn come_in(was: Option<IVec2>, middle: IVec2) -> Vec<(IVec2, IVec2)> {
 /// from where that changes is taken from how level it is there and how
 /// fast that changes: the distance to the border if it ran straight.
 /// A cell wider than `SLOPE` takes the slope across itself.
+///
+/// Of a generated world that tells it (`Atlas::bare`): how much of each cell is rock.
 fn into_rock(level: u32, from: IVec2, size: IVec2) -> Vec<u8> {
     let cell = CELL << level;
+    if let Some(atlas) = atlas::there().filter(|atlas| atlas.true_heights()) {
+        let first = from * cell + cell / 2;
+        let bare = atlas::timed(|| atlas.bare((first.x, first.y), cell, size.x as usize, size.y as usize));
+        return bare.iter().map(|share| (share * 255.0).round() as u8).collect();
+    }
     let across = SLOPE.max(cell);
     // (In cells: how wide the square is, and how far either way the two
     // slopes are that say how fast it changes. The heights are at the

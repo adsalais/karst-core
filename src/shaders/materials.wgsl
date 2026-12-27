@@ -729,18 +729,42 @@ fn into_rock(layer: u32, whole: vec2<i32>, part: vec2<f32>) -> f32 {
 // for 210, 532 and 404, and 0.25 to 0.6 ms more of light pass at
 // 1920 x 1080 (6.09 for 5.84 from 200 m over a mountain, 8.50 for
 // 7.89 from 1500 m), the second look of each pixel of the border.
-fn ground_kind(base: vec3<i32>, local: vec3<f32>, off: vec2<f32>, pixel: f32) -> u32 {
+fn rock_there(base: vec3<i32>, local: vec3<f32>, off: vec2<f32>, pixel: f32) -> f32 {
     let out = max(abs(off.x), abs(off.y));
     let which = clamp(max(log2(out / GROUND_REACH) + 1.0, log2(2.0 * pixel / GROUND_CELL)), 0.0, f32(GROUND_LEVELS - 1u));
     let whole = base.xz + vec2<i32>(floor(local.xz));
     let part = fract(local.xz);
-    let into = mix(into_rock(u32(which), whole, part), into_rock(min(u32(which) + 1u, GROUND_LEVELS - 1u), whole, part), fract(which));
-    if (into > 0.5) {
-        return ROCK;
+    return mix(into_rock(u32(which), whole, part), into_rock(min(u32(which) + 1u, GROUND_LEVELS - 1u), whole, part), fract(which));
+}
+
+// How much of what a pixel shows of a generated world is rock, 0 to 1.
+// The maps say how much of the ground round a place is (ground.rs), and
+// noises of three widths say which part of it: the place is rock where
+// that share is more than they are. A noise narrower than some pixels is
+// left out and the border is as much wider, so that as much rock is seen
+// from everywhere, and from far off its colour goes over into the rest.
+fn rock_share(base: vec3<i32>, local: vec3<f32>, off: vec2<f32>, pixel: f32) -> f32 {
+    let share = rock_there(base, local, off, pixel);
+    if (share <= 0.004 || share >= 0.996) {
+        return round(share);
     }
-    // (What the rest shows is its biome's to say there: `biome_ground`.)
-    if (GENERATED) {
-        return GRASS;
+    var level = 0.5;
+    var wide = 0.06;
+    for (var k = 0u; k < 3u; k++) {
+        let period = 6400 >> (2u * k);
+        let seen = 1.0 - smoothstep(0.12, 0.4, pixel / f32(period));
+        let much = 0.62 / f32(1u << k);
+        if (seen > 0.0) {
+            level += seen * much * land_noise(base.xz, local.xz, period, 271u + k);
+        }
+        wide += (1.0 - seen) * much * 0.42;
+    }
+    return clamp((share - level) / (2.0 * wide) + 0.5, 0.0, 1.0);
+}
+
+fn ground_kind(base: vec3<i32>, local: vec3<f32>, off: vec2<f32>, pixel: f32) -> u32 {
+    if (rock_there(base, local, off, pixel) > 0.5) {
+        return ROCK;
     }
     let y = f32(base.y) + local.y;
     if (y > SNOW_LINE) {
@@ -807,18 +831,27 @@ struct BiomeGround {
     material: u32,
     // What the ground's own colour is to be taken times.
     tint: vec3<f32>,
+    // What else is to be seen there, and how much of it.
+    other: vec3<f32>,
+    others: f32,
 }
 
-// `steep`: the land is rock there, whatever grows round it.
-fn biome_ground(base: vec3<i32>, local: vec3<f32>, steep: bool) -> BiomeGround {
+// `rock`: how much of the land is rock there, whatever grows round it.
+fn biome_ground(base: vec3<i32>, local: vec3<f32>, rock: f32) -> BiomeGround {
     let place = biome_place(base, local);
     let shows = u32(biome_look(0, place.cell).w);
     let colour = biome_colour(0, place);
     // (A cliff has a little of the colour of the land round it.)
-    if (steep && shows != ROCK) {
-        return BiomeGround(ROCK, mix(vec3<f32>(1.0), colour / max(max(colour.r, colour.g), colour.b), 0.3));
+    let cliff = mix(vec3<f32>(1.0), colour / max(max(colour.r, colour.g), colour.b), 0.3);
+    if (rock > 0.5 && shows != ROCK) {
+        return BiomeGround(ROCK, cliff, colour, 1.0 - rock);
     }
-    return BiomeGround(shows, colour / plain_ground(shows));
+    // (Where the land is rock anyway, its steep parts look as cliffs do in the lands beside: no line where it begins.)
+    let own = colour / plain_ground(shows);
+    if (shows == ROCK) {
+        return BiomeGround(ROCK, mix(own, cliff, rock), vec3<f32>(0.0), 0.0);
+    }
+    return BiomeGround(shows, own, cliff * plain_ground(ROCK), rock);
 }
 
 fn water_colour(base: vec3<i32>, local: vec3<f32>) -> vec3<f32> {
