@@ -89,12 +89,12 @@ pub(super) fn detail_texture(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D3, multisampled: false }, count: None }
 }
 
-/// A generated world's biomes on the graphics card, whole: 18 MB for a map of 755 by 1258 km. One texel where there is no such world.
+/// A generated world's biomes on the graphics card, whole, and its kinds of rock (`Atlas::faces`): 27 MB for a map of 755 by 1258 km. One texel where there is no such world.
 pub(super) fn biome_map(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Texture {
     let atlas = crate::world::atlas::there();
     let (wide, high) = atlas.map_or((1, 1), |atlas| (atlas.about.size[0] as u32, atlas.about.size[1] as u32));
-    let map = layered(device, "biomes", wgpu::TextureFormat::R8Uint, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, wide, high, 2);
-    for (layer, cells) in (0..).zip(atlas.iter().flat_map(|atlas| atlas.biomes())) {
+    let map = layered(device, "biomes", wgpu::TextureFormat::R8Uint, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, wide, high, 3);
+    for (layer, cells) in (0..).zip(atlas.iter().flat_map(|atlas| atlas.biomes().into_iter().chain([atlas.faces()]))) {
         queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &map, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: 0, z: layer }, aspect: wgpu::TextureAspect::All },
             &cells,

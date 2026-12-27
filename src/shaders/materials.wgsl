@@ -301,6 +301,89 @@ fn vnoise(base: vec3<i32>, local: vec3<f32>, scale: i32) -> f32 {
     return vnoise3(base, local, vec3<i32>(scale));
 }
 
+// ---------------------------------------- a generated world's rocks ---
+// How each kind of rock looks (`Atlas::faces`): granite, dark lava,
+// limestone, sandstone, slate, clay and marl, chalk, quartzite and pale lava.
+const ROCK_TONES: array<vec3<f32>, 8> = array<vec3<f32>, 8>(
+    vec3<f32>(0.44, 0.41, 0.385), vec3<f32>(0.205, 0.19, 0.18), LIMESTONE, vec3<f32>(0.52, 0.375, 0.25),
+    vec3<f32>(0.30, 0.31, 0.325), vec3<f32>(0.47, 0.42, 0.335), vec3<f32>(0.66, 0.65, 0.60), vec3<f32>(0.56, 0.50, 0.455));
+// Of the rock at the place that is being drawn: which it is, and its colour (that of the kinds round it, one passing into the next).
+var<private> rock_kind: u32 = 2u;
+var<private> rock_tone: vec3<f32> = LIMESTONE;
+
+fn find_rock(place: BiomePlace) {
+    let last = vec2<i32>(textureDimensions(biome_map).xy) - 1;
+    let f = place.into;
+    let across = array<vec2<f32>, 3>(0.5 * (1.0 - f) * (1.0 - f), 0.75 - (f - 0.5) * (f - 0.5), 0.5 * f * f);
+    rock_tone = vec3<f32>(0.0);
+    for (var k = 0; k < 9; k++) {
+        let step = vec2<i32>(k % 3, k / 3);
+        let kind = textureLoad(biome_map, clamp(place.cell + step - 1, vec2<i32>(0), last), 2, 0).r;
+        rock_tone += across[step.x].x * across[step.y].y * ROCK_TONES[min(kind, 7u)];
+        if (k == 4) {
+            rock_kind = min(kind, 7u);
+        }
+    }
+}
+
+// Does it lie in beds?
+fn bedded(kind: u32) -> bool {
+    return kind == 2u || kind == 3u || kind == 5u || kind == 6u;
+}
+
+// The look of a face of the rock `find_rock` found. `far`: from the eye (cm).
+fn rock_face(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32) -> vec3<f32> {
+    // (What is some cm wide goes before a pixel covers a third of it: it crawled as one walked.)
+    let near = clamp(1.5 - far / 700.0, 0.0, 1.0);
+    let nearest = clamp(1.5 - far / 300.0, 0.0, 1.0);
+    let middle = clamp(1.5 - far / 6000.0, 0.0, 1.0);
+    let steep = 1.0 - smoothstep(0.6, 0.95, abs(n.y));
+    var c = rock_tone;
+    if (bedded(rock_kind)) {
+        // Beds some metres thick, to be seen from the other side of a valley.
+        let wide = clamp(1.6 - far / 150000.0, 0.0, 1.0);
+        if (wide > 0.0) {
+            let band = vnoise3(base, local, vec3<i32>(9000, 420, 9000)) - 0.5 + 0.6 * (vnoise3(base, local, vec3<i32>(4000, 130, 4000)) - 0.5) * clamp(1.6 - far / 45000.0, 0.0, 1.0);
+            c *= 1.0 + 0.75 * band * wide * (0.35 + 0.65 * steep) * select(1.0, 0.5, rock_kind == 6u);
+        }
+        if (middle > 0.0) {
+            if (rock_kind == 2u) {
+                c *= mix(vec3<f32>(1.0), limestone(base, local, n, middle) / LIMESTONE, middle);
+            } else if (rock_kind == 3u) {
+                // Sandstone: thin layers, in each bed leaning another way.
+                let bed = vnoise3(base, local, vec3<i32>(700, 60, 700));
+                let lie = f32(pmod(base.y, 4096)) + local.y + (bed - 0.5) * 70.0 + 0.25 * f32(pmod(base.x, 4096)) + 0.25 * local.x;
+                let layer = abs(fract(lie / 5.0) - 0.5) * 2.0;
+                c *= 1.0 + (0.20 * (layer - 0.5) * near + 0.25 * (bed - 0.5) * middle) * (0.3 + 0.7 * steep);
+                c = mix(c, c * vec3<f32>(1.12, 0.86, 0.70), smoothstep(0.55, 0.8, bed) * 0.7 * middle);
+            }
+        }
+        return c;
+    }
+    if (middle > 0.0) {
+        if (rock_kind == 0u || rock_kind == 7u) {
+            // Granite: grains of pale and dark mineral, a centimetre wide; and the dark skin that rain leaves.
+            let grain = vnoise(base, local, 1) + 0.7 * vnoise(base, local, 3) - 0.85;
+            c *= 1.0 + select(0.75, 0.25, rock_kind == 7u) * grain * nearest;
+            c *= 1.0 - 0.22 * smoothstep(0.5, 0.75, vnoise3(base, local, vec3<i32>(70, 420, 70))) * middle;
+        } else if (rock_kind == 1u) {
+            // Lava: small round holes, and rust in patches.
+            let hole = smoothstep(0.70, 0.80, vnoise(base, local, 3));
+            c *= 1.0 - 0.45 * hole * nearest;
+            c = mix(c, c * vec3<f32>(1.5, 1.02, 0.80), smoothstep(0.48, 0.72, vnoise(base, local, 190)) * 0.6 * middle);
+        } else if (rock_kind == 4u) {
+            // Slate: thin leaves that stand on edge, some with a blue or a rusty tone.
+            let on_edge = 0.62 * (f32(pmod(base.x, 4096)) + local.x) + 0.45 * (f32(pmod(base.y, 4096)) + local.y) + 0.64 * (f32(pmod(base.z, 4096)) + local.z);
+            let lie = on_edge + 14.0 * (vnoise(base, local, 120) - 0.5);
+            let leaf = pcg(bitcast<u32>(i32(floor(lie / 3.5))));
+            let tone = f32(leaf & 255u) / 255.0;
+            c *= 1.0 + 0.42 * (tone - 0.5) * near;
+            c *= mix(vec3<f32>(1.0), mix(vec3<f32>(0.92, 0.98, 1.10), vec3<f32>(1.14, 1.0, 0.86), f32((leaf >> 8u) & 255u) / 255.0), 0.6 * near);
+        }
+    }
+    return c;
+}
+
 const BED_CM: i32 = 14;
 const LIMESTONE: vec3<f32> = vec3<f32>(0.47, 0.455, 0.42);
 
@@ -356,7 +439,11 @@ fn ground_colour(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f
         c = mix(c, season_grass(vec3<f32>(0.27, 0.32, 0.07)), clamp(0.15 + big * 2.2 + mid * 0.8, 0.0, 1.0) * 0.55);
     } else if (m == ROCK) {
         // Limestone: beds, partings and joints.
-        c = limestone(base, local, n, clamp(1.5 - far / 4000.0, 0.0, 1.0));
+        if (GENERATED) {
+            c = rock_face(base, local, n, far);
+        } else {
+            c = limestone(base, local, n, clamp(1.5 - far / 4000.0, 0.0, 1.0));
+        }
         // Lichen in broad patches.
         c = mix(c, c * vec3<f32>(0.84, 0.90, 0.70), smoothstep(0.1, 0.5, big * 2.0 + mid));
         // Moss on the tops and ledges, in patches: soft green cushions.
@@ -415,7 +502,7 @@ fn bumped(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, wid
     var g = vec3<f32>(0.0);
     // Rock gets creased relief (sharp ridges and cracks); everything else
     // rounded. (Limestone's relief runs along its beds: wide and low.)
-    let creased = m == ROCK;
+    let creased = m == ROCK && (bedded(rock_kind) || rock_kind == 4u);
     let stretch = select(vec3<f32>(1.0), vec3<f32>(3.0, 0.625, 3.0), creased);
     if (k > 0.0) {
         // Two sizes of relief: fine grain and broader lumps. And on grass
@@ -470,7 +557,13 @@ fn recipe(m: u32) -> Recipe {
     switch m {
         // Limestone: the lumps and creases are read four times as wide as
         // tall, so that the relief runs along the beds.
-        case ROCK: { return Recipe(1u, vec3<i32>(72, 18, 72), 224, 1.7, 0.55, 0.40); }
+        case ROCK: {
+            if (!bedded(rock_kind)) {
+                // (Not the creased texture: unstretched, its creases are worms.)
+                return Recipe(2u, vec3<i32>(26), 230, 0.45, 0.30, 0.10);
+            }
+            return Recipe(1u, vec3<i32>(72, 18, 72), 224, 1.7, 0.55, 0.40);
+        }
         case SAND: { return Recipe(2u, vec3<i32>(14), 126, 0.7, 0.22, 0.10); }
         case SNOW: { return Recipe(2u, vec3<i32>(20), 160, 0.5, 0.08, 0.0); }
         default: { return Recipe(0u, vec3<i32>(32), 0, 0.0, 0.0, 0.0); }
@@ -852,9 +945,10 @@ struct BiomeGround {
 fn biome_ground(base: vec3<i32>, local: vec3<f32>, rock: f32) -> BiomeGround {
     let place = biome_place(base, local);
     let shows = u32(biome_look(0, place.cell).w);
+    find_rock(place);
     let colour = biome_colour(0, place);
     // (A cliff has a little of the colour of the land round it.)
-    let cliff = mix(vec3<f32>(1.0), colour / max(max(colour.r, colour.g), colour.b), 0.3);
+    let cliff = mix(vec3<f32>(1.0), colour / max(max(colour.r, colour.g), colour.b), 0.12);
     if (rock > 0.5 && shows != ROCK) {
         return BiomeGround(ROCK, cliff, colour, 1.0 - rock);
     }
@@ -863,7 +957,7 @@ fn biome_ground(base: vec3<i32>, local: vec3<f32>, rock: f32) -> BiomeGround {
     if (shows == ROCK) {
         return BiomeGround(ROCK, mix(own, cliff, rock), vec3<f32>(0.0), 0.0);
     }
-    return BiomeGround(shows, own, cliff * plain_ground(ROCK), rock);
+    return BiomeGround(shows, own, cliff * rock_tone, rock);
 }
 
 fn water_colour(base: vec3<i32>, local: vec3<f32>) -> vec3<f32> {

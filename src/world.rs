@@ -11,5 +11,6 @@ pub mod land;
 pub mod octree;
 pub mod rings;
 pub mod shapes;
+pub mod stones;
 pub mod stream;
 pub mod terrain;

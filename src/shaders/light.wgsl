@@ -565,6 +565,9 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         } else {
             material = ground_kind(base, here, at.xz, far * globals.up.w);
         }
+    } else if (GENERATED && material == ROCK) {
+        // (A stone is of the rock round it.)
+        find_rock(biome_place(base, here));
     }
     // (Of a piece of a cut tree, from where it was as the tree grew, and turned as it then was: its bark and its leaves go with it.)
     var look: Look;
