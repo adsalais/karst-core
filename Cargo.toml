@@ -14,6 +14,8 @@ png = "0.17"
 winit = "0.30"
 fjall = "3.1.13"
 rapier3d = "0.36"
+# (How a generated world is kept on the disk: world-builder has it beside this folder.)
+world-store = { path = "../world-builder/store" }
 
 [profile.dev]
 opt-level = 2

@@ -243,9 +243,9 @@ pub fn woods_from() -> usize {
     (0..crate::world::rings::RINGS).find(|&l| LAYERS.iter().all(|layer| crate::world::rings::cell(l) > layer.shown_to)).unwrap_or(crate::world::rings::RINGS)
 }
 
-/// Whether the land has its own plants: not the viewer's scene, nor the land with a trial wood planted on it.
+/// Whether the land has its own plants: not the viewer's scene, a generated world, nor the land with a trial wood planted on it.
 pub fn of_the_land() -> bool {
-    !crate::world::terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed) && PLANTED.lock().unwrap().is_none()
+    !crate::world::terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed) && crate::world::atlas::there().is_none() && PLANTED.lock().unwrap().is_none()
 }
 
 /// Whether ring `l` draws all of the land's own plants that ring

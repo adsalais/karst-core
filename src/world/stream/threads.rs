@@ -4,7 +4,7 @@
 use super::*;
 use crate::gpu::mesh;
 use crate::world::octree::{Tree, Voxels};
-use crate::world::rings;
+use crate::world::{atlas, rings};
 use glam::DVec3;
 use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::Sender;
@@ -157,7 +157,7 @@ pub(super) fn work(shared: Arc<Shared>, done: Sender<Loaded>) {
             let first = (0..queue.jobs.len()).min_by(|&a, &b| before(&queue.jobs[a], &queue.jobs[b])).unwrap();
             queue.jobs.swap_remove(first)
         };
-        if done.send(Loaded { part, ..load(&shared.cache, &shared.wooded, key, &wanted) }).is_err() {
+        if done.send(Loaded { part, ..atlas::timed(|| load(&shared.cache, &shared.wooded, key, &wanted)) }).is_err() {
             return;
         }
     }

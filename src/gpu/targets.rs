@@ -4,12 +4,6 @@
 use super::*;
 use pipelines::Pipelines;
 
-/// Where the frames go.
-pub(super) enum Target {
-    Window { surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration },
-    Picture(wgpu::Texture),
-}
-
 /// The pictures the passes read that are of no window's size: what they hold is the world's, and outlasts `Targets`.
 pub(super) struct Maps {
     /// Where the broadleaf crowns stand, and the foliage over the ground for the sky's light (crowns.wgsl).
@@ -22,6 +16,8 @@ pub(super) struct Maps {
     pub(super) exposure: [wgpu::TextureView; 2],
     /// How level the land is round the camera, written by the program (ground.rs): a map to a layer.
     pub(super) ground: wgpu::Texture,
+    /// A generated world's biomes (`Atlas::biomes`): one texel, for any other.
+    pub(super) biomes: wgpu::Texture,
     pub(super) detail: Detail,
 }
 
@@ -94,6 +90,7 @@ impl Targets {
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&maps.crowns) },
                 wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&maps.cover) },
                 wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&layers(&maps.ground)) },
+                wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&layers(&maps.biomes)) },
             ],
         }));
         let kept = [target("kept", KEPT, drawn_and_read), target("kept", KEPT, drawn_and_read)];
@@ -122,13 +119,7 @@ impl Targets {
                 ],
             })
         });
-        let blit_bind = [&scene, &kept[0], &kept[1], &wet].map(|shown| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("blit"),
-                layout: &pipelines.blit.get_bind_group_layout(0),
-                entries: &[wgpu::BindGroupEntry { binding: 0, resource: hud.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(shown) }],
-            })
-        });
+        let blit_bind = [&scene, &kept[0], &kept[1], &wet].map(|shown| pipelines::blit_given(device, &pipelines.blit, hud, shown));
         Targets { place, facing, depth: target("depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), scene, first_binds, first_size: [wide, high], meter_bind, light_bind, kept, taa_bind, blit_bind, wet, fall_bind }
     }
 }

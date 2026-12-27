@@ -62,6 +62,10 @@ pub fn at_once<I: Send, T: Send, const N: usize>(of: [I; N], make: impl Fn(I) ->
 /// The numbers the shaders share with the program, written before every shader: each is in one place.
 /// `lacks`: what of `DRAW_FEATURES` the graphics card has not.
 pub fn numbers(lacks: wgpu::Features) -> String {
+    let atlas = crate::world::atlas::there();
+    let looks = atlas.map_or(vec![([0.0; 3], crate::world::terrain::GRASS)], |atlas| atlas.looks());
+    // (Of the land that is worked out, 420 m high at the most, the air hides what is some km off; a generated world has mountains to be seen from 100 km.)
+    let air: (f32, f32) = if atlas.is_some() { (4.0e6, 1.5e5) } else { (2.6e5, 1.2e4) };
     let numbers = [
         ("RINGS: u32", format!("{RINGS}u")),
         ("MESH_WIDER: f32", format!("{:?}", (1 << crate::gpu::mesh::COARSER) as f32)),
@@ -96,7 +100,7 @@ pub fn numbers(lacks: wgpu::Features) -> String {
         ("BIAS_FAR: f32", format!("{:?}", 2.0 * crate::gpu::mesh::TOLERANCE_FAR + 0.05)),
         ("UNIT: f32", format!("{}.0", crate::world::octree::UNIT)),
         ("PLANE_REACH: f32", format!("{:?}", crate::world::octree::PLANE_REACH)),
-        ("LAPSE: f32", format!("{:?}", crate::sky::weather::LAPSE)),
+        ("LAPSE: f32", format!("{:?}", crate::sky::weather::lapse())),
         ("BAND_CM: f32", format!("{:?}", crate::sky::weather::BAND_CM)),
         ("AXIS_STEPS: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::AXIS_STEPS.0, crate::trees::AXIS_STEPS.1)),
         ("AXIS_IN_PLACE: f32", "512.0".to_string()),
@@ -129,6 +133,13 @@ pub fn numbers(lacks: wgpu::Features) -> String {
         ("FALL_GRIDS: u32", format!("{FALL_GRIDS}u")),
         ("LAND: u32", format!("{}u", crate::world::terrain::LAND)),
         ("FAR_LAND: u32", format!("{}u", crate::world::terrain::FAR_LAND)),
+        ("WATER_TOP: u32", format!("{}u", crate::world::terrain::WATER_TOP)),
+        // (A generated world: its biomes' colours, each with the material its ground shows, and air as clear as its size asks.)
+        ("GENERATED: bool", format!("{}", atlas.is_some())),
+        ("BIOME_COUNT: u32", format!("{}u", looks.len())),
+        ("BIOME_LOOKS: array<vec4<f32>, BIOME_COUNT>", format!("array<vec4<f32>, BIOME_COUNT>({})", looks.iter().map(|([r, g, b], m)| format!("vec4<f32>({r:?}, {g:?}, {b:?}, {m}.0)")).collect::<Vec<_>>().join(", "))),
+        ("AIR_REACH: f32", format!("{:?}", air.0)),
+        ("AIR_TOP: f32", format!("{:?}", air.1)),
         // (What the land's own ground shows, and the maps of where it is rock: `ground_kind` in materials.wgsl, ground.rs.)
         ("GROUND_SPAN: i32", format!("{}", crate::world::ground::N * crate::world::ground::CELL)),
         ("GROUND_N: f32", format!("{:?}", crate::world::ground::N as f32)),
@@ -228,6 +239,21 @@ fn each_of(size: usize, step_mode: wgpu::VertexStepMode, attributes: &[wgpu::Ver
     Some(VertexBufferLayout { array_stride: size as u64, step_mode, attributes })
 }
 
+/// The one that shows a picture with what is written over it.
+pub fn blit(device: &wgpu::Device, format: TextureFormat) -> RenderPipeline {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("blit"), source: wgpu::ShaderSource::Wgsl((hud::wgsl() + include_str!("../shaders/blit.wgsl")).into()) });
+    over(device, "blit", &module, ("vs", "fs"), None, &[format.into()])
+}
+
+/// What it is given: `hud`, and the picture.
+pub fn blit_given(device: &wgpu::Device, blit: &RenderPipeline, hud: &wgpu::Buffer, shown: &wgpu::TextureView) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("blit"),
+        layout: &blit.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: hud.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(shown) }],
+    })
+}
+
 impl Pipelines {
     /// `layout`: of what every pass that draws the world is given (`octrees`). `told`: `numbers`. `format`: the window's or the picture's.
     /// `pulled`: the layout the trees are read by where the card lacks the first of an indirect draw's instances.
@@ -240,7 +266,7 @@ impl Pipelines {
         let world = given("world", &[Some(layout)]);
         let flat = |binding, view_dimension| wgpu::BindGroupLayoutEntry { ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension, multisampled: false }, ..read_texture(binding) };
         let sampler = wgpu::BindGroupLayoutEntry { ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), ..read_texture(4) };
-        let light_reads = group("light", &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), sampler, read_layers(5), read_layers(13), detail_texture(6), detail_texture(7), read_texture(8), read_texture(9), flat(10, wgpu::TextureViewDimension::D2), read_texture(11), flat(12, wgpu::TextureViewDimension::D2Array)]);
+        let light_reads = group("light", &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), sampler, read_layers(5), read_layers(13), detail_texture(6), detail_texture(7), read_texture(8), read_texture(9), flat(10, wgpu::TextureViewDimension::D2), read_texture(11), flat(12, wgpu::TextureViewDimension::D2Array), whole_numbers(14)]);
         let light_given = given("light", &[Some(layout), Some(&light_reads)]);
         let meter_given = given("meter", &[Some(layout), Some(&group("meter", &[read_texture(0), read_texture(1)]))]);
         // (What the first rays read, and write: first.wgsl.)
@@ -267,10 +293,7 @@ impl Pipelines {
                 let module = shader("fall", include_str!("../shaders/fall.wgsl"));
                 at_once([("fall: the picture", ("vs_picture", "fs_picture"), None), ("fall", ("vs", "fs"), Some(wgpu::BlendState::ALPHA_BLENDING))], |(label, entries, blend)| over(device, label, &module, entries, Some(&fall_given), &[wgpu::ColorTargetState { format: KEPT, blend, write_mask: wgpu::ColorWrites::ALL }]))
             });
-            let blit = threads.spawn(|| {
-                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("blit"), source: wgpu::ShaderSource::Wgsl((hud::wgsl() + include_str!("../shaders/blit.wgsl")).into()) });
-                over(device, "blit", &module, ("vs", "fs"), None, &[format.into()])
-            });
+            let blit = threads.spawn(|| blit(device, format));
             let occlusion = threads.spawn(|| crate::gpu::occlusion::pipelines(device));
 
             use wgpu::VertexStepMode::{Instance as AnInstance, Vertex as AVertex};

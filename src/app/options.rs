@@ -4,10 +4,11 @@
 use crate::gpu;
 
 /// The options there are: those that are followed by a value, and those that are not.
-const VALUED: [&str; 45] = [
+const VALUED: [&str; 49] = [
     "--cam", "--sun", "--hour", "--month", "--weather", "--temp", "--mist", "--fog", "--rays", "--scene", "--rings", "--change-rings", "--forest", "--spacing", "--cache", "--parked",
     "--screenshot", "--width", "--height", "--frames", "--kept", "--every", "--then", "--clicks", "--loading", "--page", "--run", "--metres", "--brush", "--save", "--world", "--arch", "--plant",
-    "--texture", "--tree", "--orbit", "--look", "--moved", "--age", "--seed", "--snow", "--scroll", "--creep", "--shadows", "--without",
+    "--texture", "--tree", "--orbit", "--look", "--moved", "--age", "--seed", "--snow", "--scroll", "--creep", "--shadows", "--without", "--wonder",
+    "--worlds", "--new-world", "--menu",
 ];
 const PLAIN: [&str; 12] = ["--voxels", "--steps", "--no-taa", "--fixed-exposure", "--no-occlusion", "--overlay", "--ui", "--back", "--fly", "--dig", "--build", "--edit-world"];
 

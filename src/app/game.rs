@@ -5,6 +5,7 @@ use crate::trees::forest::Forest;
 use crate::trees::felled;
 use crate::trees;
 use crate::world::edits::{self, Edit, Shape};
+use crate::world::atlas::{self, Atlas};
 use crate::world::ground;
 use crate::gpu::{self, Drawn, Renderer, View};
 use crate::ui::hud::{Clock, Screen};
@@ -101,6 +102,10 @@ pub struct Game {
     pub menu_scroll: usize,
     pub tree: (u32, f32),
     lines: Vec<String>,
+    /// (A generated world) which of its natural wonders was last flown to.
+    wonder: Option<usize>,
+    /// How long the threads had been at making land when the readout was last written, and at reading it (`atlas::spent`).
+    spent: [f64; 2],
     frames: u32,
     /// A frame's time, smoothed (ms).
     frame_ms: f32,
@@ -112,6 +117,9 @@ pub struct Game {
     /// The changes clicked while one before them is still to be shown (`click`).
     waiting: Vec<Edit>,
 }
+
+/// The readout is written again every so many frames.
+const READOUT_EACH: u32 = 8;
 
 /// How far a click reaches (cm).
 const REACH: f64 = 6000.0;
@@ -126,6 +134,19 @@ pub fn ground(x: f64, z: f64) -> f64 {
     terrain::height(x.floor() as i32, z.floor() as i32) as f64
 }
 
+/// Where the camera goes to see wonder `k` of a generated world, as `--cam` takes it: from the south, as far off as it is wide.
+pub fn over_wonder(atlas: &Atlas, k: usize) -> [f64; 5] {
+    let wonder = &atlas.about.wonders[k];
+    // (The radius of a disc of that area, m.)
+    let wide = (wonder.area * 1e6 / std::f64::consts::PI).sqrt().max(1500.0);
+    let at = atlas.place(wonder.at) / 100.0;
+    let (off, up) = (1.6 * wide, 0.6 * wide);
+    // (Over the wonder's own ground, not over what it is seen from.)
+    let above = |z: f64| ground(at.x * 100.0, at.z * 100.0) / 100.0 + up - ground(at.x * 100.0, z * 100.0) / 100.0;
+    let z = at.z + off;
+    [at.x, above(z).max(50.0), z, std::f64::consts::PI, -(up / off).atan()]
+}
+
 impl Game {
     /// With the eye at x and z (metres) and `above` metres over the
     /// ground. Only the first `loaded` rings are loaded.
@@ -133,7 +154,7 @@ impl Game {
     pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), loaded: usize, cache: (usize, u64)) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
         let eye = DVec3::new(x, ground(x, z) + above * 100.0, z);
-        Game { making: None, forest: None, title: Title::new(), wished: None, coming: None, bare: true, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, walker: Walker::default(), voxels: false, steps: false, shadows: gpu::SHADOWS_AT_FIRST, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels())), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), frames: 0, frame_ms: 0.0, drawn: Drawn::default(), falls: Default::default(), cut_trees: Default::default(), waiting: Vec::new() }
+        Game { making: None, forest: None, title: Title::new(), wished: None, coming: None, bare: true, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, walker: Walker::default(), voxels: false, steps: false, shadows: gpu::SHADOWS_AT_FIRST, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels())), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), wonder: None, spent: [0.0; 2], frames: 0, frame_ms: 0.0, drawn: Drawn::default(), falls: Default::default(), cut_trees: Default::default(), waiting: Vec::new() }
     }
 
     /// Takes the land's trees from what was baked of them, in the
@@ -189,6 +210,10 @@ impl Game {
     /// meanwhile. (Made at once, each had the chunks they share made
     /// anew: clicked faster than those come, none was ever shown.)
     pub fn click(&mut self, build: bool) -> bool {
+        // (A generated world is not dug yet.)
+        if atlas::there().is_some() {
+            return false;
+        }
         let Some((hit, facing)) = self.aimed() else { return false };
         let edit = if build {
             let half = self.brush.round();
@@ -406,6 +431,17 @@ impl Game {
         now
     }
 
+    /// (A generated world) flies to its next natural wonder, or to the one before.
+    pub fn next_wonder(&mut self, back: bool) {
+        let Some((atlas, count)) = atlas::there().map(|atlas| (atlas, atlas.about.wonders.len())).filter(|(_, count)| *count > 0) else { return };
+        let next = self.wonder.map_or(0, |k| (k + if back { count - 1 } else { 1 }) % count);
+        let [x, above, z, yaw, pitch] = over_wonder(atlas, next);
+        self.wonder = Some(next);
+        self.eye = DVec3::new(x * 100.0, ground(x * 100.0, z * 100.0) + above * 100.0, z * 100.0);
+        (self.yaw, self.pitch) = (yaw as f32, pitch as f32);
+        self.set_walk(false);
+    }
+
     /// The wheel: a larger brush, or a smaller.
     pub fn resize_brush(&mut self, larger: bool) {
         self.brush = (self.brush * if larger { 1.25 } else { 0.8 }).clamp(BRUSH.0, BRUSH.1);
@@ -583,9 +619,14 @@ impl Game {
     /// What the readout says.
     fn write_readout(&mut self, r: &Renderer) {
         let (_, chunks, _, bytes) = self.streamer.loaded();
+        let now = atlas::spent();
+        let land: [f64; 2] = std::array::from_fn(|k| (now[k] - self.spent[k]) / READOUT_EACH as f64);
+        self.spent = now;
         self.lines = vec![
             format!("FPS {:.0} / {:.1} MS", 1000.0 / self.frame_ms.max(0.01), self.frame_ms),
             r.pass_ms().map_or("NO GPU PASS TIMERS".into(), |ms| format!("MESH {:.1} LIGHT {:.1}", ms[0], ms[1])),
+            // The threads' time, all of them together, for a frame: making the land, and of that reading it from the disk.
+            format!("LAND {:.1} READ {:.1}", land[0], land[1]),
             format!("TRIS {:.2}M IN {}", self.drawn.triangles as f64 / 1e6, self.drawn.chunks),
             format!("{chunks} CHUNKS {:.0}MB", bytes as f64 / 1e6),
             format!("WAITING {} {}", self.streamer.outstanding(), if self.walk { "WALK" } else { "FLY" }),
@@ -596,7 +637,12 @@ impl Game {
             self.hour.map_or(format!("SUN {:.2} {:.2}", self.sun.0, self.sun.1), |hour| format!("HOUR {hour:.2} M {:.2}", self.month)),
             // How many chunks wide the rings are, as --rings takes them.
             format!("RINGS {}", rings::told(" ")),
-            format!("BRUSH {:.0}CM", self.brush),
+            // The wonder last flown to; where there is digging, the brush.
+            match (atlas::there(), self.wonder) {
+                (None, _) => format!("BRUSH {:.0}CM", self.brush),
+                (Some(atlas), Some(k)) => atlas.about.wonders[k].name.to_uppercase(),
+                _ => "N NEXT WONDER".into(),
+            },
         ];
     }
 
@@ -640,7 +686,7 @@ impl Game {
             self.kept = 0.0;
             store::keep_player(self.player());
         }
-        if self.readout && self.frames % 8 == 1 {
+        if self.readout && self.frames % READOUT_EACH == 1 {
             self.write_readout(r);
         }
         let (forward, _, up) = self.basis();
@@ -680,7 +726,7 @@ impl Game {
             }
             (on.marks, on.glyphs)
         };
-        let screen = Screen { crosshair: playing && self.crosshair, clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp - weather::LAPSE * above_lake, word: wx[6][1] as u32 }), menu: self.viewer.filter(|_| playing).map(|line| (line, self.menu_scroll)), marks, loading, readout: self.readout.then_some(&self.lines[..]) };
+        let screen = Screen { crosshair: playing && self.crosshair, clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp - weather::lapse() * above_lake, word: wx[6][1] as u32 }), menu: self.viewer.filter(|_| playing).map(|line| (line, self.menu_scroll)), marks, loading, readout: self.readout.then_some(&self.lines[..]) };
         if let Some(forest) = &mut self.forest {
             // (In the frame in which the land shows them.)
             if !handed.is_empty() {

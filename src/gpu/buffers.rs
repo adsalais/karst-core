@@ -69,6 +69,11 @@ pub(super) fn world(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, globa
     device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("globals"), layout, entries: &entries })
 }
 
+/// Two pictures of whole numbers, one over the other.
+pub(super) fn whole_numbers(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Uint, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None }
+}
+
 /// A texture a fragment shader reads pixel by pixel.
 pub(super) fn read_texture(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None }
@@ -82,4 +87,20 @@ pub(super) fn read_layers(binding: u32) -> wgpu::BindGroupLayoutEntry {
 /// One of the fine-detail textures (`detail_textures.rs`), read between its numbers.
 pub(super) fn detail_texture(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D3, multisampled: false }, count: None }
+}
+
+/// A generated world's biomes on the graphics card, whole: 18 MB for a map of 755 by 1258 km. One texel where there is no such world.
+pub(super) fn biome_map(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Texture {
+    let atlas = crate::world::atlas::there();
+    let (wide, high) = atlas.map_or((1, 1), |atlas| (atlas.about.size[0] as u32, atlas.about.size[1] as u32));
+    let map = layered(device, "biomes", wgpu::TextureFormat::R8Uint, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, wide, high, 2);
+    for (layer, cells) in (0..).zip(atlas.iter().flat_map(|atlas| atlas.biomes())) {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &map, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: 0, z: layer }, aspect: wgpu::TextureAspect::All },
+            &cells,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(wide), rows_per_image: Some(high) },
+            wgpu::Extent3d { width: wide, height: high, depth_or_array_layers: 1 },
+        );
+    }
+    map
 }

@@ -82,7 +82,7 @@ fn timestamps<'a>(timer: &'a Option<Timer>, begins: Option<u32>, ends: Option<u3
 }
 
 /// A pass that draws over the whole of `views` (one triangle: the caller sets what it reads and draws it).
-fn over<'a>(encoder: &'a mut wgpu::CommandEncoder, label: &str, views: &[&wgpu::TextureView], timer: &Option<Timer>, begins: Option<u32>, ends: Option<u32>) -> wgpu::RenderPass<'a> {
+pub(super) fn over<'a>(encoder: &'a mut wgpu::CommandEncoder, label: &str, views: &[&wgpu::TextureView], timer: &Option<Timer>, begins: Option<u32>, ends: Option<u32>) -> wgpu::RenderPass<'a> {
     let attachments: Vec<_> = views.iter().map(|&view| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })).collect();
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some(label), color_attachments: &attachments, depth_stencil_attachment: None, timestamp_writes: timestamps(timer, begins, ends), occlusion_query_set: None, multiview_mask: None })
 }
@@ -130,7 +130,7 @@ impl Renderer {
         // (Before anything is said of this frame: where the window gives
         // no picture to draw in, nothing is drawn, and the next frame
         // must not be blended from a view that never was.)
-        let Ok(frame) = self.window_frame() else { return Drawn::default() };
+        let Ok(frame) = self.target.next(&self.device) else { return Drawn::default() };
         // (Not while the world loads: the picture then changes under a
         // camera that stands, and what was kept of it stayed for seconds.)
         let blended = view.taa && !view.voxels && !view.steps && screen.loading.as_ref().is_none_or(|l| l.ready);
@@ -141,16 +141,8 @@ impl Renderer {
         let (seen, late, drawn) = self.chunks_seen(view, draws);
         let (chunks, late_chunks) = self.tell_chunks(&seen, &late);
 
-        let encode = match &self.target {
-            Target::Window { config, .. } => config.format.remove_srgb_suffix() == config.format,
-            Target::Picture(_) => false,
-        };
-        self.queue.write_buffer(&self.hud, 0, bytemuck::bytes_of(&Hud::new([self.width, self.height], encode, screen)));
-        let shown = match (&self.target, &frame) {
-            (Target::Picture(picture), _) => picture.create_view(&Default::default()),
-            (_, Some(frame)) => frame.texture.create_view(&Default::default()),
-            _ => unreachable!("a window's frame was taken above"),
-        };
+        self.queue.write_buffer(&self.hud, 0, bytemuck::bytes_of(&Hud::new([self.width, self.height], self.target.takes_encoded(), screen)));
+        let shown = self.target.shown(&frame);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if !view.voxels {
             // (The trees hidden behind what the last frame saw are left out, then tested again against this one's: `Chooser::encode_late`.)
@@ -191,21 +183,6 @@ impl Renderer {
             self.queue.present(frame);
         }
         drawn
-    }
-
-    /// The window's next picture to draw in, or none where it draws in one of its own. An error: the window has none to give.
-    fn window_frame(&self) -> Result<Option<wgpu::SurfaceTexture>, ()> {
-        match &self.target {
-            Target::Picture(_) => Ok(None),
-            Target::Window { surface, config } => match surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Ok(Some(frame)),
-                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                    surface.configure(&self.device, config);
-                    Err(())
-                }
-                _ => Err(()),
-            },
-        }
     }
 
     /// How many times wider than high the picture is.

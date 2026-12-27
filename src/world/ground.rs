@@ -70,7 +70,7 @@
 //! at a map's edge count for nothing in the picture, so one that is a
 //! frame late does not show.
 
-use crate::world::terrain;
+use crate::world::{atlas, terrain};
 use glam::{DVec3, IVec2};
 use std::sync::mpsc;
 
@@ -229,7 +229,10 @@ fn into_rock(level: u32, from: IVec2, size: IVec2) -> Vec<u8> {
     let apart = (span / 2).max(1);
     let start = (from - apart) * cell + (cell - across) / 2;
     let (wide, high) = (size.x + 2 * apart + span, size.y + 2 * apart + span);
-    let heights: Vec<f32> = (0..wide * high).map(|i| terrain::wide_height(start.x + i % wide * cell, start.y + i / wide * cell)).collect();
+    let heights: Vec<f32> = match atlas::there() {
+        Some(atlas) => atlas::timed(|| atlas.surface((start.x, start.y), cell, wide as usize, high as usize)).iter().map(|s| s.height).collect(),
+        None => (0..wide * high).map(|i| terrain::wide_height(start.x + i % wide * cell, start.y + i / wide * cell)).collect(),
+    };
     let side = across as f32;
     let fw = size.x + 2 * apart;
     let level: Vec<f32> = (0..fw * (size.y + 2 * apart))

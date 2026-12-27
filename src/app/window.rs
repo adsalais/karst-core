@@ -2,10 +2,13 @@
 
 use crate::app::Start;
 use crate::app::game::Game;
+use crate::app::menu::Menu;
 use crate::gpu::Renderer;
+use crate::gpu::canvas::Canvas;
 use crate::ui::title;
 use glam::Vec3;
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 use winit::application::ApplicationHandler;
@@ -74,6 +77,7 @@ impl Play {
             KeyCode::KeyY => self.game.weather.manual = None,
             KeyCode::F1 => self.game.readout = !self.game.readout,
             KeyCode::Tab | KeyCode::Escape => self.set_grab(false),
+            KeyCode::KeyN => self.game.next_wonder(self.keys.contains(&KeyCode::ShiftLeft)),
             KeyCode::KeyF => self.game.set_walk(!self.game.walk),
             _ => {}
         }
@@ -110,22 +114,21 @@ impl Play {
 }
 
 impl Play {
-    /// Opens the window.
-    fn open(el: &ActiveEventLoop, start: &Start) -> Play {
-        let attrs = Window::default_attributes().with_title("karst-core").with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
-        let window = Arc::new(el.create_window(attrs).expect("create window"));
+    /// Begins the game in `window`.
+    fn open(el: &ActiveEventLoop, window: Arc<Window>, start: &Start) -> Play {
         let size = window.inner_size();
         let mut game = start.game();
         (game.readout, game.crosshair, game.clock, game.sliders) = (true, true, true, true);
-        // (On foot, unless the game gone on with was left flying.)
-        if !game.title.saved {
+        // (On foot, unless the game gone on with was left flying. A generated world is first seen from the air.)
+        if !game.title.saved && crate::world::atlas::there().is_none() {
             game.set_walk(true);
         }
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())));
-        let mut renderer = Renderer::new(instance, Some(window.clone()), size.width.max(1), size.height.max(1), start.without);
+        // (Which world and whether to go on with it has been asked already: menu.rs.)
+        game.title.going_in = crate::world::atlas::there().is_some();
+        let mut renderer = Renderer::new(instance(el), Some(window.clone()), size.width.max(1), size.height.max(1), start.without);
         start.settings(&mut game, &mut renderer);
         game.take_trees();
-        println!("{}", title::KEYS.join("\n").to_lowercase());
+        println!("{}", title::keys().join("\n").to_lowercase());
         Play { game, window, renderer, keys: HashSet::new(), grabbed: false, raw_motion: false, last_cursor: None, drag: None, last_frame: Instant::now() }
     }
 
@@ -219,40 +222,137 @@ impl Play {
     }
 }
 
+/// The menu of worlds in the window, before there is a game (menu.rs).
+struct Choosing {
+    menu: Menu,
+    /// (Before the window: it draws in it.)
+    canvas: Canvas,
+    window: Arc<Window>,
+    cursor: (f64, f64),
+}
+
+impl Choosing {
+    /// The folder of a world, once one is to be played in.
+    fn event(&mut self, el: &ActiveEventLoop, event: WindowEvent) -> Option<PathBuf> {
+        let size = self.canvas.size;
+        match event {
+            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::Resized(size) => self.canvas.resize((size.width, size.height)),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                if let Some(text) = &event.text {
+                    self.menu.typed(text);
+                }
+                if let PhysicalKey::Code(code) = event.physical_key {
+                    return self.menu.key(code);
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = (position.x, position.y);
+                self.menu.point(size, self.cursor);
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => return self.menu.click(size, self.cursor),
+            WindowEvent::RedrawRequested => {
+                let made = self.menu.step();
+                self.menu.draw(&mut self.canvas, made.is_some());
+                return made;
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+/// What the window shows.
+enum Stage {
+    /// Nothing yet: it is not open.
+    Shut,
+    Choosing(Box<Choosing>),
+    Playing(Box<Play>),
+}
+
+/// How the game starts in the world of a folder.
+type Starting = Box<dyn Fn(PathBuf) -> Start>;
+
 struct App {
-    start: Start,
-    play: Option<Play>,
+    /// How the game starts, or the menu that asks in which world and what it then starts as.
+    first: Option<Result<Start, (Menu, Starting)>>,
+    starting: Option<Starting>,
+    stage: Stage,
+}
+
+impl App {
+    /// From the menu into the game, in the world of `folder`.
+    fn play(&mut self, el: &ActiveEventLoop, folder: PathBuf) {
+        let Stage::Choosing(mut choosing) = std::mem::replace(&mut self.stage, Stage::Shut) else { return };
+        // (Opening it takes a second or two: the window says so meanwhile.)
+        choosing.menu.draw(&mut choosing.canvas, true);
+        let window = choosing.window.clone();
+        // (The canvas lets go of the window before the renderer takes it.)
+        drop(choosing);
+        let start = self.starting.as_ref().expect("said with the menu")(folder);
+        self.stage = Stage::Playing(Box::new(Play::open(el, window, &start)));
+    }
+}
+
+fn instance(el: &ActiveEventLoop) -> wgpu::Instance {
+    wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())))
 }
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.play.is_none() {
-            self.play = Some(Play::open(el, &self.start));
-        }
+        let Some(first) = self.first.take() else { return };
+        let attrs = Window::default_attributes().with_title("karst-core").with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
+        let window = Arc::new(el.create_window(attrs).expect("create window"));
+        self.stage = match first {
+            Ok(start) => Stage::Playing(Box::new(Play::open(el, window, &start))),
+            Err((menu, starting)) => {
+                self.starting = Some(starting);
+                let size = window.inner_size();
+                let canvas = Canvas::new(instance(el), Some(window.clone()), (size.width, size.height));
+                Stage::Choosing(Box::new(Choosing { menu, canvas, window, cursor: (-1.0, -1.0) }))
+            }
+        };
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        if let Some(play) = &mut self.play {
-            play.window_event(el, event);
+        match &mut self.stage {
+            Stage::Shut => {}
+            Stage::Playing(play) => play.window_event(el, event),
+            Stage::Choosing(choosing) => {
+                if let Some(folder) = choosing.event(el, event) {
+                    self.play(el, folder);
+                }
+            }
         }
     }
 
     fn device_event(&mut self, _el: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
-        if let (Some(play), DeviceEvent::MouseMotion { delta }) = (&mut self.play, event) {
+        if let (Stage::Playing(play), DeviceEvent::MouseMotion { delta }) = (&mut self.stage, event) {
             play.mouse_moved(delta.0, delta.1);
         }
     }
 
     fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
-        if let Some(play) = &self.play {
-            play.window.request_redraw();
+        match &self.stage {
+            Stage::Shut => {}
+            Stage::Playing(play) => play.window.request_redraw(),
+            Stage::Choosing(choosing) => choosing.window.request_redraw(),
         }
     }
 }
 
 /// Opens the window and runs until it is closed.
 pub fn run(start: Start) {
+    begin(Ok(start));
+}
+
+/// The same, with the menu that asks for a world first: `starting` then says how the game starts in it.
+pub fn run_menu(menu: Menu, starting: Starting) {
+    begin(Err((menu, starting)));
+}
+
+fn begin(first: Result<Start, (Menu, Starting)>) {
     let event_loop = EventLoop::new().expect("event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
-    event_loop.run_app(&mut App { start, play: None }).expect("run");
+    event_loop.run_app(&mut App { first: Some(first), starting: None, stage: Stage::Shut }).expect("run");
 }
