@@ -726,7 +726,7 @@ impl Game {
             }
             (on.marks, on.glyphs)
         };
-        let screen = Screen { crosshair: playing && self.crosshair, clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp - weather::LAPSE * above_lake, word: wx[6][1] as u32 }), menu: self.viewer.filter(|_| playing).map(|line| (line, self.menu_scroll)), marks, loading, readout: self.readout.then_some(&self.lines[..]) };
+        let screen = Screen { crosshair: playing && self.crosshair, clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp - weather::lapse() * above_lake, word: wx[6][1] as u32 }), menu: self.viewer.filter(|_| playing).map(|line| (line, self.menu_scroll)), marks, loading, readout: self.readout.then_some(&self.lines[..]) };
         if let Some(forest) = &mut self.forest {
             // (In the frame in which the land shows them.)
             if !handed.is_empty() {

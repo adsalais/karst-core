@@ -27,6 +27,14 @@ pub const KEYS: [&str; 7] = [
     "FLYING         SPACE / C  UP / DOWN    CTRL  100 TIMES FASTER",
 ];
 
+/// That line of them in a generated world, where nothing is dug or built yet (atlas.rs).
+const WONDERS: &str = "N              FLY TO THE NEXT NATURAL WONDER     SHIFT  THE ONE BEFORE";
+
+pub fn keys() -> [&'static str; 7] {
+    let generated = crate::world::atlas::there().is_some();
+    KEYS.map(|keys| if generated && keys.starts_with("MOUSE TAKEN") { WONDERS } else { keys })
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Page {
     Start,
@@ -215,8 +223,31 @@ impl Sheet {
 
     /// A bar that goes so far each way from the middle line, `done` of it (0 to 1) lit.
     fn bar(&mut self, half: i32, y: i32, done: f32) {
-        self.put(FILL, 0.22, (-half, y), (half, y + 2));
-        self.put(FILL, 1.0, (-half, y), ((done.clamp(0.0, 1.0) * 2.0 * half as f32) as i32 - half, y + 2));
+        self.bar_at((-half, y), half, done);
+    }
+
+    /// The same, from (x, y) on.
+    pub fn bar_at(&mut self, (x, y): (i32, i32), half: i32, done: f32) {
+        self.put(FILL, 0.22, (x, y), (x + 2 * half, y + 2));
+        self.put(FILL, 1.0, (x, y), (x + (done.clamp(0.0, 1.0) * 2.0 * half as f32) as i32, y + 2));
+    }
+
+    /// A button from (x, y) to (x, y).
+    pub fn button(&mut self, from: (i32, i32), to: (i32, i32), chosen: bool, says: &str) {
+        self.put(SHADE, 0.45, from, to);
+        if chosen {
+            self.put(FILL, 0.22, from, to);
+        }
+        self.put(FRAME, if chosen { 1.0 } else { 0.3 }, from, to);
+        self.centred(2, if chosen { 1.0 } else { 0.75 }, ((from.0 + to.0) / 2, from.1 + 6), says);
+    }
+
+    /// The program's name, its middle and its top at (x, y).
+    pub fn name(&mut self, at: (i32, i32)) {
+        let first = self.glyphs.len();
+        self.centred(6, 1.0, at, NAME);
+        // (Its K a wider one: so large, the font's could be read as an H.)
+        self.glyphs[first] = crate::ui::hud::BIG_K;
     }
 
     /// A rectangle: from (x, y) to (x, y), in dots.
@@ -247,9 +278,7 @@ pub fn wide(size: i32, says: &str) -> i32 {
 pub fn marks(size: (u32, u32), title: &Title, loading: &Loading, along: &dyn Fn(Slider) -> f32) -> Marks {
     let top = top(size);
     let mut on = Sheet::new(size, loading.veil);
-    on.centred(6, 1.0, (0, top), NAME);
-    // (Its K a wider one: so large, the font's could be read as an H.)
-    on.glyphs[0] = crate::ui::hud::BIG_K;
+    on.name((0, top));
     match title.page {
         Page::Start => {}
         Page::Erase => {
@@ -261,12 +290,7 @@ pub fn marks(size: (u32, u32), title: &Title, loading: &Loading, along: &dyn Fn(
     for (k, button) in title.buttons().iter().enumerate() {
         let (half, from, to) = title.place(size, k);
         let chosen = title.sliders().len() + k == title.chosen;
-        on.put(SHADE, 0.45, (-half, from), (half, to));
-        if chosen {
-            on.put(FILL, 0.22, (-half, from), (half, to));
-        }
-        on.put(FRAME, if chosen { 1.0 } else { 0.3 }, (-half, from), (half, to));
-        on.centred(2, if chosen { 1.0 } else { 0.75 }, (0, from + 6), button.says());
+        on.button((-half, from), (half, to), chosen, button.says());
     }
     if !loading.ready {
         let y = size.1 as i32 / on.dot * 8 / 9;
@@ -305,7 +329,7 @@ fn settings(on: &mut Sheet, size: (u32, u32), title: &Title, along: &dyn Fn(Slid
         on.centred(1, 0.6, (0, y + TRACK.1 + sliders::WORDS + 10), cost);
     }
     on.put(FILL, 0.3, (left, under - 1), (-left, under));
-    for (k, keys) in KEYS.iter().enumerate() {
+    for (k, keys) in keys().iter().enumerate() {
         on.text(1, 0.8, (left, under + UNDER.0 + 8 * k as i32), keys);
     }
 }
@@ -371,7 +395,7 @@ mod tests {
     #[test]
     fn all_that_is_written_is_in_the_font() {
         let buttons = [Button::Continue, Button::New, Button::Settings, Button::Keep, Button::Erase, Button::Back].map(Button::says);
-        for says in KEYS.iter().chain(&COSTS).chain(&SHADOW_COSTS).chain(&buttons).chain(&[NAME, ONCE]) {
+        for says in KEYS.iter().chain(&COSTS).chain(&SHADOW_COSTS).chain(&buttons).chain(&[NAME, ONCE, WONDERS]) {
             assert!(says.chars().all(|ch| ch == ' ' || glyph(ch) != glyph(' ')), "{says}");
         }
     }

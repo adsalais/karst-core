@@ -61,7 +61,13 @@
 //!                              world by hand, shapes kept as octrees and changes. karst-core/world in the
 //!                              user's data folder if not said. One game at a time has it open
 //!                              (karst-world: the generated world to play in, as world-builder's `bake`
-//!                              makes it. It is only read. World 42, beside this folder, if not said)
+//!                              makes it. It is only read. In a window the menu asks which one if not
+//!                              said; a picture is of world 42, beside this folder)
+//!   --new-world SEED           (karst-world) the world of that seed, made first if it is not there yet (6 minutes)
+//!   --worlds DIR               (karst-world) where the player's generated worlds are: karst-core/worlds in the
+//!                              user's data folder if not said
+//!   --menu PAGE                (karst-world) with --screenshot: the menu of worlds, at worlds; at new,SEED with the
+//!                              map of that world; at map,SEED while that is drawn; at making,SEED after 20 s
 //!   --wonder N                 (karst-world) starts over that natural wonder, by its number in the list
 //!                              printed at the start
 //!   --edit-world               what is dug and built now is the world's, kept there, not the player's

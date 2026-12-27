@@ -100,7 +100,7 @@ pub fn numbers(lacks: wgpu::Features) -> String {
         ("BIAS_FAR: f32", format!("{:?}", 2.0 * crate::gpu::mesh::TOLERANCE_FAR + 0.05)),
         ("UNIT: f32", format!("{}.0", crate::world::octree::UNIT)),
         ("PLANE_REACH: f32", format!("{:?}", crate::world::octree::PLANE_REACH)),
-        ("LAPSE: f32", format!("{:?}", crate::sky::weather::LAPSE)),
+        ("LAPSE: f32", format!("{:?}", crate::sky::weather::lapse())),
         ("BAND_CM: f32", format!("{:?}", crate::sky::weather::BAND_CM)),
         ("AXIS_STEPS: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::AXIS_STEPS.0, crate::trees::AXIS_STEPS.1)),
         ("AXIS_IN_PLACE: f32", "512.0".to_string()),
@@ -239,6 +239,21 @@ fn each_of(size: usize, step_mode: wgpu::VertexStepMode, attributes: &[wgpu::Ver
     Some(VertexBufferLayout { array_stride: size as u64, step_mode, attributes })
 }
 
+/// The one that shows a picture with what is written over it.
+pub fn blit(device: &wgpu::Device, format: TextureFormat) -> RenderPipeline {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("blit"), source: wgpu::ShaderSource::Wgsl((hud::wgsl() + include_str!("../shaders/blit.wgsl")).into()) });
+    over(device, "blit", &module, ("vs", "fs"), None, &[format.into()])
+}
+
+/// What it is given: `hud`, and the picture.
+pub fn blit_given(device: &wgpu::Device, blit: &RenderPipeline, hud: &wgpu::Buffer, shown: &wgpu::TextureView) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("blit"),
+        layout: &blit.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: hud.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(shown) }],
+    })
+}
+
 impl Pipelines {
     /// `layout`: of what every pass that draws the world is given (`octrees`). `told`: `numbers`. `format`: the window's or the picture's.
     /// `pulled`: the layout the trees are read by where the card lacks the first of an indirect draw's instances.
@@ -278,10 +293,7 @@ impl Pipelines {
                 let module = shader("fall", include_str!("../shaders/fall.wgsl"));
                 at_once([("fall: the picture", ("vs_picture", "fs_picture"), None), ("fall", ("vs", "fs"), Some(wgpu::BlendState::ALPHA_BLENDING))], |(label, entries, blend)| over(device, label, &module, entries, Some(&fall_given), &[wgpu::ColorTargetState { format: KEPT, blend, write_mask: wgpu::ColorWrites::ALL }]))
             });
-            let blit = threads.spawn(|| {
-                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("blit"), source: wgpu::ShaderSource::Wgsl((hud::wgsl() + include_str!("../shaders/blit.wgsl")).into()) });
-                over(device, "blit", &module, ("vs", "fs"), None, &[format.into()])
-            });
+            let blit = threads.spawn(|| blit(device, format));
             let occlusion = threads.spawn(|| crate::gpu::occlusion::pipelines(device));
 
             use wgpu::VertexStepMode::{Instance as AnInstance, Vertex as AVertex};

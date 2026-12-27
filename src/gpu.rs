@@ -7,6 +7,7 @@
 //! pass shows the result, in the window or in a picture, with what is
 //! written over it.
 
+pub mod canvas;
 pub mod cloud_noise;
 pub mod detail_textures;
 pub mod mesh;
@@ -18,6 +19,7 @@ mod buffers;
 mod frame;
 mod pieces;
 mod pipelines;
+mod target;
 mod targets;
 mod told;
 mod uploads;
@@ -27,6 +29,7 @@ use frame::*;
 pub use pieces::*;
 use pipelines::Pipelines;
 pub use pipelines::at_once;
+use target::*;
 use targets::*;
 pub use told::*;
 pub use uploads::*;
@@ -205,14 +208,7 @@ impl Renderer {
     /// of `width` by `height` (`read_image`).
     /// `without`: what of `DRAW_FEATURES` not to use, as on a card that lacks it.
     pub fn new(instance: wgpu::Instance, window: Option<Arc<Window>>, width: u32, height: u32, without: wgpu::Features) -> Renderer {
-        let surface = window.map(|w| instance.create_surface(w).expect("create surface"));
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: surface.as_ref(),
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }))
-        .expect("no suitable graphics card");
+        let (adapter, surface) = graphics_card(&instance, window);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("device"), required_limits: adapter.limits(), required_features: adapter.features() & ((wgpu::Features::TIMESTAMP_QUERY | DRAW_FEATURES) - without), ..Default::default() })).expect("request device");
         let lacks = DRAW_FEATURES - device.features();
         if !lacks.is_empty() {
@@ -220,31 +216,8 @@ impl Renderer {
             println!("drawn without {}, as the graphics card has them not", names.join(" and "));
         }
 
-        let target = match surface {
-            Some(surface) => {
-                let caps = surface.get_capabilities(&adapter);
-                // (One that takes colours as the shader works them out, and stores them as the screen wants them.)
-                let format = caps.formats.iter().copied().find(|f| f.remove_srgb_suffix() != *f).unwrap_or(caps.formats[0]);
-                let config = wgpu::SurfaceConfiguration {
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    format,
-                    width,
-                    height,
-                    present_mode: wgpu::PresentMode::AutoVsync,
-                    alpha_mode: caps.alpha_modes[0],
-                    view_formats: vec![],
-                    desired_maximum_frame_latency: 2,
-                    color_space: wgpu::SurfaceColorSpace::Auto,
-                };
-                surface.configure(&device, &config);
-                Target::Window { surface, config }
-            }
-            None => Target::Picture(texture(&device, "picture", wgpu::TextureFormat::Rgba8UnormSrgb, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, width, height)),
-        };
-        let format = match &target {
-            Target::Window { config, .. } => config.format,
-            Target::Picture(picture) => picture.format(),
-        };
+        let target = Target::new(&adapter, &device, surface, width, height);
+        let format = target.format();
 
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("globals"),
@@ -318,12 +291,9 @@ impl Renderer {
 
     /// The window has changed size.
     pub fn resize(&mut self, width: u32, height: u32) {
-        let Target::Window { surface, config } = &mut self.target else { return };
-        if width == 0 || height == 0 {
+        if !self.target.resize(&self.device, width, height) {
             return;
         }
-        (config.width, config.height) = (width, height);
-        surface.configure(&self.device, config);
         (self.width, self.height) = (width, height);
         self.target_anew();
     }
@@ -343,27 +313,7 @@ impl Renderer {
 
     /// The picture last drawn, as rows of red, green and blue bytes.
     pub fn read_image(&self) -> Vec<u8> {
-        let Target::Picture(picture) = &self.target else { panic!("only a picture can be read back") };
-        let (w, h) = (self.width, self.height);
-        let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let staging = buffer(&self.device, "readback", row as u64 * h as u64, wgpu::BufferUsages::MAP_READ);
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo { texture: picture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            wgpu::TexelCopyBufferInfo { buffer: &staging, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        );
-        self.queue.submit([encoder.finish()]);
-        staging.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
-        self.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
-        let data = staging.slice(..).get_mapped_range().expect("mapped range");
-        let mut out = Vec::with_capacity((w * h * 3) as usize);
-        for line in data.chunks_exact(row as usize) {
-            for px in line[..w as usize * 4].chunks_exact(4) {
-                out.extend_from_slice(&px[..3]);
-            }
-        }
-        out
+        self.target.read(&self.device, &self.queue)
     }
 }
 

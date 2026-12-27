@@ -15,6 +15,10 @@ measured, is in the commit messages. Keep it short.
   dug or built. world-builder, which must be beside this folder, makes the worlds and
   holds the store's crate. Shaders tell the two games apart by `GENERATED`: what one
   does not need goes behind it, or the other pays for it.
+- `src/app/menu.rs`: the menu of `karst-world`, before any world is open: it asks for
+  a world or a seed. `src/app/making.rs` has world-builder make one, as programs of
+  their own, and reads how far they are. They are looked for beside the game, then
+  in `../world-builder/target/release`: build them there first.
 - `src/trees/`: how trees grow, stand, are baked, are cut and fall.
 - `src/gpu/`: the graphics card: meshes, textures, what is hidden, the passes.
 - `src/shaders/`: the passes themselves.
@@ -131,8 +135,8 @@ meshes for the near levels and pictures for the far ones.
 
 ## Testing
 
-Run the program without a window, always, and look at the picture before
-believing a number:
+Never open a window on the user's screen. Look at the picture before believing a
+number. For the land, the light and timings, run the program without a window:
 
     cargo test --release
     target/release/karst-core --world DIR --screenshot FILE
@@ -144,10 +148,29 @@ believing a number:
 - "Octrees left out" must be 0 for a picture or a timing to count.
 - `target/release/karst-world --wonder N --screenshot FILE` shows a natural wonder of
   the trial world, `../world-builder/worlds/game-42`, and starts in 3 s.
+- `--menu worlds`, `new,SEED`, `map,SEED` or `making,SEED` with `--screenshot` shows
+  the menu. Give it a `--worlds DIR` of its own. `--new-world SEED` makes a whole
+  world, in 6 minutes.
 - The viewer (`target/release/karst-core-viewer --tree NAME` or
   `--texture NAME`) shows one tree or one ground, and starts in a second.
 - A change to how trees or chunks are drawn is also tried with
   `--without first-instance,draw-count`.
+
+What only a window does (the keys, the mouse, the menu, a change of size) is tested
+in one on a virtual screen, Xvfb:
+
+    xvfb-run -a -s "-screen 0 1280x720x24" ./script.sh
+
+The script starts the program in the background, drives it with `xdotool` and takes
+pictures with `import -window root FILE.png`:
+
+- `unset WAYLAND_DISPLAY` first, or the window opens on the user's screen.
+- No window manager gives the window the focus, and keys do not reach it without:
+  `xdotool windowfocus $(xdotool search --name karst-core | head -1)`.
+- Set `XDG_DATA_HOME` to a folder of its own: without `--screenshot` the program keeps
+  a save, and it would be the player's.
+- Do not take timings there: each frame is copied to the virtual screen.
+- Stop the program by its process id at the end.
 
 Comparing two builds:
 

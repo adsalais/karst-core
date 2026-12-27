@@ -27,6 +27,14 @@ pub fn picture(start: Start, args: &[String], file: &str) {
     shot.write("");
 }
 
+/// A picture of the menu of worlds.
+pub fn of_the_menu(args: &[String], folder: std::path::PathBuf, page: &str, file: &str) {
+    let size = (arg(args, "--width").unwrap_or(1280), arg(args, "--height").unwrap_or(720));
+    let image = super::menu::picture(folder, page, size).unwrap_or_else(|said| refuse(said));
+    write_png(file, size.0, size.1, &image);
+    println!("wrote {file}");
+}
+
 /// A picture being made.
 struct Shot<'a> {
     args: &'a [String],

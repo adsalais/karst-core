@@ -24,8 +24,10 @@
 
 use glam::{DVec2, DVec3, Vec3};
 
-/// Degrees lost per cm of height.
-pub const LAPSE: f32 = 0.0006;
+/// Degrees lost per cm of height: in a generated world, whose mountains are as high as real ones, the real rate.
+pub fn lapse() -> f32 {
+    if crate::world::atlas::there().is_some() { 0.00006 } else { 0.0006 }
+}
 /// The snow on the ground is kept for this many heights above the lake, this far apart (cm).
 pub const BANDS: usize = 16;
 pub const BAND_CM: f32 = 3000.0;
@@ -200,7 +202,7 @@ impl Weather {
         // freezing (or where it is freezing now, if the cold was asked for), ice likewise.
         let cold = Self::mean_temp(month).min(w.temp);
         for (i, s) in w.snow.iter_mut().enumerate() {
-            *s = Self::settled_snow(cold - LAPSE * BAND_CM * i as f32);
+            *s = Self::settled_snow(cold - lapse() * BAND_CM * i as f32);
         }
         w.ice = Self::settled_ice(cold);
         w.wet = if w.precip() > 0.0 { 1.0 } else { 0.0 };
@@ -307,7 +309,7 @@ impl Weather {
     }
     /// Is it snow that falls at this height above the lake (cm)?
     pub fn snowing_at(&self, above_lake: f32) -> bool {
-        self.temp - LAPSE * above_lake < 0.5
+        self.temp - lapse() * above_lake < 0.5
     }
     pub fn fog(&self) -> f32 {
         self.fog.max(self.mist * 0.5)
@@ -367,7 +369,7 @@ impl Weather {
         self.month = month;
         let worst = smoothstep(0.88, 0.97, self.now);
         for (i, s) in self.snow.iter_mut().enumerate() {
-            let t = self.temp - LAPSE * BAND_CM * i as f32;
+            let t = self.temp - lapse() * BAND_CM * i as f32;
             let as_snow = smoothstep(1.5, -0.5, t);
             // (Heavy snow lays 6 cm in a minute, a day of it half a metre; a
             // blizzard two and a half times that. It lies up to a metre deep.)
@@ -380,7 +382,7 @@ impl Weather {
             }
             // When the calendar is turned by hand the snow follows the
             // season at once: there is no time for it to fall or melt.
-            let settled = Self::settled_snow(Self::mean_temp(month) + self.temp_offset - LAPSE * BAND_CM * i as f32);
+            let settled = Self::settled_snow(Self::mean_temp(month) + self.temp_offset - lapse() * BAND_CM * i as f32);
             *s += (settled - *s) * (jump.abs() * 2.5).min(1.0);
             *s = s.clamp(0.0, MAX_SNOW_CM);
         }
@@ -466,7 +468,7 @@ impl Weather {
             snow[i / 4][i % 4] = *s;
         }
         let word = name(self.now, precip, self.snowing_at((cam.y - water) as f32), self.fog());
-        let blizzard = self.blizzard_at(self.temp - LAPSE * (cam.y - water) as f32);
+        let blizzard = self.blizzard_at(self.temp - lapse() * (cam.y - water) as f32);
         let word = NAMES.iter().position(|n| *n == word).unwrap_or(0) as f32;
         (
             [
