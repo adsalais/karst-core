@@ -18,9 +18,15 @@ measured, is in the commit messages. Keep it short.
   holds the store's crate. Shaders tell the two games apart by `GENERATED`: what one
   does not need goes behind it, or the other pays for it.
 - `src/world/detail.rs`: the relief of a generated world finer than its tiles (41 m):
-  gullies, ledges and mounds, by the kind of rock. Worked out from the place alone and
+  gullies, ledges, mounds, cracks, and outcrops where hills are steep, by the kind of rock. Worked out from the place alone and
   kept nowhere. No sine or other function of the system there: they differ between
   computers, and every player must get the same land. `--flat` leaves it out.
+  The outcrops are also in `Atlas::bare`, so the maps that colour rock have them; where cells
+  are too wide for them these hold `detail::outcrops`, which must stay their mean (a test).
+- `src/world/stones.rs`: the stones of a generated world, cut by planes. `rock_face` in
+  `materials.wgsl` gives each kind of rock its look. Balls pressed flat are not wanted as stones.
+  Stones obey gravity: they lie at the foot of steep bare faces (`Spot::foot`), the large ones
+  too, and none stay on steep ground: large blocks under 20 degrees, small stones under 33. Each rests on the lowest ground under it.
 - `src/app/menu.rs`: the menu of `karst-world`, before any world is open: it asks for
   a world or a seed. `src/app/making.rs` has world-builder make one, as programs of
   their own, and reads how far they are. They are looked for beside the game, then
@@ -148,6 +154,9 @@ number. For the land, the light and timings, run the program without a window:
 
     cargo test --release
     target/release/karst-core --world DIR --screenshot FILE
+
+Files of a trial (pictures, worlds, scripts, old builds) go to `target/trial`. Empty that
+folder once done with the trial: old worlds had filled it with gigabytes.
 
 - Give it a `--world DIR` of its own, the same from run to run: without, it
   opens the player's. A new one takes some 10 s and 717 MB for the trees.

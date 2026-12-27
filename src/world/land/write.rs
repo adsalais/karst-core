@@ -53,8 +53,13 @@ impl<'a> Writing<'a> {
             for y in lo.y as usize..=hi.y as usize {
                 for z in lo.z as usize..=hi.z as usize {
                     for x in lo.x as usize..=hi.x as usize {
+                        // (A point a cell or more under the ground is in it, stone or not.)
+                        let ground = from_ground(&column.ground[x + POINTS * z], y);
+                        if ground <= -s {
+                            continue;
+                        }
                         let d = b.distance(origin + Vec3::new(x as f32, y as f32, z as f32) * s);
-                        if d < from_ground(&column.ground[x + POINTS * z], y) && kept(d) <= lattice[at(x, y, z)] {
+                        if d < ground && kept(d) <= lattice[at(x, y, z)] {
                             lattice[at(x, y, z)] = kept(d);
                             made[at(x, y, z)] = (b.material, 0);
                         }

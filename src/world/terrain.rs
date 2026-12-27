@@ -268,13 +268,23 @@ pub fn exact(p: Vec3) -> Vec3 {
     Vec3::new((p.x * 64.0).round() / 64.0, p.y, (p.z * 64.0).round() / 64.0)
 }
 
-/// A boulder lying on the ground: an ellipsoid.
+/// What a boulder is like: `radii` is half its width each way, and of a stone the box it is in.
+// (A chunk has a few hundred at the most, and they are read in a row: no box for each.)
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Copy)]
+pub enum Shape {
+    Ball,
+    Box,
+    /// Of a generated world (stones.rs).
+    Stone(crate::world::stones::Stone),
+}
+
+/// A boulder lying on the ground.
 #[derive(Clone, Copy)]
 pub struct Boulder {
     pub centre: Vec3,
     pub radii: Vec3,
-    /// A box, not an ellipsoid: `radii` is half its width each way.
-    pub boxed: bool,
+    pub shape: Shape,
     /// What it is made of.
     pub material: u8,
 }
@@ -282,18 +292,23 @@ pub struct Boulder {
 impl Boulder {
     /// Roughly how far `p` is from its surface (cm), negative inside.
     pub fn distance(&self, p: Vec3) -> f32 {
-        if self.boxed {
-            let q = (p - self.centre).abs() - self.radii;
-            return q.max(Vec3::ZERO).length() + q.max_element().min(0.0);
+        match &self.shape {
+            Shape::Stone(stone) => stone.distance(p - self.centre),
+            Shape::Box => {
+                let q = (p - self.centre).abs() - self.radii;
+                q.max(Vec3::ZERO).length() + q.max_element().min(0.0)
+            }
+            Shape::Ball => {
+                let q = (p - self.centre) / self.radii;
+                (q.length() - 1.0) * self.radii.min_element()
+            }
         }
-        let q = (p - self.centre) / self.radii;
-        (q.length() - 1.0) * self.radii.min_element()
     }
 }
 
 /// The boulders that can reach into the box from (x0, z0) to (x1, z1), and
 /// are no smaller than `least` (a shape smaller than a cell is left out):
-/// the viewer's scene. The land has none of its own.
+/// the viewer's scene, or the stones of a generated world (stones.rs). The land that is worked out has none of its own.
 ///
 /// Their places are from `(x0, z0)`, not from the world's origin: see `land::Column`.
 pub fn boulders((x0, z0): (i32, i32), (x1, z1): (i32, i32), least: f32) -> Vec<Boulder> {
@@ -302,7 +317,10 @@ pub fn boulders((x0, z0): (i32, i32), (x1, z1): (i32, i32), least: f32) -> Vec<B
         let reaches = |b: &Boulder| b.radii.min_element() >= least && b.centre.x + b.radii.x >= x0 as f32 && b.centre.x - b.radii.x <= x1 as f32 && b.centre.z + b.radii.z >= z0 as f32 && b.centre.z - b.radii.z <= z1 as f32;
         return viewer_scene().into_iter().filter(reaches).map(from).collect();
     }
-    Vec::new()
+    match atlas::there().filter(|_| atlas::SMALL.load(std::sync::atomic::Ordering::Relaxed)) {
+        Some(atlas) => crate::world::stones::lying(atlas, (x0, z0), (x1, z1), least),
+        None => Vec::new(),
+    }
 }
 
 /// Whether the world is the viewer's scene (viewer.rs): no land,
@@ -321,14 +339,14 @@ pub const FLOOR: f32 = WATER + 500.0;
 /// tree far away, it breaks up and goes.)
 /// Under a tree there is the floor alone, twice as wide, and the tree's foliage.
 fn viewer_scene() -> Vec<Boulder> {
-    let floor = |half: f32| Boulder { centre: Vec3::new(0.0, FLOOR - 31.5, 0.0), radii: Vec3::new(half, 32.0, half), boxed: true, material: GRASS };
+    let floor = |half: f32| Boulder { centre: Vec3::new(0.0, FLOOR - 31.5, 0.0), radii: Vec3::new(half, 32.0, half), shape: Shape::Box, material: GRASS };
     if crate::trees::shown().is_some() {
         return vec![floor(640.5)];
     }
     vec![
         floor(320.5),
-        Boulder { centre: Vec3::new(-105.0, FLOOR + 70.0, 0.0), radii: Vec3::splat(75.0), boxed: false, material: ROCK },
-        Boulder { centre: Vec3::new(105.5, FLOOR + 55.5, 0.5), radii: Vec3::splat(60.0), boxed: true, material: ROCK },
+        Boulder { centre: Vec3::new(-105.0, FLOOR + 70.0, 0.0), radii: Vec3::splat(75.0), shape: Shape::Ball, material: ROCK },
+        Boulder { centre: Vec3::new(105.5, FLOOR + 55.5, 0.5), radii: Vec3::splat(60.0), shape: Shape::Box, material: ROCK },
     ]
 }
 
@@ -355,7 +373,7 @@ pub fn clutter((x0, z0): (i32, i32), (x1, z1): (i32, i32), least: f32) -> Vec<Bo
             let foot = Vec3::new((x - x0) as f32, height(x, z), (z - z0) as f32);
             let mut add = |centre: Vec3, radii: Vec3| {
                 if radii.min_element() >= least {
-                    out.push(Boulder { centre: foot + exact(centre - foot), radii, boxed: false, material: ROCK });
+                    out.push(Boulder { centre: foot + exact(centre - foot), radii, shape: Shape::Ball, material: ROCK });
                 }
             };
             let (tall, thick) = (400.0 + 500.0 * part(3), 12.0 + 23.0 * part(4));
