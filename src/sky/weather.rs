@@ -286,8 +286,10 @@ impl Weather {
     }
     /// How high their base is above the lake, and how thick the layer is, cm.
     fn base_and_depth(&self) -> (f32, f32) {
+        // (Over a generated world three times as high: 2300 m in fair weather, 700 in rain. Its mountains were hidden by them.)
+        let high = if crate::world::atlas::there().is_some() { 3.0 } else { 1.0 };
         (
-            table(self.now, &[(0.0, 78000.0), (0.35, 66000.0), (0.5, 52000.0), (0.65, 36000.0), (0.8, 24000.0), (1.0, 27000.0)]),
+            high * table(self.now, &[(0.0, 78000.0), (0.35, 66000.0), (0.5, 52000.0), (0.65, 36000.0), (0.8, 24000.0), (1.0, 27000.0)]),
             table(self.now, &[(0.0, 40000.0), (0.35, 70000.0), (0.5, 55000.0), (0.65, 45000.0), (0.8, 110000.0), (1.0, 420000.0)]),
         )
     }

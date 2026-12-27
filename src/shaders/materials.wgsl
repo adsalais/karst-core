@@ -346,7 +346,11 @@ fn ground_colour(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f
         fine = vnoise(base, local, 8) - 0.5;
     }
     let mid = vnoise(base, local, 64) - 0.5;
-    let big = vnoise(base, local, 512) - 0.5;
+    var big = vnoise(base, local, 512) - 0.5;
+    // (A generated world is seen from far: patches of 5 m as strong there as at one's feet made it look like a model of itself.)
+    if (GENERATED) {
+        big *= 1.0 - 0.8 * smoothstep(5000.0, 40000.0, far);
+    }
     if (m == GRASS) {
         // Grass: drift between a lush and a dry green.
         c = mix(c, season_grass(vec3<f32>(0.27, 0.32, 0.07)), clamp(0.15 + big * 2.2 + mid * 0.8, 0.0, 1.0) * 0.55);

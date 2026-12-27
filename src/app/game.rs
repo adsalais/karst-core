@@ -302,7 +302,11 @@ impl Game {
     /// game goes back to.
     pub fn resume(&mut self) {
         self.fresh = self.player();
-        if let Some(player) = store::player() {
+        if let Some(mut player) = store::player() {
+            // (A generated world may stand higher now than when the player left it (atlas.rs), over where that was.)
+            if atlas::there().is_some() {
+                player.eye.y = player.eye.y.max(ground(player.eye.x, player.eye.z) + 180.0);
+            }
             self.set_player(player);
             self.title.saved = true;
         }
