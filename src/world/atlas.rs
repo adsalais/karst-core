@@ -137,6 +137,11 @@ impl Atlas {
         DVec3::new(self.half[0] as f64 - east * 100.0, 0.0, self.half[1] as f64 - north * 100.0)
     }
 
+    /// Which share of the way across the map a place of the world is, from its west and from its south.
+    pub fn share(&self, at: DVec3) -> [f64; 2] {
+        [0.5 - 0.5 * at.x / self.half[0] as f64, 0.5 - 0.5 * at.z / self.half[1] as f64]
+    }
+
     /// How far the map goes from west to east and from south to north (km).
     pub fn extent(&self) -> [f64; 2] {
         self.half.map(|half| half as f64 * 2e-5)

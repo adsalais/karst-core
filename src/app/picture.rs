@@ -287,11 +287,16 @@ impl<'a> Shot<'a> {
 
     /// Opens a page of the title screen over the world, if asked to.
     fn open_page(&mut self) {
+        if arg::<String>(self.args, "--page").as_deref() == Some("map") {
+            self.game.turn_map();
+            self.drawn = self.game.draw(&mut self.r, 1.0 / 60.0);
+            return;
+        }
         let page = arg::<String>(self.args, "--page").map(|page| match page.as_str() {
             "start" => title::Page::Start,
             "erase" => title::Page::Erase,
             "settings" => title::Page::Settings,
-            _ => refuse(format!("--page {page}: not start, erase or settings")),
+            _ => refuse(format!("--page {page}: not start, erase, settings or map")),
         });
         if page.is_some() || flag(self.args, "--loading") {
             self.game.held_at = arg(self.args, "--loading").or(Some(1.0));

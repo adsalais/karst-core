@@ -62,6 +62,6 @@ impl Canvas {
     }
 }
 
-fn flat(device: &wgpu::Device, (width, height): (u32, u32)) -> wgpu::Texture {
+pub(super) fn flat(device: &wgpu::Device, (width, height): (u32, u32)) -> wgpu::Texture {
     texture(device, "the menu's picture", SCENE, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, width, height)
 }

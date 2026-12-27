@@ -3,10 +3,11 @@
 //! open, and draws with a canvas of its own (canvas.rs).
 
 use super::making::{self, Job, Kept, Told};
+use super::map::{self, Map, across};
 use crate::gpu::canvas::Canvas;
 use crate::ui::hud::Screen;
-use crate::ui::title::{FRAME, SHADE, Sheet, dot, in_dots};
-use std::path::{Path, PathBuf};
+use crate::ui::title::{FRAME, SHADE, Sheet, in_dots};
+use std::path::PathBuf;
 use std::time::Instant;
 use winit::keyboard::KeyCode;
 
@@ -49,14 +50,6 @@ pub struct Menu {
     /// The map shown, if there is one, and which file and size of window the canvas has now.
     map: Option<Map>,
     drawn: Option<(PathBuf, (u32, u32))>,
-}
-
-struct Map {
-    file: PathBuf,
-    wide: usize,
-    high: usize,
-    /// Red, green and blue bytes.
-    pixels: Vec<u8>,
 }
 
 /// Where things are, in dots (`title::dot`): the middle of the column of
@@ -283,7 +276,7 @@ impl Menu {
     pub fn draw(&mut self, canvas: &mut Canvas, opening: bool) {
         let file = self.map.as_ref().map_or(PathBuf::new(), |map| map.file.clone());
         if self.drawn.as_ref() != Some(&(file.clone(), canvas.size)) {
-            canvas.picture(&self.picture(canvas.size));
+            canvas.picture(&map::picture(canvas.size, self.map.as_ref(), MAP));
             self.drawn = Some((file, canvas.size));
         }
         let mut on = Sheet::new(canvas.size, 1.0);
@@ -335,40 +328,6 @@ impl Menu {
             }
         }
     }
-
-    /// The window's picture: night, and the map if there is one.
-    fn picture(&self, (wide, high): (u32, u32)) -> Vec<u8> {
-        let mut out: Vec<u8> = (0..high).flat_map(|y| {
-            let f = y as f32 / high as f32;
-            let row = [10.0 + 12.0 * f, 20.0 + 22.0 * f, 34.0 + 26.0 * f, 255.0].map(|v| v as u8);
-            std::iter::repeat_n(row, wide as usize).flatten()
-        }).collect();
-        let Some(map) = &self.map else { return out };
-        let dot = dot((wide, high));
-        let (left, top, tall) = (wide as i32 / 2 + MAP.0 * dot, MAP.1 * dot, MAP.2 * dot);
-        let (w, h) = (across(MAP.2) * dot, tall);
-        // (The two pictures of the relief and the biomes. Its legend is too small to be read.)
-        let shown = (map.high as f32 * SHAPE) as usize;
-        for (y, x) in (0..h).flat_map(|y| (0..w).map(move |x| (y, x))).filter(|&(y, x)| left + x < wide as i32 && top + y < high as i32) {
-            // The mean of the pixels it covers.
-            let span = |k: i32, of: i32, all: usize| (k as usize * all / of as usize, ((k as usize + 1) * all / of as usize).max(k as usize * all / of as usize + 1));
-            let ((x0, x1), (y0, y1)) = (span(x, w, shown.min(map.wide)), span(y, h, map.high));
-            let count = ((x1 - x0) * (y1 - y0)) as u32;
-            let mut sum = [0u32; 3];
-            for from in (y0..y1).flat_map(|y| (x0..x1).map(move |x| 3 * (y * map.wide + x))) {
-                (0..3).for_each(|k| sum[k] += map.pixels[from + k] as u32);
-            }
-            let to = 4 * ((top + y) as usize * wide as usize + (left + x) as usize);
-            (0..3).for_each(|k| out[to + k] = (sum[k] / count) as u8);
-        }
-        out
-    }
-}
-
-/// How wide the part of a map that is shown is for its height: two pictures of 9 by 15 chunks, and the gap between them.
-const SHAPE: f32 = 1.212;
-fn across(high: i32) -> i32 {
-    (high as f32 * SHAPE) as i32
 }
 
 /// A bar, with what is being made over it and how much is done.
@@ -414,15 +373,6 @@ fn preview_file() -> PathBuf {
     std::env::temp_dir().join(format!("karst-map-{}.png", std::process::id()))
 }
 
-impl Map {
-    fn read(file: &Path) -> Option<Map> {
-        let mut reader = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(file).ok()?)).read_info().ok()?;
-        let mut pixels = vec![0; reader.output_buffer_size()];
-        let info = reader.next_frame(&mut pixels).ok()?;
-        (info.color_type == png::ColorType::Rgb && info.bit_depth == png::BitDepth::Eight).then_some(Map { file: file.into(), wide: info.width as usize, high: info.height as usize, pixels })
-    }
-}
-
 /// A picture of the menu, without a window: `asked` is `worlds`, `new` or `making`, the last two with a seed after a comma.
 pub fn picture(folder: PathBuf, asked: &str, size: (u32, u32)) -> Result<Vec<u8>, String> {
     let mut canvas = Canvas::new(wgpu::Instance::default(), None, size);
@@ -456,6 +406,7 @@ pub fn picture(folder: PathBuf, asked: &str, size: (u32, u32)) -> Result<Vec<u8>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::title::dot;
 
     fn menu() -> Menu {
         let mut menu = Menu::new(PathBuf::from("/nowhere"));

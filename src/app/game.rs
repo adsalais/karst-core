@@ -10,6 +10,7 @@ use crate::world::ground;
 use crate::gpu::{self, Drawn, Renderer, View};
 use crate::ui::hud::{Clock, Screen};
 use crate::ui::sliders::{self, Slider};
+use crate::app::map::{Asked, Overview};
 use crate::app::viewer::{Entry, MENU};
 use crate::world::rings;
 use crate::store::{self, Player};
@@ -20,6 +21,7 @@ use crate::ui::title::{self, Button, Loading, Page, Title};
 use crate::sky::weather::{self, Weather};
 use crate::app::walk::Walker;
 use glam::{DVec3, Vec3};
+use std::path::PathBuf;
 use std::time::Duration;
 use winit::keyboard::KeyCode;
 
@@ -93,6 +95,9 @@ pub struct Game {
     pub readout: bool,
     /// The mark at the middle of the window is shown.
     pub crosshair: bool,
+    /// The picture of a generated world's map, and the map while it is open over the game.
+    pub map_file: Option<PathBuf>,
+    pub map: Option<Overview>,
     /// The clock is shown, and with it the sliders.
     pub clock: bool,
     pub sliders: bool,
@@ -154,7 +159,7 @@ impl Game {
     pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), loaded: usize, cache: (usize, u64)) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
         let eye = DVec3::new(x, ground(x, z) + above * 100.0, z);
-        Game { making: None, forest: None, title: Title::new(), wished: None, coming: None, bare: true, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, walker: Walker::default(), voxels: false, steps: false, shadows: gpu::SHADOWS_AT_FIRST, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels())), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), wonder: None, spent: [0.0; 2], frames: 0, frame_ms: 0.0, drawn: Drawn::default(), falls: Default::default(), cut_trees: Default::default(), waiting: Vec::new() }
+        Game { making: None, forest: None, title: Title::new(), wished: None, coming: None, bare: true, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), map_file: None, map: None, clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, walker: Walker::default(), voxels: false, steps: false, shadows: gpu::SHADOWS_AT_FIRST, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels())), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), wonder: None, spent: [0.0; 2], frames: 0, frame_ms: 0.0, drawn: Drawn::default(), falls: Default::default(), cut_trees: Default::default(), waiting: Vec::new() }
     }
 
     /// Takes the land's trees from what was baked of them, in the
@@ -446,6 +451,61 @@ impl Game {
         self.set_walk(false);
     }
 
+    /// Opens the map of a generated world over the game, or shuts it.
+    pub fn turn_map(&mut self) {
+        if self.map.as_ref().is_some_and(|map| map.going) {
+            return;
+        }
+        self.map = if self.map.is_some() { None } else { self.map_file.as_deref().map(Overview::open) };
+    }
+
+    /// Where the button that opens it is, over the sliders: from its corner to its corner, in dots.
+    fn map_button(&self, size: (u32, u32)) -> Option<[(i32, i32); 2]> {
+        let y = sliders::tracks(size, self.sliders().len()).last()?.y - 40;
+        self.map_file.is_some().then_some([(-40, y), (40, y + title::BUTTON)])
+    }
+
+    /// The mouse, free, is pressed at `at`: whether it was on that button, or the map is open and takes it.
+    /// And whether one has gone somewhere on the map.
+    pub fn map_click(&mut self, size: (u32, u32), at: (f64, f64)) -> (bool, bool) {
+        if let Some(map) = &self.map {
+            let asked = map.click(size, at);
+            if let Some(Asked::Go(share)) = asked {
+                self.go_to(share);
+            }
+            match (asked, &mut self.map) {
+                (Some(Asked::Go(_)), Some(map)) => map.going = true,
+                (Some(Asked::Back), map) => *map = None,
+                _ => {}
+            }
+            return (true, matches!(asked, Some(Asked::Go(_))));
+        }
+        let (x, y) = title::in_dots(size, at);
+        let on = self.map_button(size).is_some_and(|[from, to]| (from.0 as f64..to.0 as f64).contains(&x) && (from.1 as f64..to.1 as f64).contains(&y));
+        if on {
+            self.turn_map();
+        }
+        (on, false)
+    }
+
+    /// Goes to a place of a generated world (shares of its map): onto the ground if on foot, or as high over it as a new game begins.
+    fn go_to(&mut self, share: [f64; 2]) {
+        let Some(atlas) = atlas::there() else { return };
+        let extent = atlas.extent();
+        let to = atlas.place([share[0] * extent[0] * 1e3, share[1] * extent[1] * 1e3]);
+        let above = if self.walk { 180.0 } else { crate::app::FIRST_ABOVE * 100.0 };
+        self.eye = DVec3::new(to.x, ground(to.x, to.z) + above, to.z);
+        self.walker.reset();
+        self.wonder = None;
+        // (The map stays, with a bar, until the land is there.)
+        (self.most_waiting, self.coming) = (0, Some(0.0));
+    }
+
+    /// Where one is on that map.
+    fn here(&self) -> [f64; 2] {
+        atlas::there().map_or([0.5; 2], |atlas| atlas.share(self.eye))
+    }
+
     /// The wheel: a larger brush, or a smaller.
     pub fn resize_brush(&mut self, larger: bool) {
         self.brush = (self.brush * if larger { 1.25 } else { 0.8 }).clamp(BRUSH.0, BRUSH.1);
@@ -665,7 +725,7 @@ impl Game {
                 edits::forget_far(self.eye);
             }
             // (While it loads, nearly all of each frame goes to taking in chunks: the world is not drawn until it is all there.)
-            self.streamer.pump(r, Duration::from_millis(if self.loading { 40 } else { 4 }));
+            self.streamer.pump(r, Duration::from_millis(if self.loading || self.map.as_ref().is_some_and(|map| map.going) { 40 } else { 4 }));
             self.falls.update(dt, &mut self.cut_trees, &mut self.streamer, r);
             if self.forest.is_some() {
                 let busy = self.loading || !self.falls.idle() || !self.waiting.is_empty();
@@ -684,6 +744,9 @@ impl Game {
             }
         }
         let loading = self.title_screen(dt);
+        if self.coming.is_none() && self.map.as_ref().is_some_and(|map| map.going) {
+            self.map = None;
+        }
         // The player is kept in the save every second, once in the game. (Handed to the thread that writes: store.rs.)
         self.kept += dt;
         if self.entered && self.kept >= 1.0 && store::is_open() {
@@ -726,11 +789,28 @@ impl Game {
             }
             if playing && self.clock && self.sliders {
                 let shown: Vec<_> = self.sliders().into_iter().map(|slider| (slider, self.along(slider))).collect();
+                if let Some([from, to]) = self.map_button(size) {
+                    on.button(from, to, false, "MAP");
+                }
                 sliders::draw(&mut on, size, &shown, sliders::Now { month: self.month.rem_euclid(12.0), snowing: self.weather.snowing_at(above_lake) });
             }
             (on.marks, on.glyphs)
         };
-        let screen = Screen { crosshair: playing && self.crosshair, clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp - weather::lapse() * above_lake, word: wx[6][1] as u32 }), menu: self.viewer.filter(|_| playing).map(|line| (line, self.menu_scroll)), marks, loading, readout: self.readout.then_some(&self.lines[..]) };
+        let here = self.here();
+        let screen = Screen { crosshair: playing && self.crosshair && !(self.sliders && self.map_file.is_some()), clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp - weather::lapse() * above_lake, word: wx[6][1] as u32 }), menu: self.viewer.filter(|_| playing).map(|line| (line, self.menu_scroll)), marks, loading, readout: self.readout.then_some(&self.lines[..]) };
+        // (The map, in place of the world and of all that is written over it.)
+        let screen = match &mut self.map {
+            Some(map) => {
+                if let Some(pixels) = map.anew(size) {
+                    r.show_instead(Some(&pixels));
+                }
+                map.screen(size, here, self.coming.unwrap_or(1.0))
+            }
+            None => {
+                r.show_instead(None);
+                screen
+            }
+        };
         if let Some(forest) = &mut self.forest {
             // (In the frame in which the land shows them.)
             if !handed.is_empty() {
