@@ -4,6 +4,7 @@
 //! (rings.rs, stream.rs).
 
 pub mod atlas;
+pub mod detail;
 pub mod edits;
 pub mod ground;
 pub mod land;

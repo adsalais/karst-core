@@ -17,6 +17,10 @@ measured, is in the commit messages. Keep it short.
   or built. world-builder, which must be beside this folder, makes the worlds and
   holds the store's crate. Shaders tell the two games apart by `GENERATED`: what one
   does not need goes behind it, or the other pays for it.
+- `src/world/detail.rs`: the relief of a generated world finer than its tiles (41 m):
+  gullies, ledges and mounds, by the kind of rock. Worked out from the place alone and
+  kept nowhere. No sine or other function of the system there: they differ between
+  computers, and every player must get the same land. `--flat` leaves it out.
 - `src/app/menu.rs`: the menu of `karst-world`, before any world is open: it asks for
   a world or a seed. `src/app/making.rs` has world-builder make one, as programs of
   their own, and reads how far they are. They are looked for beside the game, then

@@ -33,6 +33,7 @@
 //!   --temp T                   the temperature at the lake (C)
 //!   --mist M --fog F --rays R  mist over the low ground, fog, the sun's rays in the haze, held at that strength (0 to 1)
 //!   --scene clutter            a scene to test on: the land with pillars, lumps in the air and slabs all over it
+//!   --flat                     a generated world without its small relief (world/detail.rs), to compare
 //!   --rings N,N,N              how far each ring of the land reaches: how many of its chunks (64 cells)
 //!                              it is wide, from one side to the other. The first number is for the ring
 //!                              with cells of 1 cm, the next for 2 cm, then 4 cm and so on, and the last
