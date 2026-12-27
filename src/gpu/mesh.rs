@@ -94,6 +94,24 @@ pub const TOLERANCE_COARSER: f32 = 0.25;
 /// start further off these meshes (`BIAS_FAR` in rays.wgsl).
 pub const FAR_FROM: usize = 3;
 pub const TOLERANCE_FAR: f32 = 1.0;
+/// The same in a generated world. Its hills are a few cells wide, and
+/// a whole cell of tolerance took their gullies away. Seen from
+/// straight above with each ring's own cells (`coarser`), the slopes of
+/// what is 130 to 180 m wide have so much of their true strength:
+///
+///     from 8 km up: 0.67 before, 0.89 with own cells, 0.99 with this too
+///     from 16 km up: 0.46 before, 0.66 with own cells, 0.78 with this too
+///
+/// Over mountains, at 1280 x 720: 1.83 M triangles drawn for 0.46 M,
+/// 223 MB on the graphics card for 126, a mesh pass of 0.40 ms for 0.19
+/// and a light pass of 2.50 ms for 2.27.
+pub const TOLERANCE_FAR_GENERATED: f32 = 0.25;
+
+/// `TOLERANCE_FAR`, or that of a generated world if there is one.
+pub fn tolerance_far() -> f32 {
+    if crate::world::atlas::there().is_some() { TOLERANCE_FAR_GENERATED } else { TOLERANCE_FAR }
+}
+
 /// A direction in two bytes (the octahedron's eight faces laid flat), as mesh.wgsl reads it back.
 fn towards(d: Vec3) -> [u8; 2] {
     let d = d / (d.x.abs() + d.y.abs() + d.z.abs()).max(1e-6);
@@ -290,8 +308,18 @@ pub const COARSER: usize = 2;
 
 /// How many rings coarser than ring `l` the cells are that its surface
 /// is made from: `COARSER`, or as many as there are rings after it.
+/// None in a generated world: cells four times as wide are wider than
+/// its gullies, and far hills looked washed out (`TOLERANCE_FAR_GENERATED`).
+/// (To be measured again when the world has trees, as most of the
+/// triangles were theirs, and when it has detail finer than 41 m: the
+/// nearest rings may then do with wider cells, ring by ring here.)
 pub fn coarser(l: usize) -> usize {
-    COARSER.min(crate::world::rings::RINGS - 1 - l)
+    coarser_most().min(crate::world::rings::RINGS - 1 - l)
+}
+
+/// `COARSER`, or 0 in a generated world.
+pub fn coarser_most() -> usize {
+    if crate::world::atlas::there().is_some() { 0 } else { COARSER }
 }
 
 /// Whether the surface of ring `l` is made from a coarser ring's cells, not from its own.
@@ -373,7 +401,7 @@ fn own_normals(cells: &mut [u32], near: [Option<&Tree>; 8], by: usize) {
 /// and as much wider, with the ring's own normals.
 pub fn mesh(near: [Option<&Tree>; 8], wider: Option<&[Taken]>, leaves: bool, l: usize) -> Mesh {
     let far = l >= crate::trees::woods_from();
-    let tolerance = if l == 0 { TOLERANCE } else if l >= FAR_FROM { TOLERANCE_FAR } else { TOLERANCE_COARSER };
+    let tolerance = if l == 0 { TOLERANCE } else if l >= FAR_FROM { tolerance_far() } else { TOLERANCE_COARSER };
     let Some(wider) = wider else {
         let (cells, leaves, place_only) = cells(near, leaves, far);
         return Mesh { cells, leaves, tolerance, place_only, ..Default::default() };
