@@ -18,7 +18,9 @@
 //!   R              steps view: how many steps each ray toward the sun took
 //!   T              the frames blended into one another (steadier) / each as it is drawn
 //!   X              the exposure follows how bright the picture is / stays as it is
-//!   F1             readout (frame time, the mesh and light passes' time, triangles, memory)
+//!   F1             readout (frame time, the mesh and light passes' time, the threads' time making land and
+//!                  reading it from the disk, triangles, memory)
+//!   N              (karst-world) flies to the next natural wonder; with Shift, to the one before
 //!   (The settings list those one plays with: `title::KEYS`.)
 //!
 //! Options
@@ -58,6 +60,10 @@
 //!                              as the game starts if it has not got them (11 s), and what was added to the
 //!                              world by hand, shapes kept as octrees and changes. karst-core/world in the
 //!                              user's data folder if not said. One game at a time has it open
+//!                              (karst-world: the generated world to play in, as world-builder's `bake`
+//!                              makes it. It is only read. World 42, beside this folder, if not said)
+//!   --wonder N                 (karst-world) starts over that natural wonder, by its number in the list
+//!                              printed at the start
 //!   --edit-world               what is dug and built now is the world's, kept there, not the player's
 //!   --arch " x,z,span,cell"    first adds an arch of rock that wide (metres) to the world, standing
 //!                              at x, z, kept in cells of that many cm at the finest (a power of
@@ -105,4 +111,4 @@ mod trees;
 mod ui;
 mod world;
 
-pub use app::run;
+pub use app::{Program, run};

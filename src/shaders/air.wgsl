@@ -71,10 +71,10 @@ fn cam_alt() -> f32 {
 
 // What is seen of `L`, `dist_cm` away toward `rd`, through the air: the
 // blue of distance, more of it in the low air, and the haze (`hazed`).
-const AIR_REACH: f32 = 260000.0;    // cm over which low air takes on most of the blue
+// (`AIR_REACH`: the cm over which low air takes on most of the blue; `AIR_TOP`: how high it is, thinning out by e.)
 fn fogged(L: vec3<f32>, rd: vec3<f32>, dist_cm: f32) -> vec3<f32> {
     let mid_alt = max(cam_alt() + 0.5 * rd.y * dist_cm, 0.0);
-    let depth = dist_cm / AIR_REACH * (0.35 + 1.0 * exp(-mid_alt / 12000.0));
+    let depth = dist_cm / AIR_REACH * (0.35 + 1.0 * exp(-mid_alt / AIR_TOP));
     // The air's own colour: the blue of the sky a third of the way up in
     // that direction (so it follows the hour), deepened toward violet.
     // (The sky behind it, at the horizon or above.)

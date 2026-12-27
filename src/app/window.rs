@@ -74,6 +74,7 @@ impl Play {
             KeyCode::KeyY => self.game.weather.manual = None,
             KeyCode::F1 => self.game.readout = !self.game.readout,
             KeyCode::Tab | KeyCode::Escape => self.set_grab(false),
+            KeyCode::KeyN => self.game.next_wonder(self.keys.contains(&KeyCode::ShiftLeft)),
             KeyCode::KeyF => self.game.set_walk(!self.game.walk),
             _ => {}
         }

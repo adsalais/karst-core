@@ -212,6 +212,7 @@ fn albedo(material: u32) -> vec3<f32> {
         // (The land's own ground too, where which it is of the four is not worked out: the voxel view.)
         case GRASS, LAND: { return season_grass(vec3<f32>(0.095, 0.235, 0.05)); }
         case ROCK: { return vec3<f32>(0.42, 0.40, 0.37); }
+        case WATER_TOP: { return vec3<f32>(0.03, 0.12, 0.22); }
         case SAND: { return vec3<f32>(0.62, 0.55, 0.40); }
         case SNOW: { return vec3<f32>(0.90, 0.93, 0.98); }
         case BARK: { return vec3<f32>(0.285, 0.245, 0.20); }  // bark (Karst's)

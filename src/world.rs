@@ -3,6 +3,7 @@
 //! (land.rs, octree.rs), chunk by chunk and ring by ring round the camera
 //! (rings.rs, stream.rs).
 
+pub mod atlas;
 pub mod edits;
 pub mod ground;
 pub mod land;

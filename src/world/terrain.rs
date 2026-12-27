@@ -5,6 +5,7 @@
 //! (`height`): the land is not Karst's, place for place. All lengths are
 //! in centimetres.
 
+use crate::world::atlas;
 use glam::Vec3;
 
 pub const SEED: u32 = 0x5EED_1234;
@@ -29,6 +30,8 @@ pub const LAND: u8 = 40;
 /// nothing else (`Mesh::place_only`): the light pass asks the octree
 /// which way the ground faces there. Never in an octree.
 pub const FAR_LAND: u8 = 41;
+/// The surface of the sea and the lakes of a generated world (atlas.rs), which is solid. (Not one of Karst's.)
+pub const WATER_TOP: u8 = 42;
 pub const BARK: u8 = 13;
 /// A birch's white bark, and a pine's plates.
 pub const BIRCH: u8 = 24;
@@ -196,6 +199,9 @@ pub fn height(x: i32, z: i32) -> f32 {
     if VIEWER.load(std::sync::atomic::Ordering::Relaxed) {
         // (No land: far under the viewer's floor, which is a slab. land.rs leaves it out.)
         return FLOOR - 1.0e5;
+    }
+    if let Some(atlas) = atlas::there() {
+        return atlas.height(x, z);
     }
     // Rocky outcrops: sharp ridges a few metres high, in patches, stepped
     // into ledges about 1.3 m high, like layered rock.

@@ -734,6 +734,10 @@ fn ground_kind(base: vec3<i32>, local: vec3<f32>, off: vec2<f32>, pixel: f32) ->
     if (into > 0.5) {
         return ROCK;
     }
+    // (What the rest shows is its biome's to say there: `biome_ground`.)
+    if (GENERATED) {
+        return GRASS;
+    }
     let y = f32(base.y) + local.y;
     if (y > SNOW_LINE) {
         return SNOW;
@@ -742,6 +746,79 @@ fn ground_kind(base: vec3<i32>, local: vec3<f32>, off: vec2<f32>, pixel: f32) ->
         return SAND;
     }
     return GRASS;
+}
+
+// ------------------------------------------- a generated world's biomes ---
+// The world's biomes are known a cell of 327.68 m at a time (atlas.rs). A
+// place is moved aside by noises of three widths, so that borders are
+// frayed, the same from near and far; and its colour is that of the cells
+// round it, the nearer the more, so that one passes into the next.
+const BIOME_CELL: i32 = 32768;
+// How much of its own colour a biome has: the rest is that of what its ground is made of.
+const BIOME_SHARE: f32 = 0.5;
+
+// Where a place is on the map of biomes, in its cells: which, and how far into it.
+struct BiomePlace {
+    cell: vec2<i32>,
+    into: vec2<f32>,
+}
+
+fn biome_place(base: vec3<i32>, local: vec3<f32>) -> BiomePlace {
+    var aside = vec2<f32>(0.0);
+    for (var k = 0u; k < 3u; k++) {
+        let period = BIOME_CELL * 2 >> (2u * k);
+        aside += vec2<f32>(land_noise(base.xz, local.xz, period, 71u + k), land_noise(base.xz, local.xz, period, 171u + k)) * f32(period) * 0.4;
+    }
+    // (The first cell is that at the least x and z: the map's middle is at the world's origin.)
+    let size = vec2<i32>(textureDimensions(biome_map).xy);
+    let at = base.xz + vec2<i32>(floor(local.xz + aside)) + size * (BIOME_CELL / 2);
+    let cell = at >> vec2<u32>(15u);
+    return BiomePlace(cell, vec2<f32>(at - cell * BIOME_CELL) / f32(BIOME_CELL));
+}
+
+fn biome_look(layer: i32, cell: vec2<i32>) -> vec4<f32> {
+    let last = vec2<i32>(textureDimensions(biome_map).xy) - 1;
+    return BIOME_LOOKS[textureLoad(biome_map, clamp(cell, vec2<i32>(0), last), layer, 0).r];
+}
+
+// The colour a material's ground has on average, to tint it by.
+fn plain_ground(material: u32) -> vec3<f32> {
+    return select(albedo(material), vec3<f32>(0.095, 0.235, 0.05), material == GRASS);
+}
+
+// The biomes' colours round a place, the three cells each way counted as a quadratic B-spline does.
+fn biome_colour(layer: i32, place: BiomePlace) -> vec3<f32> {
+    let f = place.into;
+    let across = array<vec2<f32>, 3>(0.5 * (1.0 - f) * (1.0 - f), 0.75 - (f - 0.5) * (f - 0.5), 0.5 * f * f);
+    var colour = vec3<f32>(0.0);
+    for (var k = 0; k < 9; k++) {
+        let step = vec2<i32>(k % 3, k / 3);
+        let look = biome_look(layer, place.cell + step - 1);
+        colour += across[step.x].x * across[step.y].y * mix(plain_ground(u32(look.w)), look.rgb, BIOME_SHARE);
+    }
+    return colour;
+}
+
+struct BiomeGround {
+    material: u32,
+    // What the ground's own colour is to be taken times.
+    tint: vec3<f32>,
+}
+
+// `steep`: the land is rock there, whatever grows round it.
+fn biome_ground(base: vec3<i32>, local: vec3<f32>, steep: bool) -> BiomeGround {
+    let place = biome_place(base, local);
+    let shows = u32(biome_look(0, place.cell).w);
+    let colour = biome_colour(0, place);
+    // (A cliff has a little of the colour of the land round it.)
+    if (steep && shows != ROCK) {
+        return BiomeGround(ROCK, mix(vec3<f32>(1.0), colour / max(max(colour.r, colour.g), colour.b), 0.3));
+    }
+    return BiomeGround(shows, colour / plain_ground(shows));
+}
+
+fn water_colour(base: vec3<i32>, local: vec3<f32>) -> vec3<f32> {
+    return biome_colour(1, biome_place(base, local)) * 0.45;
 }
 
 // The crowns' lumps (`far_wood`): a smooth noise over the ground, 0 to

@@ -12,6 +12,7 @@
 @group(1) @binding(11) var cover: texture_2d<f32>;      // what is overhead, from above: cover.wgsl
 @group(1) @binding(10) var crowns: texture_2d<f32>;     // how far under broadleaf crowns the ground is: crowns.wgsl
 @group(1) @binding(12) var ground_map: texture_2d_array<f32>;  // how far the land is from rock, a map to a layer: ground.rs
+@group(1) @binding(14) var biome_map: texture_2d_array<u32>;  // a generated world's biomes, those of the land and those of the water: atlas.rs
 
 // A pixel of `first_at` is a leaf if its word is as much as this; and which way it faces (`facing_word` in first.wgsl).
 const LEAF_WORD: u32 = 1u << 22u;
@@ -550,17 +551,28 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // ground, which is grass, rock, sand or snow by where it is.
     var material = u32(surface.w);
     let here = globals.eye_in_window[ring].xyz * at.w + at.xyz;
+    var tint = vec3<f32>(1.0);
+    // (Only a generated world has any. Said without it, the light pass of the other took 8.4 ms for 7.7.)
+    let water = GENERATED && material == WATER_TOP;
     if (material == LAND || material == FAR_LAND) {
         material = ground_kind(base, here, at.xz, far * globals.up.w);
+        if (GENERATED) {
+            let biome = biome_ground(base, here, material == ROCK);
+            material = biome.material;
+            tint = biome.tint;
+        }
     }
     // (Of a piece of a cut tree, from where it was as the tree grew, and turned as it then was: its bark and its leaves go with it.)
     var look: Look;
-    if (frame >= 0) {
+    if (water) {
+        look = Look(water_colour(base, here), n, 1.0);
+    } else if (frame >= 0) {
         let turn = globals.frames[frame].turn;
         look = look_of(material, globals.frames[frame].foot.xyz, as_grown(frame, at.xyz), n * turn, far, -at.xyz / far * turn, far * globals.up.w, axis, 0.0);
         look.normal = turn * look.normal;
     } else {
-        look = look_of(material, base, here, n, far, -at.xyz / far, far * globals.up.w, axis, select(woods_share(far), 1.0, ring >= WOODS_FROM));
+        look = look_of(material, base, here, n, far, -at.xyz / far, far * globals.up.w, axis, select(woods_share(far), 1.0, ring >= WOODS_FROM) * f32(!GENERATED));
+        look.colour *= tint;
     }
     // The sky's light: by the foliage over it.
     let here_whole = vec3<i32>(floor(here));
@@ -570,8 +582,9 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // only: it whitens the ground and has no depth of its own.
     var colour = look.colour;
     var relief = look.normal;
-    var wet = 0.0;
-    if (material != SNOW) {
+    // (Water shines as wet rock does, whatever the weather.)
+    var wet = f32(water);
+    if (material != SNOW && !water) {
         let local = globals.eye_in_window[ring].xyz * at.w + at.xyz;
         let above = cam_alt() + at.y;
         // (Where the patches of snow and frost are laid: on a piece of a cut tree, from where it grew.)
@@ -584,7 +597,8 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // What is over it (cover.wgsl): asked only where snow lies or
         // the ground is wet. Foliage is its own cover.
         var over = vec2<f32>(0.0);
-        let fallen = snow_depth(above);   // cm at this height, in the open
+        // (None in a generated world: its biomes say where snow lies, `biome_ground`.)
+        let fallen = select(snow_depth(above), 0.0, GENERATED);   // cm at this height, in the open
         if ((fallen > 0.0 || globals.wx[1].y > 0.0) && !is_foliage(material)) {
             let whole = vec3<i32>(floor(local));
             over = sheltered(at.xyz, base.xz + whole.xz, local.xz - vec2<f32>(whole.xz), above, n, at.w * MESH_WIDER);
@@ -652,7 +666,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         }
         let cold = globals.wx[1].x - LAPSE * above;
         // Hoar frost in the cold, where no snow lies: a pale bloom on what faces up.
-        if (cold < -0.5 && snowy < 1.0) {
+        if (cold < -0.5 && snowy < 1.0 && !GENERATED) {
             let frost = (1.0 - smoothstep(-5.0, -0.5, cold)) * (1.0 - snowy) * smoothstep(0.1, 0.7, n.y) * (0.35 + 0.65 * vnoise(laid_base, laid, 21));
             colour = mix(colour, vec3<f32>(0.78, 0.84, 0.90), frost * 0.42);
         }

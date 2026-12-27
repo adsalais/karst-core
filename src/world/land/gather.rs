@@ -5,6 +5,7 @@ use super::*;
 use crate::trees::{bake, felled};
 use crate::store::Stored;
 use crate::trees::{self, Skeleton, Stick};
+use crate::world::atlas::{self, Surface};
 use crate::world::octree::POINTS;
 use crate::world::rings;
 use crate::world::terrain::{self, Boulder};
@@ -59,11 +60,15 @@ impl ColumnSquare {
         let ColumnSquare { s, x0, z0, .. } = *self;
         // (The heights one point further out all round, for the slopes at the edge.)
         let wide = POINTS + 2;
-        let heights: Vec<f32> = (0..wide * wide).map(|i| terrain::height(x0 + ((i % wide) as i32 - 1) * s, z0 + ((i / wide) as i32 - 1) * s)).collect();
+        let surface: Vec<Surface> = match atlas::there() {
+            Some(atlas) => atlas.surface((x0 - s, z0 - s), s, wide, wide),
+            None => (0..wide * wide).map(|i| Surface { height: terrain::height(x0 + ((i % wide) as i32 - 1) * s, z0 + ((i / wide) as i32 - 1) * s), water: false }).collect(),
+        };
         (0..POINTS * POINTS)
             .map(|i| {
-                let h = |dx: usize, dz: usize| heights[i % POINTS + dx + wide * (i / POINTS + dz)];
-                GroundPoint { height: h(1, 1), normal: Vec3::new(h(0, 1) - h(2, 1), 2.0 * s as f32, h(1, 0) - h(1, 2)).normalize() }
+                let at = |dx: usize, dz: usize| surface[i % POINTS + dx + wide * (i / POINTS + dz)];
+                let h = |dx: usize, dz: usize| at(dx, dz).height;
+                GroundPoint { height: h(1, 1), water: at(1, 1).water, normal: Vec3::new(h(0, 1) - h(2, 1), 2.0 * s as f32, h(1, 0) - h(1, 2)).normalize() }
             })
             .collect()
     }
@@ -80,6 +85,10 @@ impl ColumnSquare {
     /// The trees (`trees::standing`): the land's own, those planted by hand, or the viewer's. Each ring writes what its cells can show of them.
     pub(super) fn standing(&self) -> Vec<Stood> {
         let ColumnSquare { l, s, x0, z0, far, wooded } = *self;
+        // (A generated world has no trees yet.)
+        if atlas::there().is_some() {
+            return Vec::new();
+        }
         if !trees::baked() {
             return trees::standing(s, trees::held_as(l, wooded), (x0, z0), (x0 + far, z0 + far)).into_iter().map(|(tree, foot)| Stood::own(tree, foot)).collect();
         }

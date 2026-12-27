@@ -285,6 +285,7 @@ impl Renderer {
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             }),
+            biomes: biome_map(&device, &queue),
             detail,
         };
 

@@ -11,7 +11,7 @@ use crate::gpu;
 use crate::sky::weather;
 use crate::store;
 use crate::trees;
-use crate::world::{rings, shapes, terrain};
+use crate::world::{atlas, rings, shapes, terrain};
 use game::Game;
 use options::{arg, flag, known, numbers, refuse, without};
 use std::path::PathBuf;
@@ -21,6 +21,21 @@ use std::time::Instant;
 const CACHE_MB: usize = 1000;
 /// And how much the chunks it keeps on the graphics card when no ring shows them may take, MB.
 const PARKED_MB: u64 = 1000;
+
+/// How much either may be in a generated world, MB: there the land is read from the disk again, and next to nothing is kept.
+const KEPT_MB: usize = 100;
+/// The generated world to play in, if none is said: the one kept to try things on.
+const TRIAL_WORLD: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../world-builder/worlds/game-42");
+
+/// The programs there are.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Program {
+    Game,
+    /// The viewer of textures and trees (viewer.rs).
+    Viewer,
+    /// The game in a generated world (atlas.rs).
+    World,
+}
 
 /// Where and how the game starts, as the command line says.
 pub struct Start {
@@ -129,12 +144,31 @@ fn plant_tree(args: &[String]) {
     }
 }
 
-/// The game, or the viewer (viewer.rs), as the command line says.
-pub fn run(viewer: bool) {
+/// Opens the generated world the command line names, and says what it has: where the camera starts in it.
+fn open_atlas(args: &[String]) -> Vec<f64> {
+    let folder = arg::<String>(args, "--world").unwrap_or_else(|| TRIAL_WORLD.into());
+    let atlas = atlas::open(&PathBuf::from(folder)).unwrap_or_else(|said| refuse(said));
+    println!("the world of seed {}, {:.0} km by {:.0} km; its natural wonders:", atlas.about.seed, atlas.extent()[0], atlas.extent()[1]);
+    for (k, wonder) in atlas.about.wonders.iter().enumerate() {
+        println!("  {:>2} {}, {:.0} km east, {:.0} km north", k + 1, wonder.name, wonder.at[0] / 1e3, wonder.at[1] / 1e3);
+    }
+    let count = atlas.about.wonders.len();
+    if let Some(asked) = arg::<usize>(args, "--wonder") {
+        let k = asked.checked_sub(1).filter(|&k| k < count).unwrap_or_else(|| refuse(format!("--wonder {asked}: this world has {count}")));
+        return game::over_wonder(atlas, k).to_vec();
+    }
+    let start = atlas.place(atlas.about.start) / 100.0;
+    vec![start.x, 1.8, start.z, -0.62, 0.03]
+}
+
+/// One of the programs, as the command line says.
+pub fn run(program: Program) {
     let args: Vec<String> = std::env::args().collect();
     known(&args);
+    let (viewer, generated) = (program == Program::Viewer, program == Program::World);
     // (Karst's start: on the slope above the lake.)
-    let cam = numbers(&args, "--cam", 5).unwrap_or(vec![-92.0, 1.8, 461.0, -0.62, 0.03]);
+    let begin = if generated { open_atlas(&args) } else { vec![-92.0, 1.8, 461.0, -0.62, 0.03] };
+    let cam = numbers(&args, "--cam", 5).unwrap_or(begin);
     let sun = numbers(&args, "--sun", 2).unwrap_or(vec![-2.2, 0.45]);
     match arg::<String>(&args, "--scene").as_deref() {
         None => {}
@@ -147,7 +181,8 @@ pub fn run(viewer: bool) {
     }
     set_rings(&args);
     let shadows = arg::<String>(&args, "--shadows").map(|asked| gpu::SHADOWS.iter().position(|named| named.0 == asked).unwrap_or_else(|| refuse(format!("--shadows {asked}: not one of {}", gpu::SHADOWS.map(|named| named.0).join(", ")))));
-    let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], cache: (arg::<usize>(&args, "--cache").unwrap_or(CACHE_MB) << 20, arg::<u64>(&args, "--parked").unwrap_or(PARKED_MB) << 20), viewer: None, resume: false, detail: false, shadows, without: without(&args) };
+    let kept = if generated { (KEPT_MB, KEPT_MB as u64) } else { (CACHE_MB, PARKED_MB) };
+    let mut start = Start { cam, sun, hour: arg(&args, "--hour"), month: arg(&args, "--month").unwrap_or(5.5), weather: arg(&args, "--weather"), temp: arg(&args, "--temp"), haze: [arg(&args, "--mist"), arg(&args, "--fog"), arg(&args, "--rays")], cache: (arg::<usize>(&args, "--cache").unwrap_or(kept.0) << 20, arg::<u64>(&args, "--parked").unwrap_or(kept.1) << 20), viewer: None, resume: false, detail: false, shadows, without: without(&args) };
     if viewer {
         // (Its scene in place of the land; a clock that runs, at ten in
         // the morning, and a clear sky, if nothing else is asked.)
@@ -157,12 +192,16 @@ pub fn run(viewer: bool) {
         start.weather = start.weather.or(Some(0.0));
         start.viewer = Some(viewer::Viewer::new(&args));
     }
+    if generated {
+        // (Clear weather, held: what is to be looked at is the land.)
+        start.weather = start.weather.or(Some(0.2));
+    }
     // The save: the game's own in a window, and none without one, unless a folder is named.
     let picture_asked = flag(&args, "--screenshot");
     // (The data folder is not asked for where nothing is kept in it: asking moves the one of before.)
-    let folder = arg::<String>(&args, "--save").map(PathBuf::from).or_else(|| if picture_asked || viewer { None } else { data_folder().map(|data| data.join("save")) });
+    let folder = arg::<String>(&args, "--save").map(PathBuf::from).or_else(|| if picture_asked || viewer { None } else { data_folder().map(|data| data.join(atlas::there().map_or("save".into(), |atlas| format!("save-{}", atlas.about.seed)))) });
     // The world's own store, before any land is made: what is in it is part of the land.
-    if !viewer {
+    if !viewer && !generated {
         open_world(&args);
     }
     plant_tree(&args);
@@ -171,7 +210,7 @@ pub fn run(viewer: bool) {
             eprintln!("{said}. Nothing will be kept.");
         }
         // (Where it says, not where the save does, if a place is asked for.)
-        start.resume = !flag(&args, "--cam");
+        start.resume = !flag(&args, "--cam") && !flag(&args, "--wonder");
         start.detail = !flag(&args, "--rings");
     }
     match (arg::<String>(&args, "--screenshot"), viewer) {

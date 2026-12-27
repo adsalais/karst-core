@@ -22,6 +22,8 @@ pub(super) struct Maps {
     pub(super) exposure: [wgpu::TextureView; 2],
     /// How level the land is round the camera, written by the program (ground.rs): a map to a layer.
     pub(super) ground: wgpu::Texture,
+    /// A generated world's biomes (`Atlas::biomes`): one texel, for any other.
+    pub(super) biomes: wgpu::Texture,
     pub(super) detail: Detail,
 }
 
@@ -94,6 +96,7 @@ impl Targets {
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&maps.crowns) },
                 wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&maps.cover) },
                 wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&layers(&maps.ground)) },
+                wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&layers(&maps.biomes)) },
             ],
         }));
         let kept = [target("kept", KEPT, drawn_and_read), target("kept", KEPT, drawn_and_read)];

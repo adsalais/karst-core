@@ -10,6 +10,11 @@ measured, is in the commit messages. Keep it short.
 
 - `src/world/`: the land, the octrees it is written into, the rings round the
   camera and the loading of them.
+- `src/world/atlas.rs`: the land of a generated world, read from its store on the
+  disk. `src/bin/karst-world.rs` is the game in such a world: no trees, nothing
+  dug or built. world-builder, which must be beside this folder, makes the worlds and
+  holds the store's crate. Shaders tell the two games apart by `GENERATED`: what one
+  does not need goes behind it, or the other pays for it.
 - `src/trees/`: how trees grow, stand, are baked, are cut and fall.
 - `src/gpu/`: the graphics card: meshes, textures, what is hidden, the passes.
 - `src/shaders/`: the passes themselves.
@@ -137,6 +142,8 @@ believing a number:
 - `--run M_PER_S --metres M` goes forward first and says how the loading
   kept up. All the options are at the top of `src/lib.rs`.
 - "Octrees left out" must be 0 for a picture or a timing to count.
+- `target/release/karst-world --wonder N --screenshot FILE` shows a natural wonder of
+  the trial world, `../world-builder/worlds/game-42`, and starts in 3 s.
 - The viewer (`target/release/karst-core-viewer --tree NAME` or
   `--texture NAME`) shows one tree or one ground, and starts in a second.
 - A change to how trees or chunks are drawn is also tried with

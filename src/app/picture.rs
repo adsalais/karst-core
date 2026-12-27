@@ -224,6 +224,8 @@ impl<'a> Shot<'a> {
         }
         println!("octrees: {:.1} M numbers of the {} M there is room for, {} left out", self.game.streamer.octree_numbers() as f64 / (1 << 20) as f64, stream::nodes() >> 20, self.game.streamer.left_out());
         println!("loaded in {:.2} s: {columns} columns, {chunks} chunks, {:.2} M triangles, {:.0} MB on the graphics card", loading, triangles as f64 / 1e6, bytes as f64 / 1e6);
+        let [land, read] = crate::world::atlas::spent();
+        println!("the threads' time, all together: {:.2} s making the land, of which {:.2} s reading it from the disk", land / 1e3, read / 1e3);
     }
 
     /// Goes forward, if asked to, and says how the loading kept up.
