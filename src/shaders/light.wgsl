@@ -14,6 +14,17 @@
 @group(1) @binding(12) var ground_map: texture_2d_array<f32>;  // how far the land is from rock, a map to a layer: ground.rs
 @group(1) @binding(14) var biome_map: texture_2d_array<u32>;  // a generated world's biomes, those of the land and those of the water: atlas.rs
 
+@group(1) @binding(15) var water_map: texture_2d<f32>;  // (a generated world) how far the surface of the water in front of the ground is (cm), 0: none. water_seen.wgsl
+
+// Light that ripples gather on a bed: thin bright lines that move.
+fn caustics(base: vec3<i32>, local: vec3<f32>) -> f32 {
+    let t = globals.clock.x * 0.35;
+    let flat = base * vec3<i32>(1, 0, 1);
+    let a = vnoise(flat, vec3<f32>(local.x + 34.0 * t, 0.0, local.z + 20.0 * t), 34);
+    let b = vnoise(flat, vec3<f32>(local.x - 21.0 * t, 0.0, local.z - 27.0 * t), 27);
+    return pow(1.0 - min(abs(a - b) * 3.2, 1.0), 5.0);
+}
+
 // A pixel of `first_at` is a leaf if its word is as much as this; and which way it faces (`facing_word` in first.wgsl).
 const LEAF_WORD: u32 = 1u << 22u;
 fn faces_of(word: u32) -> vec3<f32> {
@@ -353,7 +364,15 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let drawn = textureLoad(place, vec2<i32>(fc.xy), 0);
     var at = vec4<f32>(drawn.xyz, floor(drawn.w));
     let axis = u32(fract(drawn.w) * AXIS_IN_PLACE + 0.5);
+    // How far off the water is that this is seen through, if it is.
+    var surface_at = 0.0;
+    if (GENERATED) {
+        surface_at = textureLoad(water_map, vec2<i32>(fc.xy), 0).x;
+    }
     if (at.w == 0.0) {
+        if ((surface_at > 0.0) != (globals.dived.x > 0.0)) {
+            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        }
         // The sky, the way this pixel looks, through the haze there is.
         // (Less the part of a pixel this frame is drawn aside: see taa.wgsl.)
         let across = fc.xy / vec2<f32>(textureDimensions(place)) * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0) - vec2<f32>(globals.forward.w, globals.right.w);
@@ -554,14 +573,20 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     var tint = vec3<f32>(1.0);
     // (And how much of another ground's colour, where both are to be seen in one pixel.)
     var other = vec4<f32>(0.0);
-    // (Only a generated world has any. Said without it, the light pass of the other took 8.4 ms for 7.7.)
-    let water = GENERATED && material == WATER_TOP;
+    // (With the eye in the water, all is that has no surface before it.)
+    let sunk = GENERATED && (surface_at > 0.0) != (globals.dived.x > 0.0);
     if (material == LAND || material == FAR_LAND) {
         if (GENERATED) {
             let biome = biome_ground(base, here, rock_share(base, here, at.xz, far * globals.up.w));
             material = biome.material;
             tint = biome.tint;
             other = vec4<f32>(biome.other, biome.others);
+            // (No grass nor snow on the bed of a lake: sand and mud.)
+            if (sunk && material != ROCK) {
+                material = SAND;
+                tint = vec3<f32>(0.80, 0.80, 0.72);
+                other.a = min(other.a, 0.5);
+            }
         } else {
             material = ground_kind(base, here, at.xz, far * globals.up.w);
         }
@@ -571,9 +596,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     }
     // (Of a piece of a cut tree, from where it was as the tree grew, and turned as it then was: its bark and its leaves go with it.)
     var look: Look;
-    if (water) {
-        look = Look(water_colour(base, here), n, 1.0);
-    } else if (frame >= 0) {
+    if (frame >= 0) {
         let turn = globals.frames[frame].turn;
         look = look_of(material, globals.frames[frame].foot.xyz, as_grown(frame, at.xyz), n * turn, far, -at.xyz / far * turn, far * globals.up.w, axis, 0.0);
         look.normal = turn * look.normal;
@@ -589,9 +612,8 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // only: it whitens the ground and has no depth of its own.
     var colour = look.colour;
     var relief = look.normal;
-    // (Water shines as wet rock does, whatever the weather.)
-    var wet = f32(water);
-    if (material != SNOW && !water) {
+    var wet = 0.0;
+    if (material != SNOW && !sunk) {
         let local = globals.eye_in_window[ring].xyz * at.w + at.xyz;
         let above = cam_alt() + at.y;
         // (Where the patches of snow and frost are laid: on a piece of a cut tree, from where it grew.)
@@ -697,6 +719,14 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         sunlight *= cloud_shadow(at.xz, cam_alt() + at.y);
     }
     let rd = at.xyz / far;
+    if (sunk) {
+        // Seen through water, and lit through it: the surface itself is drawn over it (water.wgsl).
+        let mud = mud_at(base, here);
+        let deep = max(select(rd.y * surface_at, globals.dived.x, globals.dived.x > 0.0) - at.y, 0.0);
+        sunlight *= mix(1.0, 0.85 + 0.65 * caustics(base, here), exp(-deep / 250.0) * (1.0 - smoothstep(0.1, 0.5, mud)) * (1.0 - smoothstep(1500.0, 5000.0, far)));
+        let bed = lit_by(colour, sunlight, open * sky_on(n, relief)) * exp(-(far - surface_at + 0.6 * deep) * water_takes(mud));
+        return vec4<f32>(shown(exposure() * bed), 1.0);
+    }
     // (And the sky lights a leaf card from either side as well: the side that faces up.)
     let turned = select(1.0, sign(n.y), axis != 0u && is_foliage(material));
     // Wet ground shines: the sky in it where it is seen at a low angle,

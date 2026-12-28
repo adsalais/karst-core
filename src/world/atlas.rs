@@ -25,6 +25,7 @@
 use crate::world::detail;
 use crate::world::rocks::{self, CLIMATES, Climate};
 use crate::world::terrain::{GRASS, ROCK, SAND, SNOW, WATER, WATER_TOP};
+use crate::world::water::Piece;
 use glam::DVec3;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -52,11 +53,11 @@ static READING: AtomicU64 = AtomicU64::new(0);
 /// Whether the land has its small relief (detail.rs): `--flat` leaves it out, to compare.
 pub static SMALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-/// The surface at a place: how high it is (cm), and whether it is water.
+/// The ground at a place, that of a lake or of the sea if there is one: how high it is (cm), and how high the water over it stands, if any does.
 #[derive(Clone, Copy)]
 pub struct Surface {
     pub height: f32,
-    pub water: bool,
+    pub water: Option<f32>,
 }
 
 /// How far uphill a face is looked for that stones fell from (m), and how much of them roll as far.
@@ -236,9 +237,7 @@ impl Atlas {
                 } else {
                     ground
                 };
-                let wet = water != DRY && water as f32 >= ground;
-                let up = if wet { water as f32 } else { ground } * STEP;
-                out.push(Surface { height: WATER + if self.true_heights() { up } else { tall(up) } * 100.0, water: wet });
+                out.push(Surface { height: self.stands(ground), water: (water != DRY && water as f32 >= ground).then(|| self.stands(water as f32)) });
             }
         }
         out
@@ -402,9 +401,34 @@ impl Atlas {
         rows.iter().flat_map(|row| columns.iter().map(move |column| at(row, column))).collect()
     }
 
-    /// The height at one place (cm).
+    /// The height at one place, of the ground or of the water over it (cm).
     pub fn height(&self, x: i32, z: i32) -> f32 {
-        timed(|| self.surface((x, z), 1, 1, 1))[0].height
+        let surface = timed(|| self.surface((x, z), 1, 1, 1))[0];
+        surface.water.unwrap_or(surface.height)
+    }
+
+    /// How high in the game a height of the store stands (cm).
+    fn stands(&self, steps: f32) -> f32 {
+        let up = steps * STEP;
+        WATER + if self.true_heights() { up } else { tall(up) } * 100.0
+    }
+
+    /// Which of the finest cells a place of the world is in.
+    pub fn cell_of(&self, at: DVec3) -> [i64; 2] {
+        [self.half[0] - at.x.floor() as i64, self.half[1] - at.z.floor() as i64].map(|v| v >> self.about.finest)
+    }
+
+    /// How high the water of `side` by `side` cells stands, row by row to the north (`DRY`: there is none).
+    pub fn water_cells(&self, level: u32, first: [i64; 2], side: usize) -> Vec<i32> {
+        self.cells(Layer::Water, level, first, [side; 2]).values
+    }
+
+    /// The water of the cells of a level from `first` to before `end`, half a cell wider all round.
+    pub fn piece_of_water(&self, level: u32, first: [i64; 2], end: [i64; 2], high: i32) -> Piece {
+        let half = 1i64 << (level - 1);
+        // (East and north go the other way than x and z.)
+        let corner = std::array::from_fn(|a| self.half[a] - (end[a] << level) - half);
+        Piece { corner, wide: std::array::from_fn(|a| ((end[a] - first[a]) << level) + 2 * half), level: self.stands(high as f32) }
     }
 
     /// `size` cells from `first` on, and past the map's end open sea.
@@ -412,7 +436,7 @@ impl Atlas {
         let began = Instant::now();
         let side = SIDE as i64;
         let past = match layer {
-            Layer::Water | Layer::Bare => 0,
+            Layer::Water | Layer::Bare | Layer::Mud => 0,
             _ => -1600,
         };
         let mut values = vec![past; size[0] * size[1]];
@@ -446,6 +470,15 @@ impl Atlas {
         let all: Vec<u8> = cells.values.iter().rev().map(|&b| b as u8).collect();
         let water: Vec<bool> = self.about.biomes.iter().map(|b| is_water(&b.name)).collect();
         [false, true].map(|wet| spread(&all, wide, |b| water[b as usize] == wet))
+    }
+
+    /// How muddy the water is in each cell of the biomes' pictures, 0 to 255. (Worlds from before that was told are all a little so.)
+    pub fn mud(&self) -> Vec<u8> {
+        let [wide, high] = self.about.size;
+        if self.about.format < 3 {
+            return vec![50; wide * high];
+        }
+        self.cells(Layer::Mud, ATLAS, [0, 0], [wide, high]).values.iter().rev().map(|&v| v.clamp(0, 255) as u8).collect()
     }
 
     /// What the rock looks like in each cell of the biomes' pictures: one of `rocks::LOOKS`, and its climate.
@@ -489,7 +522,13 @@ impl Atlas {
     /// Each biome's colour as light (linear, 0 to 1), and the material its ground shows.
     pub fn looks(&self) -> Vec<([f32; 3], u8)> {
         let linear = |v: u8| ((v as f32 / 255.0 + 0.055) / 1.055).powf(2.4);
-        self.about.biomes.iter().map(|b| (b.rgb.map(linear), shows(&b.name))).collect()
+        // (The map tells reefs and kelp by the colour of what grows there: the water over them has its own.)
+        let own = |b: &world_store::about::Biome| match b.name.as_str() {
+            "coral reef" => [40, 140, 160],
+            "kelp forest" => [25, 85, 95],
+            _ => b.rgb,
+        };
+        self.about.biomes.iter().map(|b| (own(b).map(linear), shows(&b.name))).collect()
     }
 }
 
@@ -557,13 +596,13 @@ mod tests {
             for (k, s) in atlas.surface(at(300.0, 200.0), step, 5, 7).iter().enumerate() {
                 let gone = [k % 5, k / 5].map(|n| n as f64 * step as f64 / cell as f64);
                 let want = given(300.0 - gone[0], 200.0 - gone[1]);
-                assert!(!s.water && (s.height as f64 - want).abs() < 30.0, "cells of {step}: {} for {want}", s.height);
+                assert!(s.water.is_none() && (s.height as f64 - want).abs() < 30.0, "cells of {step}: {} for {want}", s.height);
             }
         }
         // The sea is level, and goes on past the map's end.
         for (x, z) in [at(40.0, 40.0), at(-900.0, 100.0), at(100.0, 2000.0)] {
             let s = atlas.surface((x, z), 1, 1, 1)[0];
-            assert!(s.water && s.height == WATER);
+            assert!(s.water == Some(WATER) && s.height < WATER);
         }
         // Its biomes: the last column of the map first, and the last row. (The sea is in the west of the first, 50 cells wide.) Each picture goes past the shore.
         let [land, water] = atlas.biomes().map(|all| all[255 * 256..].to_vec());

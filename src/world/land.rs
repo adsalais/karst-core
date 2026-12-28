@@ -24,8 +24,6 @@ use std::sync::Arc;
 #[derive(Clone)]
 struct GroundPoint {
     height: f32,
-    /// It is the top of a lake or of the sea.
-    water: bool,
     /// Which way its surface faces.
     normal: Vec3,
 }
@@ -48,16 +46,15 @@ fn kept(d: f32) -> i16 {
     (d + 0.5f32.copysign(d)) as i16
 }
 
-/// The octree of a chunk from its points, and the ground's of its column.
-fn octree_of(points: &Option<Points>, ground: &[GroundPoint]) -> Voxels {
+/// The octree of a chunk from its points.
+fn octree_of(points: &Option<Points>) -> Voxels {
     let Some((lattice, made)) = points else { return Voxels::Empty };
     octree::build_with(lattice, |x, y, z| {
         // (Of the shape that is deepest at one of its corners, if any is inside one.)
         let of_a_shape = (0..8).filter(|_| !made.is_empty()).map(|c| at(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))).filter(|&i| made[i].0 != 0 && lattice[i] < 0).min_by_key(|&i| lattice[i]);
         of_a_shape.map_or_else(
             // (The land's own ground: one material, whatever it shows. See `terrain::LAND`.)
-            // (Water where most of the cell's corners are, seen from above.)
-            || (if (0..4).filter(|c| ground[x + (c & 1) + POINTS * (z + (c >> 1))].water).count() >= 2 { terrain::WATER_TOP } else { terrain::LAND }, 0),
+            || (terrain::LAND, 0),
             |i| made[i],
         )
     })
@@ -256,7 +253,7 @@ impl Column {
             return self.written(cy);
         }
         // (Where another tree is still drawn from what was baked of it, a surface is made without that one.)
-        (before.clone(), self.trunks.0.iter().any(near).then(|| octree_of(&self.points(cy, true), &self.ground)))
+        (before.clone(), self.trunks.0.iter().any(near).then(|| octree_of(&self.points(cy, true))))
     }
 
     /// The column with the changes by hand as they are now.
@@ -403,7 +400,7 @@ impl Column {
         for (lo, hi) in foliage.iter().filter_map(|(tree, foot, _)| tree.foliage.bounds().map(|(lo, hi)| (lo.y + foot.y - further, hi.y + foot.y + further))) {
             (low, top) = (low.min(lo), top.max(hi));
         }
-        let ground = vec![GroundPoint { height: -1.0e7, water: false, normal: Vec3::Y }; POINTS * POINTS];
+        let ground = vec![GroundPoint { height: -1.0e7, normal: Vec3::Y }; POINTS * POINTS];
         Column { l, shapes: Arc::new(Vec::new()), corner: (x0, z0), ground: Arc::new(ground), boulders: Arc::new(Vec::new()), sticks: Arc::new(sticks), known: Arc::new(known), fallen: Default::default(), trunks: Default::default(), handings: 0, foliage: Arc::new(foliage), cards: Arc::new(Vec::new()), grids: Arc::new(Vec::new()), apart: Default::default(), made: (low, top), edits: Vec::new(), numbers: Vec::new(), low, high: top }
     }
 
@@ -455,13 +452,13 @@ impl Column {
     /// itself at first: 14.8 s of a load of 130 s on the threads.)
     pub fn written(&self, cy: i32) -> (Voxels, Option<Voxels>) {
         let mut points = self.points(cy, true);
-        let land = octree_of(&points, &self.ground);
-        if self.lay_baked(cy, &mut points) | self.lay_apart(cy, &mut points) { (octree_of(&points, &self.ground), Some(land)) } else { (land, None) }
+        let land = octree_of(&points);
+        if self.lay_baked(cy, &mut points) | self.lay_apart(cy, &mut points) { (octree_of(&points), Some(land)) } else { (land, None) }
     }
 
     /// Chunk `cy` as a finer ring's surface is made from it: with no mass of foliage (`mesh::bare`), and no more of a baked tree than its roots.
     pub fn without_leaves(&self, cy: i32) -> Voxels {
-        octree_of(&self.points(cy, false), &self.ground)
+        octree_of(&self.points(cy, false))
     }
 
     /// Whether chunk `cy` has any mass of foliage in it.

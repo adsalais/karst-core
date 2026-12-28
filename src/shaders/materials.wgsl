@@ -1091,6 +1091,27 @@ fn water_colour(base: vec3<i32>, local: vec3<f32>) -> vec3<f32> {
     return biome_colour(1, biome_place(base, local)) * 0.45;
 }
 
+// How muddy the water is at a place, 0 (clear) to 1: `Atlas::mud`.
+fn mud_at(base: vec3<i32>, local: vec3<f32>) -> f32 {
+    let place = biome_place(base, local);
+    let last = vec2<i32>(textureDimensions(biome_map).xy) - 1;
+    let f = place.into;
+    let across = array<vec2<f32>, 3>(0.5 * (1.0 - f) * (1.0 - f), 0.75 - (f - 0.5) * (f - 0.5), 0.5 * f * f);
+    var mud = 0.0;
+    for (var k = 0; k < 9; k++) {
+        let step = vec2<i32>(k % 3, k / 3);
+        mud += across[step.x].x * across[step.y].y * f32(textureLoad(biome_map, clamp(place.cell + step - 1, vec2<i32>(0), last), 3, 0).r);
+    }
+    return mud / 255.0;
+}
+
+// What a cm of it takes away of the light that goes through: clear water
+// the red within some metres and the rest within tens, mud all of it
+// within one, and the green last.
+fn water_takes(mud: f32) -> vec3<f32> {
+    return vec3<f32>(0.0035, 0.0009, 0.0006) + vec3<f32>(0.018, 0.013, 0.019) * mud * sqrt(mud);
+}
+
 // The crowns' lumps (`far_wood`): a smooth noise over the ground, 0 to
 // 1, with lumps `size` cm wide, and how it slopes along x and z (for a
 // cm). (As `vnoise`, flat: a wood stands on no cliff. And with its

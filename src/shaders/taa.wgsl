@@ -6,6 +6,8 @@
 // From Karst, with what it had learned (the sharp reading of the last
 // picture, the range that follows whether the camera moves).
 
+@group(0) @binding(5) var water_map: texture_2d<f32>;  // (a generated world) how far the water's surface is (water_seen.wgsl)
+
 struct Taa {
     now: mat4x4<f32>,        // this frame's view, without the shift: from the camera (cm) to the picture
     before: mat4x4<f32>,     // last frame's, from where the camera was then
@@ -128,7 +130,15 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // pixel's middle in both pictures, not from the shifted point this
     // frame happened to draw.
     let res = vec2<f32>(textureDimensions(scene));
-    let here = textureLoad(place, p, 0);
+    var here = textureLoad(place, p, 0);
+    if (GENERATED) {
+        // (Of water it is the surface that is seen, not the bed.)
+        let far = textureLoad(water_map, p, 0).x;
+        if (far > 0.0) {
+            let across = fc.xy / res * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+            here = vec4<f32>(normalize(taa.forward.xyz + taa.right.xyz * across.x + taa.up.xyz * across.y) * far, 1.0);
+        }
+    }
     var at = vec4<f32>(here.xyz, 1.0);
     var then = vec4<f32>(here.xyz + taa.moved.xyz, 1.0);
     if (here.w == 0.0) {

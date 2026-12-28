@@ -37,6 +37,8 @@ pub struct Pipelines {
     pub pulled: Option<[RenderPipeline; 3]>,
     pub first_rays: wgpu::ComputePipeline,
     pub light: RenderPipeline,
+    /// (A generated world) how far the water's surface is, and that surface over the picture: water_seen.wgsl, water.wgsl.
+    pub water: Option<(RenderPipeline, RenderPipeline)>,
     /// The voxel view's, in the light pass's place.
     pub voxels: RenderPipeline,
     /// The exposure (meter.wgsl).
@@ -279,8 +281,9 @@ impl Pipelines {
         let world = given("world", &[Some(layout)]);
         let flat = |binding, view_dimension| wgpu::BindGroupLayoutEntry { ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension, multisampled: false }, ..read_texture(binding) };
         let sampler = wgpu::BindGroupLayoutEntry { ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), ..read_texture(4) };
-        let light_reads = group("light", &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), sampler, read_layers(5), read_layers(13), detail_texture(6), detail_texture(7), read_texture(8), read_texture(9), flat(10, wgpu::TextureViewDimension::D2), read_texture(11), flat(12, wgpu::TextureViewDimension::D2Array), whole_numbers(14)]);
+        let light_reads = group("light", &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), sampler, read_layers(5), read_layers(13), detail_texture(6), detail_texture(7), read_texture(8), read_texture(9), flat(10, wgpu::TextureViewDimension::D2), read_texture(11), flat(12, wgpu::TextureViewDimension::D2Array), whole_numbers(14), read_texture(15)]);
         let light_given = given("light", &[Some(layout), Some(&light_reads)]);
+        let water_given = given("water", &[Some(layout), Some(&light_reads), Some(&group("water", &[read_texture(0)]))]);
         let meter_given = given("meter", &[Some(layout), Some(&group("meter", &[read_texture(0), read_texture(1)]))]);
         // (What the first rays read, and write: first.wgsl.)
         let in_compute = |entry: wgpu::BindGroupLayoutEntry| wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::COMPUTE, ..entry };
@@ -302,6 +305,26 @@ impl Pipelines {
                 ("taa", include_str!("../shaders/taa.wgsl"), None, &[KEPT]),
             ], |(label, source, given, formats)| over(device, label, &shader(label, source), ("vs", "fs"), given, &formats.iter().map(|&f| f.into()).collect::<Vec<_>>())));
             let first_rays = threads.spawn(|| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("first"), layout: Some(&first_given), module: &shader("first", include_str!("../shaders/first.wgsl")), entry_point: Some("rays"), compilation_options: Default::default(), cache: None }));
+            const PIECE: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
+            let water = crate::world::atlas::there().map(|_| threads.spawn(|| {
+                let far = {
+                    let module = shader("water seen", include_str!("../shaders/water_seen.wgsl"));
+                    let piece = [each_of(20, wgpu::VertexStepMode::Instance, &PIECE)];
+                    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                        label: Some("water seen"),
+                        layout: Some(&world),
+                        vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_water"), compilation_options: Default::default(), buffers: &piece },
+                        fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_water"), compilation_options: Default::default(), targets: &[Some(WATER.into())] }),
+                        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+                        depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
+                        multisample: Default::default(),
+                        multiview_mask: None,
+                        cache: None,
+                    })
+                };
+                let module = shader("water", concat!(include_str!("../shaders/materials.wgsl"), include_str!("../shaders/sky.wgsl"), include_str!("../shaders/light.wgsl"), include_str!("../shaders/water.wgsl")));
+                (far, over(device, "water", &module, ("vs", "fs_over"), Some(&water_given), &[SCENE.into()]))
+            }));
             let falling = threads.spawn(|| {
                 let module = shader("fall", include_str!("../shaders/fall.wgsl"));
                 at_once([("fall: the picture", ("vs_picture", "fs_picture"), None), ("fall", ("vs", "fs"), Some(wgpu::BlendState::ALPHA_BLENDING))], |(label, entries, blend)| over(device, label, &module, entries, Some(&fall_given), &[wgpu::ColorTargetState { format: KEPT, blend, write_mask: wgpu::ColorWrites::ALL }]))
@@ -348,7 +371,8 @@ impl Pipelines {
             let [light, voxels, meter, crowns, cover, taa] = screens.join().expect("the pipelines over the screen");
             let [fall_picture, fall] = falling.join().expect("the falling rain's pipelines");
             let (first_rays, blit, occlusion) = (first_rays.join().expect("the first rays' pipeline"), blit.join().expect("the last pass's pipeline"), occlusion.join().expect("the occlusion's pipelines"));
-            Pipelines { chunks, cards, place, wood, loose: [loose_wood, loose_cards, loose_masses], lumber: [cut_wood, cut_cards, cut_masses], far, far_layout, pulled, first_rays, light, voxels, meter, crowns, cover, fall_picture, fall, taa, blit, occlusion }
+            let water = water.map(|made| made.join().expect("the water's pipelines"));
+            Pipelines { water, chunks, cards, place, wood, loose: [loose_wood, loose_cards, loose_masses], lumber: [cut_wood, cut_cards, cut_masses], far, far_layout, pulled, first_rays, light, voxels, meter, crowns, cover, fall_picture, fall, taa, blit, occlusion }
         })
     }
 }
