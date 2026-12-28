@@ -19,6 +19,8 @@ use crate::world::stream::Streamer;
 use crate::world::terrain;
 use crate::ui::title::{self, Button, Loading, Page, Title};
 use crate::sky::weather::{self, Weather};
+use crate::app::menu::Menu;
+use crate::app::opening;
 use crate::app::walk::Walker;
 use glam::{DVec3, Vec3};
 use std::path::PathBuf;
@@ -100,6 +102,8 @@ pub struct Game {
     /// The picture of a generated world's map, and the map while it is open over the game.
     pub map_file: Option<PathBuf>,
     pub map: Option<Overview>,
+    /// The menu one came from: it stays over the world until that is loaded, with its bar, how far that is.
+    pub cover: Option<Menu>,
     /// The clock is shown, and with it the sliders.
     pub clock: bool,
     pub sliders: bool,
@@ -161,7 +165,7 @@ impl Game {
     pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), loaded: usize, cache: (usize, u64)) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
         let eye = DVec3::new(x, ground(x, z) + above * 100.0, z);
-        Game { making: None, forest: None, title: Title::new(), wished: None, coming: None, bare: true, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), water: Default::default(), map_file: None, map: None, clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, walker: Walker::default(), voxels: false, steps: false, shadows: gpu::SHADOWS_AT_FIRST, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels())), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), wonder: None, spent: [0.0; 2], frames: 0, frame_ms: 0.0, drawn: Drawn::default(), falls: Default::default(), cut_trees: Default::default(), waiting: Vec::new() }
+        Game { making: None, forest: None, title: Title::new(), wished: None, coming: None, bare: true, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), water: Default::default(), map_file: None, map: None, cover: None, clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, walker: Walker::default(), voxels: false, steps: false, shadows: gpu::SHADOWS_AT_FIRST, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels())), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), wonder: None, spent: [0.0; 2], frames: 0, frame_ms: 0.0, drawn: Drawn::default(), falls: Default::default(), cut_trees: Default::default(), waiting: Vec::new() }
     }
 
     /// Takes the land's trees from what was baked of them, in the
@@ -436,6 +440,10 @@ impl Game {
     pub fn goes_in(&mut self) -> bool {
         let now = !self.entered && self.title.going_in && self.ready();
         self.entered |= now;
+        // (The menu gives way to the world at once: there is no title screen to fade.)
+        if now && self.cover.take().is_some() {
+            self.veil = 0.0;
+        }
         now
     }
 
@@ -443,8 +451,13 @@ impl Game {
     pub fn next_wonder(&mut self, back: bool) {
         let Some((atlas, count)) = atlas::there().map(|atlas| (atlas, atlas.about.wonders.len())).filter(|(_, count)| *count > 0) else { return };
         let next = self.wonder.map_or(0, |k| (k + if back { count - 1 } else { 1 }) % count);
-        let [x, above, z, yaw, pitch] = over_wonder(atlas, next);
-        self.wonder = Some(next);
+        self.see_wonder(atlas, next);
+    }
+
+    /// Flies to a wonder of a generated world.
+    fn see_wonder(&mut self, atlas: &Atlas, k: usize) {
+        let [x, above, z, yaw, pitch] = over_wonder(atlas, k);
+        self.wonder = Some(k);
         self.eye = DVec3::new(x * 100.0, ground(x * 100.0, z * 100.0) + above * 100.0, z * 100.0);
         (self.yaw, self.pitch) = (yaw as f32, pitch as f32);
         self.set_walk(false);
@@ -455,7 +468,20 @@ impl Game {
         if self.map.as_ref().is_some_and(|map| map.going) {
             return;
         }
-        self.map = if self.map.is_some() { None } else { self.map_file.as_deref().map(Overview::open) };
+        self.map = if self.map.is_some() { None } else { self.map_file.as_deref().map(|file| Overview::open(file, self.wonders())) };
+    }
+
+    /// The world's wonders, for its map: their names, and where they are.
+    fn wonders(&self) -> Vec<(String, [f64; 2])> {
+        let Some(atlas) = atlas::there() else { return Vec::new() };
+        atlas.about.wonders.iter().map(|wonder| (wonder.name.to_uppercase(), atlas.share(atlas.place(wonder.at)))).collect()
+    }
+
+    /// The mouse, free, has moved there.
+    pub fn map_point(&mut self, size: (u32, u32), at: (f64, f64)) {
+        if let Some(map) = &mut self.map {
+            map.point(size, at);
+        }
     }
 
     /// Where the button that opens it is, over the sliders: from its corner to its corner, in dots.
@@ -469,15 +495,23 @@ impl Game {
     pub fn map_click(&mut self, size: (u32, u32), at: (f64, f64)) -> (bool, bool) {
         if let Some(map) = &self.map {
             let asked = map.click(size, at);
-            if let Some(Asked::Go(share)) = asked {
-                self.go_to(share);
+            match asked {
+                Some(Asked::Go(share)) => self.go_to(share),
+                Some(Asked::Wonder(k)) => {
+                    if let Some(atlas) = atlas::there() {
+                        self.see_wonder(atlas, k);
+                    }
+                }
+                Some(Asked::Back) => self.map = None,
+                None => {}
             }
-            match (asked, &mut self.map) {
-                (Some(Asked::Go(_)), Some(map)) => map.going = true,
-                (Some(Asked::Back), map) => *map = None,
-                _ => {}
+            let goes = matches!(asked, Some(Asked::Go(_) | Asked::Wonder(_)));
+            if goes && let Some(map) = &mut self.map {
+                // (The map stays, with a bar, until the land is there.)
+                map.going = true;
+                (self.most_waiting, self.coming) = (0, Some(0.0));
             }
-            return (true, matches!(asked, Some(Asked::Go(_))));
+            return (true, goes);
         }
         let (x, y) = title::in_dots(size, at);
         let on = self.map_button(size).is_some_and(|[from, to]| (from.0 as f64..to.0 as f64).contains(&x) && (from.1 as f64..to.1 as f64).contains(&y));
@@ -496,8 +530,6 @@ impl Game {
         self.eye = DVec3::new(to.x, ground(to.x, to.z) + above, to.z);
         self.walker.reset();
         self.wonder = None;
-        // (The map stays, with a bar, until the land is there.)
-        (self.most_waiting, self.coming) = (0, Some(0.0));
     }
 
     /// Where one is on that map.
@@ -674,6 +706,11 @@ impl Game {
         if self.entered {
             self.veil = (self.veil - dt / 0.7).max(0.0);
         }
+        if let Some(cover) = &mut self.cover {
+            let there = if self.frames > 2 { there } else { 0.0 };
+            cover.opening = Some(opening::land(there));
+            return None;
+        }
         // (The viewer has none: its scene shows as it arrives, the nearest first.)
         if self.viewer.is_some() {
             return None;
@@ -812,14 +849,21 @@ impl Game {
         let here = self.here();
         let screen = Screen { crosshair: playing && self.crosshair && !(self.sliders && self.map_file.is_some()), clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp - weather::lapse() * above_lake, word: wx[6][1] as u32 }), menu: self.viewer.filter(|_| playing).map(|line| (line, self.menu_scroll)), marks, loading, readout: self.readout.then_some(&self.lines[..]) };
         // (The map, in place of the world and of all that is written over it.)
-        let screen = match &mut self.map {
-            Some(map) => {
+        let screen = match (&mut self.cover, &mut self.map) {
+            (Some(cover), _) => {
+                let (picture, screen) = cover.shown(size);
+                if let Some(pixels) = picture {
+                    r.show_instead(Some(&pixels));
+                }
+                screen
+            }
+            (_, Some(map)) => {
                 if let Some(pixels) = map.anew(size) {
                     r.show_instead(Some(&pixels));
                 }
                 map.screen(size, here, self.coming.unwrap_or(1.0))
             }
-            None => {
+            _ => {
                 r.show_instead(None);
                 screen
             }

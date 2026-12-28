@@ -50,8 +50,13 @@ measured, is in the commit messages. Keep it short.
   a world or a seed. `src/app/making.rs` has world-builder make one, as programs of
   their own, and reads how far they are. They are looked for beside the game, then
   in `../world-builder/target/release`: build them there first.
+- `src/app/opening.rs`: opens a world on a thread of its own. The thread of the window must
+  never be kept for long, or the system calls the program dead. The menu stays all the while, first
+  drawn by its own canvas, then by the game (`Game::cover`), with one bar for all.
+- `src/gpu/compiled.rs`: keeps the compiled shaders in `~/.cache/karst-core`, as compiling them
+  takes 13 s. The driver's own cache takes no more once it is full (1 GB with Nvidia).
 - `src/app/map.rs`: the map of a generated world, for that menu and, over the game
-  (Esc then MAP, or M), to go where one clicks on it. `--page map` pictures it.
+  (Esc then MAP, or M), to go where one clicks on it, or to a wonder by its name. `--page map` pictures it.
 - `src/trees/`: how trees grow, stand, are baked, are cut and fall.
 - `src/gpu/`: the graphics card: meshes, textures, what is hidden, the passes.
 - `src/shaders/`: the passes themselves.
@@ -191,7 +196,7 @@ folder once done with the trial: old worlds had filled it with gigabytes.
 - "Octrees left out" must be 0 for a picture or a timing to count.
 - `target/release/karst-world --wonder N --screenshot FILE` shows a natural wonder of
   the trial world, `../world-builder/worlds/game-42`, and starts in 3 s.
-- `--menu worlds`, `new,SEED`, `map,SEED` or `making,SEED` with `--screenshot` shows
+- `--menu worlds`, `opening`, `new,SEED`, `map,SEED` or `making,SEED` with `--screenshot` shows
   the menu. Give it a `--worlds DIR` of its own. `--new-world SEED` makes a whole
   world, in 6 minutes.
 - The viewer (`target/release/karst-core-viewer --tree NAME` or

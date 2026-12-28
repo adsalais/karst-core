@@ -2,6 +2,7 @@
 //! from a seed, with a small map of it first. It comes before any world is
 //! open, and draws with a canvas of its own (canvas.rs).
 
+use crate::app::opening;
 use super::making::{self, Job, Kept, Told};
 use super::map::{self, Map, across};
 use crate::gpu::canvas::Canvas;
@@ -50,15 +51,19 @@ pub struct Menu {
     /// The map shown, if there is one, and which file and size of window the canvas has now.
     map: Option<Map>,
     drawn: Option<(PathBuf, (u32, u32))>,
+    /// A world is being opened, and this much of it is done (0 to 1), and what is said over the bar. The page stays as it was, with a bar under it.
+    pub opening: Option<(f32, &'static str)>,
 }
 
 /// Where things are, in dots (`title::dot`): the middle of the column of
 /// buttons and half its width, the top of the first and how far apart they
 /// are; and the corner of the map and its height.
-const COLUMN: (i32, i32) = (-190, 105);
+const COLUMN: (i32, i32) = (-119, 105);
 const FIRST: i32 = 84;
 const APART: i32 = 28;
-const MAP: (i32, i32, i32) = (-60, 28, 296);
+const MAP: (i32, i32, i32) = (46, 28, 296);
+/// How far down the bar is while a world is opened: under it all, from the column to the map's end.
+const BAR: i32 = 342;
 /// How many worlds the list shows at once.
 const LISTED: usize = 6;
 /// The most digits of a seed.
@@ -69,9 +74,21 @@ const PAUSE: f32 = 0.6;
 impl Menu {
     pub fn new(folder: PathBuf) -> Menu {
         let worlds = making::kept(&folder);
-        let mut menu = Menu { page: Page::Worlds, folder, worlds, chosen: 0, seed: String::new(), preview: None, typed: None, made: None, wrong: None, map: None, drawn: None };
+        let mut menu = Menu { page: Page::Worlds, folder, worlds, chosen: 0, seed: String::new(), preview: None, typed: None, made: None, wrong: None, map: None, drawn: None, opening: None };
         menu.show_chosen();
         menu
+    }
+
+    /// Shows the map of the world that is about to be opened, whichever was chosen.
+    pub fn show_world(&mut self, folder: &std::path::Path) {
+        let file = making::map_of(folder);
+        if let Some(k) = self.worlds.iter().position(|world| world.folder == folder) {
+            self.chosen = k;
+        }
+        if self.map.as_ref().map(|map| &map.file) != Some(&file) {
+            self.map = Map::read(&file);
+        }
+        self.opening = Some((0.0, opening::LOADING));
     }
 
     fn open(&mut self, page: Page) {
@@ -272,19 +289,33 @@ impl Menu {
         self.typed.is_none() && self.preview.is_none()
     }
 
-    /// Draws it. `opening`: the world chosen is being opened.
-    pub fn draw(&mut self, canvas: &mut Canvas, opening: bool) {
-        let file = self.map.as_ref().map_or(PathBuf::new(), |map| map.file.clone());
-        if self.drawn.as_ref() != Some(&(file.clone(), canvas.size)) {
-            canvas.picture(&map::picture(canvas.size, self.map.as_ref(), MAP));
-            self.drawn = Some((file, canvas.size));
+    /// Draws it.
+    pub fn draw(&mut self, canvas: &mut Canvas) {
+        let (picture, screen) = self.shown(canvas.size);
+        if let Some(picture) = picture {
+            canvas.picture(&picture);
         }
-        let mut on = Sheet::new(canvas.size, 1.0);
-        self.sheet(&mut on, opening);
-        canvas.draw(&Screen { marks: (on.marks, on.glyphs), ..Default::default() });
+        canvas.draw(&screen);
     }
 
-    fn sheet(&self, on: &mut Sheet, opening: bool) {
+    /// It is drawn by the game from now on, while its land is loaded (`Game::cover`).
+    pub fn covers(mut self) -> Menu {
+        self.drawn = None;
+        self
+    }
+
+    /// Its picture, if the one given last is not right any more, and what is written over it.
+    pub fn shown(&mut self, size: (u32, u32)) -> (Option<Vec<u8>>, Screen<'static>) {
+        let file = self.map.as_ref().map_or(PathBuf::new(), |map| map.file.clone());
+        let now = Some((file, size));
+        let picture = (self.drawn != now).then(|| map::picture(size, self.map.as_ref(), MAP));
+        self.drawn = now;
+        let mut on = Sheet::new(size, 1.0);
+        self.sheet(&mut on);
+        (picture, Screen { marks: (on.marks, on.glyphs), ..Default::default() })
+    }
+
+    fn sheet(&self, on: &mut Sheet) {
         on.name((COLUMN.0, 28));
         let left = COLUMN.0 - COLUMN.1;
         if self.page != Page::Worlds {
@@ -294,7 +325,7 @@ impl Menu {
             on.centred(3, 1.0, (COLUMN.0, FIRST + 13), if self.seed.is_empty() { "-" } else { &self.seed });
         }
         for (k, &button) in self.buttons().iter().enumerate() {
-            if let Some((from, to)) = self.place(k).filter(|_| !opening) {
+            if let Some((from, to)) = self.place(k).filter(|_| self.opening.is_none() || self.page == Page::Worlds) {
                 on.button((left, from), (left + 2 * COLUMN.1, to), k == self.chosen, &self.says(button));
             }
         }
@@ -319,8 +350,9 @@ impl Menu {
                 None => {}
             }
         }
-        if opening {
-            on.text(2, 1.0, (left, FIRST + 80), "OPENING THE WORLD");
+        if let Some((done, says)) = self.opening {
+            on.text(1, 0.9, (left, BAR - 8), says);
+            on.bar_at((left, BAR), (x + across(high) - left) / 2, done);
         }
         if let Some(wrong) = &self.wrong {
             for (k, line) in lines(wrong, 52).iter().take(5).enumerate() {
@@ -375,24 +407,25 @@ fn preview_file() -> PathBuf {
 
 /// A picture of the menu, without a window: `asked` is `worlds`, `new` or `making`, the last two with a seed after a comma.
 pub fn picture(folder: PathBuf, asked: &str, size: (u32, u32)) -> Result<Vec<u8>, String> {
-    let mut canvas = Canvas::new(wgpu::Instance::default(), None, size);
+    let mut canvas = Canvas::new(wgpu::Instance::default(), None, size, wgpu::Features::empty());
     let mut menu = Menu::new(folder);
     let (page, seed) = asked.split_once(',').map_or((asked, None), |(page, seed)| (page, seed.trim().parse().ok()));
     match (page, seed) {
         ("worlds", None) => {}
+        ("opening", None) => menu.opening = Some((0.4, opening::LOADING)),
         ("new", Some(seed)) => menu.new_world(seed),
         // (With the map, as it is when it is asked for by hand.)
         ("map" | "making", Some(seed)) => menu.new_world(seed),
-        _ => return Err(format!("--menu {asked}: not worlds, map,SEED, new,SEED or making,SEED")),
+        _ => return Err(format!("--menu {asked}: not worlds, opening, map,SEED, new,SEED or making,SEED")),
     }
     let mut wait = |menu: &mut Menu, until: &dyn Fn(&Menu, f32) -> bool| {
         let began = Instant::now();
         while !until(menu, began.elapsed().as_secs_f32()) {
             menu.step();
-            menu.draw(&mut canvas, false);
+            menu.draw(&mut canvas);
             std::thread::sleep(std::time::Duration::from_millis(16));
         }
-        menu.draw(&mut canvas, false);
+        menu.draw(&mut canvas);
     };
     // (`map`: while the map is being drawn.)
     wait(&mut menu, &|menu, gone| if page == "map" { gone > 3.0 } else { menu.still() });
@@ -454,8 +487,8 @@ mod tests {
             menu.page = page;
             menu.wrong = Some("a program that is nowhere cannot be run ".repeat(20));
             let mut on = Sheet::new((1280, 720), 1.0);
-            menu.sheet(&mut on, true);
-            menu.sheet(&mut on, false);
+            menu.opening = Some((0.5, opening::LOADING));
+            menu.sheet(&mut on);
             assert!(on.marks.len() <= crate::ui::title::MARKS_MOST && on.glyphs.len() <= crate::ui::title::GLYPHS_MOST);
         }
         assert_eq!(lines("one two three", 7), ["one two", "three"]);

@@ -215,7 +215,7 @@ fn fours(count: &str, all: impl Iterator<Item = [f32; 4]>) -> String {
 }
 
 /// A pipeline that draws over the whole of `targets`, or over them what its vertices say.
-fn over(device: &wgpu::Device, label: &str, module: &ShaderModule, (vs, fs): (&str, &str), layout: Option<&PipelineLayout>, targets: &[wgpu::ColorTargetState]) -> RenderPipeline {
+fn over(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>, label: &str, module: &ShaderModule, (vs, fs): (&str, &str), layout: Option<&PipelineLayout>, targets: &[wgpu::ColorTargetState]) -> RenderPipeline {
     let targets: Vec<_> = targets.iter().cloned().map(Some).collect();
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -226,12 +226,12 @@ fn over(device: &wgpu::Device, label: &str, module: &ShaderModule, (vs, fs): (&s
         depth_stencil: None,
         multisample: Default::default(),
         multiview_mask: None,
-        cache: None,
+        cache,
     })
 }
 
 /// A pipeline of the mesh pass: what is seen in each pixel, and how far it is.
-fn seen(device: &wgpu::Device, module: &ShaderModule, layout: &PipelineLayout, (label, vs, fs, buffers, primitive): PipelineParts) -> RenderPipeline {
+fn seen(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>, module: &ShaderModule, layout: &PipelineLayout, (label, vs, fs, buffers, primitive): PipelineParts) -> RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
@@ -242,7 +242,7 @@ fn seen(device: &wgpu::Device, module: &ShaderModule, layout: &PipelineLayout, (
         depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
         multisample: Default::default(),
         multiview_mask: None,
-        cache: None,
+        cache,
     })
 }
 
@@ -257,7 +257,7 @@ fn each_of(size: usize, step_mode: wgpu::VertexStepMode, attributes: &[wgpu::Ver
 /// The one that shows a picture with what is written over it.
 pub fn blit(device: &wgpu::Device, format: TextureFormat) -> RenderPipeline {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("blit"), source: wgpu::ShaderSource::Wgsl((hud::wgsl() + include_str!("../shaders/blit.wgsl")).into()) });
-    over(device, "blit", &module, ("vs", "fs"), None, &[format.into()])
+    over(device, None, "blit", &module, ("vs", "fs"), None, &[format.into()])
 }
 
 /// What it is given: `hud`, and the picture.
@@ -271,8 +271,8 @@ pub fn blit_given(device: &wgpu::Device, blit: &RenderPipeline, hud: &wgpu::Buff
 
 impl Pipelines {
     /// `layout`: of what every pass that draws the world is given (`octrees`). `told`: `numbers`. `format`: the window's or the picture's.
-    /// `pulled`: the layout the trees are read by where the card lacks the first of an indirect draw's instances.
-    pub fn new(device: &wgpu::Device, layout: &BindGroupLayout, told: &str, format: TextureFormat, pulled: Option<&BindGroupLayout>) -> Pipelines {
+    /// `cache`: the shaders compiled before (compiled.rs). `pulled`: the layout the trees are read by where the card lacks the first of an indirect draw's instances.
+    pub fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>, layout: &BindGroupLayout, told: &str, format: TextureFormat, pulled: Option<&BindGroupLayout>) -> Pipelines {
         let shared = told.to_string() + concat!(include_str!("../shaders/globals.wgsl"), include_str!("../shaders/seasons.wgsl"), include_str!("../shaders/air.wgsl"), include_str!("../shaders/leaves.wgsl"), include_str!("../shaders/rays.wgsl"));
         let shader = |label: &str, source: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl((shared.clone() + source).into()) });
         let group = |label, entries: &[wgpu::BindGroupLayoutEntry]| device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries });
@@ -303,8 +303,8 @@ impl Pipelines {
                 ("crowns", include_str!("../shaders/crowns.wgsl"), Some(&world), &[CROWNS, SKY]),
                 ("cover", include_str!("../shaders/cover.wgsl"), Some(&world), &[COVER]),
                 ("taa", include_str!("../shaders/taa.wgsl"), None, &[KEPT]),
-            ], |(label, source, given, formats)| over(device, label, &shader(label, source), ("vs", "fs"), given, &formats.iter().map(|&f| f.into()).collect::<Vec<_>>())));
-            let first_rays = threads.spawn(|| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("first"), layout: Some(&first_given), module: &shader("first", include_str!("../shaders/first.wgsl")), entry_point: Some("rays"), compilation_options: Default::default(), cache: None }));
+            ], |(label, source, given, formats)| over(device, cache, label, &shader(label, source), ("vs", "fs"), given, &formats.iter().map(|&f| f.into()).collect::<Vec<_>>())));
+            let first_rays = threads.spawn(|| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("first"), layout: Some(&first_given), module: &shader("first", include_str!("../shaders/first.wgsl")), entry_point: Some("rays"), compilation_options: Default::default(), cache }));
             const PIECE: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
             let water = crate::world::atlas::there().map(|_| threads.spawn(|| {
                 let far = {
@@ -319,15 +319,15 @@ impl Pipelines {
                         depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
                         multisample: Default::default(),
                         multiview_mask: None,
-                        cache: None,
+                        cache,
                     })
                 };
                 let module = shader("water", concat!(include_str!("../shaders/materials.wgsl"), include_str!("../shaders/sky.wgsl"), include_str!("../shaders/light.wgsl"), include_str!("../shaders/water.wgsl")));
-                (far, over(device, "water", &module, ("vs", "fs_over"), Some(&water_given), &[SCENE.into()]))
+                (far, over(device, cache, "water", &module, ("vs", "fs_over"), Some(&water_given), &[SCENE.into()]))
             }));
             let falling = threads.spawn(|| {
                 let module = shader("fall", include_str!("../shaders/fall.wgsl"));
-                at_once([("fall: the picture", ("vs_picture", "fs_picture"), None), ("fall", ("vs", "fs"), Some(wgpu::BlendState::ALPHA_BLENDING))], |(label, entries, blend)| over(device, label, &module, entries, Some(&fall_given), &[wgpu::ColorTargetState { format: KEPT, blend, write_mask: wgpu::ColorWrites::ALL }]))
+                at_once([("fall: the picture", ("vs_picture", "fs_picture"), None), ("fall", ("vs", "fs"), Some(wgpu::BlendState::ALPHA_BLENDING))], |(label, entries, blend)| over(device, cache, label, &module, entries, Some(&fall_given), &[wgpu::ColorTargetState { format: KEPT, blend, write_mask: wgpu::ColorWrites::ALL }]))
             });
             let blit = threads.spawn(|| blit(device, format));
             let occlusion = threads.spawn(|| crate::gpu::occlusion::pipelines(device));
@@ -351,8 +351,8 @@ impl Pipelines {
             let strip = wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() };
             let module = shader("mesh", include_str!("../shaders/mesh.wgsl"));
             let (seen_ones, far, pulled) = std::thread::scope(|threads| {
-                let far = threads.spawn(|| seen(device, &module, &far_given, ("mesh: far trees", "vs_far", "fs_far", &far, strip)));
-                let pulled = pulled_given.as_ref().map(|given| at_once([("vs_pulled_wood", closed), ("vs_pulled_cards", card), ("vs_pulled_masses", closed)], |(entry, triangles)| seen(device, &module, given, (entry, entry, "fs", &[], triangles))));
+                let far = threads.spawn(|| seen(device, cache, &module, &far_given, ("mesh: far trees", "vs_far", "fs_far", &far, strip)));
+                let pulled = pulled_given.as_ref().map(|given| at_once([("vs_pulled_wood", closed), ("vs_pulled_cards", card), ("vs_pulled_masses", closed)], |(entry, triangles)| seen(device, cache, &module, given, (entry, entry, "fs", &[], triangles))));
                 let ones: [PipelineParts; 10] = [
                     ("mesh", "vs", "fs", &whole, closed),
                     ("mesh: leaf cards", "vs", "fs", &whole, card),
@@ -365,7 +365,7 @@ impl Pipelines {
                     ("mesh: cut leaf cards", "vs_lumber", "fs_loose", &whole_lumber, card),
                     ("mesh: cut masses", "vs_lumber", "fs_loose", &whole_lumber, closed),
                 ];
-                (at_once(ones, |one| seen(device, &module, &world, one)), far.join().expect("the far trees' pipeline"), pulled)
+                (at_once(ones, |one| seen(device, cache, &module, &world, one)), far.join().expect("the far trees' pipeline"), pulled)
             });
             let [chunks, cards, place, wood, loose_wood, loose_cards, loose_masses, cut_wood, cut_cards, cut_masses] = seen_ones;
             let [light, voxels, meter, crowns, cover, taa] = screens.join().expect("the pipelines over the screen");

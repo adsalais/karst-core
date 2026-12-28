@@ -9,6 +9,7 @@
 
 pub mod canvas;
 pub mod cloud_noise;
+mod compiled;
 pub mod detail_textures;
 pub mod mesh;
 pub mod mesher;
@@ -29,6 +30,7 @@ use frame::*;
 pub use pieces::*;
 use pipelines::Pipelines;
 pub use pipelines::at_once;
+pub use target::Card;
 use target::*;
 use targets::*;
 pub use told::*;
@@ -214,16 +216,33 @@ impl Renderer {
     /// of `width` by `height` (`read_image`).
     /// `without`: what of `DRAW_FEATURES` not to use, as on a card that lacks it.
     pub fn new(instance: wgpu::Instance, window: Option<Arc<Window>>, width: u32, height: u32, without: wgpu::Features) -> Renderer {
-        let (adapter, surface) = graphics_card(&instance, window);
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("device"), required_limits: adapter.limits(), required_features: adapter.features() & ((wgpu::Features::TIMESTAMP_QUERY | DRAW_FEATURES) - without), ..Default::default() })).expect("request device");
+        let (card, target) = target::open(&instance, window, (width, height), without);
+        Renderer::made(card, target, width, height)
+    }
+
+    /// A renderer on a card that is open already, away from its window: it draws into a picture until it is given what the menu drew in (`take`).
+    /// (A window has one surface at a time, and the menu needs it while this is made, on another thread: it takes seconds.)
+    pub fn on(card: Card, (width, height): (u32, u32)) -> Renderer {
+        let picture = Target::Picture(texture(&card.device, "no window yet", card.format, wgpu::TextureUsages::RENDER_ATTACHMENT, width, height));
+        Renderer::made(card, picture, width, height)
+    }
+
+    /// Draws in the window the menu had from now on.
+    pub fn take(&mut self, canvas: canvas::Canvas) {
+        let (target, size) = canvas.leave();
+        self.target = target;
+        if size != (self.width, self.height) {
+            (self.width, self.height) = size;
+            self.target_anew();
+        }
+    }
+
+    fn made(Card { device, queue, format, compiled }: Card, target: Target, width: u32, height: u32) -> Renderer {
         let lacks = DRAW_FEATURES - device.features();
         if !lacks.is_empty() {
             let names: Vec<&str> = DRAW_FEATURE_NAMES.iter().filter(|(_, feature)| lacks.contains(*feature)).map(|(name, _)| *name).collect();
             println!("drawn without {}, as the graphics card has them not", names.join(" and "));
         }
-
-        let target = Target::new(&adapter, &device, surface, width, height);
-        let format = target.format();
 
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("globals"),
@@ -241,12 +260,14 @@ impl Renderer {
         });
         let told = pipelines::numbers(lacks);
         let choose = crate::gpu::tree_culling::Chooser::new(&device, &told, lacks);
+        let compiled = compiled::Compiled::open(&device, compiled.as_deref());
         let (pipelines, mesher, detail) = std::thread::scope(|threads| {
             let mesher = threads.spawn(|| crate::gpu::mesher::Mesher::new(&device));
             let detail = threads.spawn(|| Detail::new(&device, &queue));
-            let pipelines = Pipelines::new(&device, &layout, &told, format, choose.pulled_layout());
+            let pipelines = Pipelines::new(&device, compiled.cache.as_ref(), &layout, &told, format, choose.pulled_layout());
             (pipelines, mesher.join().expect("the mesher"), detail.join().expect("the fine detail"))
         });
+        compiled.keep();
         let map = |label, format, wide, high| texture(&device, label, format, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, wide, high).create_view(&Default::default());
         let maps = Maps {
             crowns: map("crowns", CROWNS, CROWNS_N, CROWNS_N),
