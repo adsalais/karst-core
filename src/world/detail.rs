@@ -50,6 +50,7 @@ const DEEP: f32 = 0.15;
 const RINGS: f64 = 11.0;
 /// How thick a shell of granite is (m), and the lobes of creeping soil.
 const SHELL: f32 = 1.3;
+const SHELLS: [f64; 2] = [95.0, 58.0];
 const LOBES: [f32; 2] = [5.5, 1.9];
 /// How wide low dunes are (m).
 const WAVES: [f64; 2] = [34.0, 12.0];
@@ -238,7 +239,7 @@ fn turns(u: f32) -> (f32, f32) {
 impl Near {
     /// Bare rock is broken along cracks into blocks, each a little higher or lower than the next and leaning its own way (m, from the rock as it would be whole).
     /// `gap`: how wide a crack is, in widths of a block.
-    fn blocks(&mut self, k: usize, [east, north]: [f64; 2], wide: f64, gap: f32) -> f32 {
+    fn blocks(&mut self, k: usize, [east, north]: [f64; 2], wide: f64, gap: f32) -> (f32, f32) {
         // (Longer one way than the other. No crack goes on for long: those of the Python prototype crossed the whole land, and drew a grid on it.)
         let (x, y) = ((0.8 * east + 0.6 * north) / (1.5 * wide), (0.8 * north - 0.6 * east) / wide);
         let (i, j) = (x.floor(), y.floor());
@@ -264,8 +265,29 @@ impl Near {
                 all += much;
             }
         }
-        let open = 1.0 - ramp((nearest[1] - nearest[0]) / (2.0 * gap));
-        wide as f32 * (high / all - 0.05 * open)
+        // (Half the cracks are closed: with all of them open, each block had its outline, like the skin of a giraffe. The widest of those that meet counts.)
+        let mut open = 0.0f32;
+        if nearest[1] - nearest[0] < 2.0 * gap {
+            let close = far.map(|far| 1.0 - ramp((far - nearest[0]) / (2.0 * gap)));
+            for a in 0..9 {
+                for b in 0..a {
+                    let both = close[a] * close[b];
+                    if both > open {
+                        let lot = 7.31 * (points.high[a / 4][a % 4] + points.high[b / 4][b % 4]);
+                        open = open.max(both * ramp((lot - lot.floor() - 0.4) / 0.4));
+                    }
+                }
+            }
+        }
+        (wide as f32 * high / all, open)
+    }
+
+    /// A place moved aside by a metre or so, for the cracks of the rock not to be straight.
+    fn bent(&self, place: [f64; 2]) -> [f64; 2] {
+        [0, 1].map(|a| {
+            let own = self.seed ^ 0xBE27 ^ (a as u64) << 32;
+            place[a] + 3.0 * smooth(own, place, 6.3) as f64 + 0.9 * smooth(own ^ 0x10, place, 1.7) as f64
+        })
     }
 
     /// The nine points round a cell, of a band or of a size of blocks.
@@ -368,12 +390,16 @@ impl Near {
                 if much == 0.0 {
                     break;
                 }
-                up += wall * much * lies.min(2.6) * OUT * self.blocks(BLOCKS.len() + k, [east, north], wide, 0.17);
+                let (high, open) = self.blocks(BLOCKS.len() + k, [east, north], wide, 0.17);
+                up += wall * much * lies.min(2.6) * OUT * (high - 0.05 * open * wide as f32);
             }
         }
         // (Less where it is steep: what is added goes up, not out of the face, and cracks came out as teeth there.)
-        let cracked = ramp((bare - 0.35) / 0.4) * crack / (1.0 + lies * lies);
+        // (Whole patches have few.)
+        let mut cracked = ramp((bare - 0.35) / 0.4) * crack / (1.0 + lies * lies);
         if cracked > 0.0 {
+            cracked *= 0.15 + 0.85 * ramp(0.4 + 2.2 * smooth(seed ^ 0xC2AC, place, 64.0));
+            let bent = self.bent(place);
             for (k, wide) in BLOCKS.into_iter().enumerate() {
                 // (A quarter of them in each of four rings: they are sheer, and came up all at once.)
                 let (mut much, mut cells) = (0.0f32, wide / step);
@@ -383,7 +409,8 @@ impl Near {
                 if much == 0.0 {
                     break;
                 }
-                up += cracked * much.min(1.0) * self.blocks(k, [east, north], wide, 0.06);
+                let (high, open) = self.blocks(k, bent, wide, 0.06);
+                up += cracked * much.min(1.0) * (0.7 * high - 0.06 * open * wide as f32);
             }
         }
         up + self.own(place, [lies, wall, bare, high + up], way, shown)
@@ -413,22 +440,28 @@ impl Near {
             }
             // Bare limestone is a pavement, cut by cracks as deep as one stands.
             let much = way.karst.min(1.2) * level * bare;
+            let much = if much > 0.0 { much * ramp(0.5 + 2.2 * smooth(seed ^ 0xCA25, place, 90.0)) } else { 0.0 };
+            let bent = if much > 0.0 { self.bent(place) } else { place };
             for (k, wide) in BLOCKS.into_iter().enumerate() {
                 let shown = shown(wide);
                 if much * shown > 0.0 {
-                    let (_, edge) = self.prism(k, place, wide, 0.4);
-                    up -= much * shown * 0.2 * wide as f32 * (1.0 - ramp(edge / 0.16));
+                    let (_, open) = self.blocks(k, bent, wide, 0.08);
+                    up -= much * shown * 0.2 * wide as f32 * open;
                 }
             }
         }
-        // Shells of granite end in low steps that wind over the rock.
-        // Only here and there, and none on grass: everywhere they were the terraces of a rice field.
+        // A shell of granite ends in a low step that winds over the rock, and dies out.
+        // (Each its own noise. As lines of equal height of one, they came as stripes side by side.)
         let much = way.shell * ramp((bare - 0.6) / 0.3) * ramp((lies - 0.1) / 0.2) * (1.0 - 0.7 * wall) * shown(9.0);
-        let much = if much > 0.0 { much * ramp(0.2 + 2.2 * smooth(seed ^ 0x5E13, place, 170.0)) } else { 0.0 };
         if much > 0.0 {
-            let t = 6.0 * smooth(seed ^ 0x5E11, place, 105.0) + 3.0 * smooth(seed ^ 0x5E12, place, 33.0);
-            let t = t - t.floor();
-            up += much * SHELL * (if t < 0.8 { t / 0.8 } else { (1.0 - t) / 0.2 } - 0.5);
+            for (k, wide) in SHELLS.into_iter().enumerate() {
+                let own = seed ^ 0x5E11 ^ (k as u64) << 32;
+                let there = ramp(2.4 * smooth(own ^ 0x40, place, 1.3 * wide));
+                if there > 0.0 {
+                    let t = smooth(own, place, wide) + 0.3 * smooth(own ^ 0x80, place, 0.3 * wide);
+                    up += much * there * SHELL * (ramp(t * wide as f32 / 5.0 + 0.5) - 0.5);
+                }
+            }
         }
         if way.creep > 0.0 {
             let soil = way.creep * (1.0 - bare);
@@ -436,10 +469,17 @@ impl Near {
             let much = soil * ramp((lies - 0.1) / 0.1) * (1.0 - ramp((lies - 0.5) / 0.2)) * ramp(0.5 + 2.0 * smooth(seed ^ 0xF05, place, 190.0));
             if much > 0.0 {
                 let lie = high + 5.0 * smooth(seed ^ 0xF06, place, 41.0) + 1.6 * smooth(seed ^ 0xF07, place, 13.0);
-                for thick in LOBES {
+                for (k, thick) in LOBES.into_iter().enumerate() {
                     let t = lie / thick;
-                    let t = t - t.floor();
-                    up += much * shown((thick / lies) as f64) * 0.22 * thick * (4.0 * t * (1.0 - t)) * (2.0 * t - 1.0);
+                    let one = t.floor();
+                    let t = t - one;
+                    // (Each is short, and elsewhere than the one above: whole ones were stripes round the hill.)
+                    let own = seed ^ (0xF0A + k as u64) ^ ((one as i64 as u64) << 20);
+                    let there = ramp(3.2 * smooth(own, place, 6.0 * thick as f64) - 0.1);
+                    if there == 0.0 {
+                        continue;
+                    }
+                    up += there * much * shown((thick / lies) as f64) * 0.22 * thick * (4.0 * t * (1.0 - t)) * (2.0 * t - 1.0);
                 }
             }
             // Where it is level, frost pushes the stones into rings.

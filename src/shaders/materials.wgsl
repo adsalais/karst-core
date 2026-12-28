@@ -388,7 +388,7 @@ fn weathered(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32) -> vec3<
     let near = clamp(1.6 - far / 20000.0, 0.0, 1.0);
     if (rock_skin.z > 0.0 && near > 0.0) {
         // (Two widths: one alone left round spots an even way apart.)
-        let crust = smoothstep(0.50, 0.72, 0.55 * vnoise(base, local, 330) + 0.45 * vnoise(base, local, 77));
+        let crust = smoothstep(0.42, 0.85, 0.55 * vnoise(base, local, 330) + 0.45 * vnoise(base, local, 77));
         c *= 1.0 - 0.30 * crust * rock_skin.z * near;
         let close = clamp(1.6 - far / 4000.0, 0.0, 1.0);
         if (close > 0.0) {
@@ -973,7 +973,8 @@ fn rock_there(base: vec3<i32>, local: vec3<f32>, off: vec2<f32>, pixel: f32) -> 
 // as it was, 65 % of rock was 83 near by and 65 far off, and 30 was 10: a
 // mountain changed as one flew to it.)
 fn rock_share(base: vec3<i32>, local: vec3<f32>, off: vec2<f32>, pixel: f32) -> f32 {
-    let share = rock_there(base, local, off, pixel);
+    // (Rock but for a hair is whole: its rare holes were green stains, drawn long on steep faces.)
+    let share = 1.05 * rock_there(base, local, off, pixel);
     if (share <= 0.004 || share >= 0.996) {
         return round(share);
     }
