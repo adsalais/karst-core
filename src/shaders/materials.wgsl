@@ -302,33 +302,104 @@ fn vnoise(base: vec3<i32>, local: vec3<f32>, scale: i32) -> f32 {
 }
 
 // ---------------------------------------- a generated world's rocks ---
-// How each kind of rock looks (`Atlas::faces`): granite, dark lava,
-// limestone, sandstone, slate, clay and marl, chalk, quartzite and pale lava.
-const ROCK_TONES: array<vec3<f32>, 8> = array<vec3<f32>, 8>(
-    vec3<f32>(0.44, 0.41, 0.385), vec3<f32>(0.205, 0.19, 0.18), LIMESTONE, vec3<f32>(0.52, 0.375, 0.25),
-    vec3<f32>(0.30, 0.31, 0.325), vec3<f32>(0.47, 0.42, 0.335), vec3<f32>(0.66, 0.65, 0.60), vec3<f32>(0.56, 0.50, 0.455));
-// Of the rock at the place that is being drawn: which it is, and its colour (that of the kinds round it, one passing into the next).
+// The varieties of rock and what climates leave on them: rocks.rs, whose numbers these are.
+// (`ROCK_TONES`, whose w is the pattern; `ROCK_OTHERS`; and `ROCK_SKINS`: varnish, streaks, lichens and moss.)
+const GRAINS: u32 = 0u;
+const LAVA: u32 = 1u;
+const BEDS: u32 = 2u;
+const LAYERS: u32 = 3u;
+const LEAFY: u32 = 4u;
+const SOFT: u32 = 5u;
+const BANDS: u32 = 6u;
+const PEBBLES: u32 = 7u;
+const VEINS: u32 = 8u;
+const DENSE: u32 = 9u;
+// Of the rock at the place that is being drawn: its pattern, its colour, that of its beds or veins, and its skin (those of the kinds round it, one passing into the next).
 var<private> rock_kind: u32 = 2u;
 var<private> rock_tone: vec3<f32> = LIMESTONE;
+var<private> rock_other: vec3<f32> = LIMESTONE;
+var<private> rock_skin: vec4<f32> = vec4<f32>(0.0);
 
 fn find_rock(place: BiomePlace) {
     let last = vec2<i32>(textureDimensions(biome_map).xy) - 1;
     let f = place.into;
     let across = array<vec2<f32>, 3>(0.5 * (1.0 - f) * (1.0 - f), 0.75 - (f - 0.5) * (f - 0.5), 0.5 * f * f);
     rock_tone = vec3<f32>(0.0);
+    rock_other = vec3<f32>(0.0);
+    rock_skin = vec4<f32>(0.0);
     for (var k = 0; k < 9; k++) {
         let step = vec2<i32>(k % 3, k / 3);
-        let kind = textureLoad(biome_map, clamp(place.cell + step - 1, vec2<i32>(0), last), 2, 0).r;
-        rock_tone += across[step.x].x * across[step.y].y * ROCK_TONES[min(kind, 7u)];
+        let byte = textureLoad(biome_map, clamp(place.cell + step - 1, vec2<i32>(0), last), 2, 0).r;
+        let look = min(byte & 31u, LOOK_COUNT - 1u);
+        let much = across[step.x].x * across[step.y].y;
+        rock_tone += much * ROCK_TONES[look].rgb;
+        rock_other += much * ROCK_OTHERS[look].rgb;
+        rock_skin += much * ROCK_SKINS[min(byte >> 5u, CLIMATE_COUNT - 1u)];
         if (k == 4) {
-            rock_kind = min(kind, 7u);
+            rock_kind = u32(ROCK_TONES[look].w);
         }
     }
 }
 
 // Does it lie in beds?
 fn bedded(kind: u32) -> bool {
-    return kind == 2u || kind == 3u || kind == 5u || kind == 6u;
+    return kind == BEDS || kind == LAYERS || kind == SOFT;
+}
+
+// What air and water leave on rock, by the climate: streaks down a wall, patches where pieces fell, the dark varnish of deserts, lichens.
+fn weathered(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32) -> vec3<f32> {
+    let wall = 1.0 - smoothstep(0.3, 0.62, abs(n.y));
+    // (The narrower ones go before they are as narrow as a pixel.)
+    let wide = clamp(1.6 - far / 300000.0, 0.0, 1.0);
+    if (wide <= 0.0) {
+        return vec3<f32>(1.0);
+    }
+    let narrow = clamp(1.6 - far / 60000.0, 0.0, 1.0);
+    var c = vec3<f32>(1.0);
+    var broad = 0.0;
+    var patches = 0.0;
+    var fine = 0.0;
+    if (wall > 0.0 || rock_skin.x > 0.0) {
+        broad = vnoise3(base, local, vec3<i32>(7300, 9100, 7300));
+        patches = 0.6 * broad + 0.4 * vnoise3(base, local, vec3<i32>(2100, 3300, 2100));
+        if (narrow > 0.0) {
+            fine = (vnoise3(base, local, vec3<i32>(500, 700, 500)) - 0.5) * narrow;
+        }
+    }
+    let fallen = smoothstep(0.50, 0.80, patches + 0.18 * fine) * wall;
+    if (wall > 0.0) {
+        // (Fresh rock is brighter, and a little rusty.)
+        c = mix(c, vec3<f32>(1.22, 1.08, 0.86), fallen * wide);
+        // (Where least has fallen.)
+        let where_wet = smoothstep(0.55, 0.30, broad);
+        var run = smoothstep(0.50, 0.78, vnoise3(base, local, vec3<i32>(1100, 21000, 1100)));
+        if (narrow > 0.0) {
+            run += narrow * smoothstep(0.52, 0.80, vnoise3(base, local, vec3<i32>(240, 9000, 240)));
+        }
+        let streak = rock_skin.y * wide * wall * (0.18 + 0.44 * where_wet) * min(run, 1.3) * (1.0 - 0.7 * fallen);
+        c *= 1.0 - streak * vec3<f32>(1.0, 0.97, 0.95);
+    }
+    // Varnish: a skin of iron and manganese, on what has not fallen for thousands of years.
+    if (rock_skin.x > 0.0) {
+        let old = smoothstep(0.62, 0.36, patches + 0.25 * fine) * (0.4 + 0.6 * wall);
+        c *= mix(vec3<f32>(1.0), vec3<f32>(0.62, 0.49, 0.42), old * rock_skin.x * wide * 0.8);
+    }
+    // Lichens: grey-black crusts, and here and there yellow-green ones.
+    let near = clamp(1.6 - far / 20000.0, 0.0, 1.0);
+    if (rock_skin.z > 0.0 && near > 0.0) {
+        // (Two widths: one alone left round spots an even way apart.)
+        let crust = smoothstep(0.50, 0.72, 0.55 * vnoise(base, local, 330) + 0.45 * vnoise(base, local, 77));
+        c *= 1.0 - 0.30 * crust * rock_skin.z * near;
+        let close = clamp(1.6 - far / 4000.0, 0.0, 1.0);
+        if (close > 0.0) {
+            let there = smoothstep(0.45, 0.6, vnoise(base, local, 700));
+            if (there > 0.0) {
+                let map = there * smoothstep(0.66, 0.72, vnoise(base, local, 23) * 0.7 + vnoise(base, local, 7) * 0.3);
+                c = mix(c, vec3<f32>(1.05, 1.12, 0.50), 0.75 * map * rock_skin.z * close);
+            }
+        }
+    }
+    return c;
 }
 
 // The look of a face of the rock `find_rock` found. `far`: from the eye (cm).
@@ -338,50 +409,100 @@ fn rock_face(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32) -> vec3<
     let nearest = clamp(1.5 - far / 300.0, 0.0, 1.0);
     let middle = clamp(1.5 - far / 6000.0, 0.0, 1.0);
     let steep = 1.0 - smoothstep(0.6, 0.95, abs(n.y));
+    let skin = weathered(base, local, n, far);
     var c = rock_tone;
     if (bedded(rock_kind)) {
-        // Beds some metres thick, to be seen from the other side of a valley.
+        // Beds some metres thick, to be seen from the other side of a valley: some are of the other colour.
         let wide = clamp(1.6 - far / 150000.0, 0.0, 1.0);
         if (wide > 0.0) {
-            let band = vnoise3(base, local, vec3<i32>(9000, 420, 9000)) - 0.5 + 0.6 * (vnoise3(base, local, vec3<i32>(4000, 130, 4000)) - 0.5) * clamp(1.6 - far / 45000.0, 0.0, 1.0);
-            c *= 1.0 + 0.75 * band * wide * (0.35 + 0.65 * steep) * select(1.0, 0.5, rock_kind == 6u);
+            let shown = smoothstep(0.25, 0.7, vnoise3(base, local, vec3<i32>(7000, 2600, 7000)));
+            let thick = vnoise3(base, local, vec3<i32>(26000, 1500, 26000));
+            c = mix(c, rock_other, wide * (0.35 + 0.5 * shown) * smoothstep(0.54, 0.62, thick));
+            let band = (vnoise3(base, local, vec3<i32>(9000, 420, 9000)) - 0.5) * shown + 0.6 * (vnoise3(base, local, vec3<i32>(4000, 130, 4000)) - 0.5) * clamp(1.6 - far / 45000.0, 0.0, 1.0);
+            c *= 1.0 + 0.7 * band * wide * (0.35 + 0.65 * steep) * select(1.0, 0.6, rock_kind == SOFT);
         }
         if (middle > 0.0) {
-            if (rock_kind == 2u) {
+            if (rock_kind == BEDS) {
                 c *= mix(vec3<f32>(1.0), limestone(base, local, n, middle) / LIMESTONE, middle);
-            } else if (rock_kind == 3u) {
+            } else if (rock_kind == LAYERS) {
                 // Sandstone: thin layers, in each bed leaning another way.
                 let bed = vnoise3(base, local, vec3<i32>(700, 60, 700));
                 let lie = f32(pmod(base.y, 4096)) + local.y + (bed - 0.5) * 70.0 + 0.25 * f32(pmod(base.x, 4096)) + 0.25 * local.x;
                 let layer = abs(fract(lie / 5.0) - 0.5) * 2.0;
                 c *= 1.0 + (0.20 * (layer - 0.5) * near + 0.25 * (bed - 0.5) * middle) * (0.3 + 0.7 * steep);
-                c = mix(c, c * vec3<f32>(1.12, 0.86, 0.70), smoothstep(0.55, 0.8, bed) * 0.7 * middle);
+                c = mix(c, 0.7 * rock_other + 0.3 * c, smoothstep(0.55, 0.8, bed) * 0.55 * middle);
             }
         }
-        return c;
+        return c * skin;
+    }
+    let wide = clamp(1.6 - far / 150000.0, 0.0, 1.0);
+    if (rock_kind == BANDS && wide > 0.0) {
+        // Gneiss: bands that wind, wide ones to be seen from far and thin ones between them.
+        let lie = base + vec3<i32>(0, base.x / 5 + base.z / 7, 0);
+        // (Mixed as much as the bands are wide: thin and even, they were a zebra's.)
+        let bend = vec3<f32>(0.0, 700.0 * (vnoise(base, local, 2900) - 0.5), 0.0);
+        let band = 0.6 * vnoise3(lie, local + bend, vec3<i32>(5200, 700, 5200)) + 0.4 * vnoise3(lie, local + bend, vec3<i32>(1900, 170, 1900));
+        c = mix(c, rock_other, 0.42 * smoothstep(0.42, 0.72, band) * wide);
+        if (near > 0.0) {
+            let fold = vec3<f32>(0.0, 50.0 * (vnoise(base, local, 240) - 0.5), 0.0);
+            let thin = vnoise3(lie, local + fold, vec3<i32>(120, 9, 120));
+            c = mix(c, rock_other, 0.75 * smoothstep(0.52, 0.66, thin) * near);
+        }
+        c *= 1.0 + 0.5 * (vnoise(base, local, 2) - 0.5) * nearest;
+    } else if (rock_kind == VEINS && wide > 0.0) {
+        // Marble: veins that wander, and clouds of grey.
+        let cloud = vnoise(base, local, 1900) - 0.5;
+        c = mix(c, rock_other, 0.22 * wide * smoothstep(0.0, 0.35, cloud));
+        let bend = 170.0 * (vnoise(base, local, 260) - 0.5);
+        let vein = abs(vnoise3(base, local + vec3<f32>(bend, 0.0, -bend), vec3<i32>(430, 160, 430)) - 0.5);
+        c = mix(c, rock_other, 0.8 * (1.0 - smoothstep(0.0, 0.05, vein)) * middle);
+    } else if (rock_kind == DENSE && wide > 0.0) {
+        // Quartzite and pale lava: clouds of the other colour, and hardly a grain.
+        c = mix(c, rock_other, 0.8 * wide * smoothstep(0.50, 0.72, 0.65 * vnoise3(base, local, vec3<i32>(3100, 900, 3100)) + 0.35 * vnoise(base, local, 420)));
+        c *= 1.0 + 0.3 * (vnoise(base, local, 2) - 0.5) * nearest;
     }
     if (middle > 0.0) {
-        if (rock_kind == 0u || rock_kind == 7u) {
-            // Granite: grains of pale and dark mineral, a centimetre wide; and the dark skin that rain leaves.
+        if (rock_kind == GRAINS) {
+            // Granite: grains of pale and dark mineral, a centimetre wide, and the dark skin that rain leaves.
             let grain = vnoise(base, local, 1) + 0.7 * vnoise(base, local, 3) - 0.85;
-            c *= 1.0 + select(0.75, 0.25, rock_kind == 7u) * grain * nearest;
-            c *= 1.0 - 0.22 * smoothstep(0.5, 0.75, vnoise3(base, local, vec3<i32>(70, 420, 70))) * middle;
-        } else if (rock_kind == 1u) {
+            c = mix(c, rock_other, 0.75 * smoothstep(0.12, 0.38, grain) * nearest);
+            c *= 1.0 + 0.45 * grain * nearest;
+            c *= 1.0 - 0.22 * smoothstep(0.5, 0.75, vnoise3(base, local, vec3<i32>(70, 420, 70))) * middle * rock_skin.y;
+        } else if (rock_kind == LAVA) {
             // Lava: small round holes, and rust in patches.
             let hole = smoothstep(0.70, 0.80, vnoise(base, local, 3));
             c *= 1.0 - 0.45 * hole * nearest;
-            c = mix(c, c * vec3<f32>(1.5, 1.02, 0.80), smoothstep(0.48, 0.72, vnoise(base, local, 190)) * 0.6 * middle);
-        } else if (rock_kind == 4u) {
-            // Slate: thin leaves that stand on edge, some with a blue or a rusty tone.
+            c = mix(c, rock_other, smoothstep(0.48, 0.72, vnoise(base, local, 190)) * 0.55 * middle);
+        } else if (rock_kind == LEAFY) {
+            // Slate: thin leaves that stand on edge, some of the other tone.
             let on_edge = 0.62 * (f32(pmod(base.x, 4096)) + local.x) + 0.45 * (f32(pmod(base.y, 4096)) + local.y) + 0.64 * (f32(pmod(base.z, 4096)) + local.z);
             let lie = on_edge + 14.0 * (vnoise(base, local, 120) - 0.5);
             let leaf = pcg(bitcast<u32>(i32(floor(lie / 3.5))));
-            let tone = f32(leaf & 255u) / 255.0;
-            c *= 1.0 + 0.42 * (tone - 0.5) * near;
-            c *= mix(vec3<f32>(1.0), mix(vec3<f32>(0.92, 0.98, 1.10), vec3<f32>(1.14, 1.0, 0.86), f32((leaf >> 8u) & 255u) / 255.0), 0.6 * near);
+            c *= 1.0 + 0.42 * (f32(leaf & 255u) / 255.0 - 0.5) * near;
+            c = mix(c, rock_other, 0.6 * f32((leaf >> 8u) & 255u) / 255.0 * near);
+        } else if (rock_kind == PEBBLES) {
+            let p = pebble(base, local, 9);
+            let q = pebble(base, local, 31);
+            c *= 1.0 - 0.35 * near * (1.0 - p.w) * (1.0 - q.w * middle);
+            c = mix(c, rock_other * (0.55 + 0.9 * p.x), 0.8 * p.w * near);
+            c = mix(c, rock_other * (0.55 + 0.9 * q.x), 0.85 * q.w * middle);
         }
     }
-    return c;
+    return c * skin;
+}
+
+// A round stone in the rock, of those about `size` cm apart: x a number of its own (0 to 1), w how much of the place is in it.
+fn pebble(base: vec3<i32>, local: vec3<f32>, size: i32) -> vec4<f32> {
+    let toward_zero = base / size;
+    let whole = toward_zero - vec3<i32>(base - toward_zero * size < vec3<i32>(0));
+    let q = (vec3<f32>(base - whole * size) + local) / f32(size);
+    let at = floor(q);
+    let h = hash_cell(whole + vec3<i32>(at));
+    // (It stays in its own cell, so that no other has to be looked at.)
+    let radius = 0.24 + 0.24 * f32(h & 63u) / 63.0;
+    let centre = radius + (1.0 - 2.0 * radius) * vec3<f32>(vec3<u32>(h >> 6u, h >> 12u, h >> 18u) & vec3<u32>(63u)) / 63.0;
+    let out = length(q - at - centre) / radius;
+    return vec4<f32>(f32((h >> 24u) & 255u) / 255.0, 0.0, 0.0, 1.0 - smoothstep(0.82, 1.0, out));
 }
 
 const BED_CM: i32 = 14;
@@ -445,7 +566,12 @@ fn ground_colour(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f
             c = limestone(base, local, n, clamp(1.5 - far / 4000.0, 0.0, 1.0));
         }
         // Lichen in broad patches.
-        c = mix(c, c * vec3<f32>(0.84, 0.90, 0.70), smoothstep(0.1, 0.5, big * 2.0 + mid));
+        var mossy = 1.0;
+        if (GENERATED) {
+            mossy = rock_skin.w;
+        } else {
+            c = mix(c, c * vec3<f32>(0.84, 0.90, 0.70), smoothstep(0.1, 0.5, big * 2.0 + mid));
+        }
         // Moss on the tops and ledges, in patches: soft green cushions.
         // (Cushions have an edge: a narrow step, broken up by a fine noise
         // up close. As a wide, smooth fade the moss was a green haze on the
@@ -455,7 +581,7 @@ fn ground_colour(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f
         if (near > 0.0) {
             cushion += ((vnoise(base, local, 6) - 0.5) * 0.10 + (vnoise(base, local, 2) - 0.5) * 0.05) * near;
         }
-        let moss = smoothstep(0.45, 0.85, n.y) * smoothstep(mix(0.08, 0.17, near), mix(0.30, 0.21, near), cushion) * clamp(1.5 - far / 20000.0, 0.0, 1.0);
+        let moss = smoothstep(0.45, 0.85, n.y) * smoothstep(mix(0.08, 0.17, near), mix(0.30, 0.21, near), cushion) * clamp(1.5 - far / 20000.0, 0.0, 1.0) * mossy;
         // (Tufted: lighter and darker by the same fine noise.)
         if (moss > 0.0) {
             c = mix(c, vec3<f32>(0.17, 0.25, 0.06) * (0.8 + 0.4 * vnoise(base, local, 3)), moss * 0.8);
@@ -502,7 +628,7 @@ fn bumped(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, wid
     var g = vec3<f32>(0.0);
     // Rock gets creased relief (sharp ridges and cracks); everything else
     // rounded. (Limestone's relief runs along its beds: wide and low.)
-    let creased = m == ROCK && (bedded(rock_kind) || rock_kind == 4u);
+    let creased = m == ROCK && (bedded(rock_kind) || rock_kind == LEAFY || rock_kind == BANDS);
     let stretch = select(vec3<f32>(1.0), vec3<f32>(3.0, 0.625, 3.0), creased);
     if (k > 0.0) {
         // Two sizes of relief: fine grain and broader lumps. And on grass

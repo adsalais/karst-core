@@ -14,6 +14,7 @@
 use crate::gpu::mesh::Vertex;
 use crate::ui::hud;
 use crate::world::rings::RINGS;
+use crate::world::rocks::{CLIMATES, LOOKS, skin};
 use super::*;
 use wgpu::{BindGroupLayout, PipelineLayout, RenderPipeline, ShaderModule, TextureFormat, VertexBufferLayout};
 
@@ -138,6 +139,12 @@ pub fn numbers(lacks: wgpu::Features) -> String {
         ("GENERATED: bool", format!("{}", atlas.is_some())),
         ("BIOME_COUNT: u32", format!("{}u", looks.len())),
         ("BIOME_LOOKS: array<vec4<f32>, BIOME_COUNT>", format!("array<vec4<f32>, BIOME_COUNT>({})", looks.iter().map(|([r, g, b], m)| format!("vec4<f32>({r:?}, {g:?}, {b:?}, {m}.0)")).collect::<Vec<_>>().join(", "))),
+        // (The varieties of rock.)
+        ("LOOK_COUNT: u32", format!("{}u", LOOKS.len())),
+        ("ROCK_TONES: array<vec4<f32>, LOOK_COUNT>", fours("LOOK_COUNT", LOOKS.iter().map(|l| [l.tone[0], l.tone[1], l.tone[2], l.pattern as u32 as f32]))),
+        ("ROCK_OTHERS: array<vec4<f32>, LOOK_COUNT>", fours("LOOK_COUNT", LOOKS.iter().map(|l| [l.other[0], l.other[1], l.other[2], 0.0]))),
+        ("CLIMATE_COUNT: u32", format!("{}u", CLIMATES.len())),
+        ("ROCK_SKINS: array<vec4<f32>, CLIMATE_COUNT>", fours("CLIMATE_COUNT", CLIMATES.into_iter().map(skin))),
         ("AIR_REACH: f32", format!("{:?}", air.0)),
         ("AIR_TOP: f32", format!("{:?}", air.1)),
         // (What the land's own ground shows, and the maps of where it is rock: `ground_kind` in materials.wgsl, ground.rs.)
@@ -197,6 +204,12 @@ pub fn numbers(lacks: wgpu::Features) -> String {
         ("GINKGO_BARK: u32", format!("{}u", crate::world::terrain::GINKGO_BARK)),
     ];
     numbers.iter().map(|(name, value)| format!("const {name} = {value};\n")).collect()
+}
+
+/// Numbers by four, as an array of the shaders'.
+fn fours(count: &str, all: impl Iterator<Item = [f32; 4]>) -> String {
+    let all: Vec<String> = all.map(|[x, y, z, w]| format!("vec4<f32>({x:?}, {y:?}, {z:?}, {w:?})")).collect();
+    format!("array<vec4<f32>, {count}>({})", all.join(", "))
 }
 
 /// A pipeline that draws over the whole of `targets`, or over them what its vertices say.

@@ -18,11 +18,20 @@ measured, is in the commit messages. Keep it short.
   holds the store's crate. Shaders tell the two games apart by `GENERATED`: what one
   does not need goes behind it, or the other pays for it.
 - `src/world/detail.rs`: the relief of a generated world finer than its tiles (41 m):
-  gullies, ledges, mounds, cracks, and outcrops where hills are steep, by the kind of rock. Worked out from the place alone and
+  gullies, ledges, mounds, cracks, pillars on walls, and outcrops where hills are steep, by the kind of rock. Worked out from the place alone and
   kept nowhere. No sine or other function of the system there: they differ between
   computers, and every player must get the same land. `--flat` leaves it out.
+  Rock too steep for soil is always bare (`detail::sheer`), whatever the tiles say.
+  A ring may hand over less than one of its cells to the next, on walls too (a test).
   The outcrops are also in `Atlas::bare`, so the maps that colour rock have them; where cells
   are too wide for them these hold `detail::outcrops`, which must stay their mean (a test).
+  What only some rocks and climates have is in `Near::own`: lava columns, hollows and cracks in
+  limestone, shells of granite, lobes and rings of frost, ridges cut by the wind, low dunes. The
+  wind blows one way all over the world: a direction that turned with the place, however
+  little, drew them as endless stripes.
+- `src/world/rocks.rs`: how each rock looks (`LOOKS`, 32 at most) by climate and country, and what
+  the climate leaves on it: varnish, streaks, lichen, moss. The shaders get these tables from
+  `pipelines.rs`, so change them here only.
 - `src/world/stones.rs`: the stones of a generated world, cut by planes. `rock_face` in
   `materials.wgsl` gives each kind of rock its look. Balls pressed flat are not wanted as stones.
   Stones obey gravity: they lie at the foot of steep bare faces (`Spot::foot`), the large ones
@@ -154,6 +163,13 @@ number. For the land, the light and timings, run the program without a window:
 
     cargo test --release
     target/release/karst-core --world DIR --screenshot FILE
+
+One heavy thing at a time: a build, tests, pictures, or anything of `../world-builder`. The
+machine has 15 GB, and two builds at once filled it: the system killed the session and
+the browser. Look at `free -g` first, and wait or ask under 4 GB available. Cap what a
+build may take:
+
+    systemd-run --user --scope -q -p MemoryMax=7G -p MemorySwapMax=0 cargo test --no-run -j 4
 
 Files of a trial (pictures, worlds, scripts, old builds) go to `target/trial`. Empty that
 folder once done with the trial: old worlds had filled it with gigabytes.
