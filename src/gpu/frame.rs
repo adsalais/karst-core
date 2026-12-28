@@ -267,7 +267,7 @@ impl Renderer {
             frames: view.frames,
             first: view.first,
             was,
-            dived: [view.dived.unwrap_or(0.0), 0.0, 0.0, 0.0],
+            dived: { let from = (view.streams.origin - view.eye).as_vec3(); [view.dived.unwrap_or(0.0), from.x, from.y, from.z] },
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.rays_before = self.sends_first(view).then_some((view_proj, view.eye));
@@ -472,7 +472,7 @@ impl Renderer {
 
     /// Finds how far the water's surface is in each pixel (water_seen.wgsl), after all else the mesh pass drew. Is there any water?
     fn see_water(&mut self, encoder: &mut wgpu::CommandEncoder, view: &View) -> bool {
-        let Some((seen, _)) = &self.pipelines.water else { return false };
+        let Some((seen, _, river, _)) = &self.pipelines.water else { return false };
         let pieces: Vec<[f32; 5]> = view.water.iter().map(|p| {
             let [x, z] = [p.corner[0] as f64 - view.eye.x, p.corner[1] as f64 - view.eye.z].map(|v| v as f32);
             [x, (p.level as f64 - view.eye.y) as f32, z, p.wide[0] as f32, p.wide[1] as f32]
@@ -480,10 +480,19 @@ impl Renderer {
         let bytes: &[u8] = bytemuck::cast_slice(&pieces);
         enough(&self.device, &mut self.water_pieces, "water", bytes.len() as u64, wgpu::BufferUsages::VERTEX);
         self.queue.write_buffer(&self.water_pieces, 0, bytes);
+        let streams = &view.streams;
+        if self.rivers_of.as_ref().is_none_or(|of| !std::sync::Arc::ptr_eq(of, streams)) {
+            let told: [&[u8]; 2] = [bytemuck::cast_slice(&streams.segments), bytemuck::cast_slice(&streams.sprays)];
+            for (buffer, bytes) in self.river_pieces.iter_mut().zip(told) {
+                enough(&self.device, buffer, "rivers", bytes.len() as u64, wgpu::BufferUsages::VERTEX);
+                self.queue.write_buffer(buffer, 0, bytes);
+            }
+            self.rivers_of = Some(streams.clone());
+        }
         // (With none too: the picture before had some.)
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("water seen"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.targets.water, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })],
+            color_attachments: &[&self.targets.water, &self.targets.flow].map(|view| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })),
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &self.targets.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard }), stencil_ops: None }),
             timestamp_writes: None,
             occlusion_query_set: None,
@@ -495,7 +504,13 @@ impl Renderer {
             pass.set_vertex_buffer(0, self.water_pieces.slice(..));
             pass.draw(0..4, 0..pieces.len() as u32);
         }
-        !pieces.is_empty() || view.dived.is_some()
+        if !streams.segments.is_empty() {
+            pass.set_pipeline(river);
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_vertex_buffer(0, self.river_pieces[0].slice(..));
+            pass.draw(0..10, 0..streams.segments.len() as u32);
+        }
+        !pieces.is_empty() || !streams.segments.is_empty() || view.dived.is_some()
     }
 
     /// The rays toward the sun that are sent for some of the pixels (first.wgsl).
@@ -523,7 +538,7 @@ impl Renderer {
             }
             pass.draw(0..3, 0..1);
         }
-        if watery && let (Some((_, over)), Some(behind)) = (&self.pipelines.water, &self.targets.water_bind) {
+        if watery && let (Some((_, over, _, spray)), Some(behind)) = (&self.pipelines.water, &self.targets.water_bind) {
             // The water's surface, over a copy of the picture without it. (Timed with the light pass.)
             let (scene, copy) = (&self.targets.scene, &self.targets.behind);
             encoder.copy_texture_to_texture(scene.texture().as_image_copy(), copy.texture().as_image_copy(), copy.texture().size());
@@ -540,6 +555,11 @@ impl Renderer {
             pass.set_bind_group(1, &self.targets.light_bind[self.metered], &[]);
             pass.set_bind_group(2, behind, &[]);
             pass.draw(0..3, 0..1);
+            if !view.streams.sprays.is_empty() && view.dived.is_none() {
+                pass.set_pipeline(spray);
+                pass.set_vertex_buffer(0, self.river_pieces[1].slice(..));
+                pass.draw(0..14 * 6, 0..view.streams.sprays.len() as u32);
+            }
         }
         if !view.voxels && !view.steps {
             // The exposure for the next frame, from this one's picture.

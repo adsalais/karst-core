@@ -10,7 +10,7 @@ const VALUED: [&str; 49] = [
     "--texture", "--tree", "--orbit", "--look", "--moved", "--age", "--seed", "--snow", "--scroll", "--creep", "--shadows", "--without", "--wonder",
     "--worlds", "--new-world", "--menu",
 ];
-const PLAIN: [&str; 13] = ["--flat", "--voxels", "--steps", "--no-taa", "--fixed-exposure", "--no-occlusion", "--overlay", "--ui", "--back", "--fly", "--dig", "--build", "--edit-world"];
+const PLAIN: [&str; 14] = ["--dry", "--flat", "--voxels", "--steps", "--no-taa", "--fixed-exposure", "--no-occlusion", "--overlay", "--ui", "--back", "--fly", "--dig", "--build", "--edit-world"];
 
 /// Says what is wrong with the command line and leaves.
 pub fn refuse(what: String) -> ! {

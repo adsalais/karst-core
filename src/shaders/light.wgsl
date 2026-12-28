@@ -14,6 +14,7 @@
 @group(1) @binding(12) var ground_map: texture_2d_array<f32>;  // how far the land is from rock, a map to a layer: ground.rs
 @group(1) @binding(14) var biome_map: texture_2d_array<u32>;  // a generated world's biomes, those of the land and those of the water: atlas.rs
 
+@group(1) @binding(16) var flow_seen: texture_2d<f32>;  // (a generated world) w: not 0 where that is a river's. river_seen.wgsl
 @group(1) @binding(15) var water_map: texture_2d<f32>;  // (a generated world) how far the surface of the water in front of the ground is (cm), 0: none. water_seen.wgsl
 
 // Light that ripples gather on a bed: thin bright lines that move.
@@ -584,7 +585,8 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             // (No grass nor snow on the bed of a lake: sand and mud.)
             if (sunk && material != ROCK) {
                 material = SAND;
-                tint = vec3<f32>(0.80, 0.80, 0.72);
+                // (Of a river: gravel, darker.)
+                tint = mix(vec3<f32>(0.80, 0.80, 0.72), vec3<f32>(0.44, 0.42, 0.38), textureLoad(flow_seen, vec2<i32>(fc.xy), 0).w);
                 other.a = min(other.a, 0.5);
             }
         } else {
@@ -593,6 +595,10 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     } else if (GENERATED && material == ROCK) {
         // (A stone is of the rock round it.)
         find_rock(biome_place(base, here));
+    }
+    // (No moss nor lichens under water.)
+    if (sunk) {
+        rock_skin = vec4<f32>(0.0);
     }
     // (Of a piece of a cut tree, from where it was as the tree grew, and turned as it then was: its bark and its leaves go with it.)
     var look: Look;

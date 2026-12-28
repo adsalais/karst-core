@@ -10,6 +10,7 @@ pub mod ground;
 pub mod land;
 pub mod octree;
 pub mod rings;
+pub mod rivers;
 pub mod rocks;
 pub mod shapes;
 pub mod stones;

@@ -11,6 +11,8 @@ const FAINT: f32 = 0.035;
 
 @group(2) @binding(0) var behind: texture_2d<f32>;   // the picture without the surface
 
+@group(2) @binding(1) var flow_map: texture_2d<f32>;   // how a river's surface leans (x, z), how white it is, how much of it there is (river_seen.wgsl)
+
 // One field of ripples: its slope (x, z) at `w` (cm). Its crests lie
 // across `dir`, `size.x` cm from one to the next and `size.y` cm long, they
 // run along `dir` at `run` cm/s, and change shape in `life` parts of time.
@@ -90,7 +92,8 @@ fn mirrored_land(p: vec3<f32>, hit: Hit, dir: vec3<f32>, far: f32) -> vec3<f32> 
     }
     let spot = biome_place(base, here);
     find_rock(spot);
-    let colour = mix(rock_tone, biome_colour(0, spot), smoothstep(0.70, 0.85, n.y));
+    let bare = hit.cell != NO_CELL && cell_material(hit.cell) == ROCK;
+    let colour = mix(rock_tone, biome_colour(0, spot), select(smoothstep(0.70, 0.85, n.y), 0.0, bare));
     return fogged(lit_by(colour, max(dot(n, globals.sun.xyz), 0.0) * cloud_shadow(p.xz, cam_alt() + p.y), sky_on(n, n)), dir, far);
 }
 
@@ -126,6 +129,16 @@ fn from_within(px: vec2<i32>, at_px: vec2<f32>, rd: vec3<f32>, t: f32) -> vec3<f
     return shown(exposure() * (c * through + murk * (1.0 - through)));
 }
 
+// White water, `at` from the camera: it takes in light all through, so it is bright on the side away from the sun too.
+fn foam_lit(at: vec3<f32>, n: vec3<f32>, ring: u32, cell: f32, sunny: f32) -> vec3<f32> {
+    var light = 0.35 + 0.65 * max(dot(n, globals.sun.xyz), 0.0);
+    if (globals.sun.y <= 0.0 || trace(at + 3.0 * cell * n, globals.sun.xyz, ring, REACH, 0.0, false, 0u, 0.0, 0.0).t >= 0.0) {
+        light = 0.0;
+    }
+    let up = normalize(n + vec3<f32>(0.0, 1.0, 0.0));
+    return lit_by(vec3<f32>(0.92, 0.89, 0.85), light * sunny, sky_on(up, up));
+}
+
 @fragment
 fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let px = vec2<i32>(fc.xy);
@@ -140,12 +153,20 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     }
     let at = rd * t;
     let bed = textureLoad(place, px, 0);
-    let path = select(length(bed.xyz) - t, 1.0e6, bed.w == 0.0);
+    // (A river may be drawn a little before ground that is nearer: river_seen.wgsl.)
+    let path = select(max(length(bed.xyz) - t, 0.0), 1.0e6, bed.w == 0.0);
     let ring = ring_at(t);
     let cell = f32(1u << ring);
     let base = globals.window[ring].xyz * i32(CHUNK * cell);
     let here = globals.eye_in_window[ring].xyz * cell + at;
-    let n = water_faces(base, here, t, rd);
+    // (Of a river, river_seen.wgsl has drawn the waves.)
+    let flow = textureLoad(flow_map, px, 0);
+    var n: vec3<f32>;
+    if (flow.w > 0.0) {
+        n = normalize(vec3<f32>(-flow.x, 1.0, -flow.y));
+    } else {
+        n = water_faces(base, here, t, rd);
+    }
     // What lies under it.
     let sun = sun_color();
     let sunny = cloud_shadow(at.xz, cam_alt() + at.y);
@@ -153,12 +174,14 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let mud = mud_at(base, here);
     let murk = mix(water_colour(base, here), MUD_COLOUR, smoothstep(0.05, 0.75, mud)) * (sun * max(globals.sun.y, 0.0) * 0.5 * sunny + overhead * 0.8);
     let through = exp(-path * water_takes(mud));
-    let under = unshown(textureLoad(behind, px, 0).rgb) / exposure() + murk * (1.0 - through);
+    // (Wet, and stirred.)
+    let under = unshown(textureLoad(behind, px, 0).rgb) / exposure() * mix(vec3<f32>(1.0), vec3<f32>(0.80, 0.78, 0.76), flow.w) + murk * (1.0 - through);
     // What it mirrors. (A ripple may not send the ray down into the water.)
     var dir = reflect(rd, n);
     dir = normalize(vec3<f32>(dir.x, max(dir.y, 0.004), dir.z));
     let low = pow(1.0 - max(dot(n, -rd), 0.0), 5.0);
-    let mirrors = 0.02 + 0.98 * low;
+    // (What falls is torn, and no mirror.)
+    let mirrors = (0.02 + 0.98 * low) * select(1.0, smoothstep(0.55, 0.9, n.y), flow.w > 0.0);
     var ray: Hit;
     ray.t = -1.0;
     if (mirrors > FAINT) {
@@ -175,12 +198,72 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         glint = sunny * cl.a;
     }
     // (At its very edge it thins out to nothing: a soft line where it meets the ground.)
-    let shore = smoothstep(0.0, 6.0, path);
+    var shore = smoothstep(0.0, 6.0, path);
+    if (flow.w > 0.0) {
+        shore = max(shore, smoothstep(3000.0, 20000.0, t)) * flow.w;
+    }
     var c = mix(under, image, mirrors * shore);
     if (glint > 0.0) {
         // (Far off the ripples are not drawn one by one: the sun's path on them is as wide as they would make it.)
         let rough = mix(0.14, 0.24, smoothstep(500.0, 12000.0, t));
         c += sun * glint * min(sun_glint(n, -rd, globals.sun.xyz, rough), 5.0) * shore;
     }
+    if (flow.z > 0.0) {
+        c = mix(c, foam_lit(at, n, ring, cell, sunny), flow.z * max(shore, 0.6 * flow.w));
+    }
     return vec4<f32>(struck(shown(exposure() * under_clouds(fogged(c, rd, t), rd, t, fc.xy)), rd, t), 1.0);
+}
+
+// The spray of the falls (`Streams::sprays`): puffs that rise from the foot, spread and thin out.
+struct Puff {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) at: vec2<f32>,       // in the puff, -1 to 1
+    @location(1) rel: vec3<f32>,      // from the camera (cm)
+    @location(2) told: vec3<f32>,     // how thick, its radius (cm), its number
+};
+const PUFFS: u32 = 14u;
+
+@vertex
+fn vs_spray(@builtin(vertex_index) i: u32, @builtin(instance_index) which: u32, @location(0) foot: vec3<f32>, @location(1) fall: vec3<f32>) -> Puff {
+    let k = i / 6u;
+    let corner = array<vec2<f32>, 6>(vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(-1.0, 1.0), vec2<f32>(-1.0, 1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0))[i % 6u];
+    let life = 3.0 + 0.15 * sqrt(fall.x);
+    let turns = globals.clock.x / life + f32(k) / f32(PUFFS);
+    let age = fract(turns);
+    let lots = pcg(k + 97u * (u32(turns) % 512u) + 7919u * which);
+    let a = f32(lots & 1023u) / 1023.0 - 0.5;
+    let b = f32((lots >> 10u) & 1023u) / 1023.0 - 0.5;
+    let c = f32((lots >> 20u) & 1023u) / 1023.0;
+    // (As high as the water throws it: a quarter of what it fell, and less of a trickle.)
+    let throws = fall.x * (0.12 + 0.22 * c) * clamp(0.4 + 0.25 * sqrt(fall.z), 0.4, 1.0);
+    let radius = (0.45 * throws + 0.35 * fall.y + 40.0) * (0.45 + 1.1 * age);
+    let up = throws * (1.0 - (1.0 - age) * (1.0 - age));
+    let rel = foot + globals.dived.yzw + vec3<f32>(2.0 * a * fall.y + a * throws * age, up + 0.2 * radius, 2.0 * b * fall.y + b * throws * age);
+    let at = rel + (normalize(globals.right.xyz) * corner.x + normalize(globals.up.xyz) * corner.y) * radius;
+    let thick = clamp(0.10 + 0.05 * sqrt(fall.x * 0.01) + 0.04 * sqrt(fall.z), 0.0, 0.7) * smoothstep(0.0, 0.15, age) * (1.0 - age) * (1.0 - age * 0.3);
+    return Puff(globals.view_proj * vec4<f32>(at, 1.0), corner, at, vec3<f32>(thick, radius, f32(lots & 255u)));
+}
+
+@fragment
+fn fs_spray(v: Puff) -> @location(0) vec4<f32> {
+    let px = vec2<i32>(v.clip.xy);
+    let far = length(v.rel);
+    let bed = textureLoad(place, px, 0);
+    var before = select(length(bed.xyz), 1.0e9, bed.w == 0.0);
+    let water = textureLoad(water_map, px, 0).x;
+    if (water > 0.0) {
+        before = min(before, water);
+    }
+    let round_ = 1.0 - dot(v.at, v.at);
+    if (round_ <= 0.0 || before < far - v.told.y) {
+        discard;
+    }
+    let torn = vnoise3(vec3<i32>(0), vec3<f32>(v.at * 100.0 + 300.0 * v.told.z, 25.0 * globals.clock.x), vec3<i32>(60));
+    // (Fading out before what stands in it, and before the eye.)
+    let soft = clamp((before - far + 0.6 * v.told.y) / (1.2 * v.told.y), 0.0, 1.0) * smoothstep(30.0, 300.0, far);
+    let much = v.told.x * round_ * round_ * smoothstep(0.1, 0.8, torn) * 1.5 * soft;
+    let rd = v.rel / far;
+    let sun = sun_color() * max(globals.sun.y, 0.0) * cloud_shadow(v.rel.xz, cam_alt() + v.rel.y);
+    let c = vec3<f32>(0.85) * (sun * 0.6 + plain_sky(vec3<f32>(0.0, 1.0, 0.0), true) * 0.9);
+    return vec4<f32>(shown(exposure() * fogged(c, rd, far)), clamp(much, 0.0, 0.9));
 }

@@ -13,7 +13,13 @@ fn vs_water(@builtin(vertex_index) i: u32, @location(0) corner: vec3<f32>, @loca
     return Seen(globals.view_proj * vec4<f32>(rel, 1.0), rel);
 }
 
+// (The second is for rivers: river_seen.wgsl.)
+struct Still {
+    @location(0) far: vec4<f32>,
+    @location(1) flow: vec4<f32>,
+};
+
 @fragment
-fn fs_water(v: Seen) -> @location(0) vec4<f32> {
-    return vec4<f32>(length(v.rel), 0.0, 0.0, 0.0);
+fn fs_water(v: Seen) -> Still {
+    return Still(vec4<f32>(length(v.rel), 0.0, 0.0, 0.0), vec4<f32>(0.0));
 }

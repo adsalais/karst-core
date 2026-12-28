@@ -186,6 +186,7 @@ fn asked_world(args: &[String]) -> Option<PathBuf> {
 fn open_atlas(args: &[String], folder: &std::path::Path) -> Vec<f64> {
     // (Those made here have their store in a folder of theirs: making.rs.)
     atlas::SMALL.store(!flag(args, "--flat"), std::sync::atomic::Ordering::Relaxed);
+    atlas::RIVERS.store(!flag(args, "--dry"), std::sync::atomic::Ordering::Relaxed);
     let tiles = Some(folder.join("tiles")).filter(|tiles| tiles.exists());
     let atlas = atlas::open(tiles.as_deref().unwrap_or(folder)).unwrap_or_else(|said| refuse(said));
     println!("the world of seed {}, {:.0} km by {:.0} km; its natural wonders:", atlas.about.seed, atlas.extent()[0], atlas.extent()[1]);

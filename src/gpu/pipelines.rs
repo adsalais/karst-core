@@ -38,7 +38,8 @@ pub struct Pipelines {
     pub first_rays: wgpu::ComputePipeline,
     pub light: RenderPipeline,
     /// (A generated world) how far the water's surface is, and that surface over the picture: water_seen.wgsl, water.wgsl.
-    pub water: Option<(RenderPipeline, RenderPipeline)>,
+    /// Then the rivers, as the first, and the spray of their falls: river_seen.wgsl, water.wgsl.
+    pub water: Option<(RenderPipeline, RenderPipeline, RenderPipeline, RenderPipeline)>,
     /// The voxel view's, in the light pass's place.
     pub voxels: RenderPipeline,
     /// The exposure (meter.wgsl).
@@ -281,9 +282,9 @@ impl Pipelines {
         let world = given("world", &[Some(layout)]);
         let flat = |binding, view_dimension| wgpu::BindGroupLayoutEntry { ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension, multisampled: false }, ..read_texture(binding) };
         let sampler = wgpu::BindGroupLayoutEntry { ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), ..read_texture(4) };
-        let light_reads = group("light", &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), sampler, read_layers(5), read_layers(13), detail_texture(6), detail_texture(7), read_texture(8), read_texture(9), flat(10, wgpu::TextureViewDimension::D2), read_texture(11), flat(12, wgpu::TextureViewDimension::D2Array), whole_numbers(14), read_texture(15)]);
+        let light_reads = group("light", &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), sampler, read_layers(5), read_layers(13), detail_texture(6), detail_texture(7), read_texture(8), read_texture(9), flat(10, wgpu::TextureViewDimension::D2), read_texture(11), flat(12, wgpu::TextureViewDimension::D2Array), whole_numbers(14), read_texture(15), read_texture(16)]);
         let light_given = given("light", &[Some(layout), Some(&light_reads)]);
-        let water_given = given("water", &[Some(layout), Some(&light_reads), Some(&group("water", &[read_texture(0)]))]);
+        let water_given = given("water", &[Some(layout), Some(&light_reads), Some(&group("water", &[read_texture(0), read_texture(1)]))]);
         let meter_given = given("meter", &[Some(layout), Some(&group("meter", &[read_texture(0), read_texture(1)]))]);
         // (What the first rays read, and write: first.wgsl.)
         let in_compute = |entry: wgpu::BindGroupLayoutEntry| wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::COMPUTE, ..entry };
@@ -306,15 +307,16 @@ impl Pipelines {
             ], |(label, source, given, formats)| over(device, cache, label, &shader(label, source), ("vs", "fs"), given, &formats.iter().map(|&f| f.into()).collect::<Vec<_>>())));
             let first_rays = threads.spawn(|| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("first"), layout: Some(&first_given), module: &shader("first", include_str!("../shaders/first.wgsl")), entry_point: Some("rays"), compilation_options: Default::default(), cache }));
             const PIECE: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
+            const SEGMENT: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x3, 3 => Float32x4, 4 => Float32x4, 5 => Float32x3];
+            const FALL: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
             let water = crate::world::atlas::there().map(|_| threads.spawn(|| {
-                let far = {
-                    let module = shader("water seen", include_str!("../shaders/water_seen.wgsl"));
-                    let piece = [each_of(20, wgpu::VertexStepMode::Instance, &PIECE)];
+                let seen = |label, source, (vs, fs), piece| {
+                    let (module, piece) = (shader(label, source), [piece]);
                     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                        label: Some("water seen"),
+                        label: Some(label),
                         layout: Some(&world),
-                        vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_water"), compilation_options: Default::default(), buffers: &piece },
-                        fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_water"), compilation_options: Default::default(), targets: &[Some(WATER.into())] }),
+                        vertex: wgpu::VertexState { module: &module, entry_point: Some(vs), compilation_options: Default::default(), buffers: &piece },
+                        fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(fs), compilation_options: Default::default(), targets: &[Some(WATER.into()), Some(FLOW.into())] }),
                         primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
                         depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
                         multisample: Default::default(),
@@ -322,8 +324,21 @@ impl Pipelines {
                         cache,
                     })
                 };
+                let far = seen("water seen", include_str!("../shaders/water_seen.wgsl"), ("vs_water", "fs_water"), each_of(20, wgpu::VertexStepMode::Instance, &PIECE));
+                let river = seen("river seen", include_str!("../shaders/river_seen.wgsl"), ("vs_river", "fs_river"), each_of(88, wgpu::VertexStepMode::Instance, &SEGMENT));
                 let module = shader("water", concat!(include_str!("../shaders/materials.wgsl"), include_str!("../shaders/sky.wgsl"), include_str!("../shaders/light.wgsl"), include_str!("../shaders/water.wgsl")));
-                (far, over(device, cache, "water", &module, ("vs", "fs_over"), Some(&water_given), &[SCENE.into()]))
+                let spray = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("spray"),
+                    layout: Some(&water_given),
+                    vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_spray"), compilation_options: Default::default(), buffers: &[each_of(24, wgpu::VertexStepMode::Instance, &FALL)] },
+                    fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_spray"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: SCENE, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })] }),
+                    primitive: Default::default(),
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    multiview_mask: None,
+                    cache,
+                });
+                (far, over(device, cache, "water", &module, ("vs", "fs_over"), Some(&water_given), &[SCENE.into()]), river, spray)
             }));
             let falling = threads.spawn(|| {
                 let module = shader("fall", include_str!("../shaders/fall.wgsl"));

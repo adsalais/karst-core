@@ -62,13 +62,13 @@ impl ColumnSquare {
         let wide = POINTS + 2;
         let surface: Vec<Surface> = match atlas::there() {
             Some(atlas) => atlas.surface((x0 - s, z0 - s), s, wide, wide),
-            None => (0..wide * wide).map(|i| Surface { height: terrain::height(x0 + ((i % wide) as i32 - 1) * s, z0 + ((i / wide) as i32 - 1) * s), water: None }).collect(),
+            None => (0..wide * wide).map(|i| Surface { height: terrain::height(x0 + ((i % wide) as i32 - 1) * s, z0 + ((i / wide) as i32 - 1) * s), water: None, rock: false }).collect(),
         };
         (0..POINTS * POINTS)
             .map(|i| {
                 let at = |dx: usize, dz: usize| surface[i % POINTS + dx + wide * (i / POINTS + dz)];
                 let h = |dx: usize, dz: usize| at(dx, dz).height;
-                GroundPoint { height: h(1, 1), normal: Vec3::new(h(0, 1) - h(2, 1), 2.0 * s as f32, h(1, 0) - h(1, 2)).normalize() }
+                GroundPoint { height: h(1, 1), rock: at(1, 1).rock, normal: Vec3::new(h(0, 1) - h(2, 1), 2.0 * s as f32, h(1, 0) - h(1, 2)).normalize() }
             })
             .collect()
     }

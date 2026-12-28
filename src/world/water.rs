@@ -20,6 +20,7 @@
 
 use crate::world::atlas::Atlas;
 use crate::world::edits::{self, Edit, Shape};
+use crate::world::rivers::{Fall, Knot};
 use glam::{DVec3, IVec3};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -32,6 +33,26 @@ pub struct Piece {
     pub wide: [i64; 2],
     pub level: f32,
 }
+
+/// A piece of a river's surface between two of its knots, as the graphics card is given it (river_seen.wgsl).
+/// Of each end: its place from `Streams::origin` and half its width (cm); the way aside (x, z), how long the
+/// water takes to here (s) and its speed (cm/s); how white it is, how much it falls, how much it goes down for each cm.
+pub type Segment = [f32; 22];
+
+/// A fall, for its spray: its foot from `Streams::origin`, how high it is, half its width (cm), how much water comes down (m3/s).
+pub type Spray = [f32; 6];
+
+/// The rivers round the camera.
+#[derive(Default)]
+pub struct Streams {
+    pub origin: DVec3,
+    pub segments: Vec<Segment>,
+    pub sprays: Vec<Spray>,
+}
+
+/// How far the widest rivers are drawn (m), and the narrowest there is, for each m it is away.
+const FURTHEST: f64 = 30_000.0;
+const NARROWEST: f32 = 0.0008;
 
 /// How many cells of each width there are from the camera on, and of the widest.
 const REACH: i64 = 112;
@@ -176,21 +197,88 @@ fn pieces(atlas: &Atlas, middle: [i64; 2]) -> Vec<Piece> {
     out
 }
 
+/// The rivers round a place.
+fn streams(atlas: &Atlas, eye: DVec3) -> Streams {
+    let origin = eye.round();
+    let mut out = Streams { origin, ..Streams::default() };
+    let middle = atlas.on_map(eye.x as i64, eye.z as i64);
+    let Some(rivers) = atlas.rivers(middle.map(|v| v - FURTHEST), middle.map(|v| v + FURTHEST)) else { return out };
+    for tile in rivers.tiles() {
+        let here = [0, 1].map(|a| (middle[a] - tile.corner[a]) as f32);
+        let away = |at: [f32; 2]| (at[0] - here[0]).hypot(at[1] - here[1]);
+        let place = |at: [f32; 2], level: f32| {
+            let p = atlas.place([0, 1].map(|a| tile.corner[a] + at[a] as f64)) - origin;
+            [p.x as f32, (atlas.level(level) as f64 - origin.y) as f32, p.z as f32]
+        };
+        for run in &tile.runs {
+            let shown = |k: &Knot| 2.0 * k.half > NARROWEST * (away(k.at) - 300.0);
+            // (Far off, only every so many of them.)
+            let mut kept: Vec<&Knot> = Vec::new();
+            for (n, k) in run.sheet.iter().enumerate() {
+                if let Some(last) = kept.last() && n + 1 < run.sheet.len() {
+                    let fine = 0.004 * away(k.at);
+                    if (k.at[0] - last.at[0]).hypot(k.at[1] - last.at[1]) < fine && last.level - k.level < 0.4 * fine {
+                        continue;
+                    }
+                }
+                kept.push(k);
+            }
+            let way = |a: &Knot, b: &Knot| {
+                let to = [b.at[0] - a.at[0], b.at[1] - a.at[1]];
+                let long = to[0].hypot(to[1]).max(0.01);
+                (to.map(|v| v / long), (b.level - a.level) / long)
+            };
+            let ways: Vec<_> = kept.windows(2).map(|p| way(p[0], p[1])).collect();
+            // (Of a knot: between its two sides, the way aside and the slope.)
+            let turned = |k: usize| {
+                let (a, b) = (ways[k.saturating_sub(1)], ways[k.min(ways.len() - 1)]);
+                let sum = [a.0[0] + b.0[0], a.0[1] + b.0[1]];
+                let long = sum[0].hypot(sum[1]).max(0.2);
+                // (x and z go the other way than east and north.)
+                ([-sum[1] / long, sum[0] / long].map(|v| -v), (0.5 * (a.1 + b.1)).clamp(-8.0, 0.0))
+            };
+            for (n, pair) in kept.windows(2).enumerate() {
+                if !pair.iter().any(|k| shown(k)) {
+                    continue;
+                }
+                let turns = (pair[0].time / crate::world::rivers::TURN).floor() * crate::world::rivers::TURN;
+                let mut segment = [0.0; 22];
+                for (e, k) in pair.iter().enumerate() {
+                    let ([x, y, z], (aside, down)) = (place(k.at, k.level), turned(n + e));
+                    let told = [x, y, z, k.half * 100.0, aside[0], aside[1], k.time - turns, k.speed * 100.0, k.foam, k.falls, down];
+                    segment[e * 11..e * 11 + 11].copy_from_slice(&told);
+                }
+                out.segments.push(segment);
+            }
+        }
+        for Fall { at, level, height, half, flow } in tile.falls.iter().filter(|f| f.height > 0.004 * away(f.at)) {
+            let [x, y, z] = place(*at, *level);
+            out.sprays.push([x, y, z, height * 100.0, half * 100.0, *flow]);
+        }
+    }
+    // (The furthest first: spray lies over spray.)
+    out.sprays.sort_by(|a, b| (b[0].hypot(b[2])).total_cmp(&a[0].hypot(a[2])));
+    out
+}
+
 /// The pieces round the camera, made again on a thread as it goes on.
 #[derive(Default)]
 pub struct Water {
     pub pieces: Arc<Vec<Piece>>,
+    pub streams: Arc<Streams>,
     /// Round where they were made.
     middle: Option<[i64; 2]>,
     /// Something was dug since.
     dug: bool,
-    coming: Option<([i64; 2], Receiver<Vec<Piece>>)>,
+    coming: Option<([i64; 2], Receiver<(Vec<Piece>, Streams)>)>,
 }
 
 impl Water {
     /// How high the water stands at a place, where there is any over the ground or would be were it dug.
     pub fn level_at(&self, x: f64, z: f64) -> Option<f64> {
-        self.pieces.iter().filter(|p| inside(p, x, z)).map(|p| p.level as f64).reduce(f64::max)
+        let lake = self.pieces.iter().filter(|p| inside(p, x, z)).map(|p| p.level as f64).reduce(f64::max);
+        let river = crate::world::atlas::there().and_then(|atlas| atlas.river_at(x, z)).map(|(level, _)| level);
+        lake.into_iter().chain(river).reduce(f64::max)
     }
 
     /// A hole has been dug.
@@ -201,8 +289,9 @@ impl Water {
     /// Sees to it that there are pieces round `eye`. At the first call it waits for them.
     pub fn follow(&mut self, atlas: &'static Atlas, eye: DVec3) {
         if let Some((middle, made)) = &self.coming
-            && let Ok(pieces) = made.try_recv()
+            && let Ok((pieces, streams)) = made.try_recv()
         {
+            self.streams = Arc::new(streams);
             (self.pieces, self.middle, self.coming) = (Arc::new(pieces), Some(*middle), None);
         }
         let now = atlas.cell_of(eye);
@@ -215,10 +304,12 @@ impl Water {
             let mut all = pieces(atlas, now);
             let more = flooded(&holes(eye), &all);
             all.extend(more);
-            all
+            (all, streams(atlas, eye))
         };
         if self.middle.is_none() {
-            (self.pieces, self.middle) = (Arc::new(all()), Some(now));
+            let (pieces, streams) = all();
+            self.streams = Arc::new(streams);
+            (self.pieces, self.middle) = (Arc::new(pieces), Some(now));
             return;
         }
         let (tell, made) = channel();
