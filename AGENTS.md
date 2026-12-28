@@ -28,7 +28,9 @@ measured, is in the commit messages. Keep it short.
   What only some rocks and climates have is in `Near::own`: lava columns, hollows and cracks in
   limestone, shells of granite, lobes and rings of frost, ridges cut by the wind, low dunes. The
   wind blows one way all over the world: a direction that turned with the place, however
-  little, drew them as endless stripes.
+  little, drew them as endless stripes. So do lines of equal height, or of one noise: each step
+  must have its own place and die out. Blocks with all their cracks open look like the skin
+  of a giraffe: half are closed, and they bend.
 - `src/world/rocks.rs`: how each rock looks (`LOOKS`, 32 at most) by climate and country, and what
   the climate leaves on it: varnish, streaks, lichen, moss. The shaders get these tables from
   `pipelines.rs`, so change them here only.
