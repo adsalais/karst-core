@@ -4,6 +4,7 @@ pub mod game;
 mod making;
 mod map;
 mod menu;
+mod opening;
 pub mod options;
 mod picture;
 pub mod viewer;
@@ -211,14 +212,12 @@ pub fn run(program: Program) {
         }
         // (In a window, the menu asks which world. A picture without one, or a place said, is of the world to try things on.)
         let world = asked_world(&args).or_else(|| (screenshot.is_some() || flag(&args, "--cam") || flag(&args, "--wonder")).then(|| making::TRIAL_WORLD.into()));
-        let Some(world) = world else {
-            let folder = worlds_folder(&args);
-            return window::run_menu(menu::Menu::new(folder), Box::new(move |world| starting(&args, false, Some(world))));
-        };
-        let start = starting(&args, false, Some(world));
-        return match screenshot {
-            Some(file) => picture::picture(start, &args, &file),
-            None => window::run(start),
+        return match (screenshot, world) {
+            (Some(file), world) => picture::picture(starting(&args, false, world), &args, &file),
+            (None, world) => {
+                let (menu, without) = (menu::Menu::new(worlds_folder(&args)), without(&args));
+                window::run_menu(window::Asking { menu, world, without, starting: std::sync::Arc::new(move |world| starting(&args, false, Some(world))) })
+            }
         };
     }
     let start = starting(&args, viewer, None);

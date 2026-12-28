@@ -7,6 +7,7 @@ use crate::ui::hud::Screen;
 pub struct Canvas {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    card: Card,
     target: Target,
     blit: wgpu::RenderPipeline,
     hud: wgpu::Buffer,
@@ -15,15 +16,24 @@ pub struct Canvas {
 }
 
 impl Canvas {
-    pub fn new(instance: wgpu::Instance, window: Option<Arc<Window>>, size: (u32, u32)) -> Canvas {
+    pub fn new(instance: wgpu::Instance, window: Option<Arc<Window>>, size: (u32, u32), without: wgpu::Features) -> Canvas {
         let size = (size.0.max(1), size.1.max(1));
-        let (adapter, surface) = graphics_card(&instance, window);
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("the menu's"), required_limits: adapter.limits(), ..Default::default() })).expect("request device");
-        let target = Target::new(&adapter, &device, surface, size.0, size.1);
+        let (card, target) = target::open(&instance, window, size, without);
+        let (device, queue) = (card.device.clone(), card.queue.clone());
         let blit = pipelines::blit(&device, target.format());
         let hud = buffer(&device, "hud", size_of::<Hud>() as u64, wgpu::BufferUsages::UNIFORM);
         let given = pipelines::blit_given(&device, &blit, &hud, &flat(&device, (1, 1)).create_view(&Default::default()));
-        Canvas { device, queue, target, blit, hud, given, size }
+        Canvas { device, queue, card, target, blit, hud, given, size }
+    }
+
+    /// The graphics card it draws with, for the game's renderer.
+    pub fn card(&self) -> Card {
+        self.card.clone()
+    }
+
+    /// What it drew in, and its size: the game draws there now.
+    pub(super) fn leave(self) -> (Target, (u32, u32)) {
+        (self.target, self.size)
     }
 
     pub fn resize(&mut self, size: (u32, u32)) {

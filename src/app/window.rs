@@ -3,9 +3,9 @@
 use crate::app::Start;
 use crate::app::game::Game;
 use crate::app::menu::Menu;
+use crate::app::opening::{self, Opening};
 use crate::gpu::Renderer;
 use crate::gpu::canvas::Canvas;
-use crate::ui::title;
 use glam::Vec3;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -65,6 +65,10 @@ impl Play {
     }
 
     fn on_key(&mut self, code: KeyCode) {
+        // (While the menu still covers the world there is nothing to press.)
+        if self.game.cover.is_some() {
+            return;
+        }
         if !self.game.entered {
             return self.game.title_key(code, &mut self.renderer);
         }
@@ -130,17 +134,12 @@ impl Play {
     fn open(el: &ActiveEventLoop, window: Arc<Window>, start: &Start) -> Play {
         let size = window.inner_size();
         let mut game = start.game();
-        (game.readout, game.crosshair, game.clock, game.sliders) = (true, true, true, true);
-        // (On foot, unless the game gone on with was left flying. A generated world is first seen from the air.)
-        if !game.title.saved && crate::world::atlas::there().is_none() {
-            game.set_walk(true);
-        }
-        // (Which world and whether to go on with it has been asked already: menu.rs.)
-        game.title.going_in = crate::world::atlas::there().is_some();
         let mut renderer = Renderer::new(instance(el), Some(window.clone()), size.width.max(1), size.height.max(1), start.without);
-        start.settings(&mut game, &mut renderer);
-        game.take_trees();
-        println!("{}", title::keys().join("\n").to_lowercase());
+        opening::ready(start, &mut game, &mut renderer);
+        Play::with(game, renderer, window)
+    }
+
+    fn with(game: Game, renderer: Renderer, window: Arc<Window>) -> Play {
         Play { game, window, renderer, keys: HashSet::new(), grabbed: false, raw_motion: false, last_cursor: None, drag: None, last_frame: Instant::now() }
     }
 
@@ -169,7 +168,7 @@ impl Play {
                 }
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if !self.game.entered => {
-                if let Some(at) = self.last_cursor {
+                if let Some(at) = self.last_cursor.filter(|_| self.game.cover.is_none()) {
                     self.game.title_click(self.size(), at, &mut self.renderer);
                 }
             }
@@ -210,6 +209,8 @@ impl Play {
                     self.game.title_point(self.size(), (position.x, position.y));
                 } else if self.drag.is_some() {
                     self.slide(false);
+                } else if !self.grabbed {
+                    self.game.map_point(self.size(), (position.x, position.y));
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -242,6 +243,8 @@ struct Choosing {
     canvas: Canvas,
     window: Arc<Window>,
     cursor: (f64, f64),
+    /// The world that was chosen, while it is opened.
+    opening: Option<Opening>,
 }
 
 impl Choosing {
@@ -249,8 +252,14 @@ impl Choosing {
     fn event(&mut self, el: &ActiveEventLoop, event: WindowEvent) -> Option<PathBuf> {
         let size = self.canvas.size;
         match event {
-            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::CloseRequested => {
+                // (A world half opened is waited for: not with a window that answers nothing any more.)
+                self.window.set_visible(false);
+                el.exit();
+            }
             WindowEvent::Resized(size) => self.canvas.resize((size.width, size.height)),
+            // (One world is opened: nothing else can be asked for.)
+            WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } | WindowEvent::CursorMoved { .. } if self.opening.is_some() => {}
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 if let Some(text) = &event.text {
                     self.menu.typed(text);
@@ -265,8 +274,8 @@ impl Choosing {
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => return self.menu.click(size, self.cursor),
             WindowEvent::RedrawRequested => {
-                let made = self.menu.step();
-                self.menu.draw(&mut self.canvas, made.is_some());
+                let made = if self.opening.is_none() { self.menu.step() } else { None };
+                self.menu.draw(&mut self.canvas);
                 return made;
             }
             _ => {}
@@ -284,26 +293,44 @@ enum Stage {
 }
 
 /// How the game starts in the world of a folder.
-type Starting = Box<dyn Fn(PathBuf) -> Start>;
+pub type Starting = Arc<dyn Fn(PathBuf) -> Start + Send + Sync>;
+
+/// The menu that comes first.
+pub struct Asking {
+    pub menu: Menu,
+    pub starting: Starting,
+    /// The world the command line names, that is opened at once.
+    pub world: Option<PathBuf>,
+    /// What of the graphics card's draw features not to use (`--without`).
+    pub without: wgpu::Features,
+}
 
 struct App {
     /// How the game starts, or the menu that asks in which world and what it then starts as.
-    first: Option<Result<Start, (Menu, Starting)>>,
+    first: Option<Result<Start, Asking>>,
     starting: Option<Starting>,
     stage: Stage,
 }
 
 impl App {
-    /// From the menu into the game, in the world of `folder`.
-    fn play(&mut self, el: &ActiveEventLoop, folder: PathBuf) {
-        let Stage::Choosing(mut choosing) = std::mem::replace(&mut self.stage, Stage::Shut) else { return };
-        // (Opening it takes a second or two: the window says so meanwhile.)
-        choosing.menu.draw(&mut choosing.canvas, true);
-        let window = choosing.window.clone();
-        // (The canvas lets go of the window before the renderer takes it.)
-        drop(choosing);
-        let start = self.starting.as_ref().expect("said with the menu")(folder);
-        self.stage = Stage::Playing(Box::new(Play::open(el, window, &start)));
+    /// Opens the world of `folder`, while the menu stays.
+    fn play(&mut self, folder: PathBuf) {
+        let Stage::Choosing(choosing) = &mut self.stage else { return };
+        choosing.menu.show_world(&folder);
+        let starting = self.starting.clone().expect("said with the menu");
+        choosing.opening = Some(Opening::begin(folder, starting, choosing.canvas.card(), choosing.canvas.size));
+    }
+
+    /// From the menu into the game, once its world is open. The menu goes on over the game until the land is there.
+    fn opened(&mut self) {
+        let Stage::Choosing(choosing) = &mut self.stage else { return };
+        let Some(opening) = &mut choosing.opening else { return };
+        choosing.menu.opening = Some(opening.told());
+        let Some((mut game, mut renderer)) = opening.over() else { return };
+        let Stage::Choosing(choosing) = std::mem::replace(&mut self.stage, Stage::Shut) else { return };
+        renderer.take(choosing.canvas);
+        game.cover = Some(choosing.menu.covers());
+        self.stage = Stage::Playing(Box::new(Play::with(game, renderer, choosing.window)));
     }
 }
 
@@ -316,15 +343,20 @@ impl ApplicationHandler for App {
         let Some(first) = self.first.take() else { return };
         let attrs = Window::default_attributes().with_title("karst-core").with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
         let window = Arc::new(el.create_window(attrs).expect("create window"));
+        let mut named = None;
         self.stage = match first {
             Ok(start) => Stage::Playing(Box::new(Play::open(el, window, &start))),
-            Err((menu, starting)) => {
+            Err(Asking { menu, starting, world, without }) => {
+                named = world;
                 self.starting = Some(starting);
                 let size = window.inner_size();
-                let canvas = Canvas::new(instance(el), Some(window.clone()), (size.width, size.height));
-                Stage::Choosing(Box::new(Choosing { menu, canvas, window, cursor: (-1.0, -1.0) }))
+                let canvas = Canvas::new(instance(el), Some(window.clone()), (size.width, size.height), without);
+                Stage::Choosing(Box::new(Choosing { menu, canvas, window, cursor: (-1.0, -1.0), opening: None }))
             }
         };
+        if let Some(world) = named {
+            self.play(world);
+        }
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -333,8 +365,9 @@ impl ApplicationHandler for App {
             Stage::Playing(play) => play.window_event(el, event),
             Stage::Choosing(choosing) => {
                 if let Some(folder) = choosing.event(el, event) {
-                    self.play(el, folder);
+                    self.play(folder);
                 }
+                self.opened();
             }
         }
     }
@@ -359,12 +392,12 @@ pub fn run(start: Start) {
     begin(Ok(start));
 }
 
-/// The same, with the menu that asks for a world first: `starting` then says how the game starts in it.
-pub fn run_menu(menu: Menu, starting: Starting) {
-    begin(Err((menu, starting)));
+/// The same, with the menu of worlds first.
+pub fn run_menu(asking: Asking) {
+    begin(Err(asking));
 }
 
-fn begin(first: Result<Start, (Menu, Starting)>) {
+fn begin(first: Result<Start, Asking>) {
     let event_loop = EventLoop::new().expect("event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
     event_loop.run_app(&mut App { first: Some(first), starting: None, stage: Stage::Shut }).expect("run");

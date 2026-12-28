@@ -27,12 +27,11 @@ pub const KEYS: [&str; 7] = [
     "FLYING         SPACE / C  UP / DOWN    CTRL  100 TIMES FASTER",
 ];
 
-/// That line of them in a generated world, where nothing is dug or built yet (atlas.rs).
+/// One more in a generated world (atlas.rs).
 const WONDERS: &str = "N  SHIFT N     NEXT WONDER OR LAST    M  MAP: CLICK TO GO THERE";
 
-pub fn keys() -> [&'static str; 7] {
-    let generated = crate::world::atlas::there().is_some();
-    KEYS.map(|keys| if generated && keys.starts_with("MOUSE TAKEN") { WONDERS } else { keys })
+pub fn keys() -> Vec<&'static str> {
+    KEYS.into_iter().chain(crate::world::atlas::there().map(|_| WONDERS)).collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -332,7 +331,7 @@ fn settings(on: &mut Sheet, size: (u32, u32), title: &Title, along: &dyn Fn(Slid
         on.centred(1, 0.6, (0, y + TRACK.1 + sliders::WORDS + 10), cost);
     }
     on.put(FILL, 0.3, (left, under - 1), (-left, under));
-    for (k, keys) in keys().iter().enumerate() {
+    for (k, keys) in KEYS.iter().enumerate() {
         on.text(1, 0.8, (left, under + UNDER.0 + 8 * k as i32), keys);
     }
 }

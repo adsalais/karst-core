@@ -8,7 +8,7 @@ pub(super) enum Target {
 }
 
 /// The fastest graphics card there is, and the surface of `window` if there is one.
-pub(super) fn graphics_card(instance: &wgpu::Instance, window: Option<Arc<Window>>) -> (wgpu::Adapter, Option<wgpu::Surface<'static>>) {
+fn graphics_card(instance: &wgpu::Instance, window: Option<Arc<Window>>) -> (wgpu::Adapter, Option<wgpu::Surface<'static>>) {
     let surface = window.map(|w| instance.create_surface(w).expect("create surface"));
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
@@ -17,6 +17,32 @@ pub(super) fn graphics_card(instance: &wgpu::Instance, window: Option<Arc<Window
         apply_limit_buckets: false,
     }));
     (adapter.expect("no suitable graphics card"), surface)
+}
+
+/// A graphics card, open: the menu of worlds draws with it, and the game's renderer is made on it meanwhile (`Renderer::on`).
+#[derive(Clone)]
+pub struct Card {
+    pub(super) device: wgpu::Device,
+    pub(super) queue: wgpu::Queue,
+    /// Of what is drawn to be shown.
+    pub(super) format: wgpu::TextureFormat,
+    /// Where the compiled shaders are kept (compiled.rs).
+    pub(super) compiled: Option<std::path::PathBuf>,
+}
+
+impl Card {
+    /// Have our shaders been compiled for it before?
+    pub fn has_shaders(&self) -> bool {
+        self.compiled.as_ref().is_some_and(|file| file.exists())
+    }
+}
+
+/// Opens the graphics card, and what it draws in. `without`: what of `DRAW_FEATURES` not to use, as on a card that lacks it.
+pub(super) fn open(instance: &wgpu::Instance, window: Option<Arc<Window>>, (width, height): (u32, u32), without: wgpu::Features) -> (Card, Target) {
+    let (adapter, surface) = graphics_card(instance, window);
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("device"), required_limits: adapter.limits(), required_features: adapter.features() & ((wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::PIPELINE_CACHE | DRAW_FEATURES) - without), ..Default::default() })).expect("request device");
+    let target = Target::new(&adapter, &device, surface, width, height);
+    (Card { device, queue, format: target.format(), compiled: compiled::file(&adapter) }, target)
 }
 
 impl Target {
