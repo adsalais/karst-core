@@ -30,6 +30,7 @@ pub(super) struct Globals {
     pub(super) first: [[f32; 4]; 2],
     pub(super) was: [[[f32; 4]; 4]; BODIES],
     /// How deep the eye is under water (cm), 0: it is not.
+    /// (And after it where the rivers' places are counted from, from the camera.)
     pub(super) dived: [f32; 4],
 }
 
@@ -162,6 +163,8 @@ pub struct View {
     pub month: f32,
     /// The pieces of the water's surface (water.rs).
     pub water: std::sync::Arc<Vec<crate::world::water::Piece>>,
+    /// The rivers.
+    pub streams: std::sync::Arc<crate::world::water::Streams>,
     /// How deep the eye is under water (cm), if it is.
     pub dived: Option<f32>,
     /// How high the eye is above the lake (cm).

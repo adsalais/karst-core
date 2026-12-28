@@ -584,7 +584,10 @@ impl Game {
         if self.streamer.distance(self.eye).is_some() {
             let wish = if self.walker.swims { way } else { Vec3::new(way.x, 0.0, way.z) }.normalize_or_zero() * speed;
             let world = |p| self.streamer.distance(p).unwrap_or(1.0) as f64;
-            self.eye = self.walker.step(&world, self.water.level_at(self.eye.x, self.eye.z), self.eye, wish.as_dvec3(), jump, dt as f64);
+            // (A river carries off who swims in it.)
+            let river = atlas::there().filter(|_| self.walker.swims).and_then(|atlas| atlas.river_at(self.eye.x, self.eye.z));
+            let carried = river.map_or(DVec3::ZERO, |(_, [x, z])| DVec3::new(x as f64, 0.0, z as f64));
+            self.eye = self.walker.step(&world, self.water.level_at(self.eye.x, self.eye.z), self.eye, wish.as_dvec3() + carried, jump, dt as f64);
         }
     }
 
@@ -826,7 +829,7 @@ impl Game {
         let widest = gpu::widest(FOV_Y, aspect);
         let lumber = self.cut_trees.shown(self.eye, forward, widest, self.streamer.firsts().0);
         let first = self.streamer.firsts().1.map_or([[0.0; 4]; 2], |(lo, hi, cell)| [lo, hi].map(|p| (p.as_dvec3() - self.eye).as_vec3().extend(cell as f32).to_array()));
-        let view = View { first, eye: self.eye, forward, up, fov_y: FOV_Y, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), water: self.water.pieces.clone(), dived: self.dived(), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, shadows: self.shadows, occlusion: self.occlusion, taa: self.taa, exposure: self.exposure, ground: self.viewer.and_then(|line| MENU[line].ground()), loose, lumber, frames, moving, movers };
+        let view = View { first, eye: self.eye, forward, up, fov_y: FOV_Y, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), water: self.water.pieces.clone(), streams: self.water.streams.clone(), dived: self.dived(), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, shadows: self.shadows, occlusion: self.occlusion, taa: self.taa, exposure: self.exposure, ground: self.viewer.and_then(|line| MENU[line].ground()), loose, lumber, frames, moving, movers };
         let draws: &[_] = if self.bare && self.viewer.is_none() { &[] } else { &self.streamer.drawn };
         let playing = loading.is_none() && self.held_at.is_none();
         let size = (r.width, r.height);

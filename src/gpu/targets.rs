@@ -29,6 +29,7 @@ pub(super) struct Targets {
     pub(super) scene: wgpu::TextureView,
     /// How far the water's surface is, and the scene without it with the bindings of the pass that draws it over that (water.wgsl).
     pub(super) water: wgpu::TextureView,
+    pub(super) flow: wgpu::TextureView,
     pub(super) behind: wgpu::TextureView,
     pub(super) water_bind: Option<wgpu::BindGroup>,
     /// The first rays', by `Renderer.rays_layer`: to what the mesh pass drew, and the light and where it is that they write; and how many they are across and down.
@@ -63,8 +64,9 @@ impl Targets {
         // (Only a generated world has any water.)
         let (across, down) = if pipelines.water.is_some() { (width, height) } else { (1, 1) };
         let water = texture(device, "water", WATER, drawn_and_read, across, down).create_view(&Default::default());
+        let flow = texture(device, "flow", FLOW, drawn_and_read, across, down).create_view(&Default::default());
         let behind = texture(device, "behind the water", SCENE, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, across, down).create_view(&Default::default());
-        let water_bind = pipelines.water.as_ref().map(|(_, over)| device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("water"), layout: &over.get_bind_group_layout(2), entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&behind) }] }));
+        let water_bind = pipelines.water.as_ref().map(|(_, over, ..)| device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("water"), layout: &over.get_bind_group_layout(2), entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&behind) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&flow) }] }));
         // (As many times less wide and high as its rays are pixels apart, rounded up; with a ray for every pixel it is not used.)
         let (wide, high) = if rays_apart == [1, 1] { (1, 1) } else { (width.div_ceil(rays_apart[0]), height.div_ceil(rays_apart[1])) };
         let [(first_read, first), (first_at_read, first_at)] = [("first", FIRST), ("first at", FIRST_AT)].map(|(label, format)| {
@@ -101,6 +103,7 @@ impl Targets {
                 wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&layers(&maps.ground)) },
                 wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&layers(&maps.biomes)) },
                 wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&water) },
+                wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(&flow) },
             ],
         }));
         let kept = [target("kept", KEPT, drawn_and_read), target("kept", KEPT, drawn_and_read)];
@@ -115,6 +118,7 @@ impl Targets {
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&kept[k]) },
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&facing) },
                     wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&water) },
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&flow) },
                 ],
             })
         });
@@ -131,7 +135,7 @@ impl Targets {
             })
         });
         let blit_bind = [&scene, &kept[0], &kept[1], &wet].map(|shown| pipelines::blit_given(device, &pipelines.blit, hud, shown));
-        Targets { place, facing, depth: target("depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), scene, water, behind, water_bind, first_binds, first_size: [wide, high], meter_bind, light_bind, kept, taa_bind, blit_bind, wet, fall_bind }
+        Targets { place, facing, depth: target("depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), scene, water, flow, behind, water_bind, first_binds, first_size: [wide, high], meter_bind, light_bind, kept, taa_bind, blit_bind, wet, fall_bind }
     }
 }
 

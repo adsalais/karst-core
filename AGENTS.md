@@ -24,7 +24,16 @@ measured, is in the commit messages. Keep it short.
   ripples, and the look from under water (`Globals.dived`). How clear it is comes from the
   world's `mud`. Ripples smaller than a pixel are left out, or they flicker. Holes near a shore fill, and
   further off those joined to them under the water's level (`flooded`): nothing flows, and a
-  lake never sinks. Rivers are not drawn yet.
+  lake never sinks.
+- `src/world/rivers.rs`: the rivers of a generated world. The store only tells where they run, every
+  82 m, so their line, their level, their steps and their bed are made here, a tile of 21 km at a
+  time and kept. `Rivers::shape` cuts the bed into the ground, the same in every ring.
+  `river_seen.wgsl` draws the water: its patterns lie in the time the water takes to a place
+  (`Knot::time`), less the clock, so foam goes as fast as the water and is drawn out where that speeds up.
+  Water flows for the eye only: digging does not turn a river. `--dry` leaves the rivers out.
+  Levels come from the ground, not the store, whose levels are 4 to 20 m too high in hills.
+  What `shape` takes from a segment is a mean over those near, never the nearest's alone: a jump from
+  one cell to the next is drawn as hatches. And a height that is no number leaves its chunk unmade: the loading never ends.
 - `src/world/detail.rs`: the relief of a generated world finer than its tiles (41 m):
   gullies, ledges, mounds, cracks, pillars on walls, and outcrops where hills are steep, by the kind of rock. Worked out from the place alone and
   kept nowhere. No sine or other function of the system there: they differ between

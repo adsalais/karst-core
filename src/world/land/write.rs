@@ -36,7 +36,24 @@ impl<'a> Writing<'a> {
         } else {
             vec![UNIT as i16; POINTS * POINTS * POINTS]
         };
-        let made = vec![(0u8, 0u8); if shapes { lattice.len() } else { 0 }];
+        let rocky = near.is_some() && column.ground.iter().any(|g| g.rock);
+        let mut made = vec![(0u8, 0u8); if shapes || rocky { lattice.len() } else { 0 }];
+        if rocky {
+            // (The face of a wall belongs to the column behind it, which may be grass on top: beside rock, all is rock but the uppermost cell.)
+            let beside: Vec<bool> = (0..POINTS * POINTS)
+                .map(|c| {
+                    let (x, z) = (c % POINTS, c / POINTS);
+                    let near = |v: usize| v.saturating_sub(1)..=(v + 1).min(POINTS - 1);
+                    near(z).any(|z| near(x).any(|x| column.ground[x + POINTS * z].rock))
+                })
+                .collect();
+            for (i, made) in made.iter_mut().enumerate() {
+                let c = i % (POINTS * POINTS);
+                if lattice[i] < 0 && (column.ground[c].rock || beside[c] && origin.y + ((i / (POINTS * POINTS)) as f32 + 1.0) * s < column.ground[c].height) {
+                    *made = (terrain::ROCK, 0);
+                }
+            }
+        }
         Writing { column, origin, s, lattice, made }
     }
 

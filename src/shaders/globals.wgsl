@@ -66,7 +66,7 @@ struct Globals {
     first_hi: vec4<f32>,
     // What takes a place on each piece on its way down to where it was in the frame before, both from the camera as it then was.
     was: array<mat4x4<f32>, BODIES>,
-    dived: vec4<f32>,   // x: how deep the eye is under water (cm), 0: it is not
+    dived: vec4<f32>,   // x: how deep the eye is under water (cm), 0: it is not; yzw: where the rivers' places are counted from, from the camera (cm)
 };
 @group(0) @binding(0) var<uniform> globals: Globals;
 

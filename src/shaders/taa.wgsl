@@ -6,6 +6,7 @@
 // From Karst, with what it had learned (the sharp reading of the last
 // picture, the range that follows whether the camera moves).
 
+@group(0) @binding(6) var flow_map: texture_2d<f32>;   // (a generated world) w: not 0 where a river is seen (river_seen.wgsl)
 @group(0) @binding(5) var water_map: texture_2d<f32>;  // (a generated world) how far the water's surface is (water_seen.wgsl)
 
 struct Taa {
@@ -34,6 +35,7 @@ struct Taa {
 // the next under a clear sky and 45 under broken cloud, none by more
 // than 8; at 0.002, none by more than 2.
 const NEW: f32 = 0.075;
+const FLOWS: f32 = 0.35;   // of running water, how much the frame now counts
 const NEW_STILL: f32 = 0.03;
 // The last picture is kept within this many standard deviations of what
 // the pixel and its eight neighbours show now, while the camera moves.
@@ -152,7 +154,12 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     if (mine > 0.0) {
         then = taa.was[u32(mine) - 1u] * at;
     }
-    let still = taa.moved.w > 1.5 && (taa.sun.w == 0.0 || !by_moving(at));
+    // (A river moves with the camera still: the pictures before count for little, or its foam is a blur.)
+    var flows = false;
+    if (GENERATED) {
+        flows = textureLoad(flow_map, p, 0).w > 0.0;
+    }
+    let still = !flows && taa.moved.w > 1.5 && (taa.sun.w == 0.0 || !by_moving(at));
     var kept = vec3<f32>(0.0);
     var theirs = mine;
     if (still) {
@@ -214,6 +221,9 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         if (gone) {
             old = mean;
         }
+    }
+    if (flows) {
+        share = max(share, FLOWS);
     }
     // (Beside a piece the picture has some of it: told as its own, until it has gone from there.)
     return vec4<f32>(mix(old, now, share), select(mine, theirs, mine == 0.0 && taa.sun.w > 0.0 && !still && !gone));
