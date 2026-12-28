@@ -20,6 +20,12 @@ const STEP_UP: f64 = 44.0;
 /// several such moves, so nothing thinner than the body can be skipped over
 /// when falling fast or when a frame takes long.
 const MAX_MOVE: f64 = 8.0;
+/// Who swims has the feet this deep when left alone (the eye is 37 cm over the water), and stands or walks where it is less deep than the other.
+const FLOATS: f64 = 128.0;
+const WADES: f64 = 125.0;
+/// How fast one swims, as a share of how fast one walks, and comes up (cm/s).
+const SWIMS: f64 = 0.55;
+const RISES: f64 = 60.0;
 
 /// How far a place is from the surface (cm), negative inside. It need not
 /// be told further than a little way: only whether it is that far.
@@ -32,6 +38,8 @@ pub struct Walker {
     on_ground: bool,
     /// The true height of the feet. The view follows it smoothly.
     feet_y: Option<f64>,
+    /// In water too deep to stand in with the head out.
+    pub swims: bool,
 }
 
 /// Is there room for the body with its feet at `feet`? (From above what it can step over.)
@@ -68,13 +76,13 @@ impl Walker {
     }
 
     /// Moves the walker whose eye is at `eye` for `dt` seconds: it wishes
-    /// to go at `wish` (cm/s, level) and to jump if `jump`. Returns the eye.
-    pub fn step(&mut self, world: World, eye: DVec3, wish: DVec3, jump: bool, dt: f64) -> DVec3 {
+    /// to go at `wish` (cm/s; up and down count in water alone) and to jump if `jump`. `water` is how high the water stands there, if there is any. Returns the eye.
+    pub fn step(&mut self, world: World, water: Option<f64>, eye: DVec3, wish: DVec3, jump: bool, dt: f64) -> DVec3 {
         let mut feet = DVec3::new(eye.x, self.feet_y.unwrap_or(eye.y - EYE), eye.z);
         let fastest = wish.length().max(self.vy.abs() + 1500.0 * dt);
         let n = ((fastest * dt / MAX_MOVE).ceil() as usize).clamp(1, 64);
         for _ in 0..n {
-            feet = self.substep(world, feet, wish, jump, dt / n as f64);
+            feet = self.substep(world, water.unwrap_or(f64::MIN), feet, wish, jump, dt / n as f64);
         }
         let first = self.feet_y.is_none();
         self.feet_y = Some(feet.y);
@@ -83,7 +91,9 @@ impl Walker {
         DVec3::new(feet.x, view, feet.z)
     }
 
-    fn substep(&mut self, world: World, mut feet: DVec3, wish: DVec3, jump: bool, dt: f64) -> DVec3 {
+    fn substep(&mut self, world: World, water: f64, mut feet: DVec3, wish: DVec3, jump: bool, dt: f64) -> DVec3 {
+        self.swims = feet.y + WADES < water;
+        let wish = if self.swims { wish * SWIMS } else { wish };
         // Level: each axis on its own, so that one slides along a wall.
         for d in [DVec3::new(wish.x * dt, 0.0, 0.0), DVec3::new(0.0, 0.0, wish.z * dt)] {
             if d != DVec3::ZERO && fits(world, feet + d) {
@@ -91,9 +101,20 @@ impl Walker {
             }
         }
         // Up and down.
-        self.vy = (self.vy - 1500.0 * dt).max(-3000.0);
-        if jump && self.on_ground {
-            self.vy = 430.0;
+        if self.swims {
+            // (Left alone one comes up and floats. A fall into the water is slowed down within half a second.)
+            let float = (water - FLOATS - feet.y) * 3.0;
+            let to = if wish.y != 0.0 { wish.y.min(float.max(0.0)) } else { float.min(RISES) };
+            self.vy += (to - self.vy) * (dt * 6.0).min(1.0);
+            // (By a bank, out of the water with a jump.)
+            if jump && self.on_ground {
+                self.vy = 300.0;
+            }
+        } else {
+            self.vy = (self.vy - 1500.0 * dt).max(-3000.0);
+            if jump && self.on_ground {
+                self.vy = 430.0;
+            }
         }
         if self.vy > 0.0 && world(feet + DVec3::Y * (178.0 + self.vy * dt)) < 0.0 {
             self.vy = 0.0; // bumped the head
@@ -124,9 +145,28 @@ mod tests {
 
     fn walk(w: &mut Walker, mut eye: DVec3, wish: DVec3, seconds: f64) -> DVec3 {
         for _ in 0..(seconds * 60.0) as usize {
-            eye = w.step(&world, eye, wish, false, 1.0 / 60.0);
+            eye = w.step(&world, None, eye, wish, false, 1.0 / 60.0);
         }
         eye
+    }
+
+    /// Water 5 m deep: one comes up and floats with the head out, dives, and comes up again.
+    #[test]
+    fn floats_and_dives() {
+        let mut w = Walker::default();
+        let mut eye = DVec3::new(0.0, 900.0, 0.0);
+        let mut swim = |wish: DVec3, seconds: f64| {
+            for _ in 0..(seconds * 60.0) as usize {
+                eye = w.step(&world, Some(500.0), eye, wish, false, 1.0 / 60.0);
+            }
+            (eye.y, w.swims)
+        };
+        let (floats, swims) = swim(DVec3::ZERO, 10.0);
+        assert!(swims && (floats - (500.0 - FLOATS + EYE)).abs() < 2.0, "floats with the eye at {floats}");
+        let (dived, _) = swim(DVec3::new(0.0, -300.0, 0.0), 1.5);
+        assert!(dived < 400.0, "dived to {dived}");
+        let (up, _) = swim(DVec3::ZERO, 8.0);
+        assert!((up - floats).abs() < 3.0, "came up to {up}");
     }
 
     #[test]

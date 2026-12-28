@@ -15,3 +15,4 @@ pub mod shapes;
 pub mod stones;
 pub mod stream;
 pub mod terrain;
+pub mod water;

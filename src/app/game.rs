@@ -95,6 +95,8 @@ pub struct Game {
     pub readout: bool,
     /// The mark at the middle of the window is shown.
     pub crosshair: bool,
+    /// The water round the camera, in a generated world.
+    water: crate::world::water::Water,
     /// The picture of a generated world's map, and the map while it is open over the game.
     pub map_file: Option<PathBuf>,
     pub map: Option<Overview>,
@@ -159,7 +161,7 @@ impl Game {
     pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), loaded: usize, cache: (usize, u64)) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
         let eye = DVec3::new(x, ground(x, z) + above * 100.0, z);
-        Game { making: None, forest: None, title: Title::new(), wished: None, coming: None, bare: true, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), map_file: None, map: None, clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, walker: Walker::default(), voxels: false, steps: false, shadows: gpu::SHADOWS_AT_FIRST, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels())), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), wonder: None, spent: [0.0; 2], frames: 0, frame_ms: 0.0, drawn: Drawn::default(), falls: Default::default(), cut_trees: Default::default(), waiting: Vec::new() }
+        Game { making: None, forest: None, title: Title::new(), wished: None, coming: None, bare: true, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), water: Default::default(), map_file: None, map: None, clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, walker: Walker::default(), voxels: false, steps: false, shadows: gpu::SHADOWS_AT_FIRST, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels())), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), wonder: None, spent: [0.0; 2], frames: 0, frame_ms: 0.0, drawn: Drawn::default(), falls: Default::default(), cut_trees: Default::default(), waiting: Vec::new() }
     }
 
     /// Takes the land's trees from what was baked of them, in the
@@ -215,10 +217,6 @@ impl Game {
     /// meanwhile. (Made at once, each had the chunks they share made
     /// anew: clicked faster than those come, none was ever shown.)
     pub fn click(&mut self, build: bool) -> bool {
-        // (A generated world is not dug yet.)
-        if atlas::there().is_some() {
-            return false;
-        }
         let Some((hit, facing)) = self.aimed() else { return false };
         let edit = if build {
             let half = self.brush.round();
@@ -253,6 +251,7 @@ impl Game {
             Vec::new()
         };
         edits::add(edit);
+        self.water.dug();
         self.streamer.first(&edit);
         // The trees a hole cuts through: what of them no longer holds to the ground comes away (felled.rs) and falls (falling.rs),
         // and with it what lay on that, or on what the hole took. (Before the land is made again: it makes what still stands of them.)
@@ -530,6 +529,17 @@ impl Game {
         self.walker.reset();
     }
 
+    /// Is one swimming?
+    pub fn swims(&self) -> bool {
+        self.walk && self.walker.swims
+    }
+
+    /// How deep the eye is under water (cm).
+    fn dived(&self) -> Option<f32> {
+        let deep = (self.water.level_at(self.eye.x, self.eye.z)? - self.eye.y) as f32;
+        (deep > 0.0 && self.streamer.distance(self.eye).is_none_or(|d| d >= 0.0)).then_some(deep)
+    }
+
     /// Moves for `dt` seconds toward `way` at `speed` (cm/s). On foot the
     /// walker goes level, falls, is stopped by what is in the octrees, and
     /// jumps if `jump`; flying, the eye goes straight where it is sent.
@@ -540,9 +550,9 @@ impl Game {
         }
         // (Not where the world has not arrived yet: one waits for it.)
         if self.streamer.distance(self.eye).is_some() {
-            let wish = Vec3::new(way.x, 0.0, way.z).normalize_or_zero() * speed;
+            let wish = if self.walker.swims { way } else { Vec3::new(way.x, 0.0, way.z) }.normalize_or_zero() * speed;
             let world = |p| self.streamer.distance(p).unwrap_or(1.0) as f64;
-            self.eye = self.walker.step(&world, self.eye, wish.as_dvec3(), jump, dt as f64);
+            self.eye = self.walker.step(&world, self.water.level_at(self.eye.x, self.eye.z), self.eye, wish.as_dvec3(), jump, dt as f64);
         }
     }
 
@@ -768,6 +778,9 @@ impl Game {
         let night = [k.axes[0].extend(k.lit), k.axes[1].extend(k.shower), k.axes[2].extend(k.which), k.moon.extend(k.moon_size), k.sun.extend(0.0)].map(|v| v.to_array());
         self.weather.update(dt, self.month, self.hour, sun_height, self.eye, self.yaw);
         let (wx, snow) = self.weather.uniforms(self.eye, terrain::WATER as f64);
+        if let Some(atlas) = atlas::there() {
+            self.water.follow(atlas, self.eye);
+        }
         let above_lake = (self.eye.y - terrain::WATER as f64) as f32;
         // (Asked before what is drawn apart from the land is: a tree goes from the one to the other in one frame.)
         let handed = self.falls.handed(&self.streamer);
@@ -776,7 +789,7 @@ impl Game {
         let widest = gpu::widest(FOV_Y, aspect);
         let lumber = self.cut_trees.shown(self.eye, forward, widest, self.streamer.firsts().0);
         let first = self.streamer.firsts().1.map_or([[0.0; 4]; 2], |(lo, hi, cell)| [lo, hi].map(|p| (p.as_dvec3() - self.eye).as_vec3().extend(cell as f32).to_array()));
-        let view = View { first, eye: self.eye, forward, up, fov_y: FOV_Y, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, shadows: self.shadows, occlusion: self.occlusion, taa: self.taa, exposure: self.exposure, ground: self.viewer.and_then(|line| MENU[line].ground()), loose, lumber, frames, moving, movers };
+        let view = View { first, eye: self.eye, forward, up, fov_y: FOV_Y, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), water: self.water.pieces.clone(), dived: self.dived(), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, shadows: self.shadows, occlusion: self.occlusion, taa: self.taa, exposure: self.exposure, ground: self.viewer.and_then(|line| MENU[line].ground()), loose, lumber, frames, moving, movers };
         let draws: &[_] = if self.bare && self.viewer.is_none() { &[] } else { &self.streamer.drawn };
         let playing = loading.is_none() && self.held_at.is_none();
         let size = (r.width, r.height);

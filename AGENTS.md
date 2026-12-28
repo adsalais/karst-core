@@ -13,10 +13,18 @@ measured, is in the commit messages. Keep it short.
 - `src/world/atlas.rs`: the land of a generated world, read from its store on the
   disk, and where it is bare rock (`bare`), which cannot be worked out from slopes as wider
   cells have gentler ones. `rock_share` in `materials.wgsl` then breaks that share into rock and
-  ground by noises, so that as much rock is seen from any distance: keep that when noises change. Only worlds of format 1 have their mountains made taller (`tall`). `src/bin/karst-world.rs` is the game in such a world: no trees, nothing dug
+  ground by noises, so that as much rock is seen from any distance: keep that when noises change. Only worlds of format 1 have their mountains made taller (`tall`). `src/bin/karst-world.rs` is the game in such a world: no trees
   or built. world-builder, which must be beside this folder, makes the worlds and
   holds the store's crate. Shaders tell the two games apart by `GENERATED`: what one
   does not need goes behind it, or the other pays for it.
+- `src/world/water.rs`: the lakes and the sea of a generated world, as flat pieces round the
+  camera. The land has their beds: the shore is where the two meet, so never write water into
+  the octrees. `water_seen.wgsl` finds the pixels that see some, `light.wgsl` lights the bed as
+  water lets it be seen, `water.wgsl` draws the surface over that: the land mirrored by a ray, the
+  ripples, and the look from under water (`Globals.dived`). How clear it is comes from the
+  world's `mud`. Ripples smaller than a pixel are left out, or they flicker. Holes near a shore fill, and
+  further off those joined to them under the water's level (`flooded`): nothing flows, and a
+  lake never sinks. Rivers are not drawn yet.
 - `src/world/detail.rs`: the relief of a generated world finer than its tiles (41 m):
   gullies, ledges, mounds, cracks, pillars on walls, and outcrops where hills are steep, by the kind of rock. Worked out from the place alone and
   kept nowhere. No sine or other function of the system there: they differ between

@@ -3,7 +3,7 @@
 //! Keys
 //!   Click          turn mouse look on      Esc or Tab  free the mouse and show the world's sliders
 //!   WASD           move (Shift: faster)    F  walk / fly
-//!   Walking:       Space jumps
+//!   Walking:       Space jumps; in deep water one swims the way one looks, Space up and C down
 //!   Flying:        W / S go the way the camera looks (the mouse steers,
 //!                  up and down too), Space / C straight up / down,
 //!                  Ctrl 100 times faster

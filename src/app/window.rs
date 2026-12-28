@@ -103,10 +103,12 @@ impl Play {
         let (forward, right, _) = self.game.basis();
         let flat = Vec3::new(forward.x, 0.0, forward.z).normalize_or_zero();
         // (On foot, forward is along the ground; flying, it is the way the camera looks, up or down as well.)
-        let ahead = if self.game.walk { flat } else { forward };
+        let ahead = if self.game.walk && !self.game.swims() { flat } else { forward };
         let mut way = ahead * axis(KeyCode::KeyW, KeyCode::KeyS) + right * axis(KeyCode::KeyD, KeyCode::KeyA);
         let mut speed = 300.0;   // cm a second
         if self.game.walk {
+            // (Up and down count for who swims alone.)
+            way += Vec3::Y * axis(KeyCode::Space, KeyCode::KeyC);
             speed *= if held(KeyCode::ShiftLeft) { 2.4 } else { 1.0 };
         } else {
             way += Vec3::Y * axis(KeyCode::Space, KeyCode::KeyC);

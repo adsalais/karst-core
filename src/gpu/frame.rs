@@ -160,10 +160,11 @@ impl Renderer {
             self.draw_late(&mut encoder, view, &late_chunks, hidden);
         }
         self.draw_maps(&mut encoder, view);
+        let watery = !view.voxels && self.see_water(&mut encoder, view);
         if self.sends_first(view) {
             self.send_first(&mut encoder);
         }
-        self.draw_light(&mut encoder, view);
+        self.draw_light(&mut encoder, view, watery);
         self.draw_last(&mut encoder, view, screen, blended, &shown);
         // Ask for this frame's pass times, unless an earlier request is still on its way back.
         let timed = self.timer.as_ref().filter(|t| t.state.load(Ordering::Acquire) == 0);
@@ -266,6 +267,7 @@ impl Renderer {
             frames: view.frames,
             first: view.first,
             was,
+            dived: [view.dived.unwrap_or(0.0), 0.0, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.rays_before = self.sends_first(view).then_some((view_proj, view.eye));
@@ -468,6 +470,34 @@ impl Renderer {
         self.moved_over = beneath;
     }
 
+    /// Finds how far the water's surface is in each pixel (water_seen.wgsl), after all else the mesh pass drew. Is there any water?
+    fn see_water(&mut self, encoder: &mut wgpu::CommandEncoder, view: &View) -> bool {
+        let Some((seen, _)) = &self.pipelines.water else { return false };
+        let pieces: Vec<[f32; 5]> = view.water.iter().map(|p| {
+            let [x, z] = [p.corner[0] as f64 - view.eye.x, p.corner[1] as f64 - view.eye.z].map(|v| v as f32);
+            [x, (p.level as f64 - view.eye.y) as f32, z, p.wide[0] as f32, p.wide[1] as f32]
+        }).collect();
+        let bytes: &[u8] = bytemuck::cast_slice(&pieces);
+        enough(&self.device, &mut self.water_pieces, "water", bytes.len() as u64, wgpu::BufferUsages::VERTEX);
+        self.queue.write_buffer(&self.water_pieces, 0, bytes);
+        // (With none too: the picture before had some.)
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("water seen"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.targets.water, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &self.targets.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard }), stencil_ops: None }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        if !pieces.is_empty() {
+            pass.set_pipeline(seen);
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_vertex_buffer(0, self.water_pieces.slice(..));
+            pass.draw(0..4, 0..pieces.len() as u32);
+        }
+        !pieces.is_empty() || view.dived.is_some()
+    }
+
     /// The rays toward the sun that are sent for some of the pixels (first.wgsl).
     fn send_first(&self, encoder: &mut wgpu::CommandEncoder) {
         // (Timed with the light pass: it begins the measure, the light pass ends it.)
@@ -481,9 +511,9 @@ impl Renderer {
     }
 
     /// The light pass, or the voxel view in its place, and the exposure for the next frame.
-    fn draw_light(&mut self, encoder: &mut wgpu::CommandEncoder, view: &View) {
+    fn draw_light(&mut self, encoder: &mut wgpu::CommandEncoder, view: &View, watery: bool) {
         {
-            let mut pass = over(encoder, "light", &[&self.targets.scene], &self.timer, (!self.sends_first(view)).then_some(2), Some(3));
+            let mut pass = over(encoder, "light", &[&self.targets.scene], &self.timer, (!self.sends_first(view)).then_some(2), (!watery).then_some(3));
             pass.set_bind_group(0, &self.bind, &[]);
             if view.voxels {
                 pass.set_pipeline(&self.pipelines.voxels);
@@ -491,6 +521,24 @@ impl Renderer {
                 pass.set_pipeline(&self.pipelines.light);
                 pass.set_bind_group(1, &self.targets.light_bind[self.metered], &[]);
             }
+            pass.draw(0..3, 0..1);
+        }
+        if watery && let (Some((_, over)), Some(behind)) = (&self.pipelines.water, &self.targets.water_bind) {
+            // The water's surface, over a copy of the picture without it. (Timed with the light pass.)
+            let (scene, copy) = (&self.targets.scene, &self.targets.behind);
+            encoder.copy_texture_to_texture(scene.texture().as_image_copy(), copy.texture().as_image_copy(), copy.texture().size());
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("water"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: scene, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: None,
+                timestamp_writes: timestamps(&self.timer, None, Some(3)),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(over);
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_bind_group(1, &self.targets.light_bind[self.metered], &[]);
+            pass.set_bind_group(2, behind, &[]);
             pass.draw(0..3, 0..1);
         }
         if !view.voxels && !view.steps {

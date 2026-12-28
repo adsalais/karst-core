@@ -29,6 +29,8 @@ pub(super) struct Globals {
     pub(super) frames: [PieceFrame; BODIES + LYING],
     pub(super) first: [[f32; 4]; 2],
     pub(super) was: [[[f32; 4]; 4]; BODIES],
+    /// How deep the eye is under water (cm), 0: it is not.
+    pub(super) dived: [f32; 4],
 }
 
 /// How many pieces of cut trees can be on their way down at once (falling.rs): each has its pose in `Globals.frames`.
@@ -158,6 +160,10 @@ pub struct View {
     /// Seconds since the start, and the month (0 to 12).
     pub seconds: f64,
     pub month: f32,
+    /// The pieces of the water's surface (water.rs).
+    pub water: std::sync::Arc<Vec<crate::world::water::Piece>>,
+    /// How deep the eye is under water (cm), if it is.
+    pub dived: Option<f32>,
     /// How high the eye is above the lake (cm).
     pub above_lake: f32,
     /// The weather, as globals.wgsl's `Globals` says (`Weather::uniforms`).

@@ -50,6 +50,8 @@ const SCENE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const PLACE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const FACING: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// How far the water's surface is that a pixel sees (cm), 0: none (water_seen.wgsl).
+const WATER: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 /// The picture as the frames so far have made it (taa.wgsl): finer than
 /// the screen's 256 levels, or a blend of a few thousandths a frame would
 /// never get anywhere.
@@ -172,6 +174,8 @@ pub struct Renderer {
     grid: wgpu::Buffer,
     /// The chunks drawn this frame, as the shader is told of them.
     instances: wgpu::Buffer,
+    /// The pieces of the water's surface, as the shader is told of them.
+    water_pieces: wgpu::Buffer,
     /// The frame's draws of chunks, as indirect draws (`render`).
     chunk_draws: wgpu::Buffer,
     /// The draws of the chunks left out at first as hidden, and of each its chunk's box: given their instance where this frame's grid
@@ -274,6 +278,7 @@ impl Renderer {
         let lumber_instances = buffer(&device, "what lies", 64 * size_of::<LyingThing>() as u64, wgpu::BufferUsages::VERTEX);
         let loose_instances = buffer(&device, "pieces on their way down", (BODIES * size_of::<Instance>()) as u64, wgpu::BufferUsages::VERTEX);
         let chunk_draws = buffer(&device, "chunk draws", 20, wgpu::BufferUsages::INDIRECT);
+        let water_pieces = buffer(&device, "water", 20, wgpu::BufferUsages::VERTEX);
         let late_draws = buffer(&device, "chunk draws, late", 20, wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::STORAGE);
         let late_boxes = buffer(&device, "chunks' boxes, late", 32, wgpu::BufferUsages::STORAGE);
         let hud = buffer(&device, "hud", size_of::<Hud>() as u64, wgpu::BufferUsages::UNIFORM);
@@ -288,7 +293,7 @@ impl Renderer {
             ms: [0.0; 4],
         });
         let reduce = crate::gpu::occlusion::DepthReduce::new(&device, &pipelines.occlusion, &targets.place, width, height);
-        Renderer { mesher, device, queue, target, pipelines, maps, lumber_instances, far_bind: None, globals, layout, bind, hud, instead: None, taa_told, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, chunk_draws, late_draws, late_boxes, lacks, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, movers, moved_over: Vec::new(), frames_before: None, width, height }
+        Renderer { mesher, device, queue, target, pipelines, maps, lumber_instances, far_bind: None, globals, layout, bind, hud, instead: None, taa_told, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, water_pieces, chunk_draws, late_draws, late_boxes, lacks, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, movers, moved_over: Vec::new(), frames_before: None, width, height }
     }
 
     /// The window has changed size.
