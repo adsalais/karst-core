@@ -185,4 +185,11 @@ impl Detail {
         });
         Detail { rock, grain, fibre, clouds, sampler }
     }
+
+    /// What of it the ground's look reads, for a pass that has nothing else (a test).
+    #[cfg(test)]
+    pub(super) fn given(&self) -> [wgpu::BindGroupEntry<'_>; 4] {
+        let view = |binding, view| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) };
+        [view(2, &self.rock), view(3, &self.grain), wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.sampler) }, view(7, &self.fibre)]
+    }
 }

@@ -376,3 +376,80 @@ impl Pipelines {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Draws each ground of a generated world and each pattern of rock at some places, as two rings do.
+    /// Rings count places from corners of their own, and lack what small relief is finer than their
+    /// cells, so that they have level ground at other heights: neither may be seen.
+    const SEEN_BY_TWO: &str = "
+struct Seen { by_one: vec4<f32>, by_other: vec4<f32>, higher: vec4<f32>, normals: vec4<f32> }
+@group(2) @binding(0) var<storage, read_write> seen: array<Seen>;
+@compute @workgroup_size(64)
+fn look_twice(@builtin(global_invocation_id) id: vec3<u32>) {
+    let k = id.x;
+    let kind = k % 13u;
+    let slope = (k / 13u) % 3u;
+    let far = array<f32, 5>(150.0, 900.0, 5000.0, 30000.0, 200000.0)[(k / 39u) % 5u];
+    let lot = pcg(k / 195u);
+    let m = array<u32, 4>(ROCK, GRASS, SAND, SNOW)[max(kind, 9u) - 9u];
+    rock_kind = min(kind, 9u);
+    rock_tone = vec3<f32>(0.4, 0.3, 0.2);
+    rock_other = vec3<f32>(0.2, 0.3, 0.4);
+    rock_skin = vec4<f32>(0.7);
+    let n = normalize(array<vec3<f32>, 3>(vec3<f32>(0.05, 1.0, 0.03), vec3<f32>(0.5, 0.8, -0.3), vec3<f32>(-0.9, 0.2, 0.4))[slope]);
+    // (Whole chunks: of 41 cm cells for the one, 5 km further on for the other.)
+    let base = (vec3<i32>(vec3<u32>(lot, pcg(lot), pcg(pcg(lot))) % vec3<u32>(2000u, 60u, 4000u)) - vec3<i32>(1000, 20, 2000)) * 2624 * 10;
+    let whole = base / 64 * 64;
+    let local = vec3<f32>(vec3<u32>(pcg(lot + 1u), pcg(lot + 2u), pcg(lot + 3u)) % vec3<u32>(2600u)) + 0.37;
+    let on = vec3<i32>(64 * 129, -64 * 65, 64 * 257);
+    let eye = normalize(vec3<f32>(0.3, 0.8, 0.2));
+    let one = own_look(m, whole, local, n, far, eye, far * 0.001, 0u, far * 0.001);
+    let other = own_look(m, whole + on, local - vec3<f32>(on), n, far, eye, far * 0.001, 0u, far * 0.001);
+    let higher = own_look(m, whole, local + vec3<f32>(0.0, 70.0, 0.0), n, far, eye, far * 0.001, 0u, far * 0.001);
+    seen[k] = Seen(vec4<f32>(one.colour, 0.0), vec4<f32>(other.colour, 0.0), vec4<f32>(higher.colour, 0.0), vec4<f32>(dot(one.normal, other.normal), dot(one.normal, higher.normal), 0.0, 0.0));
+}
+";
+
+    #[test]
+    fn a_ground_looks_the_same_in_every_ring() {
+        const COUNT: usize = 195 * 64;
+        let (Card { device, queue, .. }, _) = target::open(&wgpu::Instance::default(), None, (1, 1), wgpu::Features::empty());
+        let told = numbers(DRAW_FEATURES - device.features()).replace("const GENERATED: bool = false;", "const GENERATED: bool = true;");
+        assert!(told.contains("const GENERATED: bool = true;"));
+        let source = told + concat!(include_str!("../shaders/globals.wgsl"), include_str!("../shaders/seasons.wgsl"), include_str!("../shaders/air.wgsl"), include_str!("../shaders/leaves.wgsl"), include_str!("../shaders/rays.wgsl"), include_str!("../shaders/materials.wgsl"), include_str!("../shaders/sky.wgsl"), include_str!("../shaders/light.wgsl")) + SEEN_BY_TWO;
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("two rings"), source: wgpu::ShaderSource::Wgsl(source.into()) });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("two rings"), layout: None, module: &module, entry_point: Some("look_twice"), compilation_options: Default::default(), cache: None });
+        let globals = buffer(&device, "globals", size_of::<Globals>() as u64, wgpu::BufferUsages::UNIFORM);
+        let bytes = (COUNT * 64) as u64;
+        let (out, read) = (buffer(&device, "seen", bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC), buffer(&device, "read", bytes, wgpu::BufferUsages::MAP_READ));
+        let detail = Detail::new(&device, &queue);
+        let bind = |k: u32, entries: &[wgpu::BindGroupEntry]| device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipeline.get_bind_group_layout(k), entries });
+        let groups = [bind(0, &[wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() }]), bind(1, &detail.given()), bind(2, &[wgpu::BindGroupEntry { binding: 0, resource: out.as_entire_binding() }])];
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            groups.iter().enumerate().for_each(|(k, group)| pass.set_bind_group(k as u32, group, &[]));
+            pass.dispatch_workgroups(COUNT as u32 / 64 , 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&out, 0, &read, 0, bytes);
+        queue.submit([encoder.finish()]);
+        read.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        let seen: Vec<f32> = bytemuck::pod_collect_to_vec(&read.slice(..).get_mapped_range().expect("mapped"));
+        // For each ground: how many places look otherwise to another ring, and how many to one that has them 70 cm higher.
+        let mut wrong = [[0; 2]; 13];
+        for (k, one) in seen.chunks_exact(16).enumerate() {
+            let off = |from: usize| (0..3).map(|c| (one[c] - one[from + c]).abs()).fold(0.0, f32::max);
+            assert!(one[..3].iter().sum::<f32>() > 0.01, "nothing was drawn");
+            // (The turned normals are only near by.)
+            wrong[k % 13][0] += (off(4) > 0.02 || one[12] < 0.995) as i32;
+            wrong[k % 13][1] += ((k / 13) % 3 == 0 && (off(8) > 0.02 || one[13] < 0.995)) as i32;
+        }
+        println!("{wrong:?}");
+        assert!(wrong.iter().all(|w| w[0] <= 5 && w[1] == 0), "rock by its pattern, grass, sand, snow: {wrong:?}");
+    }
+}

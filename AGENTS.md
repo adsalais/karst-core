@@ -53,6 +53,8 @@ measured, is in the commit messages. Keep it short.
 - `src/app/opening.rs`: opens a world on a thread of its own. The thread of the window must
   never be kept for long, or the system calls the program dead. The menu stays all the while, first
   drawn by its own canvas, then by the game (`Game::cover`), with one bar for all.
+- `look_in_space` in `materials.wgsl`: the look of each ground and rock. Read "A ground looks the same
+  in every ring" below before changing it.
 - `src/gpu/compiled.rs`: keeps the compiled shaders in `~/.cache/karst-core`, as compiling them
   takes 13 s. The driver's own cache takes no more once it is full (1 GB with Nvidia).
 - `src/app/map.rs`: the map of a generated world, for that menu and, over the game
@@ -94,6 +96,28 @@ is behind it.
 - A pattern is laid by the place in the world (on a piece of a tree that has
   moved, by where that was as it grew), never from a ring's window or a
   chunk's corner.
+
+**A ground looks the same in every ring.** Otherwise squares of other colours go along
+with the camera, and the ground changes as one flies up or down. All 13 grounds did.
+
+- `base` is the ring's own corner and `local` the way from there. Only both together are a place.
+  What is worked out from one goes for the other too: gneiss leaned by `base.x / 5` without
+  `local.x / 5`, and each ring had other bands. `vnoise3(base, local, ...)` does it right.
+- A remainder of `base` (`pmod`) must hold a whole number of the pattern's repeats, along each axis:
+  layers of 5 cm came out right with 4000, not with 4096. If they are numbered or drawn by lot, count
+  them in whole numbers, as slate does.
+- Rings do not have the ground at the same height: each lacks the small relief finer than its cells,
+  some decimetres to a metre or two. On level ground that is another slice of a noise in space, or
+  another bed. So level ground goes by x and z alone (`own_look`, from `LEVEL_FROM` to `LEVEL`), and
+  only steeper faces by height too.
+- What the mesh says there (normal, height, width of a cell) differs from ring to ring. Never choose
+  a colour or a material by it with a sharp limit: pass from one to the other smoothly.
+- Call `look_in_space` in one place only. Written out three times, it took 0.5 ms more.
+- `a_ground_looks_the_same_in_every_ring` (`pipelines.rs`) draws every ground and rock as two rings
+  do. Add each new ground or pattern there. It does not see the relief: for that, take two pictures of one
+  place from 20 % higher and lower (`--cam`), and look for straight edges.
+- The same goes for the relief (`atlas.rs`): what fades it, as water does, must do so by weights that go to
+  0, not by asking whether a cell has it. That left walls along the edges of 41 m cells.
 
 **What is drawn is made steady, not the picture afterwards.** No flicker is
 hidden by blending more frames, nothing is random from frame to frame, and
