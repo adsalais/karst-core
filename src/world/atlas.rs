@@ -23,6 +23,7 @@
 //! Nothing read is kept: a tile is read again each time it is asked for.
 
 use crate::world::detail;
+use crate::world::rocks::{self, CLIMATES, Climate};
 use crate::world::terrain::{GRASS, ROCK, SAND, SNOW, WATER, WATER_TOP};
 use glam::DVec3;
 use std::path::Path;
@@ -37,6 +38,8 @@ pub struct Atlas {
     pub about: About,
     /// How far the map goes from its middle, to the east and the north (cm).
     half: [i64; 2],
+    /// The climate of each cell of 328 m (a place in `CLIMATES`), row by row from the south-west: found once, when it is first asked for.
+    climates: OnceLock<Vec<u8>>,
 }
 
 /// The world, if it is a generated one.
@@ -102,7 +105,7 @@ pub fn open(folder: &Path) -> Result<&'static Atlas, String> {
     let store = Store::open(folder).map_err(|e| said(e.to_string()))?;
     let about = store.about().map_err(said)?;
     let half = about.size.map(|cells| (cells as i64) << (ATLAS - 1));
-    Ok(ATLAS_THERE.get_or_init(|| Atlas { store, about, half }))
+    Ok(ATLAS_THERE.get_or_init(|| Atlas { store, about, half, climates: OnceLock::new() }))
 }
 
 pub fn there() -> Option<&'static Atlas> {
@@ -226,8 +229,9 @@ impl Atlas {
                     // (No shore is moved.)
                     let shore = bare_of_ice * if water == DRY { 1.0 } else { ((ground - water as f32).abs() * STEP / 4.0).min(1.0) };
                     let way = ways[m * wide + k];
-                    let stands = detail::outcrop(self.about.seed as u64, place, (rise[0] * rise[0] + rise[1] * rise[1]).sqrt(), ground * STEP, way);
-                    let bare = rock[m * wide + k].max(stands);
+                    let slope = (rise[0] * rise[0] + rise[1] * rise[1]).sqrt();
+                    let stands = detail::outcrop(self.about.seed as u64, place, slope, ground * STEP, way);
+                    let bare = rock[m * wide + k].max(stands).max(detail::sheer(slope));
                     ground + shore * (detail::STANDS * stands + near.at(place, rise, bare, ground * STEP, way, step as f64 * 0.01)) / STEP
                 } else {
                     ground
@@ -318,13 +322,16 @@ impl Atlas {
         let off = detail::astray(self.about.seed as u64, place);
         let at = [0, 1].map(|a| (place[a] + off[a]) / ((1i64 << ATLAS) as f64 * 0.01) - 0.5);
         let (i, f) = (at.map(|v| v.floor() as i64), at.map(|v| (v - v.floor()) as f32));
-        let mut way = [0.0; 5];
+        let mut way = detail::Way::NONE;
         for (di, dj) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
             let much = (if di == 1 { f[0] } else { 1.0 - f[0] }) * (if dj == 1 { f[1] } else { 1.0 - f[1] });
-            let its = detail::way(rocks.at(i[0] + di, i[1] + dj));
-            way = [0, 1, 2, 3, 4].map(|a| way[a] + much * its[a]);
+            way = way.and(&self.way_of(rocks, [i[0] + di, i[1] + dj]), much);
         }
         way
+    }
+
+    fn way_of(&self, rocks: &Cells, cell: [i64; 2]) -> detail::Way {
+        detail::way(rocks.at(cell[0], cell[1]), self.climate(cell))
     }
 
     /// How the rocks wear (`detail::Way`) over `wide` by `high` places, as `surface` takes them.
@@ -335,7 +342,9 @@ impl Atlas {
         let first = [west, south].map(|at| ((at - detail::ASTRAY) / cell - 0.5).floor() as i64);
         let last = [east, north].map(|at| ((at + detail::ASTRAY) / cell - 0.5).floor() as i64 + 1);
         let rocks = self.cells(Layer::Rock, ATLAS, first, [0, 1].map(|a| (last[a] - first[a] + 1) as usize));
-        let one = rocks.values.iter().all(|&rock| rock == rocks.values[0]).then(|| detail::way(rocks.values[0]));
+        let cells = || (first[1]..=last[1]).flat_map(|j| (first[0]..=last[0]).map(move |i| [i, j]));
+        let climate = self.climate(first);
+        let one = (rocks.values.iter().all(|&rock| rock == rocks.values[0]) && cells().all(|cell| self.climate(cell) == climate)).then(|| detail::way(rocks.values[0], climate));
         (0..wide * high).map(|n| one.unwrap_or_else(|| self.way_at(&rocks, place(n % wide, n / wide)))).collect()
     }
 
@@ -357,13 +366,14 @@ impl Atlas {
         for (m, &(j, g)) in rows.iter().enumerate() {
             for (k, &(i, f)) in columns.iter().enumerate() {
                 let way = ways[m * wide + k];
-                if way[4] <= 0.0 {
-                    continue;
-                }
                 let sum = |across: [f32; 3], down: [f32; 3]| (0..9).map(|n| across[n % 3] * down[n / 3] * ground.at(i - 1 + n as i64 % 3, j - 1 + n as i64 / 3) as f32).sum::<f32>();
                 let rise = [sum(lean(f), weights(g)) * per, sum(weights(f), lean(g)) * per];
                 let slope = (rise[0] * rise[0] + rise[1] * rise[1]).sqrt();
                 let here = &mut bare[m * wide + k];
+                *here = here.max(detail::sheer(slope));
+                if way.outcrop <= 0.0 {
+                    continue;
+                }
                 *here = here.max(if level > self.about.finest {
                     detail::outcrops(slope, way)
                 } else {
@@ -438,27 +448,42 @@ impl Atlas {
         [false, true].map(|wet| spread(&all, wide, |b| water[b as usize] == wet))
     }
 
-    /// What the rock looks like in each cell of the biomes' pictures: a number of `ROCK_TONES` in materials.wgsl.
+    /// What the rock looks like in each cell of the biomes' pictures: one of `rocks::LOOKS`, and its climate.
     pub fn faces(&self) -> Vec<u8> {
         let [wide, high] = self.about.size;
-        self.cells(Layer::Rock, ATLAS, [0, 0], [wide, high]).values.iter().rev().map(|&rock| match rock {
-            // Granite and gneiss.
-            0 | 8 => 0,
-            // Basalt and andesite.
-            1 | 2 => 1,
-            // Limestone, dolomite and marble.
-            3 | 4 | 25 => 2,
-            // Sandstones and conglomerate.
-            5 | 18 | 19 => 3,
-            // Schist and slate.
-            6 | 7 => 4,
-            // Chalk.
-            22 => 6,
-            // Quartzite and rhyolite.
-            21 | 24 => 7,
-            // Clays, marl, ash, and what lies loose.
-            _ => 5,
-        }).collect()
+        let rocks = self.cells(Layer::Rock, ATLAS, [0, 0], [wide, high]).values;
+        let seed = self.about.seed as u64;
+        let cell = (1i64 << ATLAS) as f64 * 0.01;
+        let mut looks = vec![0; rocks.len()];
+        // (East and north the other way round: the last first.)
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let part = looks.len().div_ceil(threads).max(1);
+        std::thread::scope(|scope| {
+            for (k, part_of) in looks.chunks_mut(part).enumerate() {
+                let rocks = &rocks;
+                scope.spawn(move || {
+                    for (m, look) in part_of.iter_mut().enumerate() {
+                        let n = rocks.len() - 1 - (k * part + m);
+                        let (i, j) = (n % wide, n / wide);
+                        let climate = self.climate([i as i64, j as i64]);
+                        let place = [i, j].map(|k| (k as f64 + 0.5) * cell);
+                        *look = rocks::packed(rocks::look_at(seed, rocks[n], climate, place), climate);
+                    }
+                });
+            }
+        });
+        looks
+    }
+
+    /// The climate of a cell of 328 m. (That of water is that of the land beside.)
+    fn climate(&self, [i, j]: [i64; 2]) -> Climate {
+        let [wide, high] = self.about.size;
+        let climates = self.climates.get_or_init(|| {
+            let of: Vec<u8> = self.about.biomes.iter().map(|b| rocks::climate(&b.name) as u8).collect();
+            let [land, _] = self.biomes();
+            land.iter().rev().map(|&b| of[b as usize]).collect()
+        });
+        CLIMATES[climates[j.clamp(0, high as i64 - 1) as usize * wide + i.clamp(0, wide as i64 - 1) as usize] as usize]
     }
 
     /// Each biome's colour as light (linear, 0 to 1), and the material its ground shows.
@@ -512,7 +537,7 @@ mod tests {
         let about = About { format: 1, seed: 1, size: [wide, wide], finest, start: [0.0; 2], biomes: vec![biome("ocean"), biome("hot desert")], wonders: Vec::new() };
         store.describe(&about).unwrap();
         let half = about.size.map(|cells| (cells as i64) << (ATLAS - 1));
-        (Atlas { store, about, half }, folder)
+        (Atlas { store, about, half, climates: OnceLock::new() }, folder)
     }
 
     #[test]
