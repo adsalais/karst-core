@@ -163,6 +163,28 @@ fn along(first: i64, step: i64, count: usize, cell: i64) -> Vec<(i64, f32)> {
     (0..count as i64).map(|k| first + k * step).map(|at| (at.div_euclid(cell), at.rem_euclid(cell) as f32 / cell as f32)).collect()
 }
 
+/// How much of the small relief there is by the water, 0 to 1: none where the ground meets it, as
+/// no shore is to be moved, and all of it from 4 m higher or lower. `ground`: how high the tiles' land
+/// is, `water`: `Atlas::near_water` in the nine cells round the place, that count by `across` and `down`.
+/// (They count less and less: asked of the nearest cells alone, the relief came back at once where
+/// the water ends that goes on under the land, as a wall along the cells' edges.)
+fn off_shore(across: [f32; 3], down: [f32; 3], ground: f32, water: impl Fn(usize) -> i32) -> f32 {
+    let (mut wet, mut level) = (0.0, 0.0);
+    for n in 0..9 {
+        let high = water(n);
+        if high != DRY {
+            let much = across[n % 3] * down[n / 3];
+            (wet, level) = (wet + much, level + much * high as f32);
+        }
+    }
+    if wet <= 0.0 {
+        return 1.0;
+    }
+    // (Where water is drawn, one of the four nearest cells has some: then the cells beside it add up to this at the least.)
+    let near = (wet / 0.76).min(1.0);
+    1.0 - near * (1.0 - ((ground - level / wet).abs() * STEP / 4.0).min(1.0))
+}
+
 impl Atlas {
     /// Where a place of the map (metres from its south-west corner) is in the world (cm).
     pub fn place(&self, [east, north]: [f64; 2]) -> DVec3 {
@@ -204,6 +226,7 @@ impl Atlas {
         }).collect() } else { Vec::new() };
         let rock = if small && self.true_heights() { self.told_bare((x, z), step, wide, high) } else { vec![0.5; wide * high] };
         let ways = if small { self.ways((x, z), step, wide, high) } else { Vec::new() };
+        let near_water = if small { self.near_water(level, [west, south], size) } else { None };
         let icy = small && ice.values.iter().any(|&depth| depth > 0);
         let mut near = detail::Near::new(self.about.seed as u64);
         let mut out = Vec::with_capacity(wide * high);
@@ -227,8 +250,13 @@ impl Atlas {
                     } else {
                         1.0
                     };
-                    // (No shore is moved.)
-                    let shore = bare_of_ice * if water == DRY { 1.0 } else { ((ground - water as f32).abs() * STEP / 4.0).min(1.0) };
+                    let shore = match &near_water {
+                        Some(water) => {
+                            let (i, j) = (columns[k].0 - 1, rows[m].0 - 1);
+                            bare_of_ice * off_shore(weights(columns[k].1), weights(g), ground, |n| water.at(i + n as i64 % 3, j + n as i64 / 3))
+                        }
+                        None => bare_of_ice,
+                    };
                     let way = ways[m * wide + k];
                     let slope = (rise[0] * rise[0] + rise[1] * rise[1]).sqrt();
                     let stands = detail::outcrop(self.about.seed as u64, place, slope, ground * STEP, way);
@@ -263,6 +291,7 @@ impl Atlas {
         let (first, size) = window(cell, furthest);
         let read = |layer| self.cells(layer, level, first, size);
         let (ground, ice, water, bare) = (read(Layer::Height), read(Layer::Ice), read(Layer::Water), read(Layer::Bare));
+        let near_water = self.near_water(level, first, size);
         let (first, size) = window(1 << ATLAS, furthest + detail::ASTRAY as i64 * 100);
         let rocks = self.cells(Layer::Rock, ATLAS, first, size);
         // The tiles' land at a place: how high (m), how it rises, how much of it is bare rock, how much an outcrop, and by water or ice or not.
@@ -281,13 +310,14 @@ impl Atlas {
                 let (i, j) = (i - 1 + n % 3, j - 1 + n / 3);
                 ice.at(i, j) > 0 || (water.at(i, j) != DRY && water.at(i, j) as f32 >= lie - 0.5 / STEP)
             });
-            (lie * STEP, rise, slope, bare.max(stands), stands, covered)
+            let shore = near_water.as_ref().map_or(1.0, |water| off_shore(weights(f), weights(g), lie, |n| water.at(i - 1 + n as i64 % 3, j - 1 + n as i64 / 3)));
+            (lie * STEP, rise, slope, bare.max(stands), stands, if covered { 0.0 } else { shore }, covered)
         };
         let mut near = detail::Near::new(seed);
         of.iter().zip(places).map(|(&[east, north], &(_, _, round))| {
             let place = [east as f64 * 0.01, north as f64 * 0.01];
             let way = self.way_at(&rocks, place);
-            let (_, rise, slope, bare, _, covered) = land([east, north], way);
+            let (_, rise, slope, bare, _, _, covered) = land([east, north], way);
             // What may have fallen here from above.
             let foot = UPHILL.iter().map(|&(far, much)| {
                 let [up_east, up_north] = rise.map(|r| (r / slope.max(1e-3) * far * 100.0) as i64);
@@ -298,8 +328,8 @@ impl Atlas {
             let round = round.max(8) as i64;
             let heights = [[0, 0], [round, 0], [-round, 0], [0, round], [0, -round]].map(|[de, dn]| {
                 let at = [east + de, north + dn];
-                let (lie, rise, _, bare, stands, covered) = land(at, way);
-                lie + if covered { 0.0 } else { detail::STANDS * stands + near.at(at.map(|v| v as f64 * 0.01), rise, bare, lie, way, 0.01) }
+                let (lie, rise, _, bare, stands, shore, _) = land(at, way);
+                lie + if shore == 0.0 { 0.0 } else { shore * (detail::STANDS * stands + near.at(at.map(|v| v as f64 * 0.01), rise, bare, lie, way, 0.01)) }
             });
             let (low, top) = heights.iter().fold((f32::MAX, f32::MIN), |(low, top), &h| (low.min(h), top.max(h)));
             let off = detail::astray(seed, place);
@@ -348,6 +378,21 @@ impl Atlas {
     }
 
     /// How much of the ground is bare rock (0 to 1) over `wide` by `high` places, as `surface` takes them, with the outcrops the tiles are too wide for (`detail::outcrop`).
+    /// The water of the cells of a level, and that beside it in those that have none, but have some in
+    /// one of the eight round them. None: there is no water there at all.
+    fn near_water(&self, level: u32, first: [i64; 2], size: [usize; 2]) -> Option<Cells> {
+        let water = self.cells(Layer::Water, level, first.map(|v| v - 1), size.map(|v| v + 2));
+        if water.values.iter().all(|&high| high == DRY) {
+            return None;
+        }
+        let place = |k: usize| (first[0] + (k % size[0]) as i64, first[1] + (k / size[0]) as i64);
+        let values = (0..size[0] * size[1]).map(place).map(|(i, j)| {
+            let own = water.at(i, j);
+            if own != DRY { own } else { (0..9).map(|n| water.at(i - 1 + n % 3, j - 1 + n / 3)).max().unwrap() }
+        });
+        Some(Cells { first, wide: size[0], values: values.collect() })
+    }
+
     pub fn bare(&self, (x, z): (i32, i32), step: i32, wide: usize, high: usize) -> Vec<f32> {
         let mut bare = self.told_bare((x, z), step, wide, high);
         if !SMALL.load(Relaxed) {
@@ -637,5 +682,24 @@ mod tests {
         for f in [0.0, 0.25, 0.7] {
             assert!((weights(f).iter().sum::<f32>() - 1.0).abs() < 1e-6);
         }
+    }
+
+    /// By the water there is no small relief, and it comes back slowly from there on: at once, it was a wall.
+    #[test]
+    fn small_relief_comes_back_slowly_from_the_shore() {
+        // The water of a row of cells ends in the third: from the middle of the first to that of the sixth, on low ground.
+        let water = [Some(100), Some(100), Some(100), None, None, None, None].map(|high| high.unwrap_or(DRY));
+        let near: Vec<i32> = (0..7usize).map(|i| (i.saturating_sub(1)..=(i + 1).min(6)).map(|i| water[i]).max().unwrap()).collect();
+        let shore = |at: f32, ground: f32| off_shore(weights(at.fract()), weights(0.5), ground, |n| near[(at as usize + n % 3).saturating_sub(1).min(6)]);
+        let mut before = shore(1.0, 104.0);
+        for k in 0..=450 {
+            let at = 1.0 + k as f32 * 0.01;
+            let here = shore(at, 104.0);
+            assert!((here - before).abs() < 0.02, "{before} then {here} at {at}");
+            // (Water is drawn up to half a cell past the last that has some.)
+            assert!(at > 3.5 || here < 0.07, "{here} at {at}");
+            before = here;
+        }
+        assert!(before > 0.99 && shore(1.5, 100.0) == 0.0 && shore(1.5, 200.0) == 1.0);
     }
 }

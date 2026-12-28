@@ -427,7 +427,8 @@ fn rock_face(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32) -> vec3<
             } else if (rock_kind == LAYERS) {
                 // Sandstone: thin layers, in each bed leaning another way.
                 let bed = vnoise3(base, local, vec3<i32>(700, 60, 700));
-                let lie = f32(pmod(base.y, 4096)) + local.y + (bed - 0.5) * 70.0 + 0.25 * f32(pmod(base.x, 4096)) + 0.25 * local.x;
+                // (Whole layers in what is left out of `base`, or each ring had its own.)
+                let lie = f32(pmod(base.y, 4000)) + local.y + (bed - 0.5) * 70.0 + 0.25 * f32(pmod(base.x, 4000)) + 0.25 * local.x;
                 let layer = abs(fract(lie / 5.0) - 0.5) * 2.0;
                 c *= 1.0 + (0.20 * (layer - 0.5) * near + 0.25 * (bed - 0.5) * middle) * (0.3 + 0.7 * steep);
                 c = mix(c, 0.7 * rock_other + 0.3 * c, smoothstep(0.55, 0.8, bed) * 0.55 * middle);
@@ -438,14 +439,16 @@ fn rock_face(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32) -> vec3<
     let wide = clamp(1.6 - far / 150000.0, 0.0, 1.0);
     if (rock_kind == BANDS && wide > 0.0) {
         // Gneiss: bands that wind, wide ones to be seen from far and thin ones between them.
+        // (They lean, by the whole of the place: `base` is each ring's own, and by it alone each ring had other bands.)
         let lie = base + vec3<i32>(0, base.x / 5 + base.z / 7, 0);
+        let leant = local + vec3<f32>(0.0, (f32(base.x % 5) + local.x) / 5.0 + (f32(base.z % 7) + local.z) / 7.0, 0.0);
         // (Mixed as much as the bands are wide: thin and even, they were a zebra's.)
         let bend = vec3<f32>(0.0, 700.0 * (vnoise(base, local, 2900) - 0.5), 0.0);
-        let band = 0.6 * vnoise3(lie, local + bend, vec3<i32>(5200, 700, 5200)) + 0.4 * vnoise3(lie, local + bend, vec3<i32>(1900, 170, 1900));
+        let band = 0.6 * vnoise3(lie, leant + bend, vec3<i32>(5200, 700, 5200)) + 0.4 * vnoise3(lie, leant + bend, vec3<i32>(1900, 170, 1900));
         c = mix(c, rock_other, 0.42 * smoothstep(0.42, 0.72, band) * wide);
         if (near > 0.0) {
             let fold = vec3<f32>(0.0, 50.0 * (vnoise(base, local, 240) - 0.5), 0.0);
-            let thin = vnoise3(lie, local + fold, vec3<i32>(120, 9, 120));
+            let thin = vnoise3(lie, leant + fold, vec3<i32>(120, 9, 120));
             c = mix(c, rock_other, 0.75 * smoothstep(0.52, 0.66, thin) * near);
         }
         c *= 1.0 + 0.5 * (vnoise(base, local, 2) - 0.5) * nearest;
@@ -475,9 +478,10 @@ fn rock_face(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32) -> vec3<
             c = mix(c, rock_other, smoothstep(0.48, 0.72, vnoise(base, local, 190)) * 0.55 * middle);
         } else if (rock_kind == LEAFY) {
             // Slate: thin leaves that stand on edge, some of the other tone.
-            let on_edge = 0.62 * (f32(pmod(base.x, 4096)) + local.x) + 0.45 * (f32(pmod(base.y, 4096)) + local.y) + 0.64 * (f32(pmod(base.z, 4096)) + local.z);
-            let lie = on_edge + 14.0 * (vnoise(base, local, 120) - 0.5);
-            let leaf = pcg(bitcast<u32>(i32(floor(lie / 3.5))));
+            // (In eighths of a cm, 28 to a leaf: `base` in whole numbers, for the leaves to be the same in all rings.)
+            let whole = 5 * base.x + 4 * base.y + 5 * base.z;
+            let lie = f32(pmod(whole, 28)) + 5.0 * local.x + 4.0 * local.y + 5.0 * local.z + 112.0 * (vnoise(base, local, 120) - 0.5);
+            let leaf = pcg(bitcast<u32>((whole - pmod(whole, 28)) / 28 + i32(floor(lie / 28.0))));
             c *= 1.0 + 0.42 * (f32(leaf & 255u) / 255.0 - 0.5) * near;
             c = mix(c, rock_other, 0.6 * f32((leaf >> 8u) & 255u) / 255.0 * near);
         } else if (rock_kind == PEBBLES) {
@@ -530,8 +534,9 @@ fn limestone(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, fade: f32) -> vec3
     c *= 1.0 - 0.55 * part * part * steep * fade;
     // Joints: here and there a bed is split by a crack straight across it
     // (not every bed, and none of them ruler-straight).
-    let run = f32(pmod(base.x, 4096)) + local.x + 0.6 * (f32(pmod(base.z, 4096)) + local.z) + (vnoise(base, local, 45) - 0.5) * 22.0;
-    let jw = 160.0 + 300.0 * f32((h >> 4u) & 255u) / 255.0;
+    // (A whole number of them in 4096 cm, so that `base`, each ring's own, does not move them.)
+    let run = f32(pmod(base.x, 4096)) + local.x + 0.5 * (f32(pmod(base.z, 8192)) + local.z) + (vnoise(base, local, 45) - 0.5) * 22.0;
+    let jw = 4096.0 / f32(9u + ((h >> 4u) & 15u));
     let ju = fract(run / jw + f32((h >> 12u) & 255u) / 255.0);
     c *= 1.0 - 0.5 * (1.0 - smoothstep(0.0, 0.9 / jw, min(ju, 1.0 - ju))) * steep * fade * f32(((h >> 20u) & 3u) == 0u);
     // Rain runs down a cliff and leaves grey streaks.
@@ -1299,7 +1304,32 @@ fn look_of(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, ey
 }
 
 // The look of what is there, but for the woods on the grass.
+//
+// All its patterns are cut out of noises in space. On level ground that
+// is one height of them, and rings do not have the ground at quite the
+// same: each lacks the small relief that is finer than its cells. A few
+// decimetres are enough to come to another bed of rock or another patch,
+// and squares of other colours went along with the camera. So level
+// ground of a generated world goes by where it is on the map alone.
+const LEVEL_FROM: f32 = 0.955;
+const LEVEL: f32 = 0.98;
+// (Any height will do, but one where no noise has its corners.)
+const LEVEL_AT: i32 = 77777;
 fn own_look(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, eye: vec3<f32>, pixel: f32, axis: u32, wide: f32) -> Look {
+    let level = select(0.0, smoothstep(LEVEL_FROM, LEVEL, n.y), GENERATED && (m == GRASS || m == ROCK || m == SAND || m == SNOW));
+    // (Both only on slopes between the two. One call, gone through twice: written out for each, the light pass was half a ms longer.)
+    var look = Look(vec3<f32>(0.0), vec3<f32>(0.0), 1.0);
+    for (var k = select(0, 1, level <= 0.0); k < select(2, 1, level >= 1.0); k++) {
+        let flat = k == 0;
+        let one = look_in_space(m, vec3<i32>(base.x, select(base.y, LEVEL_AT, flat), base.z), vec3<f32>(local.x, select(local.y, 0.0, flat), local.z), n, far, eye, pixel, axis, wide);
+        let much = select(1.0 - level, level, flat);
+        look = Look(look.colour + much * one.colour, look.normal + much * one.normal, 1.0);
+    }
+    look.normal = normalize(look.normal);
+    return look;
+}
+
+fn look_in_space(m: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, far: f32, eye: vec3<f32>, pixel: f32, axis: u32, wide: f32) -> Look {
     var look = Look(ground_colour(m, base, local, n, far), bumped(m, base, local, n, far, wide), 1.0);
     if (is_wood(m) && far < 6000.0) {
         return bark(m, axis, base, local, n, wide, look);
