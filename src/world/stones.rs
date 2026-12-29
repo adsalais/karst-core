@@ -60,6 +60,11 @@ pub struct Stone {
 impl Stone {
     /// About how far `p`, from its middle, is from its surface (cm), negative inside.
     pub fn distance(&self, p: Vec3) -> f32 {
+        self.told(p).0
+    }
+
+    /// The same, and how far from `p` all is sure to be out of the stone, or as deep in it as that is less than `p` (cm).
+    pub fn told(&self, p: Vec3) -> (f32, f32) {
         let (mut most, mut out) = (f32::MIN, 0.0);
         for (way, far) in &self.faces {
             let d = way.dot(p) - far + self.round;
@@ -67,7 +72,10 @@ impl Stone {
             out += d.max(0.0) * d.max(0.0);
         }
         let cut = (if most > 0.0 { out.sqrt() } else { most }) - self.round;
-        cut.max(((p / self.within).length() - 1.0) * self.within.min_element())
+        let past = ((p / self.within).length() - 1.0) * self.within.min_element();
+        let d = cut.max(past);
+        // (Outside of several faces `cut` grows faster than one moves: not told by it.)
+        (d, if d > 0.0 { (most - self.round).max(past) } else { (-most).min(-d) })
     }
 
     /// `half`: half its size each way, as it would be uncut, turned by `turn` (a unit vector) about the upright.
@@ -120,7 +128,7 @@ fn share(spot: &Spot, many: f32, size: usize) -> f32 {
     // And a few are alone in the grass.
     let alone = [0.02, 0.06, 0.08, 0.09][size] * ramp(0.05, 0.35, spot.patch);
     // Where a river runs over rocks, those it could not carry off lie in it and beside it.
-    let left = spot.rapid * [0.30, 0.50, 0.45, 0.30][size];
+    let left = ramp(0.1, 0.8, spot.rapid) * [0.55, 0.85, 0.75, 0.55][size];
     many * lies * fallen.max(broken * spot.stony.min(1.0)).max(alone * spot.stony).max(left)
 }
 
@@ -150,8 +158,12 @@ pub fn lying(atlas: &Atlas, (x0, z0): (i32, i32), (x1, z1): (i32, i32), cell: f3
     if found.is_empty() {
         return Vec::new();
     }
-    let spots = atlas.spots(&found.iter().map(|&(_, _, half, (x, z), _)| (x, z, (half * 0.7) as i32)).collect::<Vec<_>>());
+    let spots = atlas.spots(&found.iter().map(|&(_, _, half, (x, z), _)| (x, z, (half * 0.7) as i32)).collect::<Vec<_>>(), |n, spot| {
+        let (size, lot, ..) = found[n];
+        lot < MOST[size] * share(spot, sort(spot.rock)[0], size)
+    });
     found.into_iter().zip(spots).filter_map(|((size, lot, half, (x, z), mut luck), spot)| {
+        let spot = spot?;
         let [many, round, flat] = sort(spot.rock);
         if lot >= MOST[size] * share(&spot, many, size) {
             return None;
@@ -194,6 +206,21 @@ mod tests {
                         assert!(stone.distance(side * stone.within * 1.001) > 0.0 && stone.distance(-side * stone.within * 1.001) > 0.0);
                     }
                 }
+            }
+        }
+    }
+
+    /// The points of a row that are not worked out are what they would have been.
+    #[test]
+    fn what_a_stone_is_sure_of_is_so() {
+        let mut luck = lots(9, 1, 5, 8);
+        for stone in some() {
+            for _ in 0..400 {
+                let mut any = |far: f32| Vec3::new(luck() - 0.5, luck() - 0.5, luck() - 0.5) * far;
+                let (p, way) = (any(300.0), any(2.0));
+                let (d, sure) = stone.told(p);
+                let (there, by) = (stone.distance(p + way.normalize() * sure.max(0.0) * 0.8), sure.max(0.0) * 0.8);
+                assert!(sure <= 0.0 || if d > 0.0 { there >= sure - by - 1e-2 } else { there <= d + by + 1e-2 }, "{d} {sure} {there}");
             }
         }
     }

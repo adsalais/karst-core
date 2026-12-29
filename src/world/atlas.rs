@@ -24,6 +24,7 @@
 
 use crate::world::detail;
 use crate::world::rivers;
+use crate::world::pools;
 use crate::world::rocks::{self, Climate};
 use crate::world::terrain::{GRASS, ROCK, SAND, SNOW, WATER, WATER_TOP};
 use crate::world::water::Piece;
@@ -33,7 +34,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 use world_store::about::About;
-use world_store::streams::{self, Cell, FALLS, Fall};
+use world_store::streams::{self, BANK, Cell, FALLS, Fall};
 use world_store::tiles::{ALL_BARE, ATLAS, DRY, Layer, STEP, SIDE, Store, TOP};
 
 pub struct Atlas {
@@ -46,6 +47,7 @@ pub struct Atlas {
     /// What rocks know of each biome: its climate, and its habit (`detail::habit`).
     lived: OnceLock<Vec<(Climate, detail::Way)>>,
     rivers: rivers::Read,
+    pools: pools::Read,
 }
 
 /// The world, if it is a generated one.
@@ -123,7 +125,7 @@ pub fn open(folder: &Path) -> Result<&'static Atlas, String> {
     let store = Store::open(folder).map_err(|e| said(e.to_string()))?;
     let about = store.about().map_err(said)?;
     let half = about.size.map(|cells| (cells as i64) << (ATLAS - 1));
-    Ok(ATLAS_THERE.get_or_init(|| Atlas { store, about, half, lands: OnceLock::new(), lived: OnceLock::new(), rivers: rivers::Read::default() }))
+    Ok(ATLAS_THERE.get_or_init(|| Atlas { store, about, half, lands: OnceLock::new(), lived: OnceLock::new(), rivers: rivers::Read::default(), pools: pools::Read::default() }))
 }
 
 pub fn there() -> Option<&'static Atlas> {
@@ -202,6 +204,47 @@ fn off_shore(across: [f32; 3], down: [f32; 3], ground: f32, water: impl Fn(usize
     1.0 - near * (1.0 - ((ground - level / wet).abs() * STEP / 4.0).min(1.0))
 }
 
+/// See `Atlas::wet_land`.
+pub(super) struct WetLand<'a> {
+    atlas: &'a Atlas,
+    h: f64,
+    ground: Cells,
+    water: Option<Cells>,
+    rivers: Option<rivers::Rivers>,
+}
+
+impl WetLand<'_> {
+    fn split(&self, place: [f64; 2]) -> [(i64, f32); 2] {
+        place.map(|v| ((v / self.h).floor() as i64, (v / self.h - (v / self.h).floor()) as f32))
+    }
+
+    /// What the biome there adds to its land (`detail::habit`).
+    pub fn habit(&self, place: [f64; 2]) -> &detail::Way {
+        let off = detail::astray(self.atlas.about.seed as u64, place);
+        let cell = [0, 1].map(|a| ((place[a] + off[a]) * 100.0) as i64 >> ATLAS);
+        &self.atlas.lived()[self.atlas.land_at(cell) as usize].1
+    }
+
+    /// How high the tiles' land is (m), and how much it rises for each metre.
+    pub fn lie(&self, place: [f64; 2]) -> (f32, f32) {
+        let [(i, f), (j, g)] = self.split(place);
+        let lean = |f: f32| [f - 1.0, 1.0 - 2.0 * f, f];
+        let sum = |across: [f32; 3], down: [f32; 3]| (0..9).map(|n| across[n % 3] * down[n / 3] * self.ground.at(i - 1 + n as i64 % 3, j - 1 + n as i64 / 3) as f32).sum::<f32>() * STEP;
+        (sum(weights(f), weights(g)), sum(lean(f), weights(g)).hypot(sum(weights(f), lean(g))) / self.h as f32)
+    }
+
+    /// Is a lake there, or beside?
+    pub fn by_water(&self, place: [f64; 2]) -> bool {
+        let [(i, _), (j, _)] = self.split(place);
+        self.water.as_ref().is_some_and(|w| w.at(i, j) != DRY)
+    }
+
+    /// Does a river come within `reach` m of it?
+    pub fn by_river(&self, place: [f64; 2], reach: f32) -> bool {
+        self.rivers.as_ref().is_some_and(|r| r.comes_near(place, reach))
+    }
+}
+
 impl Atlas {
     /// Where a place of the map (metres from its south-west corner) is in the world (cm).
     pub fn place(&self, [east, north]: [f64; 2]) -> DVec3 {
@@ -246,6 +289,7 @@ impl Atlas {
         let near_water = if small { self.near_water(level, [west, south], size) } else { None };
         let icy = ice.values.iter().any(|&depth| depth > 0);
         let rivers = self.rivers_among((x, z), step, wide, high);
+        let pools = if small { self.pools_near(self.on_map(x as i64 + (wide as i64 - 1) * step as i64, z as i64 + (high as i64 - 1) * step as i64), self.on_map(x as i64, z as i64), step as f32 * 0.01) } else { None };
         let mut near = detail::Near::new(self.about.seed as u64, self.half);
         let mut out = Vec::with_capacity(wide * high);
         for (m, &(j, g)) in rows.iter().enumerate() {
@@ -275,10 +319,7 @@ impl Atlas {
                         }
                         None => bare_of_ice,
                     };
-                    let mut way = ways[m * wide + k];
-                    if let Some(rivers) = rivers.as_ref().filter(|_| way.holds_water()) {
-                        way.drained = rivers.say(place);
-                    }
+                    let way = ways[m * wide + k];
                     let slope = (rise[0] * rise[0] + rise[1] * rise[1]).sqrt();
                     let stands = detail::outcrop(self.about.seed as u64, place, slope, ground * STEP, way);
                     let bare = rock[m * wide + k].max(stands).max(detail::sheer(slope));
@@ -288,6 +329,11 @@ impl Atlas {
                     ground
                 };
                 let (mut ground, mut river, mut of) = (ground, None, 0);
+                let mut pool = None;
+                if let Some(pools) = &pools {
+                    let (shaped, water) = pools.shape(self.on_map(x as i64 + k as i64 * step as i64, z as i64 + m as i64 * step as i64), ground * STEP, step as f32 * 0.01);
+                    (ground, pool) = (shaped / STEP, water.map(|w| self.stands(w / STEP)));
+                }
                 // (A river goes on under a glacier: it was a black trench round the ice.)
                 if let Some(rivers) = rivers.as_ref().filter(|_| bare_of_ice > 0.0) {
                     let lie = ground;
@@ -298,7 +344,7 @@ impl Atlas {
                         (river, of) = (river.filter(|&w| w > self.stands(ground)), 0);
                     }
                 }
-                out.push(Surface { height: self.stands(ground), water: river.into_iter().chain((water != DRY && water as f32 >= ground).then(|| self.stands(water as f32))).reduce(f32::max), of });
+                out.push(Surface { height: self.stands(ground), water: river.into_iter().chain(pool).chain((water != DRY && water as f32 >= ground).then(|| self.stands(water as f32))).reduce(f32::max), of });
             }
         }
         out
@@ -310,7 +356,9 @@ impl Atlas {
     }
 
     /// The ground at each of these places (x, z and how far round it counts, cm), which should be near each other: its tiles are read once for all.
-    pub fn spots(&self, places: &[(i32, i32, i32)]) -> Vec<Spot> {
+    /// `may`: whether a place is wanted at all, by what the tiles alone tell of it (with a rapid near where there may be one, and no small relief): the small relief takes ten times as
+    /// long, and most places are not.
+    pub fn spots(&self, places: &[(i32, i32, i32)], may: impl Fn(usize, &Spot) -> bool) -> Vec<Option<Spot>> {
         let level = self.about.finest;
         let cell = 1i64 << level;
         let seed = self.about.seed as u64;
@@ -327,6 +375,7 @@ impl Atlas {
         let near_water = self.near_water(level, first, size);
         let ends = |end: fn(i64, i64) -> i64| [0, 1].map(|a| of.iter().map(|p| p[a]).reduce(end).unwrap() as f64 * 0.01);
         let rivers = self.rivers(ends(i64::min).map(|v| v - 3.0), ends(i64::max).map(|v| v + 3.0), 0.01);
+        let pools = self.pools_near(ends(i64::min).map(|v| v - 3.0), ends(i64::max).map(|v| v + 3.0), 0.01);
         let (first, size) = window(1 << ATLAS, furthest + detail::ASTRAY as i64 * 100);
         let rocks = self.cells(Layer::Rock, ATLAS, first, size);
         // The tiles' land at a place: how high (m), how it rises, how much of it is bare rock, how much an outcrop, and by water or ice or not.
@@ -349,7 +398,7 @@ impl Atlas {
             (lie * STEP, rise, slope, bare.max(stands), stands, if covered { 0.0 } else { shore }, covered)
         };
         let mut near = detail::Near::new(seed, self.half);
-        of.iter().zip(places).map(|(&[east, north], &(_, _, round))| {
+        of.iter().zip(places).enumerate().map(|(n, (&[east, north], &(_, _, round)))| {
             let place = [east as f64 * 0.01, north as f64 * 0.01];
             let way = self.way_at(&rocks, place);
             let (_, rise, slope, bare, _, _, covered) = land([east, north], way);
@@ -359,14 +408,35 @@ impl Atlas {
                 let (_, _, slope, bare, ..) = land([east + up_east, north + up_north], way);
                 much * detail::ramp((slope - 0.5) / 0.4) * detail::ramp((bare - 0.1) / 0.5)
             }).fold(0.0, f32::max);
+            let off = detail::astray(seed, place);
+            let rock = [0, 1].map(|a| ((place[a] + off[a]) * 100.0) as i64 >> ATLAS);
+            let mut spot = Spot {
+                height: 0.0,
+                slope,
+                bare,
+                foot,
+                rock: rocks.at(rock[0], rock[1]),
+                patch: detail::patch(seed, place),
+                stony: rocks::stony(&self.about.biomes[self.land_at([0, 1].map(|a| (place[a] * 100.0) as i64 >> ATLAS)) as usize].name),
+                covered,
+                rapid: rivers.as_ref().and_then(|r| r.off(place)).is_some_and(|(off, _)| off < BANK) as i32 as f32,
+            };
+            if !may(n, &spot) {
+                return None;
+            }
             // The ground as it is drawn, under its middle and on four sides.
             let round = round.max(8) as i64;
-            let (mut rapid, mut in_river) = (0.0f32, false);
+            let (mut rapid, mut in_river, mut in_pool) = (0.0f32, false, false);
             let heights = [[0, 0], [round, 0], [-round, 0], [0, round], [0, -round]].map(|[de, dn]| {
                 let at = [east + de, north + dn];
                 let (lie, rise, _, bare, stands, shore, _) = land(at, way);
                 let place = at.map(|v| v as f64 * 0.01);
                 let high = lie + if shore == 0.0 { 0.0 } else { shore * (detail::STANDS * stands + near.at(place, rise, bare, lie, way, 0.01)) };
+                let high = pools.as_ref().map_or(high, |pools| {
+                    let (high, water) = pools.shape(place, high, 0.01);
+                    in_pool |= water.is_some();
+                    high
+                });
                 let Some(rivers) = &rivers else { return high };
                 let shaped = rivers.shape(place, high, f32::MIN, 0.01);
                 rapid = rapid.max(shaped.rocky);
@@ -374,19 +444,11 @@ impl Atlas {
                 shaped.ground
             });
             let (low, top) = heights.iter().fold((f32::MAX, f32::MIN), |(low, top), &h| (low.min(h), top.max(h)));
-            let off = detail::astray(seed, place);
-            let rock = [0, 1].map(|a| ((place[a] + off[a]) * 100.0) as i64 >> ATLAS);
-            Spot {
-                height: WATER + if self.true_heights() { low } else { tall(low) } * 100.0,
-                slope: slope.max((top - low) / (round as f32 * 0.02)),
-                bare,
-                foot,
-                rock: rocks.at(rock[0], rock[1]),
-                patch: detail::patch(seed, place),
-                stony: rocks::stony(&self.about.biomes[self.land_at([0, 1].map(|a| (place[a] * 100.0) as i64 >> ATLAS)) as usize].name),
-                covered: covered || in_river && rapid < 0.3,
-                rapid,
-            }
+            spot.height = WATER + if self.true_heights() { low } else { tall(low) } * 100.0;
+            spot.slope = slope.max((top - low) / (round as f32 * 0.02));
+            spot.covered |= in_pool || in_river && rapid < 0.3;
+            spot.rapid = rapid;
+            Some(spot)
         }).collect()
     }
 
@@ -484,6 +546,9 @@ impl Atlas {
         let size = [(columns[0].0 + 2 + BEYOND - first[0]) as usize, (rows[0].0 + 2 + BEYOND - first[1]) as usize];
         let ground = self.cells(Layer::Height, level, first, size);
         let near_water = self.near_water(level, first, size);
+        // (Of wide cells, that reach as far as the floors of valleys do.)
+        let ends = [(wide as i64 - 1, high as i64 - 1), (0, 0)].map(|(k, m)| self.on_map(x as i64 + k * step as i64, z as i64 + m * step as i64));
+        let rivers = if step <= 33_000 { self.rivers(ends[0], ends[1], 81.92) } else { None };
         let ways = self.ways((x, z), step, wide, high);
         let per = STEP / (cell as f32 * 0.01);
         let lean = |f: f32| [f - 1.0, 1.0 - 2.0 * f, f];
@@ -530,6 +595,9 @@ impl Atlas {
                 if let Some(water) = &near_water {
                     let shore = 1.0 - off_shore(weights(column.1), weights(row.1), lie, |n| water.at(column.0 - 1 + n as i64 % 3, row.0 - 1 + n as i64 / 3));
                     *wet = shore;
+                }
+                if let Some((off, half)) = rivers.as_ref().and_then(|r| r.off(self.on_map(x as i64 + k as i64 * step as i64, z as i64 + m as i64 * step as i64))) {
+                    *wet = wet.max(1.0 - detail::ramp(off / (14.0 + 2.6 * half).min(120.0)));
                 }
             }
         }
@@ -581,14 +649,40 @@ impl Atlas {
         }).collect()
     }
 
-    /// (Of worlds whose heights are drawn as they are: the water has to fit them. Until format 4 rivers were told in another way.)
+    /// (Of worlds whose heights are drawn as they are: the water has to fit them. Until format 5 rivers were told in another way.)
     pub fn has_rivers(&self) -> bool {
-        self.about.format > 3 && RIVERS.load(Relaxed)
+        self.about.format > 4 && RIVERS.load(Relaxed)
     }
 
     /// The rivers near a box of the map (m from its south-west corner), if there are any, for cells `cell` m wide.
     pub fn rivers(&self, lo: [f64; 2], hi: [f64; 2], cell: f32) -> Option<rivers::Rivers> {
         self.has_rivers().then(|| self.rivers.near(self, lo, hi, cell)).filter(|rivers| rivers.any())
+    }
+
+    /// The pools near such a box, if there are any. (The land of older worlds is not level enough for them.)
+    fn pools_near(&self, lo: [f64; 2], hi: [f64; 2], cell: f32) -> Option<pools::Pools> {
+        if self.has_rivers() { self.pools.near(self, lo, hi, cell) } else { None }
+    }
+
+    /// The land of a square of the map (m), and so far beyond it, for finding its pools. None: none are there.
+    pub(super) fn wet_land(&self, corner: [f64; 2], wide: f64, beyond: f64) -> Option<WetLand<'_>> {
+        let big = (1i64 << ATLAS) as f64 * 0.01;
+        let first = corner.map(|v| ((v - detail::ASTRAY) / big - 0.5).floor() as i64);
+        let last = corner.map(|v| ((v + wide + detail::ASTRAY) / big - 0.5).floor() as i64 + 1);
+        if !(first[1]..=last[1]).any(|j| (first[0]..=last[0]).any(|i| self.lived()[self.land_at([i, j]) as usize].1.holds_water())) {
+            return None;
+        }
+        let level = self.about.finest;
+        let h = (1i64 << level) as f64 * 0.01;
+        let first = corner.map(|v| ((v - beyond) / h).floor() as i64 - 1);
+        let size = corner.map(|v| ((v + wide + beyond) / h).floor() as i64 + 2).into_iter().zip(first).map(|(l, f)| (l - f + 1) as usize).collect::<Vec<_>>();
+        let size = [size[0], size[1]];
+        let ice = self.cells(Layer::Ice, level, first, size);
+        if ice.values.iter().any(|&depth| depth > 0) {
+            return None;
+        }
+        let rivers = self.rivers(corner.map(|v| v - beyond), corner.map(|v| v + wide + beyond), 10.24);
+        Some(WetLand { atlas: self, h, ground: self.cells(Layer::Height, level, first, size), water: self.near_water(level, first, size), rivers })
     }
 
     /// The rivers of some whole tiles.
@@ -739,84 +833,10 @@ impl Atlas {
         self.lived()[self.land_at(cell) as usize].0
     }
 
-    /// The still water of wet land round a place (`detail::pools`), as pieces of the mesh that rivers have, from `origin`: four corners each, with a speed of 0 and, as their share, how deep the pool is against `detail::DAMP`.
-    pub fn still(&self, eye: DVec3, origin: DVec3, out: &mut Vec<rivers::Corner>) {
-        // How far (cells of the finest level), and how many pieces a cell has along each side.
-        const REACH: i64 = 36;
-        const PARTS: i64 = 8;
-        if !self.has_rivers() || !SMALL.load(Relaxed) {
-            return;
-        }
-        let level = self.about.finest;
-        let h = (1i64 << level) as f64 * 0.01;
-        let middle = self.on_map(eye.x as i64, eye.z as i64).map(|v| (v / h).floor() as i64);
-        let first = middle.map(|v| v - REACH - 1);
-        let size = [2 * REACH as usize + 3; 2];
-        let (ground, water) = (self.cells(Layer::Height, level, first, size), self.near_water(level, first, size));
-        let wide = (1i64 << ATLAS) as f64 * 0.01;
-        let rock_first = first.map(|v| ((v as f64 * h - detail::ASTRAY) / wide - 0.5).floor() as i64 - 1);
-        let rock_size = [((size[0] as f64 * h + 2.0 * detail::ASTRAY) / wide) as usize + 5; 2];
-        // (Most lands have none at all.)
-        let wet = |cell: [i64; 2]| { let habit = &self.lived()[self.land_at(cell) as usize].1; habit.holds_water() };
-        if !(0..rock_size[0] * rock_size[1]).any(|k| wet([rock_first[0] + (k % rock_size[0]) as i64, rock_first[1] + (k / rock_size[0]) as i64])) {
-            return;
-        }
-        let rocks = self.cells(Layer::Rock, ATLAS, rock_first, rock_size);
-        let seed = self.about.seed as u64;
-        // The land at a place, so many parts into a cell: how high (m), and how much it rises for each metre.
-        let lie = |[i, j]: [i64; 2], into: [f32; 2]| {
-            let lean = |f: f32| [f - 1.0, 1.0 - 2.0 * f, f];
-            let sum = |across: [f32; 3], down: [f32; 3]| (0..9).map(|n| across[n % 3] * down[n / 3] * ground.at(i - 1 + n as i64 % 3, j - 1 + n as i64 / 3) as f32).sum::<f32>() * STEP;
-            let [f, g] = into;
-            let rise = [sum(lean(f), weights(g)), sum(weights(f), lean(g))].map(|v| v / h as f32);
-            (sum(weights(f), weights(g)), (rise[0] * rise[0] + rise[1] * rise[1]).sqrt())
-        };
-        for n in 0..(2 * REACH + 1) * (2 * REACH + 1) {
-            let off = [n % (2 * REACH + 1) - REACH, n / (2 * REACH + 1) - REACH];
-            let cell = [middle[0] + off[0], middle[1] + off[1]];
-            if off[0] * off[0] + off[1] * off[1] > REACH * REACH || lie(cell, [0.5; 2]).1 > 0.11 {
-                continue;
-            }
-            let place = |into: [f32; 2]| [0, 1].map(|a| (cell[a] as f64 + into[a] as f64) * h);
-            let way = self.way_at(&rocks, place([0.5; 2]));
-            if !way.holds_water() {
-                continue;
-            }
-            // (Where a river runs its own water is drawn.)
-            let rivers = self.rivers(place([0.0; 2]), place([1.0; 2]), 0.01);
-            // At each corner how high the water stands (m), and how deep the pool is there.
-            const ALONG: usize = PARTS as usize + 1;
-            const FINE: usize = 2 * PARTS as usize + 1;
-            // (Looked at twice as finely, and each corner has the deepest place round it: creeks are narrower than a piece, and were rows of puddles.)
-            let deep: Vec<f32> = (0..FINE * FINE).map(|k| {
-                let into = [k % FINE, k / FINE].map(|v| v as f32 / (2 * PARTS) as f32);
-                let (high, lies) = lie(cell, into);
-                // (None by a lake or a river, as `surface` has it.)
-                let shore = water.as_ref().map_or(1.0, |w| off_shore(weights(into[0]), weights(into[1]), high / STEP, |n| w.at(cell[0] - 1 + n as i64 % 3, cell[1] - 1 + n as i64 / 3)));
-                let way = detail::Way { drained: rivers.as_ref().map_or(0.0, |r| r.say(place(into))), ..way };
-                shore * detail::pools(seed, place(into), &way, lies)
-            }).collect();
-            if deep.iter().all(|&deep| deep < 0.3 * detail::DAMP) {
-                continue;
-            }
-            let mut corners = [([0.0f32; 2], 0.0f32, 0.0f32); ALONG * ALONG];
-            for (k, corner) in corners.iter_mut().enumerate() {
-                let into = [k % ALONG, k / ALONG].map(|v| v as f32 / PARTS as f32);
-                let (x, y) = (2 * (k % ALONG), 2 * (k / ALONG));
-                let round = (y.saturating_sub(1)..=(y + 1).min(FINE - 1)).flat_map(|y| (x.saturating_sub(1)..=(x + 1).min(FINE - 1)).map(move |x| y * FINE + x));
-                *corner = (into, lie(cell, into).0 - detail::DAMP, round.map(|k| deep[k]).fold(0.0, f32::max));
-            }
-            for k in 0..(PARTS * PARTS) as usize {
-                let first = k / PARTS as usize * ALONG + k % PARTS as usize;
-                let four = [first, first + 1, first + ALONG, first + ALONG + 1].map(|k| corners[k]);
-                if four.iter().all(|&(_, _, deep)| deep < 0.3 * detail::DAMP) {
-                    continue;
-                }
-                for (into, high, deep) in four {
-                    let p = self.place(place(into)) - origin;
-                    out.push([p.x as f32, (self.level(high) as f64 - origin.y) as f32, p.z as f32, 1000.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, deep / detail::DAMP]);
-                }
-            }
+    /// The pools round a place, as pieces of the mesh that rivers have (`pools::Read::mesh`).
+    pub fn pools(&self, eye: DVec3, origin: DVec3, out: &mut Vec<rivers::Corner>) {
+        if self.has_rivers() && SMALL.load(Relaxed) {
+            self.pools.mesh(self, eye, origin, out);
         }
     }
 
@@ -877,7 +897,7 @@ mod tests {
         let about = About { format: 1, seed: 1, size: [wide, wide], finest, start: [0.0; 2], biomes: vec![biome("ocean"), biome("hot desert")], wonders: Vec::new() };
         store.describe(&about).unwrap();
         let half = about.size.map(|cells| (cells as i64) << (ATLAS - 1));
-        (Atlas { store, about, half, lands: OnceLock::new(), lived: OnceLock::new(), rivers: rivers::Read::default() }, folder)
+        (Atlas { store, about, half, lands: OnceLock::new(), lived: OnceLock::new(), rivers: rivers::Read::default(), pools: pools::Read::default() }, folder)
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use super::*;
 use crate::ui::hud::{Hud, Screen};
 use crate::world::rings::{self, RINGS};
+use crate::world::water::{PATCH, UNEVEN};
 use glam::{IVec3, Mat4, Vec2, Vec3};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -24,7 +25,7 @@ pub(super) struct Timer {
     pub(super) state: Arc<AtomicU8>,
     pub(super) ns_per_tick: f32,
     /// Milliseconds: the mesh pass, the light pass (or the voxel view), the display pass, and the passes that choose the trees (tree_culling.rs).
-    pub(super) ms: [f32; 4],
+    pub(super) ms: [f32; 5],
 }
 
 /// A chunk left out at first as hidden: what the shader is told of it, its mesh, and its box from the eye.
@@ -76,7 +77,7 @@ impl ChunkDraws {
     }
 }
 
-/// Where a pass writes the time it begins and the time it ends, among the timer's eight (two a measure: the mesh pass, the light, the display, the trees chosen).
+/// Where a pass writes the time it begins and the time it ends, among the timer's ten (two a measure: the mesh pass, the light, the display, the trees chosen, the water seen).
 fn timestamps<'a>(timer: &'a Option<Timer>, begins: Option<u32>, ends: Option<u32>) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
     timer.as_ref().filter(|_| begins.is_some() || ends.is_some()).map(|t| wgpu::RenderPassTimestampWrites { query_set: &t.set, beginning_of_pass_write_index: begins, end_of_pass_write_index: ends })
 }
@@ -96,7 +97,7 @@ impl Renderer {
     /// How long the graphics card spent in the mesh pass, the light pass
     /// (or the voxel view) and the display pass of the frame last measured
     /// (ms), if it can tell.
-    pub fn pass_ms(&self) -> Option<[f32; 4]> {
+    pub fn pass_ms(&self) -> Option<[f32; 5]> {
         self.timer.as_ref().map(|t| t.ms)
     }
 
@@ -169,8 +170,8 @@ impl Renderer {
         // Ask for this frame's pass times, unless an earlier request is still on its way back.
         let timed = self.timer.as_ref().filter(|t| t.state.load(Ordering::Acquire) == 0);
         if let Some(t) = timed {
-            encoder.resolve_query_set(&t.set, 0..8, &t.resolve, 0);
-            encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.read, 0, 64);
+            encoder.resolve_query_set(&t.set, 0..10, &t.resolve, 0);
+            encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.read, 0, 80);
         }
         self.queue.submit([encoder.finish()]);
         self.reduce.submitted();
@@ -472,7 +473,7 @@ impl Renderer {
 
     /// Finds how far the water's surface is in each pixel (water_seen.wgsl), after all else the mesh pass drew. Is there any water?
     fn see_water(&mut self, encoder: &mut wgpu::CommandEncoder, view: &View) -> bool {
-        let Some((seen, _, river, _)) = &self.pipelines.water else { return false };
+        let Some((seen, _, [river, uneven], _)) = &self.pipelines.water else { return false };
         let pieces: Vec<[f32; 5]> = view.water.iter().map(|p| {
             let [x, z] = [p.corner[0] as f64 - view.eye.x, p.corner[1] as f64 - view.eye.z].map(|v| v as f32);
             [x, (p.level as f64 - view.eye.y) as f32, z, p.wide[0] as f32, p.wide[1] as f32]
@@ -501,7 +502,7 @@ impl Renderer {
             label: Some("water seen"),
             color_attachments: &[&self.targets.water, &self.targets.flow].map(|view| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })),
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &self.targets.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard }), stencil_ops: None }),
-            timestamp_writes: None,
+            timestamp_writes: timestamps(&self.timer, Some(8), Some(9)),
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -512,11 +513,30 @@ impl Renderer {
             pass.draw(0..4, 0..pieces.len() as u32);
         }
         if !streams.corners.is_empty() {
-            pass.set_pipeline(river);
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_vertex_buffer(0, self.river_pieces[0].slice(..));
             pass.set_index_buffer(self.river_indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..streams.corners.len() as u32 / 4 * 6, 0, 0..1);
+            // The pieces near the eye are cut finer, for the waves to have a shape: those are left out of the rest, that is drawn as it is.
+            let eye = [view.eye.x - streams.origin.x, view.eye.z - streams.origin.z].map(|v| v as f32);
+            let near: Vec<[u32; 2]> = streams.patches.iter().filter(|(_, at)| {
+                let off = [0, 1].map(|a| ((at[a] - eye[a]).abs() - 0.6 * PATCH).max(0.0));
+                off[0].hypot(off[1]) < UNEVEN
+            }).map(|p| p.0).collect();
+            pass.set_pipeline(river);
+            let mut from = 0;
+            for [start, end] in near.iter().copied().chain([[streams.corners.len() as u32 / 4; 2]]) {
+                if start > from {
+                    pass.draw_indexed(6 * from..6 * start, 0, 0..1);
+                }
+                from = end;
+            }
+            if !near.is_empty() {
+                pass.set_pipeline(uneven);
+                pass.set_index_buffer(self.river_grid.slice(..), wgpu::IndexFormat::Uint16);
+                for [start, end] in near {
+                    pass.draw_indexed(0..GRID_INDICES, 0, start..end);
+                }
+            }
         }
         !pieces.is_empty() || !streams.corners.is_empty() || view.dived.is_some()
     }

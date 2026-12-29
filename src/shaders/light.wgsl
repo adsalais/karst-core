@@ -585,10 +585,10 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         let told = ground_told(base, here, at.xz, far * globals.up.w);
         // (4: of a pool.)
         let flows = textureLoad(flow_seen, vec2<i32>(fc.xy), 0);
-        let bed = select(select(0, 3, material == SAND), select(1 + i32(flows.w > 0.0), 4, flows.z < 0.0), sunk);
-        let found = ground_look(base, here, n, foot_of(at.xyz / far, far, n), far, told, rock_share(base, here, told.x, far * globals.up.w), bed, material == ROCK);
+        let bed = select(select(0, 3, material == SAND), select(1 + i32(flows.w > 0.0 && flow_told(flows.w).y < 0.25 + 0.5 * vnoise(base * vec3<i32>(1, 0, 1), vec3<f32>(here.x, 0.0, here.z), 260)), 4, flows.z < 0.0), sunk);
+        let found = ground_look(base, here, n, foot_of(at.xyz / far, far, n), at.xyz / far, far, told, rock_share(base, here, told.x, far * globals.up.w), bed, material == ROCK);
         material = found.material;
-        look = Look(found.colour, found.normal, 1.0);
+        look = Look(found.colour, found.normal, found.sun);
     } else if (frame >= 0) {
         let turn = globals.frames[frame].turn;
         look = look_of(material, globals.frames[frame].foot.xyz, as_grown(frame, at.xyz), n * turn, far, -at.xyz / far * turn, far * globals.up.w, axis, 0.0);
