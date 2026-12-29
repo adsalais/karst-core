@@ -93,7 +93,7 @@ fn mirrored_land(p: vec3<f32>, hit: Hit, dir: vec3<f32>, far: f32) -> vec3<f32> 
     let spot = biome_place(base, here);
     find_rock(spot);
     let bare = hit.cell != NO_CELL && cell_material(hit.cell) == ROCK;
-    let colour = mix(rock_tone, biome_colour(0, spot), select(smoothstep(0.70, 0.85, n.y), 0.0, bare));
+    let colour = mix(rock_tone, cover_mean(spot), select(smoothstep(0.70, 0.85, n.y), 0.0, bare));
     return fogged(lit_by(colour, max(dot(n, globals.sun.xyz), 0.0) * cloud_shadow(p.xz, cam_alt() + p.y), sky_on(n, n)), dir, far);
 }
 

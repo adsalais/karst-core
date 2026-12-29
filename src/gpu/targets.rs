@@ -104,7 +104,7 @@ impl Targets {
                 wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&layers(&maps.biomes)) },
                 wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&water) },
                 wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(&flow) },
-            ],
+            ].into_iter().chain(detail.grounds_given()).collect::<Vec<_>>(),
         }));
         let kept = [target("kept", KEPT, drawn_and_read), target("kept", KEPT, drawn_and_read)];
         let taa_bind = [0, 1].map(|k: usize| {
@@ -147,6 +147,11 @@ pub(super) struct Detail {
     /// The noise of cloud_noise.rs, read the same way.
     clouds: wgpu::TextureView,
     sampler: wgpu::Sampler,
+    /// The grounds of a generated world (grounds.rs), how those are read, its beds of rock (strata.rs) and what covers its biomes (covers.rs).
+    grounds: wgpu::TextureView,
+    along: wgpu::Sampler,
+    strata: wgpu::TextureView,
+    covers: wgpu::TextureView,
 }
 
 impl Detail {
@@ -187,13 +192,94 @@ impl Detail {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        Detail { rock, grain, fibre, clouds, sampler }
+        // (Read along the ground: a pixel is long on what is seen at a slant, and a round reading was all smeared there.)
+        let along = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("grounds"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..Default::default()
+        });
+        // (One texel where there is no such world. A test has them made.)
+        let atlas = crate::world::atlas::there();
+        let made = atlas.is_some() || cfg!(test);
+        Detail { rock, grain, fibre, clouds, sampler, grounds: grounds(device, queue, made), along, strata: strata(device, queue), covers: covers(device, queue, atlas) }
+    }
+
+    /// What of it the grounds of a generated world read.
+    pub(super) fn grounds_given(&self) -> [wgpu::BindGroupEntry<'_>; 4] {
+        let view = |binding, view| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) };
+        [view(17, &self.grounds), wgpu::BindGroupEntry { binding: 18, resource: wgpu::BindingResource::Sampler(&self.along) }, view(19, &self.strata), view(20, &self.covers)]
     }
 
     /// What of it the ground's look reads, for a pass that has nothing else (a test).
     #[cfg(test)]
     pub(super) fn given(&self) -> [wgpu::BindGroupEntry<'_>; 4] {
-        let view = |binding, view| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) };
-        [view(2, &self.rock), view(3, &self.grain), wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.sampler) }, view(7, &self.fibre)]
+        let [grounds, along, strata, _] = self.grounds_given();
+        [wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.sampler) }, grounds, along, strata]
     }
+}
+
+/// A picture of several layers, each with its coarser versions: texels of `bytes` bytes.
+fn pictures(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, format: wgpu::TextureFormat, bytes: u32, [wide, high]: [u32; 2], layers: &[Vec<Vec<u8>>]) -> wgpu::TextureView {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: wide, height: high, depth_or_array_layers: layers.len() as u32 },
+        mip_level_count: layers[0].len() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    for (z, levels) in (0..).zip(layers) {
+        for (level, data) in (0..).zip(levels) {
+            let (wide, high) = ((wide >> level).max(1), (high >> level).max(1));
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level, origin: wgpu::Origin3d { x: 0, y: 0, z }, aspect: wgpu::TextureAspect::All },
+                data,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(wide * bytes), rows_per_image: Some(high) },
+                wgpu::Extent3d { width: wide, height: high, depth_or_array_layers: 1 },
+            );
+        }
+    }
+    texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(if layers.len() > 1 || label != "covers" { wgpu::TextureViewDimension::D2Array } else { wgpu::TextureViewDimension::D2 }), ..Default::default() })
+}
+
+/// The grounds (grounds.rs), 95 MB on the graphics card. `made`: or one texel.
+fn grounds(device: &wgpu::Device, queue: &wgpu::Queue, made: bool) -> wgpu::TextureView {
+    use crate::gpu::grounds::{GROUNDS, SIZE};
+    if !made {
+        return pictures(device, queue, "grounds", wgpu::TextureFormat::Rgba8Unorm, 4, [1, 1], &[vec![vec![128; 4]]]);
+    }
+    let layers = pipelines::at_once(GROUNDS, crate::gpu::grounds::kept);
+    pictures(device, queue, "grounds", wgpu::TextureFormat::Rgba8Unorm, 4, [SIZE as u32; 2], &layers)
+}
+
+/// The beds of rock (strata.rs): a layer for each column, a slice to a texel.
+fn strata(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+    use crate::world::strata::{COLUMNS, SLICES, slices};
+    let layers = COLUMNS.map(|column| {
+        let mut level = slices(column);
+        let mut levels = Vec::new();
+        loop {
+            levels.push(level.iter().flat_map(|slice| slice.map(|v| (v * 255.0 + 0.5) as u8)).collect());
+            if level.len() == 1 {
+                return levels;
+            }
+            level = level.chunks_exact(2).map(|two| std::array::from_fn(|k| 0.5 * (two[0][k] + two[1][k]))).collect();
+        }
+    });
+    pictures(device, queue, "strata", wgpu::TextureFormat::Rgba8Unorm, 4, [SLICES as u32, 1], &layers)
+}
+
+/// What covers each biome (covers.rs), a row for each.
+fn covers(device: &wgpu::Device, queue: &wgpu::Queue, atlas: Option<&crate::world::atlas::Atlas>) -> wgpu::TextureView {
+    use crate::world::covers::{of, row};
+    let rows: Vec<[[f32; 4]; 6]> = atlas.map_or(vec![row(&of("steppe"))], |atlas| atlas.about.biomes.iter().map(|biome| row(&of(&biome.name))).collect());
+    pictures(device, queue, "covers", wgpu::TextureFormat::Rgba32Float, 16, [6, rows.len() as u32], &[vec![bytemuck::cast_slice(&rows).to_vec()]])
 }

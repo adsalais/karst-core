@@ -120,6 +120,8 @@ pub struct Shaped {
     /// How rocky it is there, and how the water runs (m/s, east and north).
     pub rocky: f32,
     pub rock: bool,
+    /// Whether it is sand and gravel that the river left.
+    pub bar: bool,
     pub runs: [f32; 2],
 }
 
@@ -736,7 +738,7 @@ impl Rivers {
         for &(_, _, far, ref k, _) in near() {
             let half = k.half.max(cell);
             let off = past(far, half, k.rocky);
-            let bank = if off < 0.0 { k.level - bed(k, off, half) } else { k.time.min(k.level) + (0.2 * off).min(0.25) - 0.5 * (off - 5.0).max(0.0) };
+            let bank = if off < 0.0 { k.level - bed(k, off, half) } else { k.time.min(k.level) + (0.2 * off).min(0.25) - (0.1 + 0.02 * (off - 5.0).max(0.0)) * (off - 5.0).max(0.0) };
             out.ground = out.ground.max(bank);
         }
         // Where it is higher, it is cut.
@@ -761,6 +763,27 @@ impl Rivers {
         }
         // (On a wall no less than so much, or there is grass in the middle of it.)
         out.rock = out.rocky + (0.7 * large + 0.6 * small + 0.4 * least).max(mix(-1.0, -0.3, wall)) * ramp(0.1, 0.4, out.rocky) > 0.45;
+        // Where it runs slowly, a river leaves what it carries: bars of sand and gravel along its sides, bare when the water is low.
+        for &(_, _, far, ref k, _) in near() {
+            let calm = 1.0 - ramp(0.10, 0.40, k.rocky);
+            let half = k.half.max(cell);
+            let off = past(far, half, k.rocky);
+            if calm <= 0.0 || k.half > 45.0 || !(-1.6 * half..0.8 * half + 1.0).contains(&off) {
+                continue;
+            }
+            // (One is a few times as long as the river is wide. The noises are of fixed widths, or a bar would change as the river gets wider.)
+            let long = 0.65 * noise(place, 47.0, 31) + 0.35 * noise(place, 19.0, 32) - 0.5;
+            let bar = calm * ramp(0.03, 0.15, long);
+            if bar <= 0.0 {
+                continue;
+            }
+            // From under the water up to a hand or two over it, and out over the bank.
+            let floor = k.level - bed(k, off.min(0.0), half);
+            let top = floor + (k.level + 0.27 + 0.10 * large - floor) * ramp(-0.95, -0.15, off / half);
+            // (It goes down again behind: cut off at the water's edge, it ended in a step where the land is lower.)
+            out.ground = mix(out.ground, out.ground.max(top - 0.3 * off.max(0.0)), bar);
+            out.bar |= bar * ramp(0.45 * half + 0.8, 0.0, off + 1.2 * small + 0.6 * least) > 0.4 && out.ground < k.level + 0.9;
+        }
         out.water = out.water.filter(|&w| w > out.ground);
         out
     }

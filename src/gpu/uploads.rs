@@ -340,8 +340,8 @@ impl Renderer {
     pub fn write_ground(&self, patch: &crate::world::ground::Patch) {
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &self.maps.ground, mip_level: 0, origin: wgpu::Origin3d { x: patch.at[0], y: patch.at[1], z: patch.level }, aspect: wgpu::TextureAspect::All },
-            &patch.cells,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(patch.size[0]), rows_per_image: Some(patch.size[1]) },
+            bytemuck::cast_slice(&patch.cells),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * patch.size[0]), rows_per_image: Some(patch.size[1]) },
             wgpu::Extent3d { width: patch.size[0], height: patch.size[1], depth_or_array_layers: 1 },
         );
     }
