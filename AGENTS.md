@@ -32,7 +32,16 @@ measured, is in the commit messages. Keep it short.
   same cells, and no river ends where cells get too wide for it: it thins out by `share`.
   `river_seen.wgsl`: the patterns lie in the time the water takes to a place, less the clock, so foam goes as fast as the water.
   Far off a river is drawn a little higher and nearer than it is, and ends at its own shore, or rings of wide cells hide it in dashes.
-  Water flows for the eye only: digging does not turn a river. `--dry` leaves the rivers out. Worlds before format 4 have none.
+  Within 45 m white water has a shape (`vs_uneven`): the pieces come from the same buffer as instances, the graphics card lays a grid of
+  8 by 8 over each and raises it by the `waves` that light it. Before what stands in the bed it climbs, as high as its speed carries it, and dips behind
+  (`met`, which looks into the octrees), so it follows what was built or dug. It costs 1.4 to 2 ms in a torrent. Calm water stays flat (`LIVELY`), or it
+  would come up through the lake it runs into. WGSL: no entry point may call another, and `from` is a reserved word; the driver only says "parsing error".
+  Water flows for the eye only: digging does not turn a river. `--dry` leaves the rivers out. Worlds before format 5 have none.
+  Where a river nears the sea or a lake it becomes it (`sea`): bed, colour and waves go over into those of the lake, and marsh
+  lies along its sides. A wide river is ended by the ground, a small one by its own shore (`told_by_ground`).
+  `bend` puts gravel bars inside the bends and steep banks outside, `braid` parts the water into threads (`threads`).
+- `src/world/pools.rs`: the small still waters, pools and old bends of rivers. Each is a thing of its own with a fixed outline and a level
+  surface under the lowest place of its rim. As a noise in the ground, they grew and shrank as one came nearer.
 - `src/world/detail.rs`: the relief of a generated world finer than its tiles (41 m):
   gullies, ledges, mounds, cracks, pillars on walls, and outcrops where hills are steep, by the kind of rock. Worked out from the place alone and
   kept nowhere. No sine or other function of the system there: they differ between
@@ -49,9 +58,7 @@ measured, is in the commit messages. Keep it short.
   of a giraffe: half are closed, and they bend.
   What only a biome has is its `habit`, one number for each shape, blended across borders like the rock: pools, creeks, old river
   beds, tussocks, frost cells, termites' hills, gullies of badlands, crevasses, salt ridges, broken lava (`Near::lived`). A new one
-  must pass the two tests over all habits: little handed over from ring to ring, and pools that hold their water.
-  Still water (`Atlas::still`) stands `DAMP` under the tiles' land, in what `pools` digs deeper. It knows nothing of the other
-  relief, so wet land levels that out (`filled`): where it did not, the water had square edges.
+  must pass the test over all habits: little handed over from ring to ring.
   A sum of waves may be more than 1: cut off there, crests got a low wall that ran up the hills as a dark line.
 - `src/world/strata.rs`: the piles of beds that rocks lie in. The relief (`strata::step`: hard beds stand out as steps) and
   the colours (`strata` in the shaders) read the same pile, so a step has its bed's colour. Never give one of them beds of its own.
@@ -61,6 +68,9 @@ measured, is in the commit messages. Keep it short.
   on each biome and in which colours: the grass to come should take them from there.
   `covers::bloom` holds the flowers of each biome. Snow that does not lie everywhere lies in drifts. All covers of a place are scaled
   to add up to one: where the main one falls to nothing, the least of the others is all there is (brown discs on snowy domes).
+  Near the eye they have depth (`relief_seen`): the line of sight goes on under the face until it meets the picture's relief, and
+  from there the way to the sun is looked along, so stones hide and shade each other. It needs `deep` of `grounds.rs` in `DEEP`,
+  goes by the width of a pixel, and only follows the ground that a place has most of. Water, plants and far land have none.
   A picture seen larger than drawn fades (cracks were like worms), and so does one of which a dozen lie side by side (the land
   looked woven from the air). For the same reason none may have stains wider than an eighth of it (`even_out`).
 - `src/world/rocks.rs`: how each rock looks (`LOOKS`, 32 at most) by climate and country, and what
@@ -70,6 +80,7 @@ measured, is in the commit messages. Keep it short.
   `materials.wgsl` gives each kind of rock its look. Balls pressed flat are not wanted as stones.
   Stones obey gravity: they lie at the foot of steep bare faces (`Spot::foot`), the large ones
   too, and none stay on steep ground: large blocks under 20 degrees, small stones under 33. Each rests on the lowest ground under it.
+  Boulders also lie in rapids. Only the points near a stone's surface are worked out (`Stone::told`): with all of its box, a torrent took 13 s to load, not 9.
 - `src/app/menu.rs`: the menu of `karst-world`, before any world is open: it asks for
   a world or a seed. `src/app/making.rs` has world-builder make one, as programs of
   their own, and reads how far they are. They are looked for beside the game, then
@@ -276,8 +287,10 @@ Comparing two builds:
   with `--creep`. Clipping: the same thing from either side of a hand-over.
 - Time in the order A B B A, both built the same way, each started once
   before: the first start compiles the shaders, for several seconds.
-- For the processor, `cargo build --profile perf`, then `perf record -g`. If
-  `kernel.perf_event_paranoid` is over 2, ask the user to lower it.
+- For the processor, `cargo build --profile perf`, then `perf record`. If
+  `kernel.perf_event_paranoid` is over 2, ask the user to lower it. At 2 the
+  kernel refuses call chains: `-g` fails with "Failure to open any events",
+  and works without. For the callers, ask the user for level 1.
 
 ## Tried and dropped
 

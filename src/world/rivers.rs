@@ -56,8 +56,9 @@ pub struct Shaped {
 
 /// The corner of a piece of water, as the graphics card is given it (river_seen.wgsl): its place from
 /// `Streams::origin` and half the river's width (cm); the way aside (x, z), how long the water takes to here (s) and its speed
-/// (cm/s); how white it is, how much it falls, how much it goes down for each cm; how far aside it is (cm), and how much of it is water.
-pub type Corner = [f32; 13];
+/// (cm/s); how white it is, how much it falls, how much it goes down for each cm; how far aside it is (cm), and how much of it is water; how far it has
+/// become the lake it runs into.
+pub type Corner = [f32; 14];
 
 fn ramp(from: f32, to: f32, x: f32) -> f32 {
     let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
@@ -85,15 +86,37 @@ fn noise(at: [f64; 2], wide: f64, kind: u64) -> f32 {
 }
 
 
-/// How deep it is `off` m from the shore (less than 0), in a river that wide.
-fn bed(off: f32, half: f32) -> f32 {
+/// How deep it is `off` m from the shore (less than 0), in a river that wide. `inside`: how much that side is the inner one of a bend, -1 to 1: the
+/// water digs along the outer one.
+fn bed(off: f32, half: f32, inside: f32, rocky: f32) -> f32 {
     let into = (1.0 + off / half).clamp(0.0, 1.0);
-    deep(half) * (1.0 - into * into)
+    let slopes = 1.0 - into * into;
+    // (Along the outer side the deep begins at the bank, along the inner one it is far out.)
+    let slopes = if inside < 0.0 { mix(slopes, 1.0 - into * into * into * into, -inside) } else { mix(slopes, slopes * slopes, inside) };
+    deep(half) * slopes * (1.0 - 0.45 * inside) * (1.0 - 0.35 * rocky)
 }
 
 /// How far past its shore the water of a river is drawn (m), by half its width. (river_seen.wgsl reckons back from it.)
 fn past(half: f32) -> f32 {
-    (0.32 * half).min(1.6) + 0.4
+    (0.32 * half).min(5.0) + 0.4
+}
+
+/// Where a river parts into threads: how deep the water is at a place in its bed (m, less than 0 on the banks between), and whether that is gravel.
+fn threads(place: [f64; 2], [aside, half, braid]: [f32; 3], [large, small]: [f32; 2]) -> (f32, bool) {
+    // (Each winds from one side to the other by a noise, so they part and meet again. A thread is where it is about 0.)
+    let mut deep = -0.32f32;
+    for (k, (long, wide)) in [(9.0, 0.17), (7.0, 0.12), (5.6, 0.085), (4.4, 0.06)].into_iter().enumerate() {
+        let long = long * 24.0f64;
+        // (By wide noises alone: with narrower ones it came round on itself, in rings.)
+        let winds = 2.3 * (0.88 * noise(place, long, 81 + k as u64) + 0.12 * noise(place, 0.4 * long, 91 + k as u64) - 0.5);
+        let from = (aside - winds * half).abs();
+        let wide = (wide * half + 0.9) * (1.0 + 0.7 * large);
+        // (As shallow as it is narrow: with steep sides they were ditches.)
+        deep = deep.max((0.16 + 0.085 * wide.min(13.0)) * (1.15 - 0.95 * from / wide - 0.2 * (from / wide) * (from / wide)));
+    }
+    let deep = deep.max(-0.24 - 0.10 * braid) + 0.30 * (noise(place, 19.0, 97) - 0.5) + 0.12 * large + 0.08 * small;
+    // (Its outermost banks go over into the shore.)
+    (deep, deep < 0.25)
 }
 
 fn side(level: u32) -> f64 {
@@ -183,64 +206,113 @@ impl Rivers {
         let [(i, f), (j, g)] = place.map(|v| ((v / h).floor() as i64, (v / h - (v / h).floor()) as f32));
         let weights = |f: f32| [0.5 * (1.0 - f) * (1.0 - f), 0.75 - (f - 0.5) * (f - 0.5), 0.5 * f * f];
         let (across, down) = (weights(f), weights(g));
-        // The cells round the place: how far off the water is, how high it stands, how wide it is and how rocky beside.
-        let (mut all, mut sum) = (0.0f32, [0.0f32; 4]);
+        // The cells round the place: how far off the water is, how high it stands, how wide it is, how rocky beside, whether that is the inside of a bend, and how far it is a lake.
+        let (mut all, mut sum) = (0.0f32, [0.0f32; 9]);
         for n in 0..9 {
             let Some(c) = self.cell([i - 1 + n % 3, j - 1 + n / 3]) else { continue };
             let weight = across[n as usize % 3] * down[n as usize / 3];
             all += weight;
-            let told = [c.off(), c.level, c.half, c.rocky];
+            let told = [c.off(), c.level, c.half, c.rocky, c.bend * (c.aside / (0.4 * c.half)).clamp(-1.0, 1.0), c.sea, c.braid, c.aside, c.falls];
             sum.iter_mut().zip(told).for_each(|(s, v)| *s += weight * v);
         }
         if all < 1e-3 {
             return out;
         }
-        let [far, level, half, rocky] = sum.map(|s| s / all);
+        let [far, level, half, rocky, inside, sea, braid, aside, falls] = sum.map(|s| s / all);
         // (A river narrower than the ring's cells is not in its ground: its water lies over it.)
         if 2.0 * half <= cell || far > BANK {
             return out;
         }
-        // How much the river has a say: nothing at the end of its cells.
-        let hold = (1.0 - ramp(0.5 * BANK, 0.92 * BANK, far)) * ramp(0.0, 0.3, all);
+        // How much the river has a say: nothing at the end of its cells, and where it has become a lake.
+        let hold = (1.0 - ramp(0.5 * BANK, 0.92 * BANK, far)) * ramp(0.0, 0.3, all) * (1.0 - ramp(0.6, 0.97, sea));
         // (Banks are no straight lines: the way to the water is taken a little longer here and shorter there.)
         let uneven = |wide: f64, kind| (noise(place, wide, kind) - 0.5) * (1.0 - ramp(0.25, 0.6, cell / wide as f32));
-        let (large, small, least) = (uneven(7.0, 11), uneven(2.3, 12), uneven(0.8, 13));
-        let off = far + (0.55 * large + 0.2 * small) * half.min(3.0) + rocky * (1.6 * large + 1.3 * small + 0.5 * least) * ramp(-0.3, 1.5, far);
+        let (broad, large, small, least) = (uneven(26.0, 14), uneven(7.0, 11), uneven(2.3, 12), uneven(0.8, 13));
+        // (No more than the water is drawn past its shore.)
+        let off = far + broad * (0.62 * half).min(9.0) + (0.55 * large + 0.2 * small) * half.min(3.0) + rocky * (1.6 * large + 1.3 * small + 0.5 * least) * ramp(-0.3, 1.5, far);
+        // In rapids stones stand in the bed, some of them out of the water. (In heaps, with clear water between.)
+        let stones = if rocky > 0.25 && off < 0.5 && cell < 1.0 {
+            let there = ramp(0.25, 0.7, rocky) * ramp(0.32, 0.6, 0.6 * noise(place, 9.0, 61) + 0.4 * noise(place, 21.0, 62));
+            let (block, stone) = (noise(place, 1.9, 63), noise(place, 0.85, 64));
+            there * ((deep(half) * 0.65 + 0.45) * ramp(0.60, 0.80, block + 0.12 * (stone - 0.5)) + 0.22 * ramp(0.55, 0.8, stone)) * (1.0 - ramp(0.3, 1.0, cell))
+        } else {
+            0.0
+        };
+        let mut floor = level - bed(off, half, inside, rocky) + stones;
+        // Banks of gravel between its threads, or marsh that the tide floods, where it nears the sea.
+        let mut left = None;
+        if braid > 0.05 && off < 0.0 {
+            let (deep, bank) = threads(place, [aside, half, braid], [large, small]);
+            floor = mix(floor, level - deep, ramp(0.05, 0.35, braid));
+            left = (bank && braid > 0.2).then_some(true);
+        }
+        let marsh = ramp(0.02, 0.12, sea) * (1.0 - ramp(0.5, 0.75, sea)) * (1.0 - ramp(0.05, 0.3, rocky)) * ramp(9.0, 16.0, half);
+        if marsh > 0.0 && off < 0.0 {
+            // (On the inside of its bends, and where the noise says, as far as half way out.)
+            let out = (-off / half) - 0.55 * ramp(-0.15, 0.5, inside + 1.3 * (noise(place, 190.0, 71) - 0.5)) + 0.12 * broad;
+            let there = marsh * (1.0 - ramp(-0.10, 0.02, out));
+            if there > 0.0 {
+                // Creeks part it into islands, that are as high as the tide.
+                let bent = [0, 1].map(|a| place[a] + 13.0 * (noise(place, 24.0, 72 + a as u64) - 0.5) as f64);
+                let creek = ((noise(bent, 27.0, 74) - 0.5).abs() * 27.0).min((noise(bent, 12.0, 75) - 0.5).abs() * 18.0 + 0.8);
+                let island = ramp(1.1, 2.3, creek + 1.5 * small) * (1.0 - ramp(-0.30, -0.12, out));
+                let mud = level + mix(0.05, -0.35, ramp(-0.2, 0.0, out)) - 0.5 * (1.0 - ramp(0.2, 1.1, creek));
+                floor = mix(floor, mix(mud, level + 0.42 + 0.12 * large, island), there);
+                left = if there > 0.5 { Some(island < 0.4) } else { left };
+            }
+        }
         let mut shaped = ground;
         // Where the ground is lower than the water, a bank holds it.
-        let bank = if off < 0.0 { level - bed(off, half) } else { level + (0.2 * off).min(0.25) };
+        let bank = if off < 0.0 { floor } else { level + (0.2 * off).min(0.25) };
         // (But none in the lake that it runs into.)
         let drowned = lake > ground;
         if !drowned {
             shaped = shaped.max(bank);
         }
+        // How steep the bank is: undercut on the outside of a bend, hardly one on the inside, and between them now this, now that.
+        let steep = (0.62 * noise(place, 47.0, 43) + 0.38 * noise(place, 17.0, 44) - 0.65 * inside + 1.2 * rocky).clamp(0.0, 1.0);
+        let steep = ramp(0.34, 0.66, steep);
         // Where it is higher, it is cut.
-        let rise = |off: f32| mix(0.12 * off + 0.03 * off * off, 1.4 * off * (1.0 + 0.08 * off), rocky);
+        let rise = |off: f32| {
+            let calm = mix(0.055 * off + 0.010 * off * off, 0.12 * off + 1.5 * (off - 0.6).max(0.0), steep);
+            mix(calm, off * mix(0.30, 1.25, ramp(0.35, 0.7, 0.6 * noise(place, 29.0, 45) + 0.4 * noise(place, 11.0, 46))) * (1.0 + 0.05 * off), rocky)
+        };
         let cut = shaped - level - rise((off - 1.3).max(0.0));
-        shaped = shaped.min(if off < 0.0 { level - bed(off, half) } else { level + rise(off) });
+        shaped = shaped.min(if off < 0.0 { floor } else { level + rise(off) });
         // (What is cut deep is cut into rock.)
-        let wall = ramp(0.0, 0.9, cut) * rocky;
+        let wall = ramp(0.5, 2.0, cut) * rocky;
         // (Calm rivers have grass down to the water, and a bare bank only where they cut into a slope. And rocks do not line a river evenly.)
         let lined = 0.5 * noise(place, 23.0, 41) + 0.5 * noise(place, 9.0, 42);
-        let bare = 0.9 * ramp(mix(1.6, 0.3, rocky), mix(3.5, 1.8, rocky), cut) * mix(ramp(0.35, 0.6, lined), 1.0, rocky);
-        out.rocky = bare.max(wall).max(rocky * (1.0 - ramp(mix(0.0, 4.5, lined), mix(2.0, 1.4 * BANK, lined), off))) * hold;
+        let bare = 0.9 * ramp(mix(1.6, 0.6, rocky), mix(3.5, 2.4, rocky), cut) * mix(ramp(0.35, 0.6, lined), 1.0, rocky);
+        out.rocky = bare.max(wall).max(rocky * (1.0 - ramp(mix(-1.5, 4.5, lined), mix(0.8, 10.0, lined), off))) * hold;
         // (On a wall no less than so much, or there is grass in the middle of it.)
         // (Between bare and grown there are few islands: they looked like the leaves of water lilies.)
         out.rocky = mix(ramp(0.2, 0.7, out.rocky), out.rocky, rocky);
         out.rock = out.rocky + (0.7 * large + 0.6 * small + 0.4 * least).max(mix(-1.0, -0.3, wall)) * ramp(0.1, 0.4, out.rocky) > 0.45;
-        // Where it runs slowly, a river leaves what it carries: bars of sand and gravel along its sides, bare when the water is low.
-        let calm = 1.0 - ramp(0.10, 0.40, rocky);
-        if calm > 0.0 && !drowned && (-1.6 * half..BANK).contains(&off) {
+        // (No grass on the stones in the water, nor where it falls or has undercut the bank.)
+        out.rock |= hold > 0.3 && (stones > 0.05 || rocky > 0.25 && off < 0.2 || falls > 0.15 && off < 3.5 || rocky > 0.35 && off < 0.4 + 1.6 * (lined + 0.6 * small));
+        // Where it runs slowly, a river leaves what it carries: bars of sand and gravel along its sides, bare when the water is low. The most inside its bends,
+        // and in the valleys of the mountains, where it carries more than it can.
+        let calm = 1.0 - ramp(0.35, 0.75, rocky);
+        let wide = (0.60 * half + 1.0 + 2.5 * rocky).min(15.0) * (1.0 + 0.6 * inside);
+        if let Some(bank) = left {
+            // (Not where the river ends: there the edges of its cells showed.)
+            (out.bar, out.rock) = (bank && hold > 0.5, false);
+        } else if calm > 0.0 && !drowned && (-1.6 * half..BANK).contains(&off) {
             // (Longer ones in wide rivers. The noises are of fixed widths, or a bar would change as the river gets wider.)
-            let long = 0.65 * noise(place, 83.0, 31) + 0.35 * noise(place, 31.0, 32) - 0.5;
-            let bar = calm * ramp(0.03, 0.15, long);
+            let long = 0.65 * noise(place, 83.0, 31) + 0.35 * noise(place, 31.0, 32) - 0.5 + 0.40 * inside + 0.25 * ramp(0.05, 0.35, rocky);
+            // (They thin out toward their ends.)
+            // (None in its mouth: there the lake makes the shore.)
+            let bar = calm * ramp(0.03, 0.15, long) * (1.0 - ramp(0.05, 0.35, sea));
+            let wide = wide * ramp(0.02, 0.34, long);
             if bar > 0.0 {
                 // From under the water up to a hand or two over it, and out over the bank.
-                let floor = level - bed(off.min(0.0), half);
+                let floor = level - bed(off.min(0.0), half, inside, rocky);
                 let top = floor + (level + 0.27 + 0.10 * large - floor) * ramp(-0.95, -0.15, off / half);
                 // (It goes down again behind: cut off at the water's edge, it ended in a step where the land is lower.)
                 shaped = mix(shaped, shaped.max(top - 0.3 * off.max(0.0)), bar);
-                out.bar = bar * hold * ramp((0.45 * half + 0.8).min(5.0), 0.0, off + 1.2 * small + 0.6 * least) > 0.4 && shaped < level + 0.9;
+                out.bar = bar * hold * ramp(wide, 0.0, off + 2.0 * large + 1.2 * small + 0.6 * least) > 0.4 && shaped < level + 0.9;
+                out.rock &= !out.bar;
             }
         }
         out.ground = mix(ground, shaped, hold);
@@ -248,19 +320,32 @@ impl Rivers {
         out
     }
 
-    /// How much a river has a say at a place, 0 to 1: `shape` mixes its banks into the land by as much.
-    pub fn say(&self, place: [f64; 2]) -> f32 {
+    /// How far from its shore a place is, and half the width of the river (m), if one is near.
+    pub fn off(&self, place: [f64; 2]) -> Option<(f32, f32)> {
         let h = side(self.level);
         let [(i, f), (j, g)] = place.map(|v| ((v / h).floor() as i64, (v / h - (v / h).floor()) as f32));
         let weights = |f: f32| [0.5 * (1.0 - f) * (1.0 - f), 0.75 - (f - 0.5) * (f - 0.5), 0.5 * f * f];
         let (across, down) = (weights(f), weights(g));
-        let (mut all, mut far) = (0.0f32, 0.0f32);
+        // (Where there are no cells it is further than they reach.)
+        let (mut off, mut half, mut all) = (0.0f32, 0.0f32, 0.0f32);
         for n in 0..9 {
-            let Some(c) = self.cell([i - 1 + n % 3, j - 1 + n / 3]) else { continue };
             let weight = across[n as usize % 3] * down[n as usize / 3];
-            (all, far) = (all + weight, far + weight * c.off());
+            match self.cell([i - 1 + n % 3, j - 1 + n / 3]) {
+                Some(c) => (off, half, all) = (off + weight * c.off(), half + weight * c.half, all + weight),
+                None => off += weight * (BANK + 1.9 * h as f32),
+            }
         }
-        if all < 1e-3 { 0.0 } else { (1.0 - ramp(0.5 * BANK, 0.92 * BANK, far / all)) * ramp(0.0, 0.3, all) }
+        (all > 0.0).then(|| (off, half / all))
+    }
+
+    /// Does the water of any come within `reach` m of a place?
+    pub fn comes_near(&self, place: [f64; 2], reach: f32) -> bool {
+        let h = side(self.level);
+        let range = |a: usize| ((place[a] - reach as f64) / h).floor() as i64..=((place[a] + reach as f64) / h).floor() as i64;
+        range(1).any(|j| range(0).any(|i| {
+            let far = ((i as f64 + 0.5) * h - place[0]).hypot((j as f64 + 0.5) * h - place[1]) as f32;
+            self.cell([i, j]).is_some_and(|c| c.off() + far < reach || far < reach && c.off() < 0.7 * h as f32)
+        }))
     }
 
     /// How the water runs at a place (m/s, east and north).
@@ -328,7 +413,7 @@ impl Rivers {
                 // They have the same say as in `shape`, so that the ground lies under the water everywhere.
                 let corner = |into: [f32; 2]| -> Corner {
                     let weights = into.map(|f| [0.5 * (1.0 - f) * (1.0 - f), 0.75 - (f - 0.5) * (f - 0.5), 0.5 * f * f]);
-                    let (mut count, mut sum, mut wet) = (0.0f32, [0.0f32; 10], 0.0f32);
+                    let (mut count, mut sum, mut wet) = (0.0f32, [0.0f32; 11], 0.0f32);
                     for q in 0..9 {
                         let by = [q % 3, q / 3];
                         let weight = weights[0][by[0]] * weights[1][by[1]];
@@ -358,10 +443,11 @@ impl Rivers {
                             falls.clamp(-8.0, 0.0),
                             lean.aside[0],
                             lean.aside[1],
+                            other.sea,
                         ];
                         sum.iter_mut().zip(told).for_each(|(s, v)| *s += weight * v);
                     }
-                    let [aside, time, level, half, speed, foam, falls, down, x, y] = sum.map(|s| s / count.max(1e-3));
+                    let [aside, time, level, half, speed, foam, falls, down, x, y, sea] = sum.map(|s| s / count.max(1e-3));
                     let p = atlas.place([0, 1].map(|a| (whole[a] as f64 + into[a] as f64) * side(self.level))) - origin;
                     let high = (atlas.level(level) as f64 - origin.y) as f32;
                     let long = x.hypot(y).max(1e-3);
@@ -371,7 +457,7 @@ impl Rivers {
                         p.x as f32, high, p.z as f32, (half + past) * 100.0,
                         -x / long, -y / long, time, speed * 100.0,
                         foam, falls, down,
-                        aside * 100.0, if finest { 1.0 } else { wet.min(1.0) },
+                        aside * 100.0, if finest { 1.0 } else { wet.min(1.0) }, sea,
                     ]
                 };
                 // (Where it falls, the water bends within a cell.)
@@ -433,7 +519,7 @@ mod tests {
                     assert!(bank.water.is_none() && bank.ground > level - 0.1, "{along}: {} by water at {level}", bank.ground);
                 }
                 // Out of its reach the ground is as it was.
-                assert_eq!(rivers.shape(at(along, 17.0), ground, f32::MIN, 0.01).ground, ground);
+                assert_eq!(rivers.shape(at(along, 4.5 + BANK as f64 + 6.0), ground, f32::MIN, 0.01).ground, ground);
             }
         }
     }
@@ -441,8 +527,9 @@ mod tests {
     #[test]
     fn the_ground_has_no_step() {
         let rivers = made();
-        for k in 0..3000 {
-            let aside = k as f64 * 0.01 - 15.0;
+        for k in 0..6000 {
+            // (Past where its cells end too.)
+            let aside = k as f64 * 0.01 - 30.0;
             let [a, b] = [aside, aside + 0.01].map(|aside| rivers.shape(at(12.3, aside), 53.0, f32::MIN, 0.01).ground);
             assert!((a - b).abs() < 0.08, "{a} and {b}, {aside} m aside");
         }

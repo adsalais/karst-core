@@ -44,8 +44,17 @@ pub struct Streams {
     pub origin: DVec3,
     /// Four corners for each piece of their surface.
     pub corners: Vec<Corner>,
+    /// Those of the finest cells, by squares of `PATCH`: those that are white somewhere, from which piece to which, and the middle of the square (x and z from `origin`, cm).
+    pub patches: Vec<([u32; 2], [f32; 2])>,
     pub sprays: Vec<Spray>,
 }
+
+/// Side of the squares that the nearest pieces are sorted by (cm): the graphics card cuts those near the eye finer, for waves (`vs_uneven`).
+pub const PATCH: f32 = 2048.0;
+/// From how white on water is cut (`foam` of the corners). Calm water stays flat: it costs nothing, and does not come up through a lake it runs into.
+pub const LIVELY: f32 = 0.05;
+/// How far off waves have a shape (cm).
+pub const UNEVEN: f32 = 4500.0;
 
 /// How far the spray of falls is looked for (m).
 const FURTHEST: f64 = 30_000.0;
@@ -195,6 +204,26 @@ fn pieces(atlas: &Atlas, middle: [i64; 2]) -> Vec<Piece> {
     out
 }
 
+/// Sorts pieces by the square they lie in, and tells which those are.
+fn patches(corners: &mut Vec<Corner>) -> Vec<([u32; 2], [f32; 2])> {
+    let square = |piece: &[Corner; 4]| [0, 2].map(|a| (0.5 * (piece[0][a] + piece[3][a]) / PATCH).floor() as i32);
+    let mut pieces: Vec<[Corner; 4]> = corners.as_chunks::<4>().0.to_vec();
+    pieces.sort_by_cached_key(square);
+    let mut out: Vec<([u32; 2], [f32; 2])> = Vec::new();
+    let mut last = None;
+    for (k, piece) in pieces.iter().enumerate() {
+        let of = square(piece);
+        if last != Some(of) {
+            out.push(([k as u32; 2], of.map(|v| (v as f32 + 0.5) * PATCH)));
+            last = Some(of);
+        }
+        out.last_mut().unwrap().0[1] = k as u32 + 1;
+    }
+    out.retain(|([start, end], _)| pieces[*start as usize..*end as usize].iter().flatten().any(|c| c[8] > LIVELY && c[7] > 0.5));
+    *corners = pieces.concat();
+    out
+}
+
 /// The rivers round a place.
 fn streams(atlas: &Atlas, eye: DVec3) -> Streams {
     let origin = eye.round();
@@ -212,9 +241,12 @@ fn streams(atlas: &Atlas, eye: DVec3) -> Streams {
             let shown = |at: [i64; 2]| !had.is_some_and(|[lo, hi]| (0..2).all(|a| (lo[a]..hi[a]).contains(&at[a])));
             rivers.mesh(atlas, origin, shown, &mut out.corners);
         }
+        if level == FINEST {
+            out.patches = patches(&mut out.corners);
+        }
         had = Some([first.map(|v| v / 2), first.map(|v| (v + side) / 2)]);
     }
-    atlas.still(eye, origin, &mut out.corners);
+    atlas.pools(eye, origin, &mut out.corners);
     for (at, fall) in atlas.falls(middle, FURTHEST) {
         if fall.height as f64 > 0.004 * (at[0] - middle[0]).hypot(at[1] - middle[1]) {
             let p = atlas.place(at) - origin;

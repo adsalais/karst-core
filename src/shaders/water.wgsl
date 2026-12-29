@@ -160,7 +160,25 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let base = globals.window[ring].xyz * i32(CHUNK * cell);
     let here = globals.eye_in_window[ring].xyz * cell + at;
     // (Of a river, river_seen.wgsl has drawn the waves.)
-    let flow = textureLoad(flow_map, px, 0);
+    var flow = textureLoad(flow_map, px, 0);
+    // (Toward its mouth a river becomes the lake: `lake` of it is, and what differs between the two is mixed by that.)
+    let told = flow_told(flow.w);
+    let lake = told.y;
+    // (How rough it runs is in the whole numbers of the third.)
+    var rough = 0.0;
+    if (flow.w > 0.0 && flow.z >= 0.0) {
+        rough = floor(flow.z * 0.5) / 7.0;
+        flow.z = clamp((flow.z - 14.0 * rough) / 0.98, 0.0, 1.0);
+        // Fast water breaks on what stands in it: foam round the stones, along rocky shores and over shoals.
+        // (Procedural Riverscapes, Peytavie and others, 2019: foam gathers at obstacles.)
+        let deep = path * max(-rd.y, 0.05);
+        let near = 1.0 - smoothstep(2500.0, 9000.0, t);
+        if (rough > 0.12 && near > 0.0) {
+            let torn = 0.65 * vnoise3(base, here + vec3<f32>(0.0, 60.0 * globals.clock.x, 0.0), vec3<i32>(37, 60, 37)) + 0.35 * vnoise3(base, here + vec3<f32>(0.0, 80.0 * globals.clock.x, 0.0), vec3<i32>(13, 40, 13));
+            let reach = 4.0 + 11.0 * rough;
+            flow.z = max(flow.z, 0.75 * near * smoothstep(0.10, 0.45, rough) * smoothstep(0.0, 0.35, 1.0 - deep / reach + 1.1 * (torn - 0.62)));
+        }
+    }
     var n: vec3<f32>;
     let still = flow.z < 0.0;
     if (still) {
@@ -168,8 +186,13 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         n = normalize(water_faces(base, here, t, rd) + vec3<f32>(0.0, 3.0, 0.0));
     } else if (flow.w > 0.0) {
         // (Far off it lies on ground without a bed: as if it had one.)
-        path = max(path, 120.0 * smoothstep(8000.0, 40000.0, t));
-        n = normalize(vec3<f32>(-flow.x, 1.0, -flow.y));
+        path = max(path, 120.0 * smoothstep(8000.0, 40000.0, t) * (1.0 - lake));
+        n = vec3<f32>(-flow.x, 1.0, -flow.y);
+        if (lake > 0.0) {
+            let open = water_faces(base, here, t, rd);
+            n += lake * vec3<f32>(open.x / open.y, 0.0, open.z / open.y);
+        }
+        n = normalize(n);
     } else {
         n = water_faces(base, here, t, rd);
     }
@@ -181,20 +204,22 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // (Pools are brown with peat and what rots in them.)
     let murk = select(mix(water_colour(base, here), MUD_COLOUR, smoothstep(0.05, 0.75, mud)), vec3<f32>(0.030, 0.022, 0.011), still) * (sun * max(globals.sun.y, 0.0) * 0.5 * sunny + overhead * 0.8);
     var through = exp(-path * takes_at(base, here, mud, flow));
+    flow.w = told.x;
+    let runs = flow.w * (1.0 - lake);
     if (flow.w > 0.0) {
         through = mix(vec3<f32>(1.0), through, flow.w);
     }
     // (Wet, and stirred.)
-    let under = unshown(textureLoad(behind, px, 0).rgb) / exposure() * mix(vec3<f32>(1.0), vec3<f32>(0.62, 0.61, 0.58), flow.w * smoothstep(0.0, 25.0, path)) + murk * (1.0 - through);
+    let under = unshown(textureLoad(behind, px, 0).rgb) / exposure() * mix(vec3<f32>(1.0), vec3<f32>(0.62, 0.61, 0.58), runs * smoothstep(0.0, 25.0, path)) + murk * (1.0 - through);
     // What it mirrors. (A ripple may not send the ray down into the water.)
     var dir = reflect(rd, n);
     dir = normalize(vec3<f32>(dir.x, max(dir.y, 0.004), dir.z));
     let low = pow(1.0 - max(dot(n, -rd), 0.0), 5.0);
     // (What falls is torn, and no mirror.)
-    var mirrors = (0.02 + 0.98 * low) * select(1.0, smoothstep(0.55, 0.9, n.y), flow.w > 0.0);
+    var mirrors = (0.02 + 0.98 * low) * select(1.0, smoothstep(0.55, 0.9, n.y), flow.w > 0.0 && lake < 0.5);
     if (flow.w > 0.0) {
         // (Running water has all slopes in a pixel far off, and some of them mirror the sky: as black lines, rivers looked like roads.)
-        mirrors = max(mirrors, 0.33 * smoothstep(8000.0, 60000.0, t));
+        mirrors = max(mirrors, 0.33 * smoothstep(8000.0, 60000.0, t) * (1.0 - lake));
     }
     var ray: Hit;
     ray.t = -1.0;

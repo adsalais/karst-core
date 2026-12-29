@@ -59,9 +59,6 @@ const POINTS: usize = BANDS + BLOCKS.len() + PILLARS.len() + COLUMNS.len() + 4;
 /// How wide the cells are that ice parts frozen ground into, and those of a crust of salt (m).
 const WEDGES: f64 = 19.0;
 const SALT: f64 = 8.5;
-/// How far under the land around the water of wet land stands (m), and how much deeper its pools and creeks go.
-pub const DAMP: f32 = 0.35;
-const POOLS: f32 = 0.8;
 /// How far apart termites build at the least (m), and crevasses open.
 const HILLS: f64 = 34.0;
 const SPLITS: f64 = 44.0;
@@ -112,9 +109,9 @@ way! {
     /// Low dunes.
     waves,
     // What only the biome tells (`habit`):
-    /// Pools of still water, in groups.
+    /// Pools of still water, in groups (pools.rs).
     ponds,
-    /// Channels that wind through wet land and join.
+    /// Winding water of wet land (pools.rs).
     creeks,
     /// Old beds that a river left on its plain.
     scars,
@@ -132,12 +129,10 @@ way! {
     crust,
     /// Ridges and heaps of broken lava.
     heaps,
-    /// How much a river nearby has the say, that leaves no pools beside it.
-    drained,
 }
 
 impl Way {
-    /// Does water stand in it, where it is level?
+    /// Does water stand on it, where it is level? (pools.rs)
     pub fn holds_water(&self) -> bool {
         self.ponds + self.creeks + self.scars > 0.0
     }
@@ -175,44 +170,15 @@ const BEDS: [(f64, f32); 2] = [(420.0, 11.0), (260.0, 6.0)];
 /// How far a place is from the nearest old bed of a kind (m).
 fn old_bed(seed: u64, place: [f64; 2], k: usize) -> f32 {
     let bent = [0, 1].map(|a| place[a] + 60.0 * smooth(seed ^ 0xDA ^ (a as u64) << 40, place, 95.0) as f64);
-    smooth(seed ^ [0xDB, 0xDC][k], bent, BEDS[k].0).abs() * BEDS[k].0 as f32
+    // (Two noises whose cells lie aslant to each other: along those of one alone, a bed ran straight and turned square corners.)
+    let turned = |cos: f64, sin: f64| [cos * bent[0] - sin * bent[1], sin * bent[0] + cos * bent[1]];
+    let of = |key: u64, at| smooth(seed ^ [0xDB, 0xDC][k] ^ key << 32, at, BEDS[k].0);
+    (0.6 * of(0, turned(0.921, 0.390)) + 0.6 * of(1, turned(0.415, -0.910))).abs() * BEDS[k].0 as f32
 }
 
 /// Is land that rises by `lies` for each metre level enough for water to stand on it? 0 to 1.
 fn level_enough(lies: f32) -> f32 {
     1.0 - ramp((lies - 0.018) / 0.035)
-}
-
-/// How deep the pools and creeks of wet land are at a place (m under the land around), where that rises by `lies` for each metre.
-/// Water stands in what is deeper than `DAMP`.
-pub fn pools(seed: u64, place: [f64; 2], way: &Way, lies: f32) -> f32 {
-    let level = level_enough(lies);
-    if way.ponds + way.creeks + way.scars <= 0.0 || level <= 0.0 {
-        return 0.0;
-    }
-    let mut deep = 0.0f32;
-    if way.ponds > 0.0 {
-        // (Many here and none there: a country evenly full of pools looked like a sieve.)
-        let some = 0.55 * smooth(seed ^ 0xD0, place, 330.0) + 0.68 * smooth(seed ^ 0xD1, place, 41.0) + 0.30 * smooth(seed ^ 0xD2, place, 14.0) + 0.06 * smooth(seed ^ 0xD3, place, 4.0);
-        deep = ramp((some - 0.30 + 0.16 * way.ponds) / 0.05);
-    }
-    if way.creeks > 0.0 {
-        let bent = [0, 1].map(|a| place[a] + 30.0 * smooth(seed ^ 0xD4 ^ (a as u64) << 40, place, 52.0) as f64 + 7.0 * smooth(seed ^ 0xD5 ^ (a as u64) << 40, place, 15.0) as f64);
-        for (key, wide, half) in [(0xD6, 210.0, 6.5), (0xD7, 83.0, 2.6)] {
-            // (Along the line where a noise is 0. Its slope is about one in `wide`: so far off is so much of it.)
-            let off = smooth(seed ^ key, bent, wide).abs() * wide as f32;
-            let there = ramp(0.2 + way.creeks + 1.6 * smooth(seed ^ key ^ 0x100, place, 2.4 * wide));
-            deep = deep.max(ramp((half * there - off) / (0.45 * half) + 0.3));
-        }
-    }
-    if way.scars > 0.0 {
-        // (Some old beds of a river still hold water.)
-        for (k, off) in [0, 1].map(|k| (k, old_bed(seed, place, k))) {
-            let half = BEDS[k].1;
-            deep = deep.max(way.scars * ramp(-0.35 + 3.4 * smooth(seed ^ 0xDD ^ (k as u64) << 40, place, 190.0)) * ramp((half - off) / (0.4 * half) + 0.2));
-        }
-    }
-    deep * level * (1.0 - way.drained) * (DAMP + POOLS)
 }
 
 /// The way of each rock, by its number in the store (`rock.rs` of world-builder), in a climate.
@@ -294,7 +260,7 @@ pub fn way(rock: i32, climate: Climate) -> Way {
     way
 }
 
-fn luck(seed: u64, i: i64, j: i64) -> [f32; 3] {
+pub(super) fn luck(seed: u64, i: i64, j: i64) -> [f32; 3] {
     let mut v = seed ^ (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (j as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F).rotate_left(31);
     v = (v ^ (v >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     v = (v ^ (v >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
@@ -660,8 +626,6 @@ impl Near {
         let mut up = 0.0;
         let soil = 1.0 - bare;
         let level = 1.0 - ramp((lies - 0.05) / 0.1);
-        let deep = pools(seed, place, &way, lies) * soil * shown(11.0);
-        up -= deep;
         if way.scars > 0.0 && level > 0.0 {
             // A river that moved over its plain left its old beds, half filled, a low bank along each.
             for (k, (wide, half)) in BEDS.into_iter().enumerate() {
@@ -676,7 +640,7 @@ impl Near {
             let much = way.humps * soil * (1.0 - ramp((lies - 0.35) / 0.3)) * shown(2.6) * (0.25 + 0.75 * ramp(0.5 + 2.4 * smooth(seed ^ 0xE0, place, 47.0)));
             if much > 0.0 {
                 let bump = smooth(seed ^ 0xE1, place, 2.7) + 0.55 * smooth(seed ^ 0xE2, place, 1.25);
-                up += much * 0.42 * (ramp((bump + 0.12) / 0.42) - 0.3) * (1.0 - (deep / DAMP).min(1.0) * 0.6);
+                up += much * 0.42 * (ramp((bump + 0.12) / 0.42) - 0.3) ;
             }
         }
         if way.wedges > 0.0 {
@@ -865,7 +829,7 @@ pub fn patch(seed: u64, place: [f64; 2]) -> f32 {
 pub const ASTRAY: f64 = 260.0;
 
 /// A smooth noise with bumps `wide` m wide, mostly within 0.5 of 0.
-fn smooth(seed: u64, [east, north]: [f64; 2], wide: f64) -> f32 {
+pub(super) fn smooth(seed: u64, [east, north]: [f64; 2], wide: f64) -> f32 {
     let (x, y) = (east / wide, north / wide);
     let (i, j) = (x.floor(), y.floor());
     let (u, v) = (ramp((x - i) as f32), ramp((y - j) as f32));
@@ -920,25 +884,6 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{bad:#?}");
-    }
-
-    /// Land about a pool is higher than its water (`Atlas::still`), and its bed lower: all but one place in 200, where ditches and hollows meet.
-    #[test]
-    fn pools_hold_their_water() {
-        for biome in ["moor and peat bog", "swamp", "wetland", "flooded grassland", "mangrove", "tundra", "taiga", "fertile valley"] {
-            for rock in [3, 5, 16, 23] {
-                let way = way(rock, Climate::Mild).and(&habit(biome), 1.0);
-                let (mut wet, mut wrong) = (0, 0);
-                for k in 0..20_000 {
-                    let place = [31_000.0 + 4.7 * (k % 200) as f64, 52_000.0 + 4.7 * (k / 200) as f64];
-                    let deep = pools(5, place, &way, 0.005);
-                    let up = Near::new(5, [0; 2]).at(place, [0.004, 0.003], 0.0, 900.0, way, 0.08);
-                    wet += (deep > DAMP) as i32;
-                    wrong += (deep < 0.1 * DAMP && up < -DAMP || deep > 0.95 * (DAMP + POOLS) && up > -DAMP) as i32;
-                }
-                assert!((300..12_000).contains(&wet) && wrong < 100, "{biome} on rock {rock}: {wet} places are wet, {wrong} wrongly so or dry");
-            }
-        }
     }
 
     #[test]

@@ -55,7 +55,10 @@ const FACING: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// How far the water's surface is that a pixel sees (cm), 0: none (water_seen.wgsl).
 const WATER: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
-/// Of a river's surface: how it leans (x, z), how white it is, and how much of it there is, 0: it is none (river_seen.wgsl).
+/// Into how many cells each way a piece of a river near the eye is cut (`vs_uneven`): of 32 cm.
+const GRID: u32 = 8;
+const GRID_INDICES: u32 = 6 * GRID * GRID;
+/// Of a river's surface: how it leans (x, z), how white it is, and how much of it there is, 0: it is none (river_seen.wgsl, `flow_told`).
 const FLOW: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The picture as the frames so far have made it (taa.wgsl): finer than
 /// the screen's 256 levels, or a blend of a few thousandths a frame would
@@ -184,6 +187,8 @@ pub struct Renderer {
     /// The rivers' segments and the falls' spray, and the `Streams` they are of.
     river_pieces: [wgpu::Buffer; 2],
     river_indices: wgpu::Buffer,
+    /// The triangles of the grid that is laid over a piece of a river near the eye.
+    river_grid: wgpu::Buffer,
     rivers_of: Option<Arc<crate::world::water::Streams>>,
     /// The frame's draws of chunks, as indirect draws (`render`).
     chunk_draws: wgpu::Buffer,
@@ -260,8 +265,8 @@ impl Renderer {
                     ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE, ..storage(1) },
-                wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE, ..storage(2) },
+                wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE, ..storage(1) },
+                wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE, ..storage(2) },
                 wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE, ..storage(3) },
             ],
         });
@@ -307,23 +312,26 @@ impl Renderer {
         let loose_instances = buffer(&device, "pieces on their way down", (BODIES * size_of::<Instance>()) as u64, wgpu::BufferUsages::VERTEX);
         let chunk_draws = buffer(&device, "chunk draws", 20, wgpu::BufferUsages::INDIRECT);
         let water_pieces = buffer(&device, "water", 20, wgpu::BufferUsages::VERTEX);
-        let river_pieces = [52, 24].map(|size| buffer(&device, "rivers", size, wgpu::BufferUsages::VERTEX));
+        let river_pieces = [56, 24].map(|size| buffer(&device, "rivers", size, wgpu::BufferUsages::VERTEX));
         let river_indices = buffer(&device, "river pieces", 4, wgpu::BufferUsages::INDEX);
+        let grid_of: Vec<u16> = (0..GRID * GRID).flat_map(|k| [0, 1, GRID + 1, GRID + 1, 1, GRID + 2].map(|c| (k / GRID * (GRID + 1) + k % GRID + c) as u16)).collect();
+        let river_grid = buffer(&device, "river grid", 2 * GRID_INDICES as u64, wgpu::BufferUsages::INDEX);
+        queue.write_buffer(&river_grid, 0, bytemuck::cast_slice(&grid_of));
         let late_draws = buffer(&device, "chunk draws, late", 20, wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::STORAGE);
         let late_boxes = buffer(&device, "chunks' boxes, late", 32, wgpu::BufferUsages::STORAGE);
         let hud = buffer(&device, "hud", size_of::<Hud>() as u64, wgpu::BufferUsages::UNIFORM);
         let taa_told = buffer(&device, "taa", size_of::<Taa>() as u64, wgpu::BufferUsages::UNIFORM);
         let targets = Targets::new(&device, &pipelines, &maps, &hud, &taa_told, width, height, SHADOWS[SHADOWS_AT_FIRST].1);
         let timer = device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| Timer {
-            set: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("pass timers"), ty: wgpu::QueryType::Timestamp, count: 8 }),
-            resolve: buffer(&device, "timer resolve", 64, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
-            read: buffer(&device, "timer read", 64, wgpu::BufferUsages::MAP_READ),
+            set: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("pass timers"), ty: wgpu::QueryType::Timestamp, count: 10 }),
+            resolve: buffer(&device, "timer resolve", 80, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
+            read: buffer(&device, "timer read", 80, wgpu::BufferUsages::MAP_READ),
             state: Arc::new(AtomicU8::new(0)),
             ns_per_tick: queue.get_timestamp_period(),
-            ms: [0.0; 4],
+            ms: [0.0; 5],
         });
         let reduce = crate::gpu::occlusion::DepthReduce::new(&device, &pipelines.occlusion, &targets.place, width, height);
-        Renderer { mesher, device, queue, target, pipelines, maps, lumber_instances, far_bind: None, globals, layout, bind, hud, instead: None, taa_told, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, water_pieces, river_pieces, river_indices, rivers_of: None, chunk_draws, late_draws, late_boxes, lacks, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, movers, moved_over: Vec::new(), frames_before: None, width, height }
+        Renderer { mesher, device, queue, target, pipelines, maps, lumber_instances, far_bind: None, globals, layout, bind, hud, instead: None, taa_told, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, water_pieces, river_pieces, river_indices, river_grid, rivers_of: None, chunk_draws, late_draws, late_boxes, lacks, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, movers, moved_over: Vec::new(), frames_before: None, width, height }
     }
 
     /// The window has changed size.

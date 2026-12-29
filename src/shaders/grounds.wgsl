@@ -101,6 +101,85 @@ fn lying_ground(layer: i32, base: vec3<i32>, local: vec3<f32>, foot: Foot, tile:
     return Shown(vec3<f32>(read.x, 0.0, read.y), read.z, read.w);
 }
 
+// ------------------------------------------------------- relief up close ---
+//
+// The pictures know how high they are, and near the eye that is seen: a pixel does not show the place where its line of sight comes to the
+// flat face, but the one where that meets the picture's relief under it. So stones stand before each other and cracks have depth.
+// And from there the way to the sun is looked along: stones throw shadows on their neighbours, that turn with the sun.
+
+// Which relief is followed: a picture, how wide it is (cm), how deep (cm, from its highest to its lowest), and the plane it lies on (the axis it is seen along).
+struct Relief {
+    layer: i32,
+    tile: i32,
+    deep: f32,
+    axis: i32,
+}
+
+// How deep each picture is for its width: `deep` in grounds.rs.
+const DEEP: array<f32, 17> = array<f32, 17>(0.035, 0.095, 0.09, 0.05, 0.045, 0.07, 0.11, 0.075, 0.028, 0.03, 0.022, 0.055, 0.075, 0.07, 0.03, 0.012, 0.018);
+const INTO: i32 = 14;
+const TO_SUN: i32 = 10;
+
+// How far under its highest the relief is (cm), `by` cm from a place. `lod`: how coarse the picture is read.
+fn relief_under(r: Relief, base: vec3<i32>, local: vec3<f32>, up: vec2<f32>, by: vec3<f32>, lod: f32) -> f32 {
+    let p = local + by;
+    var at = base.xz;
+    var part = p.xz;
+    if (r.axis != 1) {
+        at = vec2<i32>(select(base.x, base.z, r.axis == 0), base.y + i32(up.x));
+        part = vec2<f32>(select(p.x, p.z, r.axis == 0), p.y + up.y);
+        if (r.layer == G_LEAVES) {
+            at = at.yx;
+            part = part.yx;
+        }
+    }
+    let size = f32(r.tile);
+    let high = textureSampleLevel(ground_set, ground_sampler, (vec2<f32>(vec2<i32>(pmod(at.x, r.tile), pmod(at.y, r.tile))) + part) / size, r.layer, lod).z;
+    return (1.0 - high) * r.deep;
+}
+
+// From a place on a face to the one that is seen there (xyz, cm), and how much of the sun comes to that (w). `rd`: from the eye.
+fn relief_seen(r: Relief, base: vec3<i32>, local: vec3<f32>, up: vec2<f32>, n: vec3<f32>, rd: vec3<f32>, pixel: f32) -> vec4<f32> {
+    let lod = max(log2(pixel * 1024.0 / f32(r.tile)), 0.0);
+    let slant = max(-dot(rd, n), 0.16);
+    // (Along the face, and into it.)
+    let flat = rd + n * dot(-rd, n);
+    let long = r.deep / slant;
+    var before = 0.0;
+    var over = relief_under(r, base, local, up, vec3<f32>(0.0), lod);
+    var t = 0.0;
+    for (var k = 1; k <= INTO; k++) {
+        t = f32(k) / f32(INTO);
+        let now = relief_under(r, base, local, up, flat * long * t, lod) - t * r.deep;
+        if (now <= 0.0) {
+            // (Between the last two, as if the relief were straight there.)
+            t = mix(before, t, over / max(over - now, 1e-4));
+            break;
+        }
+        over = now;
+        before = t;
+    }
+    let by = flat * long * t;
+    let down = relief_under(r, base, local, up, by, lod);
+    var lit = 1.0;
+    let rises = dot(globals.sun.xyz, n);
+    if (rises > 0.02 && down > 0.03 * r.deep) {
+        let along = globals.sun.xyz - n * rises;
+        let far = min(down / rises, 3.0 * r.deep);
+        var hidden = 0.0;
+        for (var k = 1; k <= TO_SUN; k++) {
+            // (Closer together near the place: small stones throw short shadows.)
+            let s = f32(k) / f32(TO_SUN);
+            let go = far * s * (0.4 + 0.6 * s);
+            let there = down - relief_under(r, base, local, up, by + along * go, lod) - go * rises;
+            // (Softer the further off what throws it is.)
+            hidden = max(hidden, there / (0.035 * r.deep + 0.10 * go));
+        }
+        lit = 1.0 - clamp(hidden, 0.0, 1.0);
+    }
+    return vec4<f32>(by, lit);
+}
+
 // ---------------------------------------------------------- the rock ---
 
 // How far a pile of rock is from level at a place (cm): `lies` in strata.rs. x: of the piles that are level, y: what folds add.
@@ -335,6 +414,8 @@ struct GroundLook {
     colour: vec3<f32>,
     normal: vec3<f32>,
     material: u32,
+    // How much of the sun its own relief lets through.
+    sun: f32,
 }
 
 // What is laid over one another at a place, the higher the more it is seen.
@@ -370,7 +451,8 @@ fn spread_noise(base: vec3<i32>, local: vec3<f32>, period: i32, seed: u32, pixel
 
 // `there`: what the maps tell (`ground_told`): bare rock, fallen stones, how hollow (0.5: neither), and the shore.
 // `under`: 0 dry land, 1 the bed of a lake or the sea, 2 of a river, 3 a bar that a river left, 4 the bed of a pool. `whole`: it is rock and nothing else (a stone, or what a hole laid bare).
-fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far: f32, there: vec4<f32>, rock_in: f32, under: i32, whole: bool) -> GroundLook {
+fn ground_look(base: vec3<i32>, on_face: vec3<f32>, n: vec3<f32>, foot: Foot, rd: vec3<f32>, far: f32, there: vec4<f32>, rock_in: f32, under: i32, whole: bool) -> GroundLook {
+    var local = on_face;
     // (A pool in wet land has the soil of the land for its bed, black and soaked.)
     let pool = under == 4;
     let bed = select(under, 0, pool);
@@ -402,6 +484,62 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
         fallen = smoothstep(0.28, 0.62, there.y + 0.35 * blot + 0.25 * spot) * mix(1.0, 0.72, rock_skin.w);
     }
     let rock = select(select(rock_in * (1.0 - 0.9 * fallen), 0.0, bed == 3), 1.0, whole);
+    // Near, the relief of what there is most of.
+    var sun = 1.0;
+    if (pixel < 1.6) {
+        var r = Relief(-1, 190, 0.0, 1);
+        var up = vec2<f32>(0.0);
+        if (rock > 0.5) {
+            let sort = sort_of(rock_kind);
+            var on = pow(abs(n), vec3<f32>(5.0));
+            on /= on.x + on.y + on.z;
+            let most = max(on.x, max(on.y, on.z));
+            r.axis = select(select(2, 0, on.x == most), 1, on.y == most);
+            r.layer = select(sort.side, sort.top, r.axis == 1);
+            r.tile = sort.tile;
+            // (Where it is read on two planes it has neither's relief.)
+            r.deep = smoothstep(0.50, 0.85, most) * sort.rough * smoothstep(0.5, 0.7, rock);
+            if (r.layer == G_BEDDED || r.layer == G_LEAVES) {
+                let beds = lie.x + COLUMN_FOLDED[sort.column] * lie.y;
+                up = vec2<f32>(floor(beds) - WATER, beds - floor(beds));
+            }
+        } else if (n.y > 0.5) {
+            r.deep = smoothstep(0.5, 0.7, n.y) * smoothstep(0.5, 0.3, rock);
+            if (fallen > 0.5) {
+                r.layer = G_SCREE;
+                r.tile = 260;
+                r.deep *= smoothstep(0.5, 0.7, fallen);
+            } else if (bed >= 2) {
+                r.layer = G_PEBBLES;
+            } else if (bed == 0) {
+                let c = covers_at(place);
+                // (Grass bends out of the way of no line of sight: what grows has less of it.)
+                let grown = max(max(c.a.x, c.a.y), max(c.a.z, c.a.w));
+                if (c.b.y > max(grown, max(c.b.x, c.b.z))) {
+                    r.layer = G_GRAVEL;
+                    r.tile = 210;
+                } else if (c.b.x + c.mud > max(grown, c.b.z)) {
+                    r.layer = select(G_SOIL, G_MUD, c.mud > c.b.x);
+                    r.tile = select(230, 420, c.mud > c.b.x);
+                } else if (grown > max(c.b.z, c.b.w)) {
+                    r.layer = select(select(select(G_LITTER, G_HEATH, c.a.z == grown), G_TUSSOCK, c.a.y == grown), G_TURF, c.a.x == grown);
+                    r.tile = select(select(select(140, 210, c.a.z == grown), 330, c.a.y == grown), 150, c.a.x == grown);
+                    r.deep *= 0.6;
+                }
+            }
+        }
+        if (r.layer >= 0) {
+            var deeps = DEEP;
+            r.deep *= deeps[r.layer] * f32(r.tile);
+            // (It goes as the pixels get as wide as a part of it.)
+            r.deep *= 1.0 - smoothstep(0.05, 0.16, pixel / max(r.deep, 0.01));
+            if (r.deep > 0.15) {
+                let seen = relief_seen(r, base, local, up, n, rd, pixel);
+                local += seen.xyz;
+                sun = seen.w;
+            }
+        }
+    }
     if (rock > 0.004) {
         let made = rock_ground(base, local, n, foot, lie, pixel);
         var colour = made.colour * stain;
@@ -476,8 +614,9 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
             let rolled = smoothstep(0.03, 0.11, spread_noise(base, local, 520000, 85u, pixel) + 0.12 * field + 0.08 * blot) * smoothstep(0.05, 0.5, there.w);
             pebbles = 1.6 * b.z * rolled;
             b.z *= 1.0 - 0.97 * rolled;
-            // By water: mud, stones and no heath.
+            // By water: mud, stones and no heath, and grass where the land beyond is bare.
             b.x += 0.35 * there.w;
+            a.x += 0.9 * there.w * smoothstep(0.02, 0.2, c.a.x + c.a.y + c.a.z) * clamp(0.7 + 1.2 * blot, 0.0, 1.0);
         }
         if (pool) {
             earth *= 0.45;
@@ -489,7 +628,8 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
         pebbles *= sum;
         let least = 0.012;
         // (Grass goes from its lush colour to its dry one in fields, patches and tufts.)
-        let parched = clamp(0.40 + 0.75 * broad - 0.5 * hollow - 0.9 * field - 0.6 * blot - 0.4 * spot + 0.9 * mottle, 0.0, 1.0);
+        // (By rivers and lakes it is green when all else is dry.)
+        let parched = clamp(0.40 - 0.75 * there.w + 0.75 * broad - 0.5 * hollow - 0.9 * field - 0.6 * blot - 0.4 * spot + 0.9 * mottle, 0.0, 1.0);
         let bloom = flowers(c.bloom, base, local, foot, blot, spot, field, f32(bed == 0 && !pool));
         if (a.x > least) {
             let g = lying_ground(G_TURF, base, local, foot, 150, 1300);
@@ -551,7 +691,7 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
         }
     }
     let lean = pile.lean / pile.all;
-    return GroundLook(max(pile.colour / pile.all, vec3<f32>(0.004)), normalize(n - (lean - n * dot(lean, n))), material);
+    return GroundLook(max(pile.colour / pile.all, vec3<f32>(0.004)), normalize(n - (lean - n * dot(lean, n))), material, sun);
 }
 
 // The flowers at a place: their colour, and whether there is one. In drifts of many, and none for a while.

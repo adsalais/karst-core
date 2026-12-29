@@ -10,6 +10,7 @@ pub mod edits;
 pub mod ground;
 pub mod land;
 pub mod octree;
+pub mod pools;
 pub mod rings;
 pub mod rivers;
 pub mod rocks;

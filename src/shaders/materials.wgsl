@@ -1096,14 +1096,22 @@ fn water_takes(mud: f32) -> vec3<f32> {
 // What the brown water of pools takes away.
 const PEATY = vec3<f32>(0.013, 0.021, 0.040);
 
+// How much of a river there is in a pixel, and how far it is already the lake that it runs into, both from 0 to 1, by the last number of what river_seen.wgsl says.
+fn flow_told(w: f32) -> vec2<f32> {
+    let whole = floor(w * 0.5);
+    let there = w - 2.0 * whole;
+    return vec2<f32>(select(there, 1.0, there > 0.92), whole / 62.0);
+}
+
 // The same at a place, `flow` being what river_seen.wgsl says of it: a lake that brine has made pink takes the green and the blue away, or the red it lets through would be gone within a metre.
 fn takes_at(base: vec3<i32>, local: vec3<f32>, mud: f32, flow: vec4<f32>) -> vec3<f32> {
     // (Rivers and pools have not the colour of the lake nearby.)
-    if (flow.w > 0.0) {
-        return select(water_takes(mud), PEATY, flow.z < 0.0);
+    if (flow.w > 0.0 && flow.z < 0.0) {
+        return PEATY;
     }
     let own = water_colour(base, local);
-    return mix(water_takes(mud), vec3<f32>(0.0025, 0.0190, 0.0110), smoothstep(1.05, 1.5, own.r / max(own.b, 1e-4)));
+    let lakes = select(1.0, flow_told(flow.w).y, flow.w > 0.0);
+    return mix(water_takes(mud), vec3<f32>(0.0025, 0.0190, 0.0110), lakes * smoothstep(1.05, 1.5, own.r / max(own.b, 1e-4)));
 }
 
 // The crowns' lumps (`far_wood`): a smooth noise over the ground, 0 to

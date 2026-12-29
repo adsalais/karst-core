@@ -71,13 +71,35 @@ impl<'a> Writing<'a> {
             }
             for y in lo.y as usize..=hi.y as usize {
                 for z in lo.z as usize..=hi.z as usize {
+                    // (Only what is within a cell of a stone's surface is worked out: of what is further, how far it is tells that the next few points of the row are as clear
+                    // of it, or as deep in it. With every point of a block's box worked out, a torrent among blocks took 13 s to load.)
+                    let (mut clear, mut deep) = (0, 0);
                     for x in lo.x as usize..=hi.x as usize {
+                        if x < clear {
+                            continue;
+                        }
                         // (A point a cell or more under the ground is in it, stone or not.)
                         let ground = from_ground(&column.ground[x + POINTS * z], y);
                         if ground <= -s {
                             continue;
                         }
-                        let d = b.distance(origin + Vec3::new(x as f32, y as f32, z as f32) * s);
+                        if x < deep {
+                            lattice[at(x, y, z)] = -(UNIT as i16);
+                            made[at(x, y, z)] = (b.material, 0);
+                            continue;
+                        }
+                        let p = origin + Vec3::new(x as f32, y as f32, z as f32) * s;
+                        let d = if let terrain::Shape::Stone(stone) = &b.shape {
+                            let (d, sure) = stone.told(p - b.centre);
+                            if d >= s {
+                                clear = x + (sure / s).max(1.0) as usize;
+                                continue;
+                            }
+                            deep = x + 1 + sure.min(-d - s).max(0.0).div_euclid(s) as usize;
+                            d
+                        } else {
+                            b.distance(p)
+                        };
                         if d < ground && kept(d) <= lattice[at(x, y, z)] {
                             lattice[at(x, y, z)] = kept(d);
                             made[at(x, y, z)] = (b.material, 0);
