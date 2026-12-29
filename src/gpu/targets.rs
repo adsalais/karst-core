@@ -279,7 +279,7 @@ fn strata(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
 
 /// What covers each biome (covers.rs), a row for each.
 fn covers(device: &wgpu::Device, queue: &wgpu::Queue, atlas: Option<&crate::world::atlas::Atlas>) -> wgpu::TextureView {
-    use crate::world::covers::{of, row};
-    let rows: Vec<[[f32; 4]; 6]> = atlas.map_or(vec![row(&of("steppe"))], |atlas| atlas.about.biomes.iter().map(|biome| row(&of(&biome.name))).collect());
-    pictures(device, queue, "covers", wgpu::TextureFormat::Rgba32Float, 16, [6, rows.len() as u32], &[vec![bytemuck::cast_slice(&rows).to_vec()]])
+    use crate::world::covers::row;
+    let rows: Vec<[[f32; 4]; 7]> = atlas.map_or(vec![row("steppe")], |atlas| atlas.about.biomes.iter().map(|biome| row(&biome.name)).collect());
+    pictures(device, queue, "covers", wgpu::TextureFormat::Rgba32Float, 16, [7, rows.len() as u32], &[vec![bytemuck::cast_slice(&rows).to_vec()]])
 }

@@ -25,15 +25,14 @@ measured, is in the commit messages. Keep it short.
   world's `mud`. Ripples smaller than a pixel are left out, or they flicker. Holes near a shore fill, and
   further off those joined to them under the water's level (`flooded`): nothing flows, and a
   lake never sinks.
-- `src/world/rivers.rs`: the rivers of a generated world. The store only tells where they run, every
-  82 m, so their line, their level, their steps and their bed are made here, a tile of 21 km at a
-  time and kept. `Rivers::shape` cuts the bed into the ground, the same in every ring.
-  `river_seen.wgsl` draws the water: its patterns lie in the time the water takes to a place
-  (`Knot::time`), less the clock, so foam goes as fast as the water and is drawn out where that speeds up.
-  Water flows for the eye only: digging does not turn a river. `--dry` leaves the rivers out.
-  Levels come from the ground, not the store, whose levels are 4 to 20 m too high in hills.
-  What `shape` takes from a segment is a mean over those near, never the nearest's alone: a jump from
-  one cell to the next is drawn as hatches. And a height that is no number leaves its chunk unmade: the loading never ends.
+- `src/world/rivers.rs`: the rivers of a generated world. World-builder has carved their beds into the 41 m ground and tells
+  where they run, how wide, how high and how fast, every 4 m. `world-store` opens that into cells of 2.5 to 10 m (wider from afar)
+  when a tile is read. `Rivers::shape` cuts bed, banks and bars into the ground from these cells, the same in every
+  ring: it only means over the cells round a place, so there are no hatches. `Rivers::mesh` draws the water as pieces of the
+  same cells, and no river ends where cells get too wide for it: it thins out by `share`.
+  `river_seen.wgsl`: the patterns lie in the time the water takes to a place, less the clock, so foam goes as fast as the water.
+  Far off a river is drawn a little higher and nearer than it is, and ends at its own shore, or rings of wide cells hide it in dashes.
+  Water flows for the eye only: digging does not turn a river. `--dry` leaves the rivers out. Worlds before format 4 have none.
 - `src/world/detail.rs`: the relief of a generated world finer than its tiles (41 m):
   gullies, ledges, mounds, cracks, pillars on walls, and outcrops where hills are steep, by the kind of rock. Worked out from the place alone and
   kept nowhere. No sine or other function of the system there: they differ between
@@ -48,12 +47,20 @@ measured, is in the commit messages. Keep it short.
   little, drew them as endless stripes. So do lines of equal height, or of one noise: each step
   must have its own place and die out. Blocks with all their cracks open look like the skin
   of a giraffe: half are closed, and they bend.
+  What only a biome has is its `habit`, one number for each shape, blended across borders like the rock: pools, creeks, old river
+  beds, tussocks, frost cells, termites' hills, gullies of badlands, crevasses, salt ridges, broken lava (`Near::lived`). A new one
+  must pass the two tests over all habits: little handed over from ring to ring, and pools that hold their water.
+  Still water (`Atlas::still`) stands `DAMP` under the tiles' land, in what `pools` digs deeper. It knows nothing of the other
+  relief, so wet land levels that out (`filled`): where it did not, the water had square edges.
+  A sum of waves may be more than 1: cut off there, crests got a low wall that ran up the hills as a dark line.
 - `src/world/strata.rs`: the piles of beds that rocks lie in. The relief (`strata::step`: hard beds stand out as steps) and
   the colours (`strata` in the shaders) read the same pile, so a step has its bed's colour. Never give one of them beds of its own.
 - `src/gpu/grounds.rs` makes the 17 pictures that all grounds of a generated world are laid out of (rock, scree, soil,
   turf, sand...), each a tile that repeats, the first time the game starts (kept in `~/.cache/karst-core`; no files of its own). `src/shaders/grounds.wgsl` lays them, each at two or three sizes at once,
   so there is as much to see at any distance; the higher ground covers the lower one. `src/world/covers.rs` tells what grows
   on each biome and in which colours: the grass to come should take them from there.
+  `covers::bloom` holds the flowers of each biome. Snow that does not lie everywhere lies in drifts. All covers of a place are scaled
+  to add up to one: where the main one falls to nothing, the least of the others is all there is (brown discs on snowy domes).
   A picture seen larger than drawn fades (cracks were like worms), and so does one of which a dozen lie side by side (the land
   looked woven from the air). For the same reason none may have stains wider than an eighth of it (`even_out`).
 - `src/world/rocks.rs`: how each rock looks (`LOOKS`, 32 at most) by climate and country, and what

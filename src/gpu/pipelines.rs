@@ -314,25 +314,25 @@ impl Pipelines {
             ], |(label, source, given, formats)| over(device, cache, label, &shader(label, source), ("vs", "fs"), given, &formats.iter().map(|&f| f.into()).collect::<Vec<_>>())));
             let first_rays = threads.spawn(|| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("first"), layout: Some(&first_given), module: &shader("first", include_str!("../shaders/first.wgsl")), entry_point: Some("rays"), compilation_options: Default::default(), cache }));
             const PIECE: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
-            const SEGMENT: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x3, 3 => Float32x4, 4 => Float32x4, 5 => Float32x3];
+            const CORNER: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x3, 3 => Float32x2];
             const FALL: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
             let water = crate::world::atlas::there().map(|_| threads.spawn(|| {
-                let seen = |label, source, (vs, fs), piece| {
+                let seen = |label, source, (vs, fs), piece, topology| {
                     let (module, piece) = (shader(label, source), [piece]);
                     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                         label: Some(label),
                         layout: Some(&world),
                         vertex: wgpu::VertexState { module: &module, entry_point: Some(vs), compilation_options: Default::default(), buffers: &piece },
                         fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(fs), compilation_options: Default::default(), targets: &[Some(WATER.into()), Some(FLOW.into())] }),
-                        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+                        primitive: wgpu::PrimitiveState { topology, ..Default::default() },
                         depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
                         multisample: Default::default(),
                         multiview_mask: None,
                         cache,
                     })
                 };
-                let far = seen("water seen", include_str!("../shaders/water_seen.wgsl"), ("vs_water", "fs_water"), each_of(20, wgpu::VertexStepMode::Instance, &PIECE));
-                let river = seen("river seen", include_str!("../shaders/river_seen.wgsl"), ("vs_river", "fs_river"), each_of(88, wgpu::VertexStepMode::Instance, &SEGMENT));
+                let far = seen("water seen", include_str!("../shaders/water_seen.wgsl"), ("vs_water", "fs_water"), each_of(20, wgpu::VertexStepMode::Instance, &PIECE), wgpu::PrimitiveTopology::TriangleStrip);
+                let river = seen("river seen", include_str!("../shaders/river_seen.wgsl"), ("vs_river", "fs_river"), each_of(52, wgpu::VertexStepMode::Vertex, &CORNER), wgpu::PrimitiveTopology::TriangleList);
                 let module = shader("water", concat!(include_str!("../shaders/materials.wgsl"), include_str!("../shaders/grounds.wgsl"), include_str!("../shaders/sky.wgsl"), include_str!("../shaders/light.wgsl"), include_str!("../shaders/water.wgsl")));
                 let spray = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("spray"),

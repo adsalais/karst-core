@@ -1093,6 +1093,19 @@ fn water_takes(mud: f32) -> vec3<f32> {
     return vec3<f32>(0.0035, 0.0009, 0.0006) + vec3<f32>(0.018, 0.013, 0.019) * mud * sqrt(mud);
 }
 
+// What the brown water of pools takes away.
+const PEATY = vec3<f32>(0.013, 0.021, 0.040);
+
+// The same at a place, `flow` being what river_seen.wgsl says of it: a lake that brine has made pink takes the green and the blue away, or the red it lets through would be gone within a metre.
+fn takes_at(base: vec3<i32>, local: vec3<f32>, mud: f32, flow: vec4<f32>) -> vec3<f32> {
+    // (Rivers and pools have not the colour of the lake nearby.)
+    if (flow.w > 0.0) {
+        return select(water_takes(mud), PEATY, flow.z < 0.0);
+    }
+    let own = water_colour(base, local);
+    return mix(water_takes(mud), vec3<f32>(0.0025, 0.0190, 0.0110), smoothstep(1.05, 1.5, own.r / max(own.b, 1e-4)));
+}
+
 // The crowns' lumps (`far_wood`): a smooth noise over the ground, 0 to
 // 1, with lumps `size` cm wide, and how it slopes along x and z (for a
 // cm). (As `vnoise`, flat: a wood stands on no cliff. And with its

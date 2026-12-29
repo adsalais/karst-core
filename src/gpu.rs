@@ -183,6 +183,7 @@ pub struct Renderer {
     water_pieces: wgpu::Buffer,
     /// The rivers' segments and the falls' spray, and the `Streams` they are of.
     river_pieces: [wgpu::Buffer; 2],
+    river_indices: wgpu::Buffer,
     rivers_of: Option<Arc<crate::world::water::Streams>>,
     /// The frame's draws of chunks, as indirect draws (`render`).
     chunk_draws: wgpu::Buffer,
@@ -306,7 +307,8 @@ impl Renderer {
         let loose_instances = buffer(&device, "pieces on their way down", (BODIES * size_of::<Instance>()) as u64, wgpu::BufferUsages::VERTEX);
         let chunk_draws = buffer(&device, "chunk draws", 20, wgpu::BufferUsages::INDIRECT);
         let water_pieces = buffer(&device, "water", 20, wgpu::BufferUsages::VERTEX);
-        let river_pieces = [88, 24].map(|size| buffer(&device, "rivers", size, wgpu::BufferUsages::VERTEX));
+        let river_pieces = [52, 24].map(|size| buffer(&device, "rivers", size, wgpu::BufferUsages::VERTEX));
+        let river_indices = buffer(&device, "river pieces", 4, wgpu::BufferUsages::INDEX);
         let late_draws = buffer(&device, "chunk draws, late", 20, wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::STORAGE);
         let late_boxes = buffer(&device, "chunks' boxes, late", 32, wgpu::BufferUsages::STORAGE);
         let hud = buffer(&device, "hud", size_of::<Hud>() as u64, wgpu::BufferUsages::UNIFORM);
@@ -321,7 +323,7 @@ impl Renderer {
             ms: [0.0; 4],
         });
         let reduce = crate::gpu::occlusion::DepthReduce::new(&device, &pipelines.occlusion, &targets.place, width, height);
-        Renderer { mesher, device, queue, target, pipelines, maps, lumber_instances, far_bind: None, globals, layout, bind, hud, instead: None, taa_told, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, water_pieces, river_pieces, rivers_of: None, chunk_draws, late_draws, late_boxes, lacks, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, movers, moved_over: Vec::new(), frames_before: None, width, height }
+        Renderer { mesher, device, queue, target, pipelines, maps, lumber_instances, far_bind: None, globals, layout, bind, hud, instead: None, taa_told, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, water_pieces, river_pieces, river_indices, rivers_of: None, chunk_draws, late_draws, late_boxes, lacks, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, movers, moved_over: Vec::new(), frames_before: None, width, height }
     }
 
     /// The window has changed size.

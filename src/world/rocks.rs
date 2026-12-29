@@ -36,6 +36,17 @@ pub fn climate(biome: &str) -> Climate {
     }
 }
 
+/// How many stones lie about in a biome that did not fall there from a face, against others: none sink into mud or lie on salt.
+pub fn stony(biome: &str) -> f32 {
+    match biome {
+        "salt flat" | "mangrove" | "swamp" | "wetland" | "flooded grassland" | "sand sea" | "lagoon dunes" | "glacier" | "moor and peat bog" => 0.0,
+        "fertile valley" | "sand beach" => 0.1,
+        "savanna" | "rainforest" | "ice" => 0.4,
+        "taiga" | "tundra" | "alpine" => 1.6,
+        _ => 1.0,
+    }
+}
+
 /// What each climate leaves on rock, from 0 to 1: the dark varnish of deserts, black streaks where
 /// water runs, lichens, and moss.
 pub fn skin(climate: Climate) -> [f32; 4] {
