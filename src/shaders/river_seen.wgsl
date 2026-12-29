@@ -20,25 +20,18 @@ struct Flowing {
     @location(2) going: vec3<f32>,     // time (s), speed (cm/s), how much it goes down for each cm
     @location(3) looks: vec2<f32>,     // how white, how much it falls
     @location(4) aside: vec2<f32>,
+    @location(5) share: f32,           // how much of it is water
 };
 
-struct End { at: vec4<f32>, going: vec4<f32>, looks: vec3<f32> };
-
 @vertex
-fn vs_river(@builtin(vertex_index) i: u32, @location(0) a: vec4<f32>, @location(1) a_going: vec4<f32>, @location(2) a_looks: vec3<f32>, @location(3) b: vec4<f32>, @location(4) b_going: vec4<f32>, @location(5) b_looks: vec3<f32>) -> Flowing {
-    var k = End(a, a_going, a_looks);
-    if ((i & 1u) == 1u) {
-        k = End(b, b_going, b_looks);
-    }
-    // (Four quads across, or the patterns bend along the diagonal of one.)
-    let side = f32(i >> 1u) * 0.5 - 1.0;
-    // (A little past the shore: the ground says where it ends. What falls has none.)
-    // (No further than its bank: the plain beyond may lie lower.)
-    let half = k.at.w + (min(0.32 * k.at.w, 160.0) + 40.0) * (1.0 - smoothstep(0.35, 0.5, k.looks.y));
-    let rel = k.at.xyz + globals.dived.yzw + vec3<f32>(k.going.x, 0.0, k.going.y) * side * half;
-    // (Drawn a little nearer than it is: the ground of far rings is up to a cell off.)
-    var clip = globals.view_proj * vec4<f32>(rel * (1.0 - 0.0025 * smoothstep(3000.0, 30000.0, length(rel))), 1.0);
-    return Flowing(clip, rel, vec2<f32>(side * half, half), vec3<f32>(k.going.zw, k.looks.z), k.looks.xy, k.going.xy);
+fn vs_river(@location(0) at: vec4<f32>, @location(1) going: vec4<f32>, @location(2) looks: vec3<f32>, @location(3) across: vec2<f32>) -> Flowing {
+    var rel = at.xyz + globals.dived.yzw;
+    // (Drawn a little nearer and higher than it is: the ground of far rings is up to a cell off, or two pixels, and has no beds
+    // narrower than that. So it covered rivers here and there, and they were rows of dashes.)
+    let away = length(rel);
+    let afar = smoothstep(8000.0, 40000.0, away);
+    let clip = globals.view_proj * vec4<f32>((rel + vec3<f32>(0.0, 0.0016 * away * afar, 0.0)) * (1.0 - 0.004 * afar), 1.0);
+    return Flowing(clip, rel, vec2<f32>(across.x, at.w), vec3<f32>(going.zw, looks.z), looks.xy, going.xy, across.y);
 }
 
 fn lot2(i: i32, j: i32, kind: u32) -> f32 {
@@ -111,19 +104,32 @@ struct Flows {
 fn fs_river(v: Flowing) -> Flows {
     let far = length(v.rel);
     let rd = v.rel / far;
+    if (v.going.y < 0.5) {
+        // Still water, in pools and creeks (`Atlas::still`). `share` is how deep they are: near, the ground ends it, further off
+        // its own shore does, as rings of wide cells may lie lower than it. And far off the pools shrink, until there are none.
+        if (v.share < 0.95 * smoothstep(3000.0, 9000.0, far) + 2.5 * smoothstep(80000.0, 140000.0, far)) {
+            discard;
+        }
+        return Flows(vec4<f32>(far, 0.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, -1.0, 1.0));
+    }
     let time = v.going.x;
     let speed = max(v.going.y, 20.0);
     let aside = v.across.x;
-    let edge = abs(aside) / v.across.y;
+    let edge = min(abs(aside) / v.across.y, 1.2);
     // Which way is downstream (x, z), and how the surface leans without its waves.
     let along = vec2<f32>(-v.aside.y, v.aside.x);
     let facing = normalize(vec3<f32>(-along.x * v.going.z, 1.0, -along.y * v.going.z));
     let across = far * globals.up.w;
     // (A pixel sees more of water that lies flat, though only one way.)
     let pixel = across / sqrt(max(abs(dot(rd, facing)), 0.02));
-    // (A river less than some pixels wide thins out.)
-    let there = smoothstep(1.2, 3.5, 2.0 * v.across.y / across);
-    if (there <= 0.0) {
+    // (Wide cells are only partly water. A little more of it than there is, or the eye loses the line of a brook.)
+    var there = pow(clamp(v.share, 0.0, 1.0), 0.7);
+    if (v.share > 0.999) {
+        // (Far off the ground does not end it, as it is drawn above it: there it ends at its own shore. `past` of rivers.rs.)
+        let half = select(v.across.y - 200.0, (v.across.y - 40.0) / 1.32, v.across.y < 700.0);
+        there *= mix(1.0, 1.0 - smoothstep(half - 0.7 * pixel, half + 0.5 * pixel, abs(aside)), smoothstep(8000.0, 20000.0, far));
+    }
+    if (there <= 0.01) {
         discard;
     }
     let now = globals.clock.x;
@@ -188,6 +194,7 @@ fn fs_river(v: Flowing) -> Flows {
         lean = mix(lean, v.aside * ridge * 1.6, falls);
     }
     // (The slope of the water itself, and that of its waves.)
-    let whole = along * v.going.z + lean * (1.0 - smoothstep(20000.0, 60000.0, far));
+    // (Neither far off: wide cells of steep ground sent the sun to the eye from anywhere.)
+    let whole = (along * v.going.z + lean) * (1.0 - smoothstep(20000.0, 60000.0, far));
     return Flows(vec4<f32>(far, 0.0, 0.0, 0.0), vec4<f32>(whole, white, there));
 }

@@ -482,10 +482,17 @@ impl Renderer {
         self.queue.write_buffer(&self.water_pieces, 0, bytes);
         let streams = &view.streams;
         if self.rivers_of.as_ref().is_none_or(|of| !std::sync::Arc::ptr_eq(of, streams)) {
-            let told: [&[u8]; 2] = [bytemuck::cast_slice(&streams.segments), bytemuck::cast_slice(&streams.sprays)];
+            let told: [&[u8]; 2] = [bytemuck::cast_slice(&streams.corners), bytemuck::cast_slice(&streams.sprays)];
             for (buffer, bytes) in self.river_pieces.iter_mut().zip(told) {
                 enough(&self.device, buffer, "rivers", bytes.len() as u64, wgpu::BufferUsages::VERTEX);
                 self.queue.write_buffer(buffer, 0, bytes);
+            }
+            // (Two triangles to each four corners.)
+            let pieces = streams.corners.len() as u32 / 4;
+            if self.river_indices.size() < pieces as u64 * 24 {
+                let indices: Vec<u32> = (0..pieces + pieces / 4).flat_map(|k| [0, 1, 2, 2, 1, 3].map(|c| 4 * k + c)).collect();
+                enough(&self.device, &mut self.river_indices, "river pieces", indices.len() as u64 * 4, wgpu::BufferUsages::INDEX);
+                self.queue.write_buffer(&self.river_indices, 0, bytemuck::cast_slice(&indices));
             }
             self.rivers_of = Some(streams.clone());
         }
@@ -504,13 +511,14 @@ impl Renderer {
             pass.set_vertex_buffer(0, self.water_pieces.slice(..));
             pass.draw(0..4, 0..pieces.len() as u32);
         }
-        if !streams.segments.is_empty() {
+        if !streams.corners.is_empty() {
             pass.set_pipeline(river);
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_vertex_buffer(0, self.river_pieces[0].slice(..));
-            pass.draw(0..10, 0..streams.segments.len() as u32);
+            pass.set_index_buffer(self.river_indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..streams.corners.len() as u32 / 4 * 6, 0, 0..1);
         }
-        !pieces.is_empty() || !streams.segments.is_empty() || view.dived.is_some()
+        !pieces.is_empty() || !streams.corners.is_empty() || view.dived.is_some()
     }
 
     /// The rays toward the sun that are sent for some of the pixels (first.wgsl).

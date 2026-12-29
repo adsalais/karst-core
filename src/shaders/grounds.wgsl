@@ -288,6 +288,8 @@ struct Covers {
     dry: vec3<f32>,
     low: vec3<f32>,
     earth: vec3<f32>,
+    // The flowers, and how many there are.
+    bloom: vec4<f32>,
 }
 
 // Of the biomes round a place, the three cells each way counted as a quadratic B-spline does.
@@ -295,7 +297,7 @@ fn covers_at(place: BiomePlace) -> Covers {
     let last = vec2<i32>(textureDimensions(biome_map).xy) - 1;
     let f = place.into;
     let across = array<vec2<f32>, 3>(0.5 * (1.0 - f) * (1.0 - f), 0.75 - (f - 0.5) * (f - 0.5), 0.5 * f * f);
-    var row = array<vec4<f32>, 6>();
+    var row = array<vec4<f32>, 7>();
     var before = -1;
     var much = 0.0;
     // (Most places have one biome all round: a row is read once for as many cells beside each other as have it.)
@@ -309,7 +311,7 @@ fn covers_at(place: BiomePlace) -> Covers {
         }
         if (biome != before) {
             if (before >= 0) {
-                for (var t = 0; t < 6; t++) {
+                for (var t = 0; t < 7; t++) {
                     row[t] += much * textureLoad(cover_table, vec2<i32>(t, before), 0);
                 }
             }
@@ -318,7 +320,7 @@ fn covers_at(place: BiomePlace) -> Covers {
         }
         much += w;
     }
-    return Covers(row[0], row[1], row[2].w, row[3].w, row[2].rgb, row[3].rgb, row[4].rgb, row[5].rgb);
+    return Covers(row[0], row[1], row[2].w, row[3].w, row[2].rgb, row[3].rgb, row[4].rgb, row[5].rgb, row[6]);
 }
 
 // The colour of all that covers a place, on the whole.
@@ -367,8 +369,11 @@ fn spread_noise(base: vec3<i32>, local: vec3<f32>, period: i32, seed: u32, pixel
 }
 
 // `there`: what the maps tell (`ground_told`): bare rock, fallen stones, how hollow (0.5: neither), and the shore.
-// `bed`: 0 dry land, 1 the bed of a lake or the sea, 2 of a river, 3 a bar that a river left. `whole`: it is rock and nothing else (a stone, or what a hole laid bare).
-fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far: f32, there: vec4<f32>, rock_in: f32, bed: i32, whole: bool) -> GroundLook {
+// `under`: 0 dry land, 1 the bed of a lake or the sea, 2 of a river, 3 a bar that a river left, 4 the bed of a pool. `whole`: it is rock and nothing else (a stone, or what a hole laid bare).
+fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far: f32, there: vec4<f32>, rock_in: f32, under: i32, whole: bool) -> GroundLook {
+    // (A pool in wet land has the soil of the land for its bed, black and soaked.)
+    let pool = under == 4;
+    let bed = select(under, 0, pool);
     let pixel = far * globals.up.w;
     let lie = pile_lies(base, local);
     var place = biome_place(base, local);
@@ -448,10 +453,23 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
             let steep = smoothstep(0.90, 0.72, n.y);
             a *= max(vec4<f32>(1.0 + 0.9 * dry, 1.0 - 1.0 * dry + 0.5 * steep, 1.0 + 1.5 * (field - 0.6 * blot + 0.4 * spot), 1.0 + 1.0 * (hollow - field)), vec4<f32>(0.0));
             b *= max(vec4<f32>(1.0 - 0.8 * dry + 1.4 * steep + 0.9 * spot, 1.0 - 1.2 * hollow + 1.2 * blot + 0.8 * steep, 1.0 + 1.6 * hollow + 1.0 * field - 1.2 * steep, 1.0 + 1.5 * hollow + 0.8 * blot), vec4<f32>(0.0));
+            // (In a country of snow it lies on round tops too: with none there, the few stones of it were all there was.)
+            b.w = max(b.w, 0.45 * c.b.w * step(0.5, c.b.w));
             // Near bare rock the ground is thin and full of its stones.
             let thin = smoothstep(0.05, 0.6, there.x);
             b.y += 0.55 * thin * (1.0 - min(b.w, 1.0));
             b.x += 0.25 * thin * (1.0 - min(b.w, 1.0));
+            // Snow that is left lies in drifts: in hollows and on the sides that the sun does not reach. (Thin everywhere, it was milk poured over the land.)
+            if (c.b.w > 0.0 && c.b.w < 0.5) {
+                let kept = 0.55 * blot + 0.45 * spot + 0.55 * hollow - 0.45 * n.z + 0.25 * mottle;
+                // (From afar, where the noises have gone, as much of it as there is.)
+                let sharp = mix(0.5, 0.05, 1.0 - smoothstep(200.0, 2500.0, pixel));
+                b.w = 3.0 * smoothstep(-sharp, sharp, kept - 0.52 + 1.7 * c.b.w);
+            }
+            if (pool) {
+                a *= 0.1;
+                b = vec4<f32>(1.0, 0.05, 0.0, 0.0);
+            }
             mud *= max(1.0 + 1.8 * hollow - 2.0 * steep + 0.8 * blot, 0.0);
             // Beaches of rolled stones, on some coasts.
             // (The sand gives way to them: laid under both, its ripples showed through and there was no such beach.)
@@ -461,6 +479,9 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
             // By water: mud, stones and no heath.
             b.x += 0.35 * there.w;
         }
+        if (pool) {
+            earth *= 0.45;
+        }
         let sum = left * (1.0 - 0.9 * fallen) / max(dot(a, vec4<f32>(1.0)) + dot(b, vec4<f32>(1.0)) + mud + pebbles, 1e-3);
         a *= sum;
         b *= sum;
@@ -469,20 +490,21 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
         let least = 0.012;
         // (Grass goes from its lush colour to its dry one in fields, patches and tufts.)
         let parched = clamp(0.40 + 0.75 * broad - 0.5 * hollow - 0.9 * field - 0.6 * blot - 0.4 * spot + 0.9 * mottle, 0.0, 1.0);
+        let bloom = flowers(c.bloom, base, local, foot, blot, spot, field, f32(bed == 0 && !pool));
         if (a.x > least) {
             let g = lying_ground(G_TURF, base, local, foot, 150, 1300);
             let colour = mix(c.green, c.dry, clamp(0.55 * parched + 0.45 * g.tone, 0.0, 1.0)) * (1.0 + 0.55 * g.tone) * hollows(g.high, 0.75);
-            lay(&pile, a.x, Shown(g.lean * 0.7, g.high * 0.55 + 0.02, 0.0), colour);
+            lay(&pile, a.x, Shown(g.lean * 0.7, g.high * 0.55 + 0.02, 0.0), mix(colour, bloom.rgb * (1.0 + 0.5 * g.tone), bloom.a));
         }
         if (a.y > least) {
             let g = lying_ground(G_TUSSOCK, base, local, foot, 330, 2100);
             let grown = smoothstep(-0.30, 0.02, g.high);
             let colour = mix(earth, mix(c.green, c.dry, clamp(0.35 + 0.75 * parched + 0.5 * g.tone, 0.0, 1.0)), grown) * (1.0 + 0.6 * g.tone) * hollows(g.high, 0.55);
-            lay(&pile, a.y, Shown(g.lean * 0.8, g.high * 0.7 + 0.03, 0.0), colour);
+            lay(&pile, a.y, Shown(g.lean * 0.8, g.high * 0.7 + 0.03, 0.0), mix(colour, bloom.rgb * (1.0 + 0.5 * g.tone), 0.8 * bloom.a));
         }
         if (a.z > least) {
             let g = lying_ground(G_HEATH, base, local, foot, 210, 1500);
-            lay(&pile, a.z, Shown(g.lean, g.high * 0.8 + 0.04, 0.0), mix(c.low, c.green, 0.35 * parched) * (1.0 + 1.1 * g.tone) * hollows(g.high, 0.75));
+            lay(&pile, a.z, Shown(g.lean, g.high * 0.8 + 0.04, 0.0), mix(mix(c.low, c.green, 0.35 * parched) * (1.0 + 1.1 * g.tone) * hollows(g.high, 0.75), bloom.rgb * (1.0 + 0.5 * g.tone), 0.9 * bloom.a));
         }
         if (a.w > least) {
             let g = lying_ground(G_LITTER, base, local, foot, 140, 1100);
@@ -505,13 +527,19 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
         if (b.w > least) {
             let g = lying_ground(G_SNOW, base, local, foot, 420, 3700);
             let white = mix(vec3<f32>(0.80, 0.84, 0.90), vec3<f32>(0.90, 0.905, 0.91), clamp(0.5 + g.high + g.tone, 0.0, 1.0));
+            // (Where it is steep the wind has swept it off, and old ice is blue.)
+            let old = c.b.w * smoothstep(0.80, 0.45, n.y) * clamp(0.75 + 1.5 * g.tone, 0.0, 1.0);
+            let ice = mix(vec3<f32>(0.30, 0.55, 0.68), vec3<f32>(0.10, 0.32, 0.47), smoothstep(0.55, 0.15, n.y));
             // (It fills what is low, and leaves what stands out.)
-            lay(&pile, b.w * 1.6, Shown(g.lean, g.high * 0.25 + 0.10, 0.0), white);
+            lay(&pile, b.w * 1.6, Shown(g.lean, g.high * 0.25 + 0.10, 0.0), mix(white, ice, 0.85 * old));
             material = select(material, SNOW, b.w > 0.5);
         }
         if (mud > least) {
             let g = lying_ground(G_MUD, base, local, foot, 240, 2300);
-            lay(&pile, mud, Shown(g.lean, g.high * 0.6, 0.0), earth * (1.0 + 0.6 * g.tone) * hollows(g.high, 0.6));
+            // (A crust of salt is mud the other way round: its plates grow and push each other up, and their edges are the whitest.)
+            let salt = smoothstep(0.55, 0.68, c.earth.y);
+            let up = mix(1.0, -0.55, salt);
+            lay(&pile, mud, Shown(g.lean * up, g.high * 0.6 * up, 0.0), earth * mix((1.0 + 0.6 * g.tone) * hollows(g.high, 0.6), 0.90 + 0.35 * smoothstep(-0.02, -0.30, g.high) + 0.25 * g.tone + 0.14 * blot, salt));
         }
         if (pebbles > least) {
             let g = lying_ground(G_PEBBLES, base, local, foot, 190, 1500);
@@ -524,6 +552,20 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
     }
     let lean = pile.lean / pile.all;
     return GroundLook(max(pile.colour / pile.all, vec3<f32>(0.004)), normalize(n - (lean - n * dot(lean, n))), material);
+}
+
+// The flowers at a place: their colour, and whether there is one. In drifts of many, and none for a while.
+fn flowers(kind: vec4<f32>, base: vec3<i32>, local: vec3<f32>, foot: Foot, blot: f32, spot: f32, field: f32, open: f32) -> vec4<f32> {
+    let many = kind.a * open * smoothstep(-0.05, 0.40, 0.55 * field + 0.6 * blot + 0.5 * spot);
+    if (many <= 0.01) {
+        return vec4<f32>(0.0);
+    }
+    // (Each is a rolled stone of another picture, laid small: they are as round and as far apart.)
+    let g = read_ground(G_PEBBLES, base.xz, local.xz, foot.x.xz, foot.y.xz, 170, true);
+    let far = smoothstep(0.08, 0.40, max(length(foot.x.xz), length(foot.y.xz)) * 0.45);
+    let one = smoothstep(0.06, 0.20, g.w) * smoothstep(-0.10, 0.12, g.z);
+    // (Too small to be seen one by one, they tint the grass.)
+    return vec4<f32>(kind.rgb, many * mix(one, 0.16, far));
 }
 
 // Sand: ripples across the wind, which blows one way all over the world, small ones on larger ones; smooth where it slides.

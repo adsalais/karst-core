@@ -121,7 +121,7 @@ fn share(spot: &Spot, many: f32, size: usize) -> f32 {
     let alone = [0.02, 0.06, 0.08, 0.09][size] * ramp(0.05, 0.35, spot.patch);
     // Where a river runs over rocks, those it could not carry off lie in it and beside it.
     let left = spot.rapid * [0.30, 0.50, 0.45, 0.30][size];
-    many * lies * fallen.max(broken).max(alone).max(left)
+    many * lies * fallen.max(broken * spot.stony.min(1.0)).max(alone * spot.stony).max(left)
 }
 
 /// The stones that can reach into the box from (x0, z0) to (x1, z1) and that cells `cell` cm wide can show, their places from (x0, z0).
@@ -201,7 +201,7 @@ mod tests {
     /// None on a steep face, bare as it is, and most at the foot of one.
     #[test]
     fn stones_come_to_rest_at_the_foot_of_a_face() {
-        let spot = |slope, bare, foot| Spot { height: 0.0, slope, bare, foot, rock: 0, patch: 0.1, covered: false, rapid: 0.0 };
+        let spot = |slope, bare, foot| Spot { height: 0.0, slope, bare, foot, rock: 0, patch: 0.1, stony: 1.0, covered: false, rapid: 0.0 };
         for size in 0..4 {
             assert_eq!(share(&spot(0.8, 1.0, 1.0), 1.0, size), 0.0);
             assert!(share(&spot(0.2, 0.0, 1.0), 1.0, size) > 2.0 * share(&spot(0.2, 1.0, 0.0), 1.0, size));

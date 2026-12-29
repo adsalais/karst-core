@@ -583,7 +583,9 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     if (GENERATED && (material == LAND || material == FAR_LAND || material == ROCK || material == SAND)) {
         // (grounds.wgsl. A stone is of the rock round it.)
         let told = ground_told(base, here, at.xz, far * globals.up.w);
-        let bed = select(select(0, 3, material == SAND), 1 + i32(textureLoad(flow_seen, vec2<i32>(fc.xy), 0).w > 0.0), sunk);
+        // (4: of a pool.)
+        let flows = textureLoad(flow_seen, vec2<i32>(fc.xy), 0);
+        let bed = select(select(0, 3, material == SAND), select(1 + i32(flows.w > 0.0), 4, flows.z < 0.0), sunk);
         let found = ground_look(base, here, n, foot_of(at.xyz / far, far, n), far, told, rock_share(base, here, told.x, far * globals.up.w), bed, material == ROCK);
         material = found.material;
         look = Look(found.colour, found.normal, 1.0);
@@ -714,7 +716,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         let mud = mud_at(base, here);
         let deep = max(select(rd.y * surface_at, globals.dived.x, globals.dived.x > 0.0) - at.y, 0.0);
         sunlight *= mix(1.0, 0.85 + 0.65 * caustics(base, here), exp(-deep / 250.0) * (1.0 - smoothstep(0.1, 0.5, mud)) * (1.0 - smoothstep(1500.0, 5000.0, far)));
-        let bed = lit_by(colour, sunlight, open * sky_on(n, relief)) * exp(-(far - surface_at + 0.6 * deep) * water_takes(mud));
+        let bed = lit_by(colour, sunlight, open * sky_on(n, relief)) * exp(-(far - surface_at + 0.6 * deep) * takes_at(base, here, mud, textureLoad(flow_seen, vec2<i32>(fc.xy), 0)));
         return vec4<f32>(shown(exposure() * bed), 1.0);
     }
     // (And the sky lights a leaf card from either side as well: the side that faces up.)
