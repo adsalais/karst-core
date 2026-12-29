@@ -15,6 +15,7 @@ use crate::gpu::mesh::Vertex;
 use crate::ui::hud;
 use crate::world::rings::RINGS;
 use crate::world::rocks::{CLIMATES, LOOKS, skin};
+use crate::world::strata;
 use super::*;
 use wgpu::{BindGroupLayout, PipelineLayout, RenderPipeline, ShaderModule, TextureFormat, VertexBufferLayout};
 
@@ -148,6 +149,12 @@ pub fn numbers(lacks: wgpu::Features) -> String {
         ("ROCK_OTHERS: array<vec4<f32>, LOOK_COUNT>", fours("LOOK_COUNT", LOOKS.iter().map(|l| [l.other[0], l.other[1], l.other[2], 0.0]))),
         ("CLIMATE_COUNT: u32", format!("{}u", CLIMATES.len())),
         ("ROCK_SKINS: array<vec4<f32>, CLIMATE_COUNT>", fours("CLIMATE_COUNT", CLIMATES.into_iter().map(skin))),
+        // (The grounds of a generated world: grounds.wgsl.)
+        ("GROUND_STEEPEST: f32", format!("{:?}", crate::gpu::grounds::STEEPEST)),
+        ("STRATA_HIGH: i32", format!("{}", strata::HIGH)),
+        ("STRATA_SLICE: f32", format!("{:?}", strata::SLICE as f32)),
+        ("LIES: array<vec4<f32>, 4>", fours("4", strata::LEVEL.into_iter().chain(strata::FOLDS).map(|(period, high, seed)| [period as f32, high, seed as f32, 0.0]))),
+        ("COLUMN_FOLDED: array<f32, 6>", format!("array<f32, 6>({})", strata::COLUMNS.map(|column| format!("{:?}", strata::folded(column))).join(", "))),
         ("AIR_REACH: f32", format!("{:?}", air.0)),
         ("AIR_TOP: f32", format!("{:?}", air.1)),
         // (What the land's own ground shows, and the maps of where it is rock: `ground_kind` in materials.wgsl, ground.rs.)
@@ -282,7 +289,7 @@ impl Pipelines {
         let world = given("world", &[Some(layout)]);
         let flat = |binding, view_dimension| wgpu::BindGroupLayoutEntry { ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension, multisampled: false }, ..read_texture(binding) };
         let sampler = wgpu::BindGroupLayoutEntry { ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), ..read_texture(4) };
-        let light_reads = group("light", &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), sampler, read_layers(5), read_layers(13), detail_texture(6), detail_texture(7), read_texture(8), read_texture(9), flat(10, wgpu::TextureViewDimension::D2), read_texture(11), flat(12, wgpu::TextureViewDimension::D2Array), whole_numbers(14), read_texture(15), read_texture(16)]);
+        let light_reads = group("light", &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), sampler, read_layers(5), read_layers(13), detail_texture(6), detail_texture(7), read_texture(8), read_texture(9), flat(10, wgpu::TextureViewDimension::D2), read_texture(11), flat(12, wgpu::TextureViewDimension::D2Array), whole_numbers(14), read_texture(15), read_texture(16), flat(17, wgpu::TextureViewDimension::D2Array), wgpu::BindGroupLayoutEntry { binding: 18, ..sampler }, flat(19, wgpu::TextureViewDimension::D2Array), read_texture(20)]);
         let light_given = given("light", &[Some(layout), Some(&light_reads)]);
         let water_given = given("water", &[Some(layout), Some(&light_reads), Some(&group("water", &[read_texture(0), read_texture(1)]))]);
         let meter_given = given("meter", &[Some(layout), Some(&group("meter", &[read_texture(0), read_texture(1)]))]);
@@ -298,7 +305,7 @@ impl Pipelines {
 
         std::thread::scope(|threads| {
             let screens = threads.spawn(|| at_once([
-                ("light", concat!(include_str!("../shaders/materials.wgsl"), include_str!("../shaders/sky.wgsl"), include_str!("../shaders/light.wgsl")), Some(&light_given), &[SCENE][..]),
+                ("light", concat!(include_str!("../shaders/materials.wgsl"), include_str!("../shaders/grounds.wgsl"), include_str!("../shaders/sky.wgsl"), include_str!("../shaders/light.wgsl")), Some(&light_given), &[SCENE][..]),
                 ("voxels", include_str!("../shaders/voxels.wgsl"), Some(&world), &[SCENE]),
                 ("meter", include_str!("../shaders/meter.wgsl"), Some(&meter_given), &[METER]),
                 ("crowns", include_str!("../shaders/crowns.wgsl"), Some(&world), &[CROWNS, SKY]),
@@ -326,7 +333,7 @@ impl Pipelines {
                 };
                 let far = seen("water seen", include_str!("../shaders/water_seen.wgsl"), ("vs_water", "fs_water"), each_of(20, wgpu::VertexStepMode::Instance, &PIECE));
                 let river = seen("river seen", include_str!("../shaders/river_seen.wgsl"), ("vs_river", "fs_river"), each_of(88, wgpu::VertexStepMode::Instance, &SEGMENT));
-                let module = shader("water", concat!(include_str!("../shaders/materials.wgsl"), include_str!("../shaders/sky.wgsl"), include_str!("../shaders/light.wgsl"), include_str!("../shaders/water.wgsl")));
+                let module = shader("water", concat!(include_str!("../shaders/materials.wgsl"), include_str!("../shaders/grounds.wgsl"), include_str!("../shaders/sky.wgsl"), include_str!("../shaders/light.wgsl"), include_str!("../shaders/water.wgsl")));
                 let spray = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("spray"),
                     layout: Some(&water_given),
@@ -400,16 +407,29 @@ mod tests {
     /// Rings count places from corners of their own, and lack what small relief is finer than their
     /// cells, so that they have level ground at other heights: neither may be seen.
     const SEEN_BY_TWO: &str = "
+fn drawn(kind: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far: f32) -> Look {
+    var shown = Shown(vec3<f32>(0.0), 0.0, 0.0);
+    var colour = vec3<f32>(0.5);
+    if (kind < 10u) {
+        let rock = rock_ground(base, local, n, foot, pile_lies(base, local), far * 0.001);
+        shown = rock.shown;
+        colour = skinned(rock.colour, base, local, n, foot, shown);
+    } else if (kind == 10u) {
+        shown = sand_ground(base, local, n, foot, 0);
+    } else {
+        shown = lying_ground(i32(kind) - 11 + G_PEBBLES, base, local, foot, 190, 1500);
+    }
+    return Look(colour * (1.0 + 0.5 * shown.tone + 0.3 * shown.high), normalize(n - 0.7 * (shown.lean - n * dot(shown.lean, n))), 1.0);
+}
 struct Seen { by_one: vec4<f32>, by_other: vec4<f32>, higher: vec4<f32>, normals: vec4<f32> }
 @group(2) @binding(0) var<storage, read_write> seen: array<Seen>;
 @compute @workgroup_size(64)
 fn look_twice(@builtin(global_invocation_id) id: vec3<u32>) {
     let k = id.x;
-    let kind = k % 13u;
-    let slope = (k / 13u) % 3u;
-    let far = array<f32, 5>(150.0, 900.0, 5000.0, 30000.0, 200000.0)[(k / 39u) % 5u];
-    let lot = pcg(k / 195u);
-    let m = array<u32, 4>(ROCK, GRASS, SAND, SNOW)[max(kind, 9u) - 9u];
+    let kind = k % 20u;
+    let slope = (k / 20u) % 3u;
+    let far = array<f32, 5>(150.0, 900.0, 5000.0, 30000.0, 200000.0)[(k / 60u) % 5u];
+    let lot = pcg(k / 300u);
     rock_kind = min(kind, 9u);
     rock_tone = vec3<f32>(0.4, 0.3, 0.2);
     rock_other = vec3<f32>(0.2, 0.3, 0.4);
@@ -420,21 +440,21 @@ fn look_twice(@builtin(global_invocation_id) id: vec3<u32>) {
     let whole = base / 64 * 64;
     let local = vec3<f32>(vec3<u32>(pcg(lot + 1u), pcg(lot + 2u), pcg(lot + 3u)) % vec3<u32>(2600u)) + 0.37;
     let on = vec3<i32>(64 * 129, -64 * 65, 64 * 257);
-    let eye = normalize(vec3<f32>(0.3, 0.8, 0.2));
-    let one = own_look(m, whole, local, n, far, eye, far * 0.001, 0u, far * 0.001);
-    let other = own_look(m, whole + on, local - vec3<f32>(on), n, far, eye, far * 0.001, 0u, far * 0.001);
-    let higher = own_look(m, whole, local + vec3<f32>(0.0, 70.0, 0.0), n, far, eye, far * 0.001, 0u, far * 0.001);
+    let foot = foot_of(normalize(vec3<f32>(-0.3, -0.8, -0.2)), far, n);
+    let one = drawn(kind, whole, local, n, foot, far);
+    let other = drawn(kind, whole + on, local - vec3<f32>(on), n, foot, far);
+    let higher = drawn(kind, whole, local + vec3<f32>(0.0, 70.0, 0.0), n, foot, far);
     seen[k] = Seen(vec4<f32>(one.colour, 0.0), vec4<f32>(other.colour, 0.0), vec4<f32>(higher.colour, 0.0), vec4<f32>(dot(one.normal, other.normal), dot(one.normal, higher.normal), 0.0, 0.0));
 }
 ";
 
     #[test]
     fn a_ground_looks_the_same_in_every_ring() {
-        const COUNT: usize = 195 * 64;
+        const COUNT: usize = 300 * 64;
         let (Card { device, queue, .. }, _) = target::open(&wgpu::Instance::default(), None, (1, 1), wgpu::Features::empty());
         let told = numbers(DRAW_FEATURES - device.features()).replace("const GENERATED: bool = false;", "const GENERATED: bool = true;");
         assert!(told.contains("const GENERATED: bool = true;"));
-        let source = told + concat!(include_str!("../shaders/globals.wgsl"), include_str!("../shaders/seasons.wgsl"), include_str!("../shaders/air.wgsl"), include_str!("../shaders/leaves.wgsl"), include_str!("../shaders/rays.wgsl"), include_str!("../shaders/materials.wgsl"), include_str!("../shaders/sky.wgsl"), include_str!("../shaders/light.wgsl")) + SEEN_BY_TWO;
+        let source = told + concat!(include_str!("../shaders/globals.wgsl"), include_str!("../shaders/seasons.wgsl"), include_str!("../shaders/air.wgsl"), include_str!("../shaders/leaves.wgsl"), include_str!("../shaders/rays.wgsl"), include_str!("../shaders/materials.wgsl"), include_str!("../shaders/grounds.wgsl"), include_str!("../shaders/sky.wgsl"), include_str!("../shaders/light.wgsl")) + SEEN_BY_TWO;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("two rings"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("two rings"), layout: None, module: &module, entry_point: Some("look_twice"), compilation_options: Default::default(), cache: None });
         let globals = buffer(&device, "globals", size_of::<Globals>() as u64, wgpu::BufferUsages::UNIFORM);
@@ -456,15 +476,15 @@ fn look_twice(@builtin(global_invocation_id) id: vec3<u32>) {
         device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
         let seen: Vec<f32> = bytemuck::pod_collect_to_vec(&read.slice(..).get_mapped_range().expect("mapped"));
         // For each ground: how many places look otherwise to another ring, and how many to one that has them 70 cm higher.
-        let mut wrong = [[0; 2]; 13];
+        let mut wrong = [[0; 2]; 20];
         for (k, one) in seen.chunks_exact(16).enumerate() {
             let off = |from: usize| (0..3).map(|c| (one[c] - one[from + c]).abs()).fold(0.0, f32::max);
             assert!(one[..3].iter().sum::<f32>() > 0.01, "nothing was drawn");
             // (The turned normals are only near by.)
-            wrong[k % 13][0] += (off(4) > 0.02 || one[12] < 0.995) as i32;
-            wrong[k % 13][1] += ((k / 13) % 3 == 0 && (off(8) > 0.02 || one[13] < 0.995)) as i32;
+            wrong[k % 20][0] += (off(4) > 0.02 || one[12] < 0.995) as i32;
+            wrong[k % 20][1] += ((k / 20) % 3 == 0 && (off(8) > 0.02 || one[13] < 0.995)) as i32;
         }
         println!("{wrong:?}");
-        assert!(wrong.iter().all(|w| w[0] <= 5 && w[1] == 0), "rock by its pattern, grass, sand, snow: {wrong:?}");
+        assert!(wrong.iter().all(|w| w[0] <= 5 && w[1] == 0), "rock by its pattern, sand, and what lies, from pebbles on: {wrong:?}");
     }
 }

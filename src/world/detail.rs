@@ -14,6 +14,7 @@
 //! the land alone, and so its gullies turn into theirs and join them.
 
 use crate::world::rocks::Climate;
+use crate::world::strata::{self, Column};
 
 /// The widest band (m). Each is half as wide as the one before.
 const WIDEST: f64 = 96.0;
@@ -25,14 +26,13 @@ const GULLY: f32 = 0.085;
 const FROM: f32 = 0.06;
 const WHOLE: f32 = 0.55;
 /// How much more than they lean the waves turn the next band's: more, and they fork more.
+/// How much of a crest is an edge, in soil and in bare rock.
+const EDGED: [f32; 2] = [0.45, 0.8];
 const TURN: f32 = 1.6;
 /// How much of that is left where soil holds, in the widest band. Each narrower one has `SMOOTHED` of the share of the one before: soil creeps, and fills small gullies.
-const SOIL: f32 = 0.38;
-const SMOOTHED: f32 = 0.6;
-/// How far apart ledges are (m of height), how high for that, and how wide the patches are that have them (m).
-const LEDGES: [f32; 3] = [61.0, 23.0, 7.0];
-/// (Above a quarter, the treads would lean back into the face.)
-const LEDGE: [f32; 3] = [0.09, 0.23, 0.23];
+const SOIL: f32 = 0.55;
+const SMOOTHED: f32 = 0.66;
+/// How wide the patches are where beds show more or less (m).
 const PATCH: f64 = 210.0;
 /// How wide the blocks are that cracks part (m).
 const BLOCKS: [f64; 2] = [4.2, 1.1];
@@ -79,8 +79,14 @@ macro_rules! way {
 
 way! {
     gully,
-    /// 1 at most.
+    /// How much its beds show, of any kind. 1 at most.
     ledge,
+    /// The same, by the pile they lie in (strata.rs).
+    lime,
+    sandy,
+    folded,
+    soft,
+    flows,
     mound,
     crack,
     outcrop,
@@ -167,6 +173,13 @@ pub fn way(rock: i32, climate: Climate) -> Way {
             way.crack *= 0.7;
         }
     }
+    match rock {
+        3 | 4 | 25 => way.lime = way.ledge,
+        5 | 18 | 19 | 21 => way.sandy = way.ledge,
+        6 | 7 | 8 => way.folded = way.ledge,
+        1 | 2 | 24 => way.flows = way.ledge,
+        _ => way.soft = way.ledge,
+    }
     way
 }
 
@@ -191,6 +204,8 @@ pub fn ramp(t: f32) -> f32 {
 /// beside each other mostly have the same, and finding them took longer than all the rest.
 pub struct Near {
     seed: u64,
+    /// Half the map's size (cm): the world's middle is at its own, and the beds lie by the world's places.
+    half: [i64; 2],
     cells: [Option<[i64; 2]>; POINTS],
     points: [Points; POINTS],
 }
@@ -298,8 +313,8 @@ impl Near {
         &self.points[which]
     }
 
-    pub fn new(seed: u64) -> Near {
-        Near { seed, cells: [None; POINTS], points: [Points::NONE; POINTS] }
+    pub fn new(seed: u64, half: [i64; 2]) -> Near {
+        Near { seed, half, cells: [None; POINTS], points: [Points::NONE; POINTS] }
     }
 
     /// What the small relief adds (m) at a place (m from the map's south-west corner), where the
@@ -318,7 +333,7 @@ impl Near {
         let (mut up, mut rise, mut wide, mut soil) = (0.0, rise, WIDEST, SOIL);
         let bare = ramp(bare);
         let lies = length(rise);
-        let steep = ramp((lies - 0.35) / 0.4) * bare * ledge;
+        let steep = ramp((lies - 0.22) / 0.4) * (0.25 + 0.75 * bare) * ledge;
         for band in 0..BANDS {
             if wide < CELLS * step {
                 break;
@@ -353,6 +368,10 @@ impl Near {
             let w = wide as f32;
             // (Mounds of soil are as round as its gullies.)
             let round = bare + (1.0 - bare) * (soil / SOIL);
+            // (A crest between two gullies is an edge, most of all in rock, and only their beds are round: of waves alone all hills looked like cushions.)
+            let edge = EDGED[0] + (EDGED[1] - EDGED[0]) * bare;
+            let one = (wave / all).clamp(-1.0, 1.0);
+            let wave = (wave + edge * all * (1.27 - 2.0 * (0.5 - 0.5 * one).sqrt() - one)) / (1.0 + 0.27 * edge);
             up += w * (much * wave + MOUND * 2.0 * round_top * round * mound) / all;
             // How the waves lean, for the next band to run down them.
             let by = TURN * much * std::f32::consts::TAU * lean / all;
@@ -360,25 +379,16 @@ impl Near {
             (wide, soil) = (wide * 0.5, soil * SMOOTHED);
         }
         if steep > 0.0 {
-            // (Beds that dip a little, and wander.)
-            let lie = high + (0.09 * east + 0.05 * north) as f32 + 26.0 * smooth(seed ^ 0xBED, [east, north], 340.0);
-            for (k, thick) in LEDGES.into_iter().enumerate() {
-                // (A face is some 1.4 times as wide as it is high: the step must be a few cells wide.)
-                if (thick as f64) < 0.7 * CELLS * step {
-                    break;
+            // Each bed wears as hard as it is: steps and treads, the same that its colours show (strata.rs).
+            // (Not as much everywhere: soil and fallen stones hide them here and there.)
+            let [level, folds] = strata::lies([0, 1].map(|a| self.half[a] - (place[a] * 100.0).round() as i64).map(|v| v as i32));
+            let there = steep * (0.45 + 0.55 * ramp(0.5 + 2.0 * smooth(seed ^ 0x1ED6E, place, PATCH))) * lies.clamp(1.0, 1.8);
+            for (column, much) in [(Column::Limestone, way.lime), (Column::Sandstone, way.sandy), (Column::Folded, way.folded), (Column::Soft, way.soft), (Column::Lavas, way.flows)] {
+                if much > 0.0 {
+                    // (What a cell takes in of height, and somewhat more: a step must be some cells wide.)
+                    let wide = 1.6 * step as f32 * lies.clamp(0.35, 1.5);
+                    up += there * much / ledge * ledge.min(1.0) * strata::step(column, (high + up + 0.01 * (level + strata::folded(column) * folds)) as f64, wide);
                 }
-                let t = (lie + up) / thick;
-                let bed = t.floor();
-                let t = t - bed;
-                // Each bed is hard or soft of its own, and only shows here and there: all alike, they looked woven with the gullies.
-                let own = seed ^ (0x1ED6E + k as u64) ^ ((bed as i64 as u64) << 20);
-                let hard = ramp((luck(own, 0, 0)[0] - 0.45) / 0.4);
-                if hard == 0.0 {
-                    continue;
-                }
-                let there = hard * ramp(0.4 + 2.4 * smooth(own, [east, north], PATCH / (1 << k) as f64));
-                // A level tread and a steep riser: 0 at both ends.
-                up += steep * there * LEDGE[k] * thick * (4.0 * t * (1.0 - t)) * (2.0 * t - 1.0);
             }
         }
         // A wall is made of pillars, some out and some back. (What is added goes up: for the face to come out by a metre it takes as many as the wall is steep.)
@@ -639,7 +649,7 @@ mod tests {
             for step in [0.64, 2.56, 10.24] {
                 // (On a wall, what counts is how far the face moves, not how far up.)
                 for rise in [[0.5f32, 0.3], [2.4, 1.5]] {
-                    let of = |step: f64| Near::new(5).at(place, rise, 1.0, 900.0, WAY, step);
+                    let of = |step: f64| Near::new(5, [0; 2]).at(place, rise, 1.0, 900.0, WAY, step);
                     let apart = (of(step) - of(2.0 * step)).abs() / length(rise).max(1.0);
                     assert!(apart < step as f32, "{apart} m between cells of {step} m and the next, where the land rises by {rise:?}");
                 }
@@ -654,9 +664,9 @@ mod tests {
         for k in 0..4000 {
             let [e, n] = [37.0 * (k % 80) as f64, 53.0 * (k / 80) as f64];
             // (The widest band alone: the others run down it.)
-            let here = Near::new(5).at([e, n], rise, 1.0, 900.0, WAY, 20.0);
-            along += (Near::new(5).at([e + 8.0, n], rise, 1.0, 900.0, WAY, 20.0) - here).abs();
-            across += (Near::new(5).at([e, n + 8.0], rise, 1.0, 900.0, WAY, 20.0) - here).abs();
+            let here = Near::new(5, [0; 2]).at([e, n], rise, 1.0, 900.0, WAY, 20.0);
+            along += (Near::new(5, [0; 2]).at([e + 8.0, n], rise, 1.0, 900.0, WAY, 20.0) - here).abs();
+            across += (Near::new(5, [0; 2]).at([e, n + 8.0], rise, 1.0, 900.0, WAY, 20.0) - here).abs();
         }
         assert!(across > 1.8 * along, "{across} across, {along} along");
     }
@@ -664,11 +674,11 @@ mod tests {
     /// Chunks begin their rows at other places: what was kept on the way must not tell.
     #[test]
     fn a_place_is_the_same_whichever_way_it_is_come_to() {
-        let mut near = Near::new(5);
+        let mut near = Near::new(5, [0; 2]);
         for k in 0..5000 {
             let place = [31_000.0 + 1.7 * (k % 70) as f64, 52_000.0 + 1.7 * (k / 70) as f64];
             let of = |near: &mut Near| near.at(place, [0.5, 0.3], 0.8, 900.0, WAY, 0.16);
-            assert_eq!(of(&mut near), of(&mut Near::new(5)));
+            assert_eq!(of(&mut near), of(&mut Near::new(5, [0; 2])));
         }
     }
 
@@ -705,7 +715,7 @@ mod tests {
                     let place = [31_000.0 + 73.3 * k as f64, 52_000.0 + 31.1 * k as f64];
                     for step in [0.64, 1.28, 2.56, 5.12, 10.24] {
                         for (rise, bare) in [([0.02f32, 0.03], 0.0), ([0.02, 0.03], 1.0), ([0.2, 0.15], 0.1), ([0.5, 0.3], 1.0), ([2.4, 1.5], 1.0)] {
-                            let of = |step: f64| Near::new(5).at(place, rise, bare, 900.0, way, step);
+                            let of = |step: f64| Near::new(5, [0; 2]).at(place, rise, bare, 900.0, way, step);
                             let apart = (of(step) - of(2.0 * step)).abs() / length(rise).max(1.0);
                             assert!(apart < 1.35 * step as f32, "{apart} m between cells of {step} m and the next, rock {rock}, {climate:?}, rising by {rise:?}, bare {bare}");
                         }

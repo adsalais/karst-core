@@ -4,6 +4,7 @@
 //! (rings.rs, stream.rs).
 
 pub mod atlas;
+pub mod covers;
 pub mod detail;
 pub mod edits;
 pub mod ground;
@@ -14,6 +15,7 @@ pub mod rivers;
 pub mod rocks;
 pub mod shapes;
 pub mod stones;
+pub mod strata;
 pub mod stream;
 pub mod terrain;
 pub mod water;

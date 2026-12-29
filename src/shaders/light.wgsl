@@ -571,44 +571,28 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // ground, which is grass, rock, sand or snow by where it is.
     var material = u32(surface.w);
     let here = globals.eye_in_window[ring].xyz * at.w + at.xyz;
-    var tint = vec3<f32>(1.0);
-    // (And how much of another ground's colour, where both are to be seen in one pixel.)
-    var other = vec4<f32>(0.0);
     // (With the eye in the water, all is that has no surface before it.)
     let sunk = GENERATED && (surface_at > 0.0) != (globals.dived.x > 0.0);
     if (material == LAND || material == FAR_LAND) {
-        if (GENERATED) {
-            let biome = biome_ground(base, here, rock_share(base, here, at.xz, far * globals.up.w));
-            material = biome.material;
-            tint = biome.tint;
-            other = vec4<f32>(biome.other, biome.others);
-            // (No grass nor snow on the bed of a lake: sand and mud.)
-            if (sunk && material != ROCK) {
-                material = SAND;
-                // (Of a river: gravel, darker.)
-                tint = mix(vec3<f32>(0.80, 0.80, 0.72), vec3<f32>(0.44, 0.42, 0.38), textureLoad(flow_seen, vec2<i32>(fc.xy), 0).w);
-                other.a = min(other.a, 0.5);
-            }
-        } else {
+        if (!GENERATED) {
             material = ground_kind(base, here, at.xz, far * globals.up.w);
         }
-    } else if (GENERATED && material == ROCK) {
-        // (A stone is of the rock round it.)
-        find_rock(biome_place(base, here));
-    }
-    // (No moss nor lichens under water.)
-    if (sunk) {
-        rock_skin = vec4<f32>(0.0);
     }
     // (Of a piece of a cut tree, from where it was as the tree grew, and turned as it then was: its bark and its leaves go with it.)
     var look: Look;
-    if (frame >= 0) {
+    if (GENERATED && (material == LAND || material == FAR_LAND || material == ROCK || material == SAND)) {
+        // (grounds.wgsl. A stone is of the rock round it.)
+        let told = ground_told(base, here, at.xz, far * globals.up.w);
+        let bed = select(select(0, 3, material == SAND), 1 + i32(textureLoad(flow_seen, vec2<i32>(fc.xy), 0).w > 0.0), sunk);
+        let found = ground_look(base, here, n, foot_of(at.xyz / far, far, n), far, told, rock_share(base, here, told.x, far * globals.up.w), bed, material == ROCK);
+        material = found.material;
+        look = Look(found.colour, found.normal, 1.0);
+    } else if (frame >= 0) {
         let turn = globals.frames[frame].turn;
         look = look_of(material, globals.frames[frame].foot.xyz, as_grown(frame, at.xyz), n * turn, far, -at.xyz / far * turn, far * globals.up.w, axis, 0.0);
         look.normal = turn * look.normal;
     } else {
         look = look_of(material, base, here, n, far, -at.xyz / far, far * globals.up.w, axis, select(woods_share(far), 1.0, ring >= WOODS_FROM) * f32(!GENERATED));
-        look.colour = mix(look.colour * tint, other.rgb, other.a);
     }
     // The sky's light: by the foliage over it.
     let here_whole = vec3<i32>(floor(here));
@@ -632,7 +616,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // What is over it (cover.wgsl): asked only where snow lies or
         // the ground is wet. Foliage is its own cover.
         var over = vec2<f32>(0.0);
-        // (None in a generated world: its biomes say where snow lies, `biome_ground`.)
+        // (None in a generated world: its biomes say where snow lies, `ground_look`.)
         let fallen = select(snow_depth(above), 0.0, GENERATED);   // cm at this height, in the open
         if ((fallen > 0.0 || globals.wx[1].y > 0.0) && !is_foliage(material)) {
             let whole = vec3<i32>(floor(local));

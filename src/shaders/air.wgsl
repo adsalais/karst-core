@@ -122,13 +122,22 @@ fn hazed(L: vec3<f32>, rd: vec3<f32>, dist_cm: f32) -> vec3<f32> {
 
 
 // (Half the light, then a curve that keeps the bright from burning out.)
+const CONTRAST: f32 = 1.22;
 fn shown(c: vec3<f32>) -> vec3<f32> {
+    if (GENERATED) {
+        // (With more between light and dark, as a film has: the plain curve made a sunny land look hazy.)
+        let x = pow(max(c * 0.5, vec3<f32>(0.0)) * 4.0, vec3<f32>(CONTRAST)) * 0.30;
+        return x / (1.0 + x);
+    }
     return c * 0.5 / (1.0 + c * 0.5);
 }
 
 // The light that is shown as `d` (not quite to white, where it has no end).
 fn unshown(d: vec3<f32>) -> vec3<f32> {
     let c = min(d, vec3<f32>(0.98));
+    if (GENERATED) {
+        return pow(c / (1.0 - c) / 0.30, vec3<f32>(1.0 / CONTRAST)) * 0.5;
+    }
     return 2.0 * c / (1.0 - c);
 }
 

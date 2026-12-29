@@ -64,7 +64,7 @@
 //! sand go by the height, which is the same in every ring.
 //!
 //! In a generated world a map holds the share of the ground that is rock,
-//! which its store tells for every width of cell (`Atlas::bare`): from
+//! which its store tells for every width of cell (`Atlas::ground`): from
 //! any distance a mountain has as much rock. The light pass frays it with
 //! noise where that is wider than the pixels, and mixes the colours of
 //! rock and of what lies round it where it is not (`rock_share`).
@@ -107,6 +107,10 @@ fn levels_to(far: i64) -> u32 {
     1 + (0..).find(|&k| (REACH as i64) << k >= far).unwrap()
 }
 
+/// A cell of a map: how far it is into the rock, or how much of it is rock. Of a generated world, also how many fallen stones
+/// lie there, how hollow the land is (128: neither a hollow nor a crest) and how near it is to water.
+pub type Cell = [u8; 4];
+
 /// Some cells of a map as the graphics card takes them: of which map,
 /// from which cell and how many each way, and how far each is into the
 /// rock (`into_rock`), row after row.
@@ -114,7 +118,7 @@ pub struct Patch {
     pub level: u32,
     pub at: [u32; 2],
     pub size: [u32; 2],
-    pub cells: Vec<u8>,
+    pub cells: Vec<Cell>,
 }
 
 /// What the thread sends back: cells, or that it has made all there was to make for the place it was last told.
@@ -225,13 +229,13 @@ fn come_in(was: Option<IVec2>, middle: IVec2) -> Vec<(IVec2, IVec2)> {
 /// fast that changes: the distance to the border if it ran straight.
 /// A cell wider than `SLOPE` takes the slope across itself.
 ///
-/// Of a generated world that tells it (`Atlas::bare`): how much of each cell is rock.
-fn into_rock(level: u32, from: IVec2, size: IVec2) -> Vec<u8> {
+/// Of a generated world that tells it (`Atlas::ground`): how much of each cell is rock.
+fn into_rock(level: u32, from: IVec2, size: IVec2) -> Vec<Cell> {
     let cell = CELL << level;
     if let Some(atlas) = atlas::there().filter(|atlas| atlas.true_heights()) {
         let first = from * cell + cell / 2;
-        let bare = atlas::timed(|| atlas.bare((first.x, first.y), cell, size.x as usize, size.y as usize));
-        return bare.iter().map(|share| (share * 255.0).round() as u8).collect();
+        let lies = atlas::timed(|| atlas.ground((first.x, first.y), cell, size.x as usize, size.y as usize));
+        return lies.iter().map(|cell| cell.map(|share| (share * 255.0).round() as u8)).collect();
     }
     let across = SLOPE.max(cell);
     // (In cells: how wide the square is, and how far either way the two
@@ -263,7 +267,7 @@ fn into_rock(level: u32, from: IVec2, size: IVec2) -> Vec<u8> {
             let at = |dx: i32, dz: i32| level[(i % size.x + apart + dx + fw * (i / size.x + apart + dz)) as usize];
             let (along_x, along_z) = ((at(apart, 0) - at(-apart, 0)) / between, (at(0, apart) - at(0, -apart)) / between);
             let away = (terrain::ROCK_LEVEL - at(0, 0)) / (along_x * along_x + along_z * along_z).sqrt().max(1e-12);
-            ((0.5 + away / (4 * cell) as f32).clamp(0.0, 1.0) * 255.0).round() as u8
+            [((0.5 + away / (4 * cell) as f32).clamp(0.0, 1.0) * 255.0).round() as u8, 0, 128, 0]
         })
         .collect()
 }
@@ -271,7 +275,7 @@ fn into_rock(level: u32, from: IVec2, size: IVec2) -> Vec<u8> {
 /// `cells`, the `size` cells from `from`, as they lie in the map: a
 /// cell's place there is its number in the world, less the whole maps
 /// before it, so they are in up to four pieces, where the map comes round.
-fn in_the_map(level: u32, from: IVec2, size: IVec2, cells: &[u8]) -> Vec<Patch> {
+fn in_the_map(level: u32, from: IVec2, size: IVec2, cells: &[Cell]) -> Vec<Patch> {
     // (Along one axis: where each piece begins among the cells, where in the map, and how long it is.)
     let pieces = |from: i32, size: i32| {
         let at = from & (N - 1);
@@ -302,7 +306,7 @@ mod tests {
         for middle in [IVec2::new(3, -7), IVec2::new(4, -7), IVec2::new(1, -2), IVec2::new(-300, 250), IVec2::new(-300, 251), IVec2::new(5000, -9000), IVec2::new(5000 - N + 1, -9000 + N - 1)] {
             for (from, size) in come_in(was, middle) {
                 // (A cell's low byte stands for it; the whole number is kept beside.)
-                let cells: Vec<u8> = (0..size.x * size.y).map(|i| ((from.x + i % size.x) ^ (from.y + i / size.x) * 31) as u8).collect();
+                let cells: Vec<Cell> = (0..size.x * size.y).map(|i| [((from.x + i % size.x) ^ (from.y + i / size.x) * 31) as u8; 4]).collect();
                 let mut covered = 0;
                 for patch in in_the_map(0, from, size, &cells) {
                     for (i, &cell) in patch.cells.iter().enumerate() {
@@ -310,7 +314,7 @@ mod tests {
                         assert!(at.x < N && at.y < N, "a piece goes past the map's end");
                         // (The cell of the world that has this place, of those in the map round `middle`.)
                         let world = middle + ((at - middle + N / 2) & (N - 1)) - N / 2;
-                        assert_eq!(cell, (world.x ^ world.y * 31) as u8, "the cell at {at} is not the world's {world}");
+                        assert_eq!(cell[0], (world.x ^ world.y * 31) as u8, "the cell at {at} is not the world's {world}");
                         map[(at.x + N * at.y) as usize] = world;
                         covered += 1;
                     }
@@ -339,7 +343,7 @@ mod tests {
                 for patch in map.follow(eye) {
                     for (i, &cell) in patch.cells.iter().enumerate() {
                         let (x, z) = (patch.at[0] as i32 + i as i32 % patch.size[0] as i32, patch.at[1] as i32 + i as i32 / patch.size[0] as i32);
-                        held[(x + N * (z + N * patch.level as i32)) as usize] = cell;
+                        held[(x + N * (z + N * patch.level as i32)) as usize] = cell[0];
                     }
                 }
                 if map.whole() {
@@ -354,7 +358,7 @@ mod tests {
                 for (i, &cell) in wanted.iter().enumerate() {
                     let world = middle - N / 2 + IVec2::new(i as i32 % N, i as i32 / N);
                     let at = world & (N - 1);
-                    assert_eq!(held[(at.x + N * (at.y + N * level as i32)) as usize], cell, "map {level}, the world's cell {world}, with the camera at {eye}");
+                    assert_eq!(held[(at.x + N * (at.y + N * level as i32)) as usize], cell[0], "map {level}, the world's cell {world}, with the camera at {eye}");
                 }
             }
         }
@@ -380,8 +384,8 @@ mod tests {
             for z in 0..n - 1 {
                 for x in 0..n - 1 {
                     // (The coarse cell's middle is the corner of four fine ones.)
-                    let a = away(coarse[(x + n * z) as usize], cell);
-                    let b = [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|&(dx, dz)| away(fine[(2 * x + dx + 2 * n * (2 * z + dz)) as usize], cell / 2)).sum::<f32>() / 4.0;
+                    let a = away(coarse[(x + n * z) as usize][0], cell);
+                    let b = [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|&(dx, dz)| away(fine[(2 * x + dx + 2 * n * (2 * z + dz)) as usize][0], cell / 2)).sum::<f32>() / 4.0;
                     if a.abs() >= 200.0 && b.abs() >= 200.0 {
                         sure += 1;
                         off += ((a > 0.0) != (b > 0.0)) as i32;

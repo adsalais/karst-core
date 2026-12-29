@@ -120,7 +120,7 @@ fn share(spot: &Spot, many: f32, size: usize) -> f32 {
     // And a few are alone in the grass.
     let alone = [0.02, 0.06, 0.08, 0.09][size] * ramp(0.05, 0.35, spot.patch);
     // Where a river runs over rocks, those it could not carry off lie in it and beside it.
-    let left = spot.rapid * [0.10, 0.30, 0.35, 0.25][size];
+    let left = spot.rapid * [0.30, 0.50, 0.45, 0.30][size];
     many * lies * fallen.max(broken).max(alone).max(left)
 }
 

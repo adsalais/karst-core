@@ -15,10 +15,16 @@ pub struct Compiled {
     had: Vec<u8>,
 }
 
+/// Where what the game can always make again is kept.
+pub fn folder() -> Option<PathBuf> {
+    let folder = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache")))?;
+    Some(folder.join("karst-core"))
+}
+
 /// Where those of a graphics card are kept, if its driver gives them away.
 pub fn file(adapter: &wgpu::Adapter) -> Option<PathBuf> {
-    let folder = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache")))?;
-    Some(folder.join("karst-core").join(wgpu::util::pipeline_cache_key(&adapter.get_info())?))
+    let folder = folder()?;
+    Some(folder.join(wgpu::util::pipeline_cache_key(&adapter.get_info())?))
 }
 
 impl Compiled {

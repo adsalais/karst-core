@@ -63,9 +63,12 @@ pub static RIVERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 pub struct Surface {
     pub height: f32,
     pub water: Option<f32>,
-    /// A river has laid bare the rock there.
-    pub rock: bool,
+    /// What a river has made of it: rock laid bare, sand and gravel left there (`ROCK`, `SAND`), or 0: nothing.
+    pub of: u8,
 }
+
+/// How much of what the drawing takes off a crest of bare rock is given back to it.
+const CRESTS: f32 = 0.45;
 
 /// How far uphill a face is looked for that stones fell from (m), and how much of them roll as far.
 const UPHILL: [(f32, f32); 3] = [(18.0, 1.0), (45.0, 0.85), (85.0, 0.5)];
@@ -222,13 +225,13 @@ impl Atlas {
         let ((west, east), (south, north)) = (ends(&columns), ends(&rows));
         let size = [(east - west + 1) as usize, (north - south + 1) as usize];
         let read = |layer| self.cells(layer, level, [west, south], size);
-        let (ground, ice, water) = (read(Layer::Height), read(Layer::Ice), read(Layer::Water));
+        let small = SMALL.load(Relaxed) && (step as i64) < cell;
+        let (ground, ice, water) = (if small { self.crested(level, [west, south], size) } else { read(Layer::Height) }, read(Layer::Ice), read(Layer::Water));
         // Each row of cells at the columns' places first, then those rows at the rows' places.
         let across: Vec<Vec<f32>> = (south..=north).map(|j| {
             columns.iter().map(|&(i, f)| weights(f).iter().zip(i - 1..).map(|(w, i)| w * (ground.at(i, j) + ice.at(i, j)) as f32).sum()).collect()
         }).collect();
         // How the smooth surface leans, for the small relief (detail.rs) of rings with cells narrower than the finest tiles'.
-        let small = SMALL.load(Relaxed) && (step as i64) < cell;
         let lean = |f: f32| [f - 1.0, 1.0 - 2.0 * f, f];
         let leans: Vec<Vec<f32>> = if small { (south..=north).map(|j| {
             columns.iter().map(|&(i, f)| lean(f).iter().zip(i - 1..).map(|(w, i)| w * (ground.at(i, j) + ice.at(i, j)) as f32).sum()).collect()
@@ -236,9 +239,9 @@ impl Atlas {
         let rock = if small && self.true_heights() { self.told_bare((x, z), step, wide, high) } else { vec![0.5; wide * high] };
         let ways = if small { self.ways((x, z), step, wide, high) } else { Vec::new() };
         let near_water = if small { self.near_water(level, [west, south], size) } else { None };
-        let icy = small && ice.values.iter().any(|&depth| depth > 0);
+        let icy = ice.values.iter().any(|&depth| depth > 0);
         let rivers = self.rivers_among((x, z), step, wide, high);
-        let mut near = detail::Near::new(self.about.seed as u64);
+        let mut near = detail::Near::new(self.about.seed as u64, self.half);
         let mut out = Vec::with_capacity(wide * high);
         for (m, &(j, g)) in rows.iter().enumerate() {
             let down = weights(g);
@@ -248,18 +251,18 @@ impl Atlas {
                 // (Water lies level: the highest of the four cells whose middles are round the place, and the ground says where it ends.)
                 let (i, j) = (i - (f < 0.5) as i64, j - (g < 0.5) as i64);
                 let water = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| water.at(i + di, j + dj)).into_iter().max().unwrap();
+                // (Glaciers are smooth.)
+                let bare_of_ice = if icy {
+                    let (across, down) = (weights(columns[k].1), weights(g));
+                    let depth: f32 = (0..9).map(|n| across[n % 3] * down[n / 3] * ice.at(columns[k].0 - 1 + n as i64 % 3, rows[m].0 - 1 + n as i64 / 3).max(0) as f32).sum();
+                    1.0 - (depth * STEP / 6.0).min(1.0)
+                } else {
+                    1.0
+                };
                 let ground = if small {
                     let per = STEP / (cell as f32 * 0.01);
                     let rise = [(0..3).map(|n| down[n] * leans[three[n]][k]).sum::<f32>() * per, (0..3).map(|n| lean(g)[n] * across[three[n]][k]).sum::<f32>() * per];
                     let place = [(self.half[0] - x as i64 - k as i64 * step as i64) as f64 * 0.01, (self.half[1] - z as i64 - m as i64 * step as i64) as f64 * 0.01];
-                    // (Glaciers are smooth.)
-                    let bare_of_ice = if icy {
-                        let (across, down) = (weights(columns[k].1), weights(g));
-                        let depth: f32 = (0..9).map(|n| across[n % 3] * down[n / 3] * ice.at(columns[k].0 - 1 + n as i64 % 3, rows[m].0 - 1 + n as i64 / 3).max(0) as f32).sum();
-                        1.0 - (depth * STEP / 6.0).min(1.0)
-                    } else {
-                        1.0
-                    };
                     let shore = match &near_water {
                         Some(water) => {
                             let (i, j) = (columns[k].0 - 1, rows[m].0 - 1);
@@ -275,12 +278,18 @@ impl Atlas {
                 } else {
                     ground
                 };
-                let (mut ground, mut river, mut rock) = (ground, None, false);
-                if let Some(rivers) = &rivers {
+                let (mut ground, mut river, mut of) = (ground, None, 0);
+                // (A river goes on under a glacier: it was a black trench round the ice.)
+                if let Some(rivers) = rivers.as_ref().filter(|_| bare_of_ice > 0.0) {
+                    let lie = ground;
                     let shaped = rivers.shape(self.on_map(x as i64 + k as i64 * step as i64, z as i64 + m as i64 * step as i64), ground * STEP, step as f32 * 0.01);
-                    (ground, river, rock) = (shaped.ground / STEP, shaped.water.map(|w| self.stands(w / STEP)), shaped.rock);
+                    (ground, river, of) = (shaped.ground / STEP, shaped.water.map(|w| self.stands(w / STEP)), if shaped.rock { ROCK } else if shaped.bar { SAND } else { 0 });
+                    if bare_of_ice < 1.0 {
+                        ground = lie + (ground - lie) * bare_of_ice;
+                        (river, of) = (river.filter(|&w| w > self.stands(ground)), 0);
+                    }
                 }
-                out.push(Surface { height: self.stands(ground), water: river.or((water != DRY && water as f32 >= ground).then(|| self.stands(water as f32))), rock });
+                out.push(Surface { height: self.stands(ground), water: river.or((water != DRY && water as f32 >= ground).then(|| self.stands(water as f32))), of });
             }
         }
         out
@@ -305,7 +314,7 @@ impl Atlas {
         let furthest = UPHILL[UPHILL.len() - 1].0 as i64 * 100;
         let (first, size) = window(cell, furthest);
         let read = |layer| self.cells(layer, level, first, size);
-        let (ground, ice, water, bare) = (read(Layer::Height), read(Layer::Ice), read(Layer::Water), read(Layer::Bare));
+        let (ground, ice, water, bare) = (self.crested(level, first, size), read(Layer::Ice), read(Layer::Water), read(Layer::Bare));
         let near_water = self.near_water(level, first, size);
         let ends = |end: fn(i64, i64) -> i64| [0, 1].map(|a| of.iter().map(|p| p[a]).reduce(end).unwrap() as f64 * 0.01);
         let rivers = self.rivers(ends(i64::min), ends(i64::max));
@@ -330,7 +339,7 @@ impl Atlas {
             let shore = near_water.as_ref().map_or(1.0, |water| off_shore(weights(f), weights(g), lie, |n| water.at(i - 1 + n as i64 % 3, j - 1 + n as i64 / 3)));
             (lie * STEP, rise, slope, bare.max(stands), stands, if covered { 0.0 } else { shore }, covered)
         };
-        let mut near = detail::Near::new(seed);
+        let mut near = detail::Near::new(seed, self.half);
         of.iter().zip(places).map(|(&[east, north], &(_, _, round))| {
             let place = [east as f64 * 0.01, north as f64 * 0.01];
             let way = self.way_at(&rocks, place);
@@ -402,6 +411,25 @@ impl Atlas {
         (0..wide * high).map(|n| one.unwrap_or_else(|| self.way_at(&rocks, place(n % wide, n / wide)))).collect()
     }
 
+    /// The heights of some cells, with sharper crests where they are bare rock: a crest is one cell wide, and what is drawn through the cells is round.
+    fn crested(&self, level: u32, first: [i64; 2], size: [usize; 2]) -> Cells {
+        let wider = self.cells(Layer::Height, level, first.map(|v| v - 1), size.map(|v| v + 2));
+        if !self.true_heights() {
+            return self.cells(Layer::Height, level, first, size);
+        }
+        let bare = self.cells(Layer::Bare, level, first, size);
+        let place = |k: usize| (first[0] + (k % size[0]) as i64, first[1] + (k / size[0]) as i64);
+        // (Not a bump on open ground: from some metres over the land beside.)
+        let least = 2.0 / STEP;
+        let values = (0..size[0] * size[1]).map(|k| {
+            let (i, j) = place(k);
+            let own = wider.at(i, j);
+            let over = own as f32 - 0.25 * (wider.at(i - 1, j) + wider.at(i + 1, j) + wider.at(i, j - 1) + wider.at(i, j + 1)) as f32;
+            own + (CRESTS * (over - least).max(0.0) * bare.values[k] as f32 / ALL_BARE as f32) as i32
+        });
+        Cells { first, wide: size[0], values: values.collect() }
+    }
+
     /// The water of the cells of a level, and that beside it in those that have none, but have some in
     /// one of the eight round them. None: there is no water there at all.
     fn near_water(&self, level: u32, first: [i64; 2], size: [usize; 2]) -> Option<Cells> {
@@ -417,41 +445,74 @@ impl Atlas {
         Some(Cells { first, wide: size[0], values: values.collect() })
     }
 
-    /// How much of the ground is bare rock (0 to 1) over `wide` by `high` places, as `surface` takes them, with the outcrops the tiles are too wide for (`detail::outcrop`).
-    pub fn bare(&self, (x, z): (i32, i32), step: i32, wide: usize, high: usize) -> Vec<f32> {
-        let mut bare = self.told_bare((x, z), step, wide, high);
+    /// What the ground is over `wide` by `high` places, as `surface` takes them, each from 0 to 1: how much of it is bare rock, with the outcrops the
+    /// tiles are too wide for (`detail::outcrop`), how many stones have fallen there from a face above, how hollow it is (0.5: neither
+    /// a hollow nor a crest) and how near to water, in height.
+    pub fn ground(&self, (x, z): (i32, i32), step: i32, wide: usize, high: usize) -> Vec<[f32; 4]> {
+        let bare = self.told_bare((x, z), step, wide, high);
         if !SMALL.load(Relaxed) {
-            return bare;
+            return bare.into_iter().map(|bare| [bare, 0.0, 0.5, 0.0]).collect();
         }
         let level = (step.max(1) as u32).ilog2().clamp(self.about.finest, TOP);
         let cell = 1i64 << level;
         let columns = along(self.half[0] - x as i64, -(step as i64), wide, cell);
         let rows = along(self.half[1] - z as i64, -(step as i64), high, cell);
-        let first = [columns[wide - 1].0 - 1, rows[high - 1].0 - 1];
-        let ground = self.cells(Layer::Height, level, first, [(columns[0].0 + 2 - first[0]) as usize, (rows[0].0 + 2 - first[1]) as usize]);
+        // (And the cells up to four beyond: what lies above a place, and round it.)
+        const BEYOND: i64 = 4;
+        let first = [columns[wide - 1].0 - 1 - BEYOND, rows[high - 1].0 - 1 - BEYOND];
+        let size = [(columns[0].0 + 2 + BEYOND - first[0]) as usize, (rows[0].0 + 2 + BEYOND - first[1]) as usize];
+        let ground = self.cells(Layer::Height, level, first, size);
+        let near_water = self.near_water(level, first, size);
         let ways = self.ways((x, z), step, wide, high);
         let per = STEP / (cell as f32 * 0.01);
         let lean = |f: f32| [f - 1.0, 1.0 - 2.0 * f, f];
-        for (m, &(j, g)) in rows.iter().enumerate() {
-            for (k, &(i, f)) in columns.iter().enumerate() {
+        let sum = |(i, across): (i64, [f32; 3]), (j, down): (i64, [f32; 3])| (0..9).map(|n| across[n % 3] * down[n / 3] * ground.at(i - 1 + n as i64 % 3, j - 1 + n as i64 / 3) as f32).sum::<f32>();
+        let rise = |(i, f): (i64, f32), (j, g): (i64, f32)| [sum((i, lean(f)), (j, weights(g))) * per, sum((i, weights(f)), (j, lean(g))) * per];
+        // A place so many cells further.
+        let moved = |(i, f): (i64, f32), by: f32| {
+            let at = f + by;
+            (i + at.floor() as i64, at - at.floor())
+        };
+        let mut out: Vec<[f32; 4]> = bare.into_iter().map(|bare| [bare, 0.0, 0.5, 0.0]).collect();
+        for (m, &row) in rows.iter().enumerate() {
+            for (k, &column) in columns.iter().enumerate() {
                 let way = ways[m * wide + k];
-                let sum = |across: [f32; 3], down: [f32; 3]| (0..9).map(|n| across[n % 3] * down[n / 3] * ground.at(i - 1 + n as i64 % 3, j - 1 + n as i64 / 3) as f32).sum::<f32>();
-                let rise = [sum(lean(f), weights(g)) * per, sum(weights(f), lean(g)) * per];
-                let slope = (rise[0] * rise[0] + rise[1] * rise[1]).sqrt();
-                let here = &mut bare[m * wide + k];
-                *here = here.max(detail::sheer(slope));
-                if way.outcrop <= 0.0 {
-                    continue;
+                let up = rise(column, row);
+                let slope = (up[0] * up[0] + up[1] * up[1]).sqrt();
+                let lie = sum((column.0, weights(column.1)), (row.0, weights(row.1)));
+                let [bare, fallen, hollow, wet] = &mut out[m * wide + k];
+                *bare = bare.max(detail::sheer(slope));
+                if way.outcrop > 0.0 {
+                    *bare = bare.max(if level > self.about.finest {
+                        detail::outcrops(slope, way)
+                    } else {
+                        let place = [(self.half[0] - x as i64 - k as i64 * step as i64) as f64 * 0.01, (self.half[1] - z as i64 - m as i64 * step as i64) as f64 * 0.01];
+                        detail::outcrop(self.about.seed as u64, place, slope, lie * STEP, way)
+                    });
                 }
-                *here = here.max(if level > self.about.finest {
-                    detail::outcrops(slope, way)
-                } else {
-                    let place = [(self.half[0] - x as i64 - k as i64 * step as i64) as f64 * 0.01, (self.half[1] - z as i64 - m as i64 * step as i64) as f64 * 0.01];
-                    detail::outcrop(self.about.seed as u64, place, slope, sum(weights(f), weights(g)) * STEP, way)
-                });
+                // Stones come to rest where it is less steep than some 38 degrees, under what is steeper.
+                let rests = detail::ramp((slope - 0.16) / 0.3) * (1.0 - detail::ramp((slope - 0.72) / 0.25));
+                if rests > 0.0 {
+                    let above = [1.3, 2.8].map(|far| {
+                        let by = up.map(|up| up / slope * far);
+                        let above = rise(moved(column, by[0]), moved(row, by[1]));
+                        detail::ramp(((above[0] * above[0] + above[1] * above[1]).sqrt() - 0.62) / 0.42)
+                    });
+                    *fallen = rests * above[0].max(0.8 * above[1]);
+                }
+                // How much higher the land is two cells round than here, against how wide that is.
+                let round = [(2.0, 0.0), (-2.0, 0.0), (0.0, 2.0), (0.0, -2.0)].map(|(east, north)| {
+                    let ((i, f), (j, g)) = (moved(column, east), moved(row, north));
+                    sum((i, weights(f)), (j, weights(g)))
+                }).iter().sum::<f32>() * 0.25;
+                *hollow = 0.5 + 0.5 * ((round - lie) * per * 1.4).clamp(-1.0, 1.0);
+                if let Some(water) = &near_water {
+                    let shore = 1.0 - off_shore(weights(column.1), weights(row.1), lie, |n| water.at(column.0 - 1 + n as i64 % 3, row.0 - 1 + n as i64 / 3));
+                    *wet = shore;
+                }
             }
         }
-        bare
+        out
     }
 
     /// The same as the store tells it.

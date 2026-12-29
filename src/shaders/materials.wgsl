@@ -914,7 +914,7 @@ fn land_noise(base: vec2<i32>, local: vec2<f32>, period: i32, seed: u32) -> f32 
 // the four nearest alone, the border of rock and grass had a corner
 // wherever it left a cell, and a map's cells are 10 to 20 pixels wide
 // from 200 m straight up.
-fn into_rock(layer: u32, whole: vec2<i32>, part: vec2<f32>) -> f32 {
+fn into_rock(layer: u32, whole: vec2<i32>, part: vec2<f32>) -> vec4<f32> {
     let span = GROUND_SPAN << layer;
     let at = (vec2<f32>(whole & vec2<i32>(span - 1)) + part) / f32(span) * GROUND_N - 0.5;
     let cell = floor(at);
@@ -926,10 +926,10 @@ fn into_rock(layer: u32, whole: vec2<i32>, part: vec2<f32>) -> f32 {
     let high = 1.0 - low;
     let a = (cell - 0.5 + first / low) / GROUND_N;
     let b = (cell + 1.5 + last / high) / GROUND_N;
-    return low.x * low.y * textureSampleLevel(ground_map, detail_sampler, a, layer, 0.0).r
-        + high.x * low.y * textureSampleLevel(ground_map, detail_sampler, vec2<f32>(b.x, a.y), layer, 0.0).r
-        + low.x * high.y * textureSampleLevel(ground_map, detail_sampler, vec2<f32>(a.x, b.y), layer, 0.0).r
-        + high.x * high.y * textureSampleLevel(ground_map, detail_sampler, b, layer, 0.0).r;
+    return low.x * low.y * textureSampleLevel(ground_map, detail_sampler, a, layer, 0.0)
+        + high.x * low.y * textureSampleLevel(ground_map, detail_sampler, vec2<f32>(b.x, a.y), layer, 0.0)
+        + low.x * high.y * textureSampleLevel(ground_map, detail_sampler, vec2<f32>(a.x, b.y), layer, 0.0)
+        + high.x * high.y * textureSampleLevel(ground_map, detail_sampler, b, layer, 0.0);
 }
 
 // What the land's own ground shows at a place: rock where it is steep,
@@ -953,7 +953,7 @@ fn into_rock(layer: u32, whole: vec2<i32>, part: vec2<f32>) -> f32 {
 // for 210, 532 and 404, and 0.25 to 0.6 ms more of light pass at
 // 1920 x 1080 (6.09 for 5.84 from 200 m over a mountain, 8.50 for
 // 7.89 from 1500 m), the second look of each pixel of the border.
-fn rock_there(base: vec3<i32>, local: vec3<f32>, off: vec2<f32>, pixel: f32) -> f32 {
+fn ground_told(base: vec3<i32>, local: vec3<f32>, off: vec2<f32>, pixel: f32) -> vec4<f32> {
     let out = max(abs(off.x), abs(off.y));
     let which = clamp(max(log2(out / GROUND_REACH) + 1.0, log2(2.0 * pixel / GROUND_CELL)), 0.0, f32(GROUND_LEVELS - 1u));
     let whole = base.xz + vec2<i32>(floor(local.xz));
@@ -963,6 +963,10 @@ fn rock_there(base: vec3<i32>, local: vec3<f32>, off: vec2<f32>, pixel: f32) -> 
     // map to the next, the first was read from the wrong layer: bands of wrong rock, that moved with the camera.)
     let first = floor(which);
     return mix(into_rock(u32(first), whole, part), into_rock(min(u32(first) + 1u, GROUND_LEVELS - 1u), whole, part), which - first);
+}
+
+fn rock_there(base: vec3<i32>, local: vec3<f32>, off: vec2<f32>, pixel: f32) -> f32 {
+    return ground_told(base, local, off, pixel).x;
 }
 
 // How much of what a pixel shows of a generated world is rock, 0 to 1.
@@ -977,15 +981,15 @@ fn rock_there(base: vec3<i32>, local: vec3<f32>, off: vec2<f32>, pixel: f32) -> 
 // However many are drawn, as much rock is seen. (Taking the share less the noises
 // as it was, 65 % of rock was 83 near by and 65 far off, and 30 was 10: a
 // mountain changed as one flew to it.)
-fn rock_share(base: vec3<i32>, local: vec3<f32>, off: vec2<f32>, pixel: f32) -> f32 {
+fn rock_share(base: vec3<i32>, local: vec3<f32>, told: f32, pixel: f32) -> f32 {
     // (Rock but for a hair is whole: its rare holes were green stains, drawn long on steep faces.)
-    let share = 1.05 * rock_there(base, local, off, pixel);
+    let share = 1.05 * told;
     if (share <= 0.004 || share >= 0.996) {
         return round(share);
     }
     // (The normal's curve and its inverse, by the logistic one: at most a hundredth off.)
     var level = log(share / (1.0 - share)) / 1.702;
-    var left = 0.004;
+    var left = 0.012;
     // (How much of the variance each has, and how far it goes from 0: 0.2133 is that of `land_noise`.)
     var parts = array<f32, 4>(0.35, 0.3, 0.2, 0.15);
     for (var k = 0u; k < 4u; k++) {
@@ -1062,34 +1066,6 @@ fn biome_colour(layer: i32, place: BiomePlace) -> vec3<f32> {
         colour += across[step.x].x * across[step.y].y * mix(plain_ground(u32(look.w)), look.rgb, BIOME_SHARE);
     }
     return colour;
-}
-
-struct BiomeGround {
-    material: u32,
-    // What the ground's own colour is to be taken times.
-    tint: vec3<f32>,
-    // What else is to be seen there, and how much of it.
-    other: vec3<f32>,
-    others: f32,
-}
-
-// `rock`: how much of the land is rock there, whatever grows round it.
-fn biome_ground(base: vec3<i32>, local: vec3<f32>, rock: f32) -> BiomeGround {
-    let place = biome_place(base, local);
-    let shows = u32(biome_look(0, place.cell).w);
-    find_rock(place);
-    let colour = biome_colour(0, place);
-    // (A cliff has a little of the colour of the land round it.)
-    let cliff = mix(vec3<f32>(1.0), colour / max(max(colour.r, colour.g), colour.b), 0.12);
-    if (rock > 0.5 && shows != ROCK) {
-        return BiomeGround(ROCK, cliff, colour, 1.0 - rock);
-    }
-    // (Where the land is rock anyway, its steep parts look as cliffs do in the lands beside: no line where it begins.)
-    let own = colour / plain_ground(shows);
-    if (shows == ROCK) {
-        return BiomeGround(ROCK, mix(own, cliff, rock), vec3<f32>(0.0), 0.0);
-    }
-    return BiomeGround(shows, own, cliff * rock_tone, rock);
 }
 
 fn water_colour(base: vec3<i32>, local: vec3<f32>) -> vec3<f32> {

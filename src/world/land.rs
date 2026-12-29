@@ -24,8 +24,8 @@ use std::sync::Arc;
 #[derive(Clone)]
 struct GroundPoint {
     height: f32,
-    /// It is rock, whatever the maps of the ground say (their cells are 20 m wide): beside a river that falls.
-    rock: bool,
+    /// What it is, whatever the maps of the ground say (their cells are 20 m wide), beside a river: rock where that falls, sand and gravel where it is slow (0: what they say).
+    of: u8,
     /// Which way its surface faces.
     normal: Vec3,
 }
@@ -402,7 +402,7 @@ impl Column {
         for (lo, hi) in foliage.iter().filter_map(|(tree, foot, _)| tree.foliage.bounds().map(|(lo, hi)| (lo.y + foot.y - further, hi.y + foot.y + further))) {
             (low, top) = (low.min(lo), top.max(hi));
         }
-        let ground = vec![GroundPoint { height: -1.0e7, rock: false, normal: Vec3::Y }; POINTS * POINTS];
+        let ground = vec![GroundPoint { height: -1.0e7, of: 0, normal: Vec3::Y }; POINTS * POINTS];
         Column { l, shapes: Arc::new(Vec::new()), corner: (x0, z0), ground: Arc::new(ground), boulders: Arc::new(Vec::new()), sticks: Arc::new(sticks), known: Arc::new(known), fallen: Default::default(), trunks: Default::default(), handings: 0, foliage: Arc::new(foliage), cards: Arc::new(Vec::new()), grids: Arc::new(Vec::new()), apart: Default::default(), made: (low, top), edits: Vec::new(), numbers: Vec::new(), low, high: top }
     }
 

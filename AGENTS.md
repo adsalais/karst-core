@@ -11,7 +11,7 @@ measured, is in the commit messages. Keep it short.
 - `src/world/`: the land, the octrees it is written into, the rings round the
   camera and the loading of them.
 - `src/world/atlas.rs`: the land of a generated world, read from its store on the
-  disk, and where it is bare rock (`bare`), which cannot be worked out from slopes as wider
+  disk, and what the ground is there (`Atlas::ground`: bare rock, fallen stones, hollow or crest, near water). Bare rock cannot be worked out from slopes as wider
   cells have gentler ones. `rock_share` in `materials.wgsl` then breaks that share into rock and
   ground by noises, so that as much rock is seen from any distance: keep that when noises change. Only worlds of format 1 have their mountains made taller (`tall`). `src/bin/karst-world.rs` is the game in such a world: no trees
   or built. world-builder, which must be beside this folder, makes the worlds and
@@ -40,7 +40,7 @@ measured, is in the commit messages. Keep it short.
   computers, and every player must get the same land. `--flat` leaves it out.
   Rock too steep for soil is always bare (`detail::sheer`), whatever the tiles say.
   A ring may hand over less than one of its cells to the next, on walls too (a test).
-  The outcrops are also in `Atlas::bare`, so the maps that colour rock have them; where cells
+  The outcrops are also in `Atlas::ground`, so the maps that colour rock have them; where cells
   are too wide for them these hold `detail::outcrops`, which must stay their mean (a test).
   What only some rocks and climates have is in `Near::own`: lava columns, hollows and cracks in
   limestone, shells of granite, lobes and rings of frost, ridges cut by the wind, low dunes. The
@@ -48,6 +48,14 @@ measured, is in the commit messages. Keep it short.
   little, drew them as endless stripes. So do lines of equal height, or of one noise: each step
   must have its own place and die out. Blocks with all their cracks open look like the skin
   of a giraffe: half are closed, and they bend.
+- `src/world/strata.rs`: the piles of beds that rocks lie in. The relief (`strata::step`: hard beds stand out as steps) and
+  the colours (`strata` in the shaders) read the same pile, so a step has its bed's colour. Never give one of them beds of its own.
+- `src/gpu/grounds.rs` makes the 17 pictures that all grounds of a generated world are laid out of (rock, scree, soil,
+  turf, sand...), each a tile that repeats, the first time the game starts (kept in `~/.cache/karst-core`; no files of its own). `src/shaders/grounds.wgsl` lays them, each at two or three sizes at once,
+  so there is as much to see at any distance; the higher ground covers the lower one. `src/world/covers.rs` tells what grows
+  on each biome and in which colours: the grass to come should take them from there.
+  A picture seen larger than drawn fades (cracks were like worms), and so does one of which a dozen lie side by side (the land
+  looked woven from the air). For the same reason none may have stains wider than an eighth of it (`even_out`).
 - `src/world/rocks.rs`: how each rock looks (`LOOKS`, 32 at most) by climate and country, and what
   the climate leaves on it: varnish, streaks, lichen, moss. The shaders get these tables from
   `pipelines.rs`, so change them here only.
@@ -62,7 +70,7 @@ measured, is in the commit messages. Keep it short.
 - `src/app/opening.rs`: opens a world on a thread of its own. The thread of the window must
   never be kept for long, or the system calls the program dead. The menu stays all the while, first
   drawn by its own canvas, then by the game (`Game::cover`), with one bar for all.
-- `look_in_space` in `materials.wgsl`: the look of each ground and rock. Read "A ground looks the same
+- `look_in_space` in `materials.wgsl`: the look of each ground of the old game, and of wood. Read "A ground looks the same
   in every ring" below before changing it.
 - `src/gpu/compiled.rs`: keeps the compiled shaders in `~/.cache/karst-core`, as compiling them
   takes 13 s. The driver's own cache takes no more once it is full (1 GB with Nvidia).
@@ -118,7 +126,7 @@ with the camera, and the ground changes as one flies up or down. All 13 grounds 
 - Rings do not have the ground at the same height: each lacks the small relief finer than its cells,
   some decimetres to a metre or two. On level ground that is another slice of a noise in space, or
   another bed. So level ground goes by x and z alone (`own_look`, from `LEVEL_FROM` to `LEVEL`), and
-  only steeper faces by height too.
+  only steeper faces by height too. (In `grounds.wgsl`: `lying_ground` from above, and wide beds are blurred on level rock.)
 - What the mesh says there (normal, height, width of a cell) differs from ring to ring. Never choose
   a colour or a material by it with a sharp limit: pass from one to the other smoothly.
 - Call `look_in_space` in one place only. Written out three times, it took 0.5 ms more.
