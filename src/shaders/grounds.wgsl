@@ -106,17 +106,23 @@ fn lying_ground(layer: i32, base: vec3<i32>, local: vec3<f32>, foot: Foot, tile:
 // The pictures know how high they are, and near the eye that is seen: a pixel does not show the place where its line of sight comes to the
 // flat face, but the one where that meets the picture's relief under it. So stones stand before each other and cracks have depth.
 // And from there the way to the sun is looked along: stones throw shadows on their neighbours, that turn with the sun.
+// The two go different ways. A shadow lies where it lies whoever looks, so it may be as deep as the picture is, and goes on far.
+// What shifts with the eye slides over the face when that is not flat, and is drawn out like teeth where it is seen aslant: so it is
+// shallow (`look`), fades slowly as it gets further, and is none along the face. (60 cm deep, and cut off at 11 m, it was awful.)
 
-// Which relief is followed: a picture, how wide it is (cm), how deep (cm, from its highest to its lowest), and the plane it lies on (the axis it is seen along).
+// Which relief is followed: a picture, how wide it is (cm), how deep (cm, from its highest to its lowest), how much of that shifts with the eye (0 to 1), and the plane it lies on (the axis it is seen along).
 struct Relief {
     layer: i32,
     tile: i32,
     deep: f32,
+    look: f32,
     axis: i32,
 }
 
 // How deep each picture is for its width: `deep` in grounds.rs.
 const DEEP: array<f32, 17> = array<f32, 17>(0.035, 0.095, 0.09, 0.05, 0.045, 0.07, 0.11, 0.075, 0.028, 0.03, 0.022, 0.055, 0.075, 0.07, 0.03, 0.012, 0.018);
+// How deep the eye sees into it at the most (cm).
+const LOOKED_INTO: f32 = 8.0;
 const INTO: i32 = 14;
 const TO_SUN: i32 = 10;
 
@@ -141,16 +147,22 @@ fn relief_under(r: Relief, base: vec3<i32>, local: vec3<f32>, up: vec2<f32>, by:
 // From a place on a face to the one that is seen there (xyz, cm), and how much of the sun comes to that (w). `rd`: from the eye.
 fn relief_seen(r: Relief, base: vec3<i32>, local: vec3<f32>, up: vec2<f32>, n: vec3<f32>, rd: vec3<f32>, pixel: f32) -> vec4<f32> {
     let lod = max(log2(pixel * 1024.0 / f32(r.tile)), 0.0);
-    let slant = max(-dot(rd, n), 0.16);
+    let faces = -dot(rd, n);
+    let slant = max(faces, 0.3);
+    let deep = r.deep * r.look * smoothstep(0.06, 0.4, faces);
+    let shift = r.look * smoothstep(0.06, 0.4, faces);
     // (Along the face, and into it.)
     let flat = rd + n * dot(-rd, n);
-    let long = r.deep / slant;
+    let long = deep / slant;
     var before = 0.0;
-    var over = relief_under(r, base, local, up, vec3<f32>(0.0), lod);
     var t = 0.0;
-    for (var k = 1; k <= INTO; k++) {
+    var over = 0.0;
+    if (deep > 0.1) {
+        over = shift * relief_under(r, base, local, up, vec3<f32>(0.0), lod);
+    }
+    for (var k = 1; k <= INTO && deep > 0.1; k++) {
         t = f32(k) / f32(INTO);
-        let now = relief_under(r, base, local, up, flat * long * t, lod) - t * r.deep;
+        let now = shift * relief_under(r, base, local, up, flat * long * t, lod) - t * deep;
         if (now <= 0.0) {
             // (Between the last two, as if the relief were straight there.)
             t = mix(before, t, over / max(over - now, 1e-4));
@@ -167,9 +179,11 @@ fn relief_seen(r: Relief, base: vec3<i32>, local: vec3<f32>, up: vec2<f32>, n: v
         let along = globals.sun.xyz - n * rises;
         let far = min(down / rises, 3.0 * r.deep);
         var hidden = 0.0;
-        for (var k = 1; k <= TO_SUN; k++) {
+        // (Fewer steps where they are small.)
+        let steps = select(TO_SUN, TO_SUN / 2, pixel > 0.008 * f32(r.tile));
+        for (var k = 1; k <= steps; k++) {
             // (Closer together near the place: small stones throw short shadows.)
-            let s = f32(k) / f32(TO_SUN);
+            let s = f32(k) / f32(steps);
             let go = far * s * (0.4 + 0.6 * s);
             let there = down - relief_under(r, base, local, up, by + along * go, lod) - go * rises;
             // (Softer the further off what throws it is.)
@@ -486,8 +500,8 @@ fn ground_look(base: vec3<i32>, on_face: vec3<f32>, n: vec3<f32>, foot: Foot, rd
     let rock = select(select(rock_in * (1.0 - 0.9 * fallen), 0.0, bed == 3), 1.0, whole);
     // Near, the relief of what there is most of.
     var sun = 1.0;
-    if (pixel < 1.6) {
-        var r = Relief(-1, 190, 0.0, 1);
+    if (pixel < 30.0) {
+        var r = Relief(-1, 190, 0.0, 0.0, 1);
         var up = vec2<f32>(0.0);
         if (rock > 0.5) {
             let sort = sort_of(rock_kind);
@@ -530,13 +544,15 @@ fn ground_look(base: vec3<i32>, on_face: vec3<f32>, n: vec3<f32>, foot: Foot, rd
         }
         if (r.layer >= 0) {
             var deeps = DEEP;
-            r.deep *= deeps[r.layer] * f32(r.tile);
-            // (It goes as the pixels get as wide as a part of it.)
-            r.deep *= 1.0 - smoothstep(0.05, 0.16, pixel / max(r.deep, 0.01));
-            if (r.deep > 0.15) {
+            r.deep *= min(deeps[r.layer] * f32(r.tile), 24.0);
+            // (It goes as the pixels get as wide as the stones in the picture.)
+            let kept = 1.0 - smoothstep(0.008, 0.045, pixel / f32(r.tile));
+            // (No more than a hand.)
+            r.look = min(LOOKED_INTO / max(r.deep, 0.01), 1.0) * (1.0 - smoothstep(0.2, 2.2, pixel));
+            if (r.deep > 0.15 && kept > 0.0) {
                 let seen = relief_seen(r, base, local, up, n, rd, pixel);
                 local += seen.xyz;
-                sun = seen.w;
+                sun = mix(1.0, seen.w, kept);
             }
         }
     }

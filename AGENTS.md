@@ -32,9 +32,11 @@ measured, is in the commit messages. Keep it short.
   same cells, and no river ends where cells get too wide for it: it thins out by `share`.
   `river_seen.wgsl`: the patterns lie in the time the water takes to a place, less the clock, so foam goes as fast as the water.
   Far off a river is drawn a little higher and nearer than it is, and ends at its own shore, or rings of wide cells hide it in dashes.
+  What water mirrors is looked for in the picture first (`seen_mirrored`), and a ray goes through the octrees only from where that does not know, in wider
+  cells: rays for all of it took 2 to 7 ms. No random start for each pixel there, or there are dots.
   Within 45 m white water has a shape (`vs_uneven`): the pieces come from the same buffer as instances, the graphics card lays a grid of
-  8 by 8 over each and raises it by the `waves` that light it. Before what stands in the bed it climbs, as high as its speed carries it, and dips behind
-  (`met`, which looks into the octrees), so it follows what was built or dug. It costs 1.4 to 2 ms in a torrent. Calm water stays flat (`LIVELY`), or it
+  6 by 6 over each and raises it by the `waves` that light it. Before what stands in the bed it climbs, as high as its speed carries it, and dips behind
+  (`met`, which looks into the octrees), so it follows what was built or dug. `waves` gives height and slopes in one: worked out from three heights the pass took 4.5 ms in a torrent, now 1.5. Calm water stays flat (`LIVELY`), or it
   would come up through the lake it runs into. WGSL: no entry point may call another, and `from` is a reserved word; the driver only says "parsing error".
   Water flows for the eye only: digging does not turn a river. `--dry` leaves the rivers out. Worlds before format 5 have none.
   Where a river nears the sea or a lake it becomes it (`sea`): bed, colour and waves go over into those of the lake, and marsh
@@ -71,6 +73,9 @@ measured, is in the commit messages. Keep it short.
   Near the eye they have depth (`relief_seen`): the line of sight goes on under the face until it meets the picture's relief, and
   from there the way to the sun is looked along, so stones hide and shade each other. It needs `deep` of `grounds.rs` in `DEEP`,
   goes by the width of a pixel, and only follows the ground that a place has most of. Water, plants and far land have none.
+  Only a hand's depth of it shifts with the eye (`LOOKED_INTO`), it fades slowly, and there is none where a face is seen aslant: deeper it slid
+  over the ground at each step and drew stones out into teeth. The shadows depend on the place alone, so they may be deeper and go on much further.
+  Never end an effect at a fixed distance while it is strong: the line walks along with the player.
   A picture seen larger than drawn fades (cracks were like worms), and so does one of which a dozen lie side by side (the land
   looked woven from the air). For the same reason none may have stains wider than an eighth of it (`even_out`).
 - `src/world/rocks.rs`: how each rock looks (`LOOKS`, 32 at most) by climate and country, and what

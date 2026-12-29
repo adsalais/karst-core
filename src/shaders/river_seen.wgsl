@@ -49,32 +49,45 @@ fn lot2(i: i32, j: i32, kind: u32) -> f32 {
     return f32(pcg(bitcast<u32>(i) + pcg(bitcast<u32>(j) + kind * 7919u)) >> 8u) / 16777216.0;
 }
 
-// A smooth noise, 0 to 1, whose cells come again after `turn` along x.
-fn lumps_of(x: f32, y: f32, turn: i32, kind: u32) -> f32 {
+// A smooth noise, 0 to 1, whose cells come again after `turn` along x. y and z: how fast it changes along x and y.
+fn lumps_and_leans(x: f32, y: f32, turn: i32, kind: u32) -> vec3<f32> {
     let i = vec2<f32>(floor(x), floor(y));
-    var f = vec2<f32>(x, y) - i;
-    f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let p = vec2<f32>(x, y) - i;
+    let f = p * p * p * (p * (p * 6.0 - 15.0) + 10.0);
+    let d = 30.0 * p * p * (p - 1.0) * (p - 1.0);
     let a = ((i32(i.x) % turn) + turn) % turn;
     let b = (a + 1) % turn;
     let j = i32(i.y);
-    return mix(mix(lot2(a, j, kind), lot2(b, j, kind), f.x), mix(lot2(a, j + 1, kind), lot2(b, j + 1, kind), f.x), f.y);
+    let four = vec4<f32>(lot2(a, j, kind), lot2(b, j, kind), lot2(a, j + 1, kind), lot2(b, j + 1, kind));
+    let low = mix(four.x, four.y, f.x);
+    let high = mix(four.z, four.w, f.x);
+    return vec3<f32>(mix(low, high, f.y), d.x * mix(four.y - four.x, four.w - four.z, f.y), d.y * (high - low));
+}
+
+fn lumps_of(x: f32, y: f32, turn: i32, kind: u32) -> f32 {
+    return lumps_and_leans(x, y, turn, kind).x;
 }
 
 // A pattern with lumps some `long` cm long and `wide` cm wide where the water goes at `speed`. `time`: when
 // the water there now set out. Lumps are only ever 2, 4, 8 ... times as long as the shortest, in time:
 // between two of those lengths both are drawn, one over the other.
 fn pattern(time: f32, aside: f32, speed: f32, long: f32, wide: f32, kind: u32) -> f32 {
+    return pattern_and_leans(time, aside, speed, long, wide, kind).x;
+}
+
+// y and z: how fast it changes with `time` and `aside`.
+fn pattern_and_leans(time: f32, aside: f32, speed: f32, long: f32, wide: f32, kind: u32) -> vec3<f32> {
     let length = clamp(log2(long / max(speed, 1.0) / SHORTEST), 0.0, LONGEST);
     let k = floor(length);
     let cell = SHORTEST * exp2(k);
     let turn = i32(TURN / cell + 0.5);
     let much = smoothstep(0.2, 0.8, length - k);
-    var v = 0.0;
+    var v = vec3<f32>(0.0);
     if (much < 1.0) {
-        v += (1.0 - much) * lumps_of(time / cell, aside / wide + 0.37 * f32(kind), turn, kind);
+        v += (1.0 - much) * lumps_and_leans(time / cell, aside / wide + 0.37 * f32(kind), turn, kind) * vec3<f32>(1.0, 1.0 / cell, 1.0 / wide);
     }
     if (much > 0.0) {
-        v += much * lumps_of(0.5 * time / cell, aside / wide + 0.37 * f32(kind), turn / 2, kind);
+        v += much * lumps_and_leans(0.5 * time / cell, aside / wide + 0.37 * f32(kind), turn / 2, kind) * vec3<f32>(1.0, 0.5 / cell, 1.0 / wide);
     }
     return v;
 }
@@ -94,23 +107,24 @@ fn waves_mean(half: f32, rough: f32) -> f32 {
 }
 
 // How high the surface stands (cm) for its waves: `rough` 0 calm to 1 a rapid.
-fn waves(time: f32, aside: f32, speed: f32, half: f32, rough: f32, pixel: f32) -> f32 {
+// (y and z: how fast that changes with `time` and `aside`: worked out in one, it is a third of the work of three heights.)
+fn waves(time: f32, aside: f32, speed: f32, half: f32, rough: f32, pixel: f32) -> vec3<f32> {
     let now = globals.clock.x;
     let small = drawn(16.0, pixel);
     let middle = drawn(60.0, pixel);
     let large = drawn(200.0, pixel);
-    var h = 0.0;
+    var h = vec3<f32>(0.0);
     if (small > 0.0) {
-        h += small * (1.1 + 2.5 * rough) * (pattern(time - now, aside, speed, 24.0, 16.0, 1u) + pattern(time - 0.5 * now, aside, speed, 20.0, 19.0, 2u));
+        h += small * (1.1 + 2.5 * rough) * (pattern_and_leans(time - now, aside, speed, 24.0, 16.0, 1u) + pattern_and_leans(time - 0.5 * now, aside, speed, 20.0, 19.0, 2u));
     }
     if (middle > 0.0) {
-        h += middle * (3.0 + 11.0 * rough) * (pattern(time - now, aside, speed, 90.0, 60.0, 3u) + 0.8 * pattern(time - 0.5 * now, aside, speed, 75.0, 66.0, 4u));
+        h += middle * (3.0 + 11.0 * rough) * (pattern_and_leans(time - now, aside, speed, 90.0, 60.0, 3u) + 0.8 * pattern_and_leans(time - 0.5 * now, aside, speed, 75.0, 66.0, 4u));
         // (Those that stand over the stones.)
-        h += middle * STANDS * rough * pattern(time, aside, speed, 110.0, 80.0, 5u);
+        h += middle * STANDS * rough * pattern_and_leans(time, aside, speed, 110.0, 80.0, 5u);
     }
     if (large > 0.0) {
         let wide = clamp(0.6 * half, 120.0, 500.0);
-        h += large * (0.02 * wide + 0.12 * wide * rough) * pattern(time, aside, speed, 1.3 * wide, wide, 6u);
+        h += large * (0.02 * wide + 0.12 * wide * rough) * pattern_and_leans(time, aside, speed, 1.3 * wide, wide, 6u);
     }
     return h;
 }
@@ -181,12 +195,12 @@ fn met(at: vec3<f32>, along: vec2<f32>, speed: f32, away: f32) -> vec3<f32> {
     // (The mean of all that is looked at, the nearest most, and to both sides: the heap goes over into the water beside.)
     var before = 0.0;
     var behind = 0.0;
-    for (var k = 0; k < 6; k++) {
-        let s = (f32(k) + 0.5) / 6.0;
-        let aside = side * 22.0 * (1.0 + s);
-        let part = (1.0 - s) / 6.0;
-        before += part * (filled(ring, low + way * s * BEFORE + aside) + filled(ring, low + way * s * BEFORE - aside));
-        behind += part * (filled(ring, low - way * s * BEHIND + aside) + filled(ring, low - way * s * BEHIND - aside));
+    for (var k = 0; k < 4; k++) {
+        let s = (f32(k) + 0.5) / 4.0;
+        let aside = side * select(-22.0, 22.0, (k & 1) == 1) * (1.0 + s);
+        let part = 2.0 * (1.0 - s) / 4.0;
+        before += part * filled(ring, low + way * s * BEFORE + aside);
+        behind += part * filled(ring, low - way * s * BEHIND + aside);
     }
     before = min(before, 1.0);
     behind = min(behind, 1.0);
@@ -213,7 +227,9 @@ fn vs_uneven(@builtin(vertex_index) i: u32, q: Four) -> Flowing {
     let away = length(out.rel);
     // (Nothing of it where the pieces that are not cut begin, nor where it falls, is calm or becomes a lake.)
     let much = (1.0 - smoothstep(0.5 * WAVES_TO, 0.95 * WAVES_TO, away)) * (1.0 - smoothstep(0.2, 0.6, out.looks.y)) * (1.0 - smoothstep(0.0, 0.3, out.share.y)) * smoothstep(LIVELY, 0.2, out.looks.x);
-    if (much > 0.0 && out.going.y > 0.5) {
+    // (Nor out of the picture.)
+    let shown = out.clip.w > -200.0 && all(abs(out.clip.xy) < vec2<f32>(1.1 * abs(out.clip.w) + 300.0));
+    if (much > 0.0 && out.going.y > 0.5 && shown) {
         let speed = max(out.going.y, 20.0);
         let edge = min(abs(out.across.x) / out.across.y, 1.2);
         // (Only waves that the grid can hold: as seen by a pixel of 14 cm.)
@@ -224,7 +240,7 @@ fn vs_uneven(@builtin(vertex_index) i: u32, q: Four) -> Flowing {
         let stones = (1.0 - smoothstep(0.7, 1.0, edge)) * met(out.rel, vec2<f32>(-out.aside.y, out.aside.x), speed, away);
         out.struck = much * stones.yz;
         out.rel.y += much * stones.x;
-        out.rel.y += much * (waves(out.going.x, aside, speed, out.across.y, rough, 14.0) - waves_mean(out.across.y, rough));
+        out.rel.y += much * (waves(out.going.x, aside, speed, out.across.y, rough, 14.0).x - waves_mean(out.across.y, rough));
         out.clip = globals.view_proj * vec4<f32>(out.rel, 1.0);
     }
     return out;
@@ -282,11 +298,8 @@ fn fs_river(v: Flowing) -> Flows {
     var lean = vec2<f32>(0.0);
     var white = 0.0;
     if (falls < 1.0) {
-        let e = 7.0 + 0.5 * pixel;
         let h = waves(time, aside, speed, v.across.y, rough, pixel);
-        let ahead = waves(time + e / speed, aside, speed, v.across.y, rough, pixel);
-        let beside = waves(time, aside + e, speed, v.across.y, rough, pixel);
-        lean = (along * (ahead - h) + v.aside * (beside - h)) / e + along * v.struck.x;
+        lean = along * (h.y / speed + v.struck.x) + v.aside * h.z;
         // Foam: thick where the water breaks, in flecks and streaks as it is carried off. More of it behind the stones that stand in the way.
         let large = drawn(130.0, pixel);
         let fine = drawn(40.0, pixel);
