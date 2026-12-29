@@ -55,8 +55,8 @@ const FACING: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// How far the water's surface is that a pixel sees (cm), 0: none (water_seen.wgsl).
 const WATER: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
-/// Into how many cells each way a piece of a river near the eye is cut (`vs_uneven`): of 32 cm.
-const GRID: u32 = 8;
+/// Into how many cells each way a piece of a river near the eye is cut (`vs_uneven`): of 43 cm.
+const GRID: u32 = 6;
 const GRID_INDICES: u32 = 6 * GRID * GRID;
 /// Of a river's surface: how it leans (x, z), how white it is, and how much of it there is, 0: it is none (river_seen.wgsl, `flow_told`).
 const FLOW: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;

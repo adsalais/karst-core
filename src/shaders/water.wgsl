@@ -66,6 +66,64 @@ fn ring_at(far: f32) -> u32 {
     return ring;
 }
 
+// What a ray from the water meets, as far as the picture tells: x: how far on (cm), y: 1 it is what the pixel `zw` shows, 0 the sky, -1 unknown, from `x` on.
+// (Rays through the octrees for all that water mirrors took up to 7 ms a frame. Most of it stands in the picture already.)
+fn seen_mirrored(at: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
+    let c0 = globals.view_proj * vec4<f32>(at, 1.0);
+    let c1 = globals.view_proj * vec4<f32>(dir, 0.0);
+    // (Toward the eye the picture has the wrong side of things.)
+    if (c1.w <= 0.02 || c0.w <= 0.0) {
+        return vec4<f32>(0.0, -1.0, 0.0, 0.0);
+    }
+    let res = vec2<f32>(textureDimensions(place));
+    let a = c0.xy / c0.w;
+    let b = c1.xy / c1.w;
+    // (It ends where it leaves the picture.)
+    let way = b - a;
+    let room = (sign(way) * 0.995 - a) / select(way, vec2<f32>(1e-6), abs(way) < vec2<f32>(1e-6));
+    let ends = clamp(min(room.x, room.y), 0.0, 1.0);
+    var before = 0.0;
+    for (var k = 0; k <= LOOKS; k++) {
+        // (Even steps in the picture, as many for each pixel or there are dots, the last to its end. `u` 1 is endlessly far.)
+        var u = min(ends * min((f32(k) + 0.5) / f32(LOOKS), 1.0), 0.9999);
+        var s = u * c0.w / ((1.0 - u) * c1.w);
+        var px = vec2<i32>(((a + way * u) * vec2<f32>(0.5, -0.5) + 0.5) * res);
+        var seen = textureLoad(place, px, 0);
+        let far = length(at + dir * s);
+        if (seen.w > 0.0 && length(seen.xyz) < far - 0.004 * far - 4.0 && s > 25.0 && textureLoad(water_map, px, 0).x == 0.0) {
+            // Behind something: where did it go in, and is that it, or does it pass far behind?
+            var lo = before;
+            var hi = u;
+            for (var j = 0; j < 8; j++) {
+                u = 0.5 * (lo + hi);
+                s = u * c0.w / ((1.0 - u) * c1.w);
+                px = vec2<i32>(((a + way * u) * vec2<f32>(0.5, -0.5) + 0.5) * res);
+                seen = textureLoad(place, px, 0);
+                if (seen.w > 0.0 && length(seen.xyz) < length(at + dir * s)) {
+                    hi = u;
+                } else {
+                    lo = u;
+                }
+            }
+            u = hi;
+            s = u * c0.w / ((1.0 - u) * c1.w);
+            px = vec2<i32>(((a + way * u) * vec2<f32>(0.5, -0.5) + 0.5) * res);
+            seen = textureLoad(place, px, 0);
+            let off = length(at + dir * s) - length(seen.xyz);
+            if (seen.w > 0.0 && off < 20.0 + 0.06 * length(seen.xyz) && textureLoad(water_map, px, 0).x == 0.0) {
+                return vec4<f32>(s, 1.0, vec2<f32>(px));
+            }
+            return vec4<f32>(before * c0.w / ((1.0 - before) * c1.w), -1.0, 0.0, 0.0);
+        }
+        before = u;
+    }
+    if (ends < 1.0) {
+        return vec4<f32>(before * c0.w / ((1.0 - before) * c1.w), -1.0, 0.0, 0.0);
+    }
+    return vec4<f32>(1.0e9, 0.0, 0.0, 0.0);
+}
+const LOOKS: i32 = 18;
+
 // The colour of the land a mirrored ray met, `far` cm on from the water.
 // It is that of the picture where that place is seen in it, and is worked
 // out more plainly where it is not.
@@ -223,12 +281,22 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     }
     var ray: Hit;
     ray.t = -1.0;
-    if (mirrors > FAINT) {
-        ray = trace(at + vec3<f32>(0.0, 2.0 * cell, 0.0), dir, ring, REACH, 0.0, false, 0u, 0.0, 0.0);
+    var told_by = vec4<f32>(0.0);
+    // (White and rough water mirrors nothing that one could make out.)
+    if (mirrors * (1.0 - 0.8 * max(flow.z, 0.0)) > FAINT + 0.08 * rough) {
+        told_by = seen_mirrored(at, dir);
+        if (told_by.y < 0.0) {
+            // (Through wider cells than the ground has here: a ripple bends it more than they are off.)
+            let from_ = at + dir * told_by.x + vec3<f32>(0.0, 4.0 * cell, 0.0);
+            ray = trace(from_, dir, min(ring_at(length(from_)) + 2u, RINGS - 1u), 0.5 * REACH, 0.0, false, 0u, 0.0, 0.0);
+            ray.t = select(ray.t, ray.t + told_by.x, ray.t >= 0.0);
+        }
     }
     var image = vec3<f32>(0.0);
     var glint = 0.0;
-    if (ray.t >= 0.0) {
+    if (told_by.y > 0.0) {
+        image = unshown(textureLoad(behind, vec2<i32>(told_by.zw), 0).rgb) / exposure();
+    } else if (ray.t >= 0.0) {
         image = mirrored_land(at + dir * ray.t, ray, dir, ray.t);
     } else {
         image = plain_sky(dir, false);
