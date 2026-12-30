@@ -165,10 +165,24 @@ fn relief_lit(r: Relief, base: vec3<i32>, local: vec3<f32>, up: vec2<f32>, n: ve
 
 // ---------------------------------------------------------- the rock ---
 
+// `vnoise3`, gone to its mean where it is no more than a few pixels wide: under one it would flicker. (And it is not worked out there.)
+fn wide_noise(base: vec3<i32>, local: vec3<f32>, scale: vec3<i32>, foot: Foot) -> f32 {
+    let pixel = max(length(foot.x), length(foot.y));
+    let shown = 1.0 - smoothstep(0.12, 0.45, pixel / f32(min(scale.x, scale.y)));
+    if (shown <= 0.0) {
+        return 0.5;
+    }
+    return mix(0.5, vnoise3(base, local, scale), shown);
+}
+
 // How far a pile of rock is from level at a place (cm): `lies` in strata.rs. x: of the piles that are level, y: what folds add.
 fn pile_lies(base: vec3<i32>, local: vec3<f32>) -> vec2<f32> {
-    let level = LIES[0].y * land_noise(base.xz, local.xz, i32(LIES[0].x), u32(LIES[0].z)) + LIES[1].y * land_noise(base.xz, local.xz, i32(LIES[1].x), u32(LIES[1].z));
+    var level = LIES[0].y * land_noise(base.xz, local.xz, i32(LIES[0].x), u32(LIES[0].z)) + LIES[1].y * land_noise(base.xz, local.xz, i32(LIES[1].x), u32(LIES[1].z));
     let folds = LIES[2].y * land_noise(base.xz, local.xz, i32(LIES[2].x), u32(LIES[2].z)) + LIES[3].y * land_noise(base.xz, local.xz, i32(LIES[3].x), u32(LIES[3].z));
+    for (var k = 0; k < 2; k++) {
+        let at = 3.4 * land_noise(base.xz, local.xz, i32(FAULTS[k].x), u32(FAULTS[k].z));
+        level += FAULTS[k].y * (floor(at) + clamp((fract(at) - 0.5) / FAULTS[k].w + 0.5, 0.0, 1.0));
+    }
     return vec2<f32>(level, folds);
 }
 
@@ -191,7 +205,7 @@ fn sort_of(kind: u32) -> Sort {
         case LAYERS: { return Sort(G_BEDDED, G_MASSIVE, 560, 0.8, 1, 1.0); }
         case LEAFY: { return Sort(G_LEAVES, G_BROKEN, 380, 1.0, 2, 0.9); }
         case SOFT: { return Sort(G_MASSIVE, G_SOIL, 420, 1.1, 3, 1.0); }
-        case BANDS: { return Sort(G_BROKEN, G_BROKEN, 560, 0.95, 2, 1.0); }
+        case BANDS: { return Sort(G_BROKEN, G_BROKEN, 560, 0.95, 2, 0.8); }
         case PEBBLES: { return Sort(G_MASSIVE, G_MASSIVE, 480, 0.9, 1, 0.5); }
         case VEINS: { return Sort(G_MASSIVE, G_KARREN, 600, 0.8, 5, 0.35); }
         default: { return Sort(G_BROKEN, G_BROKEN, 460, 1.0, 5, 0.35); }
@@ -216,6 +230,10 @@ fn rock_ground(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, lie:
     let up_part = local.y + bed - f32(whole);
     var shown = Shown(vec3<f32>(0.0), 0.0, 0.0);
     let tile = sort.tile;
+    // How much its layers show here: a massive bed is a broken face without a line, and even a layered one is here and there. (The same lines from end to end were a pile of paper.)
+    let thick = textureSampleLevel(strata, detail_sampler, vec2<f32>((f32(pmod(up, STRATA_HIGH)) + up_part) / f32(STRATA_HIGH), 0.5), sort.column, max(log2(max(max(abs(foot.x.y), abs(foot.y.y)) / STRATA_SLICE, 1.0)), 3.0)).w;
+    let patchy = 0.6 * wide_noise(base, local, vec3<i32>(3700, 2300, 3700), foot) + 0.4 * wide_noise(base, local, vec3<i32>(1100, 700, 1100), foot);
+    let lines = select(1.0, smoothstep(0.30, 0.62, 0.72 * thick + 1.5 * (patchy - 0.5) + 0.06), sort.side == G_BEDDED);
     for (var k = 0; k < 3; k++) {
         if (on[k] < 0.06) {
             continue;
@@ -235,8 +253,20 @@ fn rock_ground(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, lie:
                 let part = select(vec2<f32>(across_part, up_part), vec2<f32>(up_part, across_part), leafy);
                 let ax = select(dx, dx.yx, leafy);
                 let ay = select(dy, dy.yx, leafy);
-                let one = read_ground(sort.side, at, part, ax, ay, tile, false);
-                let two = read_ground(sort.side, at + 217, part, ax, ay, tile * 7, false);
+                var one = vec4<f32>(0.0);
+                var two = vec4<f32>(0.0);
+                if (lines > 0.02) {
+                    one = lines * read_ground(sort.side, at, part, ax, ay, tile, false);
+                    two = lines * read_ground(sort.side, at + 217, part, ax, ay, tile * 7, false);
+                }
+                if (lines < 0.98) {
+                    // (Of limestone broken faces, of sandstone smooth ones.)
+                    let other = select(G_MASSIVE, G_BROKEN, sort.column == 0);
+                    let own = vec2<i32>(across, base.y);
+                    let own_part = vec2<f32>(across_part, local.y);
+                    one += (1.0 - lines) * read_ground(other, own, own_part, dx, dy, 730, false);
+                    two += (1.0 - lines) * read_ground(other, own + 91, own_part, dx, dy, 5300, true);
+                }
                 let wide = read_ground(G_BROKEN, vec2<i32>(across, base.y), vec2<f32>(across_part, local.y), dx, dy, 13000, false);
                 read = vec4<f32>(one.xy + 0.85 * two.xy, 0.65 * one.z + 0.5 * two.z, 0.6 * one.w + 0.5 * two.w);
                 if (leafy) {
@@ -270,10 +300,12 @@ fn rock_ground(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, lie:
     let at_wide = (f32(pmod(up, STRATA_HIGH * 11)) + up_part + 260.0 * uneven) / f32(STRATA_HIGH * 11);
     let wide = textureSampleLevel(strata, detail_sampler, vec2<f32>(at_wide, 0.5), sort.column, max(log2(max(tall / STRATA_SLICE / 11.0, 1.0)), 6.0 * level));
     // (On level ground a ring may have another bed than the next: the finer go there, and the wider ones are blurred.)
-    let fine = steep * sort.banded;
-    let other = clamp(near.y * fine + wide.y * sort.banded * 0.7, 0.0, 1.0);
+    // (Whole parts of a mountain hide their beds: from afar it was striped like a tent.)
+    let bands = sort.banded * mix(0.18, 1.0, smoothstep(0.34, 0.66, wide_noise(base, local, vec3<i32>(37000, 23000, 37000), foot)));
+    let fine = steep * bands * mix(0.35, 1.0, lines);
+    let other = clamp(near.y * fine + wide.y * bands * 0.7 + 0.9 * (patchy - 0.5), 0.0, 1.0);
     var colour = mix(rock_tone, rock_other, 0.75 * other);
-    colour *= 1.0 + 1.0 * (near.x - 0.5) * fine + 0.8 * (wide.x - 0.5) * sort.banded;
+    colour *= 1.0 + 1.0 * (near.x - 0.5) * fine + 0.8 * (wide.x - 0.5) * bands;
     // Its own grain, stones and stains.
     if (rock_kind == PEBBLES) {
         // Conglomerate: rolled stones held in sand, some of the other colour.
@@ -315,6 +347,17 @@ fn skinned(colour: vec3<f32>, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, f
     let dx = vec2<f32>(select(foot.x.x, foot.x.z, k0), foot.x.y);
     let dy = vec2<f32>(select(foot.y.x, foot.y.z, k0), foot.y.y);
     var c = colour;
+    // No two parts of a wall are alike: some are older and darker, some have lost a slab of late and are pale or rusty where it was, with a sharp edge.
+    let broad = wide_noise(base, local, vec3<i32>(9100, 6700, 9100), foot);
+    let blot = wide_noise(base, local, vec3<i32>(2900, 3700, 2900), foot);
+    let spot = wide_noise(base, local, vec3<i32>(830, 1300, 830), foot);
+    c *= 0.84 + 0.60 * (0.5 * broad + 0.35 * blot + 0.15 * spot);
+    let fallen = smoothstep(0.60, 0.66, 0.62 * blot + 0.28 * spot + 0.10 * broad + 0.22 * shown.tone) * wall;
+    let rust = smoothstep(0.35, 0.65, broad);
+    c = mix(c, colour * mix(vec3<f32>(1.32, 1.27, 1.18), vec3<f32>(1.36, 1.13, 0.85), rust), 0.7 * fallen);
+    // (Long dark and pale runs below the ledges that water comes over.)
+    let runs = wide_noise(base, local, vec3<i32>(270, 5900, 270), foot);
+    c *= 1.0 - 0.28 * wall * smoothstep(0.56, 0.70, runs) * smoothstep(0.42, 0.60, blot) * (1.0 - 0.8 * fallen) * (0.3 + 0.7 * rock_skin.y);
     let patches = on_the_face(G_SOIL, base, local, n, foot, 4300);
     if (wall > 0.0) {
         // Streaks: the leaves of slate drawn long, on faces that water runs down.

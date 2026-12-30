@@ -121,12 +121,14 @@ fn surf_at(p: vec2<f32>, s: Shore) -> Surf {
     if (s.near < 0.05 || comes < 0.03 || s.deep > 6.0 * comes + 1.0) {
         return Surf(0.0, 0.0, 0.0, 0.0);
     }
-    let turns = sea.surf.y + s.time / sea.surf.z;
+    // (Nothing in the sea is as regular as that: crests bend by themselves, and no two come at the same time after each other. Even ones were like the lines of a map.)
+    let turns = sea.surf.y + s.time / sea.surf.z + 1.5 * (sea_lumps(p, 23000.0, 3000) - 0.5) + 0.7 * (sea_lumps(p, 7100.0, 3001) - 0.5);
     let nth = floor(turns);
     let f = turns - nth;
     let which = i32(sea.surf.x + nth) % 1024;
-    // (No crest is as high all along, nor as the one before.)
-    let own = 0.45 + 0.50 * sea_lumps(p, 5200.0, which) + 0.35 * sea_lumps(p, 1300.0, which + 1024);
+    // (High ones come some together and then low ones, and none is as high all along: it ends, and another begins aside.)
+    let some = 0.60 + 0.55 * sea_hash(vec3<i32>(which, 7, 7)) * (0.5 + sea_hash(vec3<i32>(which / 5, 8, 8)));
+    let own = some * (0.12 + 1.25 * smoothstep(0.12, 0.85, sea_lumps(p, 9700.0, which))) * (0.72 + 0.5 * sea_lumps(p, 2600.0, which + 1024));
     let h = max(s.deep, 0.01);
     let full = comes * own * clamp(pow(2.0 * comes / h, 0.25), 1.0, 1.45);
     let ratio = full / (0.78 * h);
@@ -134,9 +136,9 @@ fn surf_at(p: vec2<f32>, s: Shore) -> Surf {
     let high = min(full, h * mix(0.78, 0.50, smoothstep(1.0, 1.9, ratio)));
     let breaks = smoothstep(0.72, 1.05, ratio);
     let curls = breaks * (1.0 - smoothstep(1.15, 1.8, ratio));
-    let u = f - 0.5;
+    let u = f - 0.5 - 0.36 * (sea_lumps(p, 12500.0, which + 2048) - 0.5);
     let wide = select(mix(0.17, 0.21, breaks), mix(0.17, 0.045, breaks), u < 0.0);
-    let crest = exp(-(u / wide) * (u / wide));
+    let crest = exp(-(u / wide) * (u / wide)) * smoothstep(0.0, 0.10, f) * (1.0 - smoothstep(0.90, 1.0, f));
     var up = much * high * (crest - 0.22);
     let aside = much * high * crest * (0.30 * breaks + 0.85 * curls);
     // (White where the lip falls while it curls, its front still clear water; then all down the front, a roll of foam.)
@@ -145,8 +147,8 @@ fn surf_at(p: vec2<f32>, s: Shore) -> Surf {
     let roll = smoothstep(0.12, 0.5, crest) * (1.0 - smoothstep(0.02, 0.10, u));
     var foam = much * breaks * mix(lip, roll, rolled);
     // What is left of them runs up the beach and back.
-    let reach = clamp(0.40 * comes, 0.03, 1.4) * (0.6 + 0.7 * sea_lumps(p, 2100.0, 2048));
-    let since = fract(sea.surf.y + 0.5 + 0.30 * sea_lumps(p, 3500.0, 2049));
+    let reach = clamp(0.40 * comes, 0.03, 1.4) * (0.35 + 0.7 * sea_lumps(p, 2100.0, 2048) + 0.5 * sea_lumps(p, 640.0, 2050) + 0.25 * sea_lumps(p, 210.0, 2051));
+    let since = fract(sea.surf.y + 0.5 + 0.55 * sea_lumps(p, 4300.0, 2049) + 0.12 * sea_lumps(p, 900.0, 2052));
     let by = (1.0 - smoothstep(0.5 * reach, 3.0 * reach, s.deep)) * s.near;
     let runs = smoothstep(0.0, 0.28, since) * (1.0 - smoothstep(0.28, 1.0, since));
     up += by * reach * (runs - 0.25);

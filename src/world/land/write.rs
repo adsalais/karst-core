@@ -2,13 +2,19 @@
 //! it, lies in it or was changed of it, one over the other.
 
 use super::*;
+use crate::world::strata;
 
 /// How much further out than a cell wood is known (cells), to clear the foliage from round it.
 const SLEEVE: f32 = 2.0;
 
 /// How high a point is over the ground, made shorter by the slope: about the distance straight to it (cm).
 pub(super) fn height_over(origin: Vec3, s: f32, g: &GroundPoint, y: usize) -> f32 {
-    (origin.y + y as f32 * s - g.height) * g.normal.y
+    let y = origin.y + y as f32 * s;
+    let over = (y - g.height) * g.normal.y;
+    match g.beds {
+        Some(beds) if over < 0.0 && over > -beds.deep * g.normal.y - s => over + g.normal.y * beds.deep * strata::hollowed(beds.pile, y + beds.lie, s),
+        _ => over,
+    }
 }
 
 /// A chunk being written.

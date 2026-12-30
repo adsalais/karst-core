@@ -23,10 +23,12 @@
 //! Nothing read is kept: a tile is read again each time it is asked for.
 
 use crate::world::coast;
+use crate::world::crags;
 use crate::world::detail;
 use crate::world::rivers;
 use crate::world::pools;
 use crate::world::rocks::{self, Climate};
+use crate::world::strata;
 use crate::world::terrain::{GRASS, ROCK, SAND, SNOW, WATER, WATER_TOP};
 use crate::world::water::Piece;
 use glam::DVec3;
@@ -50,6 +52,7 @@ pub struct Atlas {
     rivers: rivers::Read,
     pools: pools::Read,
     coast: coast::Read,
+    crags: crags::Read,
 }
 
 /// The world, if it is a generated one.
@@ -72,7 +75,23 @@ pub struct Surface {
     pub water: Option<f32>,
     /// What a river has made of it: rock laid bare, sand and gravel left there (`ROCK`, `SAND`), or 0: nothing.
     pub of: u8,
+    /// Its beds, where it is a wall of rock that they are to be seen in.
+    pub beds: Option<Beds>,
 }
+
+/// Beds that a wall shows, for the soft ones to be hollowed out (`strata::hollowed`).
+#[derive(Clone, Copy)]
+pub struct Beds {
+    pub pile: strata::Column,
+    /// What is to be added to a height in the world to find it in that pile (cm).
+    pub lie: f32,
+    /// How far under the ground's height the hollows reach (cm). (By the slope of the whole wall: by that of each column they were full of flutes a cell wide.)
+    pub deep: f32,
+}
+
+/// How far in, at the most (cm), and from which cells on none are seen (cm).
+const HOLLOW: f32 = 230.0;
+const HOLLOWS_TO: f32 = 140.0;
 
 /// How much of what the drawing takes off a crest of bare rock is given back to it.
 const CRESTS: f32 = 0.45;
@@ -127,7 +146,7 @@ pub fn open(folder: &Path) -> Result<&'static Atlas, String> {
     let store = Store::open(folder).map_err(|e| said(e.to_string()))?;
     let about = store.about().map_err(said)?;
     let half = about.size.map(|cells| (cells as i64) << (ATLAS - 1));
-    Ok(ATLAS_THERE.get_or_init(|| Atlas { store, about, half, lands: OnceLock::new(), lived: OnceLock::new(), rivers: rivers::Read::default(), pools: pools::Read::default(), coast: coast::Read::default() }))
+    Ok(ATLAS_THERE.get_or_init(|| Atlas { store, about, half, lands: OnceLock::new(), lived: OnceLock::new(), rivers: rivers::Read::default(), pools: pools::Read::default(), coast: coast::Read::default(), crags: crags::Read::default() }))
 }
 
 pub fn there() -> Option<&'static Atlas> {
@@ -293,6 +312,8 @@ impl Atlas {
         let rivers = self.rivers_among((x, z), step, wide, high);
         let pools = if small { self.pools_near(self.on_map(x as i64 + (wide as i64 - 1) * step as i64, z as i64 + (high as i64 - 1) * step as i64), self.on_map(x as i64, z as i64), step as f32 * 0.01) } else { None };
         let coast = if small { self.coast_near(self.on_map(x as i64 + (wide as i64 - 1) * step as i64, z as i64 + (high as i64 - 1) * step as i64), self.on_map(x as i64, z as i64)) } else { None };
+        // (They are seen from further than all that is smaller.)
+        let crags = self.crags_among((x, z), step, wide, high);
         let mut near = detail::Near::new(self.about.seed as u64, self.half);
         let mut out = Vec::with_capacity(wide * high);
         for (m, &(j, g)) in rows.iter().enumerate() {
@@ -311,23 +332,43 @@ impl Atlas {
                 } else {
                     1.0
                 };
+                let mut beds = None;
                 let ground = if small {
                     let per = STEP / (cell as f32 * 0.01);
                     let rise = [(0..3).map(|n| down[n] * leans[three[n]][k]).sum::<f32>() * per, (0..3).map(|n| lean(g)[n] * across[three[n]][k]).sum::<f32>() * per];
                     let place = [(self.half[0] - x as i64 - k as i64 * step as i64) as f64 * 0.01, (self.half[1] - z as i64 - m as i64 * step as i64) as f64 * 0.01];
-                    let shore = match &near_water {
-                        Some(water) => {
-                            let (i, j) = (columns[k].0 - 1, rows[m].0 - 1);
-                            bare_of_ice * off_shore(weights(columns[k].1), weights(g), ground, |n| water.at(i + n as i64 % 3, j + n as i64 / 3))
-                        }
-                        None => bare_of_ice,
-                    };
+                    let off = near_water.as_ref().map_or(1.0, |water| {
+                        let (i, j) = (columns[k].0 - 1, rows[m].0 - 1);
+                        off_shore(weights(columns[k].1), weights(g), ground, |n| water.at(i + n as i64 % 3, j + n as i64 / 3))
+                    });
+                    let shore = bare_of_ice * off;
                     let way = ways[m * wide + k];
                     let slope = (rise[0] * rise[0] + rise[1] * rise[1]).sqrt();
+                    let ground = ground + bare_of_ice * self.shore_bent(place, slope, off, step as f64 * 0.01);
                     let stands = detail::outcrop(self.about.seed as u64, place, slope, ground * STEP, way);
                     let bare = rock[m * wide + k].max(stands).max(detail::sheer(slope));
                     let split = if bare_of_ice < 1.0 && way.splits > 0.0 { (1.0 - bare_of_ice) * near.split(place, rise, way, step as f64 * 0.01) } else { 0.0 };
-                    ground + (shore * (detail::STANDS * stands + near.at(place, rise, bare, ground * STEP, way, step as f64 * 0.01)) - split + coast.as_ref().map_or(0.0, |c| c.shape(self.about.seed as u64, place, step as f64 * 0.01))) / STEP
+                    let (ground, rock, sheer) = match &crags {
+                        Some(crags) => {
+                            let told = crags.at(self.about.seed as u64, place, ground * STEP, step as f32 * 0.01);
+                            (ground.max(told.rubble / STEP), told.top, told.wall)
+                        }
+                        None => (ground, f32::MIN, 0.0),
+                    };
+                    let shaped = ground + (shore * (detail::STANDS * stands + near.at(place, rise, bare, ground * STEP, way, step as f64 * 0.01)) - split + coast.as_ref().map_or(0.0, |c| c.shape(self.about.seed as u64, place, step as f64 * 0.01))) / STEP;
+                    if (step as f32) < HOLLOWS_TO {
+                        // (All of this goes to nothing slowly: a column that had none beside one that had was left as a post under the roof.)
+                        let on = detail::ramp((rock - shaped * STEP) / 6.0);
+                        let crag = sheer * on;
+                        let wall = (1.0 - on) * detail::ramp((bare - 0.4) / 0.4) * detail::ramp((slope - 0.6) / 0.5);
+                        if crag.max(wall) > 0.0 {
+                            beds = self.beds_shown(place, way, slope.max(2.2 * crag), step as f32, crag.max(wall));
+                        }
+                    }
+                    if rock > shaped * STEP - 12.0 { shaped.max((rock + near.on_crag(place, rock, way, step as f64 * 0.01)) / STEP) } else { shaped }
+                } else if let Some(crags) = &crags {
+                    let place = self.on_map(x as i64 + k as i64 * step as i64, z as i64 + m as i64 * step as i64);
+                    ground.max(crags.at(self.about.seed as u64, place, ground * STEP, step as f32 * 0.01).top / STEP)
                 } else {
                     ground
                 };
@@ -347,7 +388,7 @@ impl Atlas {
                         (river, of) = (river.filter(|&w| w > self.stands(ground)), 0);
                     }
                 }
-                out.push(Surface { height: self.stands(ground), water: river.into_iter().chain(pool).chain((water != DRY && water as f32 >= ground).then(|| self.stands(water as f32))).reduce(f32::max), of });
+                out.push(Surface { height: self.stands(ground), water: river.into_iter().chain(pool).chain((water != DRY && water as f32 >= ground).then(|| self.stands(water as f32))).reduce(f32::max), of, beds: beds.filter(|_| of == 0) });
             }
         }
         out
@@ -398,9 +439,11 @@ impl Atlas {
                 ice.at(i, j) > 0 || (water.at(i, j) != DRY && water.at(i, j) as f32 >= lie - 0.5 / STEP)
             });
             let shore = near_water.as_ref().map_or(1.0, |water| off_shore(weights(f), weights(g), lie, |n| water.at(i - 1 + n as i64 % 3, j - 1 + n as i64 / 3)));
+            let lie = lie + if covered { 0.0 } else { self.shore_bent([east as f64 * 0.01, north as f64 * 0.01], slope, shore, 0.01) };
             (lie * STEP, rise, slope, bare.max(stands), stands, if covered { 0.0 } else { shore }, covered)
         };
         let coast = self.coast_near(ends(i64::min).map(|v| v - 3.0), ends(i64::max).map(|v| v + 3.0));
+        let crags = if self.has_rivers() { self.crags.near(self, ends(i64::min).map(|v| v - 9.0), ends(i64::max).map(|v| v + 9.0)) } else { None };
         let mut near = detail::Near::new(seed, self.half);
         of.iter().zip(places).enumerate().map(|(n, (&[east, north], &(_, _, round)))| {
             let place = [east as f64 * 0.01, north as f64 * 0.01];
@@ -412,6 +455,7 @@ impl Atlas {
                 let (_, _, slope, bare, ..) = land([east + up_east, north + up_north], way);
                 much * detail::ramp((slope - 0.5) / 0.4) * detail::ramp((bare - 0.1) / 0.5)
             }).fold(0.0, f32::max);
+            let foot = crags.as_ref().map_or(foot, |c| foot.max(c.foot(place)));
             let off = detail::astray(seed, place);
             let rock = [0, 1].map(|a| ((place[a] + off[a]) * 100.0) as i64 >> ATLAS);
             let mut spot = Spot {
@@ -435,8 +479,11 @@ impl Atlas {
                 let at = [east + de, north + dn];
                 let (lie, rise, _, bare, stands, shore, _) = land(at, way);
                 let place = at.map(|v| v as f64 * 0.01);
+                let told = crags.as_ref().map(|c| c.at(seed, place, lie, 0.01));
+                let lie = told.as_ref().map_or(lie, |t| lie.max(t.rubble));
                 let high = lie + if shore == 0.0 { 0.0 } else { shore * (detail::STANDS * stands + near.at(place, rise, bare, lie, way, 0.01)) };
                 let high = high + coast.as_ref().map_or(0.0, |c| c.shape(seed, place, 0.01));
+                let high = told.map_or(high, |t| if t.top > high - 12.0 { high.max(t.top + near.on_crag(place, t.top, way, 0.01)) } else { high });
                 let high = pools.as_ref().map_or(high, |pools| {
                     let (high, water) = pools.shape(place, high, 0.01);
                     in_pool |= water.is_some();
@@ -455,6 +502,52 @@ impl Atlas {
             spot.rapid = rapid;
             Some(spot)
         }).collect()
+    }
+
+    /// What bends the shore (`coast::bends`), in steps of the store: the ground is higher or lower there by as much as it takes to move the water's edge so far.
+    /// `off`: `off_shore` there.
+    fn shore_bent(&self, place: [f64; 2], slope: f32, off: f32, step: f64) -> f32 {
+        if off >= 1.0 { 0.0 } else { -(1.0 - off) * slope.min(0.3) * coast::bends(self.about.seed as u64, place, step) / STEP }
+    }
+
+    /// The beds that a wall there shows. (Not everywhere: here a roof stands out, and there the whole wall is even.)
+    fn beds_shown(&self, place: [f64; 2], way: detail::Way, slope: f32, step: f32, much: f32) -> Option<Beds> {
+        let pile = way.pile()?;
+        let seed = self.about.seed as u64;
+        let there = detail::ramp(0.45 + 2.0 * detail::smooth(seed ^ 0x4011, place, 37.0) + 1.0 * detail::smooth(seed ^ 0x4012, place, 11.0));
+        let deep = HOLLOW * much * there * (1.0 - (step / HOLLOWS_TO).powi(2)) * way.ledge.min(1.0);
+        if deep < 0.05 * step {
+            return None;
+        }
+        let [level, folds] = strata::lies([0, 1].map(|a| (self.half[a] - (place[a] * 100.0).round() as i64) as i32));
+        Some(Beds { pile, lie: level + strata::folded(pile) * folds - WATER, deep: deep * (1.0 + (1.7 * slope).powi(2)).sqrt() })
+    }
+
+    /// The crags among `surface`'s places.
+    fn crags_among(&self, (x, z): (i32, i32), step: i32, wide: usize, high: usize) -> Option<crags::Crags> {
+        if step > 4_200 || !self.has_rivers() || !SMALL.load(Relaxed) {
+            return None;
+        }
+        self.crags.near(self, self.on_map(x as i64 + (wide as i64 - 1) * step as i64, z as i64 + (high as i64 - 1) * step as i64), self.on_map(x as i64, z as i64))
+    }
+
+    /// How high `side` by `side` of the finest cells are (m), row by row to the north. None: no crag can stand there, all is low, or water or ice comes near.
+    pub(super) fn crag_cells(&self, first: [i64; 2], side: usize) -> Option<Vec<f32>> {
+        let level = self.about.finest;
+        let ground = self.cells(Layer::Height, level, first, [side; 2]);
+        let (low, top) = ground.values.iter().fold((i32::MAX, i32::MIN), |(low, top), &h| (low.min(h), top.max(h)));
+        if (top - low) as f32 * STEP < 90.0 {
+            return None;
+        }
+        // (A crag must not stand in water or ice: as if the land were low there.)
+        let (ice, water) = (self.cells(Layer::Ice, level, first, [side; 2]), self.cells(Layer::Water, level, first, [side; 2]));
+        Some((0..side * side).map(|k| if ice.values[k] > 0 || water.values[k] != DRY && water.values[k] > ground.values[k] { -30.0 } else { ground.values[k] as f32 * STEP }).collect())
+    }
+
+    /// Number of the rock at a place (m).
+    pub(super) fn rock_of(&self, place: [f64; 2]) -> i32 {
+        let off = detail::astray(self.about.seed as u64, place);
+        self.cells(Layer::Rock, ATLAS, [0, 1].map(|a| ((place[a] + off[a]) * 100.0) as i64 >> ATLAS), [1, 1]).values[0]
     }
 
     /// How the rock wears at a place (m from the map's south-west corner): `rocks` are the cells round it.
@@ -557,6 +650,7 @@ impl Atlas {
         let ways = self.ways((x, z), step, wide, high);
         // (Wider cells than its beaches would only have some of them.)
         let coast = if step <= 8_400 { self.coast_near(ends[0], ends[1]) } else { None };
+        let crags = self.crags_among((x, z), step, wide, high);
         let per = STEP / (cell as f32 * 0.01);
         let lean = |f: f32| [f - 1.0, 1.0 - 2.0 * f, f];
         let sum = |(i, across): (i64, [f32; 3]), (j, down): (i64, [f32; 3])| (0..9).map(|n| across[n % 3] * down[n / 3] * ground.at(i - 1 + n as i64 % 3, j - 1 + n as i64 / 3) as f32).sum::<f32>();
@@ -592,6 +686,13 @@ impl Atlas {
                         detail::ramp(((above[0] * above[0] + above[1] * above[1]).sqrt() - 0.62) / 0.42)
                     });
                     *fallen = 0.5 + 0.5 * rests * above[0].max(0.8 * above[1]);
+                }
+                if let Some(crags) = &crags {
+                    // (What stands is rock, and what is seen of a cell of the map is more its walls than its ground: somewhat past the foot.)
+                    let place = self.on_map(x as i64 + k as i64 * step as i64, z as i64 + m as i64 * step as i64);
+                    let stands = detail::ramp((crags.beside(place, lie * STEP) - lie * STEP) / 16.0 + 0.6);
+                    *bare = bare.max(stands);
+                    *fallen = fallen.max(0.5 + 0.5 * crags.foot(place)) * (1.0 - stands) + 0.5 * stands;
                 }
                 if let Some(coast) = &coast {
                     *fallen -= 0.5 * coast.shows(self.about.seed as u64, self.on_map(x as i64 + k as i64 * step as i64, z as i64 + m as i64 * step as i64));
@@ -974,7 +1075,7 @@ mod tests {
         let about = About { format: 1, seed: 1, size: [wide, wide], finest, start: [0.0; 2], biomes: vec![biome("ocean"), biome("hot desert")], wonders: Vec::new() };
         store.describe(&about).unwrap();
         let half = about.size.map(|cells| (cells as i64) << (ATLAS - 1));
-        (Atlas { store, about, half, lands: OnceLock::new(), lived: OnceLock::new(), rivers: rivers::Read::default(), pools: pools::Read::default(), coast: coast::Read::default() }, folder)
+        (Atlas { store, about, half, lands: OnceLock::new(), lived: OnceLock::new(), rivers: rivers::Read::default(), pools: pools::Read::default(), coast: coast::Read::default(), crags: crags::Read::default() }, folder)
     }
 
     #[test]
