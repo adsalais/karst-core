@@ -264,7 +264,26 @@ fn make(atlas: &Atlas, square: [i64; 2]) -> Vec<Arc<Crag>> {
                 if rivers.as_ref().is_some_and(|r| r.comes_near(at, 1.9 * wide + 12.0)) {
                     continue;
                 }
-                out.extend(crag(own ^ 0xB10C, [i, j], at, wide, open, &land, sort, &style).map(Arc::new));
+                // On hills they are low, and never one alone: a small massif of some, each of its own size and shape. (A tower on a meadow looked put there.)
+                let hill = 1.0 - ramp((relief - 200.0) / 220.0);
+                let Some(first) = crag(own ^ 0xB10C, [i, j], at, wide, open, hill, &land, sort, &style) else { continue };
+                let mut lots = Lots { seed: own ^ 0x3A551F, cell: [i, j], n: 0 };
+                let more = if hill > 0.1 { 3 + (4.0 * lots.next()) as usize } else { 0 };
+                out.push(Arc::new(first));
+                let way = lots.next();
+                for k in 0..more {
+                    // (Along a row, more or less: the hard rock goes on under the land.)
+                    let (s, c) = turns({ let turn = way + 0.5 * (k % 2) as f32 + 0.30 * (lots.next() - 0.5); turn - (turn + 0.5).floor() });
+                    let own_wide = wide * hill.sqrt() * (0.38 + 0.55 * lots.next());
+                    let far = (wide * (1.25 + 0.65 * (k / 2) as f32 + 0.6 * lots.next())).min(270.0);
+                    let at = [at[0] + (far * c) as f64, at[1] + (far * s) as f64];
+                    if own_wide < 4.0 || rivers.as_ref().is_some_and(|r| r.comes_near(at, 1.9 * own_wide + 12.0)) {
+                        continue;
+                    }
+                    let one = crag(own ^ 0xB10D ^ (k as u64) << 36, [i, j], at, own_wide, open, hill, &land, sort, &style);
+                    // (`Read` looks no further than that for what stands in another square.)
+                    out.extend(one.filter(|c| c.reach + far < REACH).map(Arc::new));
+                }
             }
         }
     }
@@ -285,13 +304,14 @@ impl Lots {
     }
 }
 
-fn crag(seed: u64, cell: [i64; 2], at: [f64; 2], wide: f32, open: f32, land: &Land, sort: usize, style: &Style) -> Option<Crag> {
+#[allow(clippy::too_many_arguments)]
+fn crag(seed: u64, cell: [i64; 2], at: [f64; 2], wide: f32, open: f32, hill: f32, land: &Land, sort: usize, style: &Style) -> Option<Crag> {
     let mut lots = Lots { seed, cell, n: 0 };
     let from = |[least, most]: [f32; 2], lot: f32| least + (most - least) * lot;
     // (The ways cracks go turn slowly from one country to the next.)
     let turn = joints(land.seed, at);
     let base = land.at(at);
-    let high = wide * from(style.high, lots.next()) * [1.0, 1.2][sort];
+    let high = wide * from(style.high, lots.next()) * [1.0, 1.2][sort] * (1.0 - 0.68 * hill);
     let top = base + high;
     // (On a face as steep as they are, leaning walls would only end far below.)
     let steep = if land.slope(at) < 0.55 { 1.0 } else { 1.5 };
@@ -517,7 +537,7 @@ mod tests {
         let high = (0..WIDE * WIDE).map(|c| 900.0 + 0.55 * cell as f32 * (c / WIDE) as f32).collect();
         let land = Land { seed: 5, cell, corner: [0.0; 2], high };
         let style = style(rock).unwrap();
-        (0..12).flat_map(|k| [0usize, 1].map(|sort| (k, sort))).filter_map(|(k, sort)| crag(5, [k, 3], [1100.0 + 7.0 * k as f64, 1200.0], [80.0, 22.0][sort], 0.5, &land, sort, &style)).collect()
+        (0..12).flat_map(|k| [0usize, 1].map(|sort| (k, sort))).filter_map(|(k, sort)| crag(5, [k, 3], [1100.0 + 7.0 * k as f64, 1200.0], [80.0, 22.0][sort], 0.5, 0.0, &land, sort, &style)).collect()
     }
 
     /// They end in the ground, and never in a wall of their own; and none stands lower for a wall worn back.

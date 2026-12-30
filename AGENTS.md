@@ -84,11 +84,14 @@ measured, is in the commit messages. Keep it short.
   through all of them, a mountain took 30 s to load, not 10. `detail::fractured` parts their faces, and all walls, into blocks.
   Planes alone were boxes. `Crag::broken` parts them into columns that each stand as high as their middle, some fallen, more on one side than the next, and
   most on crests, where crags are also smaller (wind and frost). Their rubble must run out softly, or it ends in a ridge or a line.
+  On hills they are low and in small groups (`hill`): the user found a lone tower on a meadow odd.
 - Rock must not repeat over a massif: colours, stains, pale scars and how much the beds show change over 3 to 400 m (`skinned` and `rock_ground` in `grounds.wgsl`).
   Use `wide_noise` there, which goes to its mean before it is thinner than a few pixels.
 - `Frozen` in `src/world/atlas.rs` tells how ice looks. Its middle is nearly level; it is torn along its sides, on steep slopes and before the water it ends
   in (`stirs`), into low lumps or broad domes, never spikes. Tall blades only stand at a front (`fronts`), which is sheer with a crumbled foot. Ice floats in water
   within 1.3 km of a glacier. The user chose photos for this, in `../images/glacier`.
+  A face shows its years as level lines (`ice_years`), and columns only in parts, some aslant: upright all over, it was a curtain. Its top is smooth with few thin cracks
+  (`G_ICE`), so any crease of the relief shows there: `blades` rounds them on calm ice.
 - The fourth value of the ground map holds both how near water is (up to a half) and how much is ice (from there on). On ice the second is rubble and the third
   how much it is a tongue without snow. The biome does not tell where ice lies: its borders are frayed.
 - What `coast.rs` adds must fade to nothing before `END`, or it stops there as a wall, or a line of colour, along the whole coast.

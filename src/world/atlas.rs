@@ -286,7 +286,9 @@ impl Frozen {
         // Fins stand out of it, and clefts cut into it. (Not those of its surface: a front that went round each tip of that had a level crest. A cell of 41 m is about one of `solid`.)
         let shown = |wide: f32| (1.0 - (4.0 * step / wide).powi(2)).max(0.0);
         let bent = 0.45 * shown(60.0) * detail::smooth(seed ^ 0x61B4, place, 60.0)
-            + detail::BLADES.iter().enumerate().zip([0.70, 0.45, 0.26, 0.10]).map(|((k, &wide), much)| much * (0.52 - detail::blades(seed ^ 0x61B5 ^ (k as u64) << 44, place, wide, step) / (0.42 * wide as f32))).sum::<f32>();
+            + detail::BLADES.iter().enumerate().zip([0.70, 0.45, 0.26, 0.10]).map(|((k, &wide), much)| much * (0.52 - detail::blades(seed ^ 0x61B5 ^ (k as u64) << 44, place, wide, step, 0.0) / (0.42 * wide as f32))).sum::<f32>();
+        // (And its columns: a cell of 41 m is about one of `solid`.)
+        let bent = bent - detail::flutes(seed ^ 0x61B9, place, step) / 41.0;
         let into = solid + bent - 0.5;
         let soft = (step / 41.0).max(0.03);
         // Its bed up to the water, then what has crumbled off it, a sheer face, and a rim that is a little lower than what is behind.
@@ -294,6 +296,13 @@ impl Frozen {
         let level = (0..9).map(|n| water.at(i - 1 + n as i64 % 3, j - 1 + n as i64 / 3)).filter(|&w| w != DRY).max().map_or(bed, |w| w as f32).clamp(bed, top.max(bed));
         let lumps = 1.0 + 0.9 * shown(19.0) * detail::smooth(seed ^ 0x61B6, place, 19.0) + 0.8 * shown(7.0) * detail::smooth(seed ^ 0x61B7, place, 7.0);
         let stands = 0.24 * lumps * detail::ramp((into + 0.26) / 0.30) * (1.0 - detail::ramp(into / soft + 0.5)) + 0.88 * detail::ramp(into / soft + 0.5) + 0.12 * detail::ramp(into / 0.16);
+        // Slabs have come away from it and stand before it, or broke off at half its height: each its own, and in places none.
+        let slab = |k: u64, far: f32| {
+            let much = shown(24.0) * detail::ramp(0.35 + 2.2 * detail::smooth(seed ^ 0x61BA ^ k << 40, place, 75.0));
+            let high = (0.50 + 1.1 * detail::smooth(seed ^ 0x61BB ^ k << 40, place, 26.0) + 0.25 * detail::smooth(seed ^ 0x61BC ^ k << 40, place, 8.0)).clamp(0.12, 0.92);
+            high * much * detail::ramp((into + far * much) / soft + 0.5)
+        };
+        let stands = stands.max(slab(0, 0.13)).max(slab(1, 0.27));
         let sheer = bed + (level - bed) * detail::ramp((into + 0.46) / 0.24) + stands * (top - level);
         let near = detail::ramp(iced / 0.2);
         (ground + (sheer - ground) * near, near * detail::ramp((1.0 - solid) / 0.10))
