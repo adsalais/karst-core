@@ -129,6 +129,8 @@ way! {
     crust,
     /// Ridges and heaps of broken lava.
     heaps,
+    /// Dunes as high as houses and hills: 1 all over, less in fields here and there.
+    dunes,
 }
 
 impl Way {
@@ -165,6 +167,9 @@ pub fn habit(biome: &str) -> Way {
         "salt flat" => Way { crust: 1.0, ..none },
         "badlands" => Way { rills: 1.0, gully: 0.25, ..none },
         "lava field" => Way { heaps: 1.0, ..none },
+        "sand sea" => Way { dunes: 1.0, ..none },
+        "hot desert" => Way { dunes: 0.45, rills: 0.35, ..none },
+        "semi-desert" | "cold desert" => Way { rills: 0.3, ..none },
         _ => none,
     }
 }
@@ -224,7 +229,7 @@ pub fn way(rock: i32, climate: Climate) -> Way {
     match climate {
         Climate::Mild => {}
         // (Whatever the rock under it.)
-        Climate::Sand => way = Way { mound: 0.6, waves: 1.0, ..Way::NONE },
+        Climate::Sand => way = Way { mound: 0.2, waves: 1.0, ..Way::NONE },
         // Frost breaks rock along its cracks, before shells come off.
         Climate::Cold => {
             way.crack *= 1.5;
@@ -484,6 +489,11 @@ impl Near {
             let much = 0.25 + 1.15 * ramp(0.5 + 1.5 * smooth(seed ^ 0x5A77, place, 540.0) + 0.7 * smooth(seed ^ 0x5A78, place, 150.0));
             up -= shattered * much * lies.min(2.6) * fractured(seed ^ 0x5A79, [0.788 * east + 0.616 * north, 0.788 * north - 0.616 * east], [58.0, 22.0, 8.0], step as f32);
         }
+        // Sandstone stands in round columns side by side, with deep clefts between them, all the way up.
+        let columns = ramp((lies - 0.9) / 0.9) * bare * ramp((way.sandy - 0.55) / 0.35) * ramp((way.outcrop - 0.95) / 0.15);
+        if columns > 0.0 {
+            up -= columns * lies.min(4.0) * (0.55 * flutes(seed ^ 0x5A7D, place, step as f32) + 2.0);
+        }
         if wall > 0.0 {
             for (k, wide) in PILLARS.into_iter().enumerate() {
                 // (What a ring lacks falls fast with its cells: else all sizes changed as much from each ring to the next, and it added up.)
@@ -637,7 +647,8 @@ impl Near {
             if way.waves > 0.0 {
                 // Low dunes across the wind, of any length, each leaning the way it blows.
                 // (Not waves an even way apart: from above they were a raked garden.)
-                let much = way.waves * (1.0 - ramp((lies - 0.3) / 0.25)) * ramp(0.4 + 1.8 * smooth(seed ^ 0x321, place, 260.0));
+                // (Beside true dunes they were rows of pits.)
+                let much = way.waves * (1.0 - 0.7 * way.dunes) * (1.0 - ramp((lies - 0.3) / 0.25)) * ramp(0.4 + 1.8 * smooth(seed ^ 0x321, place, 260.0));
                 for (k, wide) in WAVES.into_iter().enumerate() {
                     let much = much * shown(0.4 * wide);
                     if much > 0.0 {
@@ -710,6 +721,21 @@ impl Near {
                 let (_, edge) = self.prism(POINTS - BANDS - 4, bent, SALT, 0.35);
                 // (Plates that grew against each other: their edges stand up, higher here and lower there.)
                 up += much * (0.03 + 0.13 * ramp(0.45 + 2.0 * smooth(seed ^ 0xEA, place, 17.0))) * (1.0 - ramp(edge / 0.10));
+            }
+        }
+        if way.dunes > 0.0 {
+            let much = ramp((1.5 * way.dunes - 0.88 + smooth(seed ^ 0xD50, place, 3_600.0)) / 0.4) * ramp(way.dunes * 4.0) * (1.0 - ramp((lies - 0.36) / 0.34));
+            if much > 0.0 {
+                let turn = luck(seed ^ 0x31D, 0, 0)[0];
+                let blown = |turn: f32| {
+                    let (sin, cos) = turns(turn - (turn + 0.5).floor());
+                    [place[0] * cos as f64 + place[1] * sin as f64, place[1] * cos as f64 - place[0] * sin as f64]
+                };
+                // (Those they carry come from a little aside, and none lie where the sand slides down.)
+                let (large, slides) = dune(seed ^ 0xD51, blown(turn), DUNES[0], shown(0.9 * DUNES[0]));
+                let there = shown(0.9 * DUNES[1]);
+                let small = if there > 0.0 { dune(seed ^ 0xD52, blown(turn + 0.09), DUNES[1], there).0 * (1.0 - slides) } else { 0.0 };
+                up += much * (large + 0.75 * small);
             }
         }
         if way.heaps > 0.0 {
@@ -883,6 +909,50 @@ pub fn fractured(seed: u64, place: [f64; 2], sizes: [f64; 3], step: f32) -> f32 
     back
 }
 
+/// How far apart the crests of dunes are, those that carry others and those (m).
+const DUNES: [f64; 2] = [540.0, 118.0];
+/// How steep sand lies where it slides.
+const SLIDES: f32 = 0.60;
+
+/// How high a dune stands at a place, `along` the wind and across it (m), and how much that is its lee side or near its crest, where no other lies (0 to 1). It rises slowly with the wind to a sharp crest that winds,
+/// joins others and ends, and falls behind it as steeply as sand can lie. `shown`: how much of it a ring has, else its mean.
+fn dune(seed: u64, at: [f64; 2], wide: f64, shown: f32) -> (f32, f32) {
+    /// Which part of the way from one to the next is the side to the wind.
+    const RISES: f32 = 0.56;
+    // (A crest climbs to a peak here, and sinks into the sand there.)
+    let much = 0.10 + 1.75 * ramp(0.5 + 1.25 * smooth(seed ^ 0x3, at, 1.5 * wide) + 0.5 * smooth(seed ^ 0x4, at, 0.7 * wide));
+    let wish = 0.115 * wide as f32 * much;
+    if shown <= 0.0 {
+        return (0.35 * wish, 0.0);
+    }
+    // (How many crests lie before that place. They wind by half of the way to the next within one such way: the noises change fast across the wind, but slowly along it,
+    // or crests turned back and closed round pits.)
+    let count = |at: [f64; 2]| {
+        let across = |along: f64, much: f64| [at[0] / along, at[1] / much];
+        at[0] / wide + 1.7 * smooth(seed ^ 0x1, across(2.6, 1.15), wide) as f64 + 0.6 * smooth(seed ^ 0x2, across(1.5, 0.5), wide) as f64
+    };
+    // (Over a tenth of the way: a finer one jumped where a crest turns, and folded it into a wall.)
+    let e = 0.1 * wide;
+    let (own, on, over) = (count(at), count([at[0] + e, at[1]]), count([at[0], at[1] + e]));
+    let steep = (length([(on - own) as f32, (over - own) as f32]) / e as f32).max(0.3 / wide as f32);
+    let f = (own - own.floor()) as f32;
+    // (No higher than its lee side has room for.)
+    let high = wish.min(SLIDES * (1.0 - RISES) / (1.45 * steep));
+    let (stands, slides) = if f < RISES {
+        let t = f / RISES;
+        (high * t * t * (2.3 - 1.3 * t), ramp((t - 0.6) / 0.4))
+    } else {
+        // Sand slides down the upper part, and its foot runs out into a hollow. (Plane down to a crease, all lee sides had one light, and looked like painted ribbons.)
+        let left = high - SLIDES * (f - RISES) / steep;
+        let foot = 0.45 * high;
+        let left = if left > foot { left } else { foot * (0.5 + 0.5 * left / foot).max(0.0).powi(2) };
+        (left, ramp(left / (0.5 * high).max(1e-3)))
+    };
+    // (A low one keeps those it carries: they came back within a few metres behind it, as a cliff.)
+    let slides = slides * ramp(high / (0.05 * wide as f32));
+    (shown * stands + (1.0 - shown) * 0.35 * wish, shown * slides)
+}
+
 /// How wide the columns of a steep face of ice are, and how deep the clefts between them (m).
 const FLUTES: [(f64, f32); 4] = [(97.0, 36.0), (38.0, 15.0), (13.0, 6.0), (4.2, 1.8)];
 /// How far a face of ice is cut back at a place (m): deep clefts here, and hardly any where a slab came off whole.
@@ -973,9 +1043,14 @@ pub fn sheer(slope: f32) -> f32 {
     ramp((slope - 0.85) / 0.45)
 }
 
+/// How much of the rock shows through the sand: none in a sand sea, where it lay about as grey plates in the hollows between dunes.
+pub fn bared(way: Way) -> f32 {
+    1.0 - ramp((way.dunes - 0.5) / 0.4)
+}
+
 /// How likely an outcrop is on such a slope of such rock.
 fn hard(slope: f32, way: Way) -> f32 {
-    way.outcrop * (0.25 * ramp((slope - 0.05) / 0.1) + 0.75 * ramp((slope - 0.14) / 0.3))
+    bared(way) * way.outcrop * (0.25 * ramp((slope - 0.05) / 0.1) + 0.75 * ramp((slope - 0.14) / 0.3))
 }
 
 /// Where harder parts of the rock wore slower than what was round them, and stand out of a hill with no soil on them: 0 to 1.
@@ -1040,7 +1115,7 @@ mod tests {
         }
     }
 
-    const LIVED: [&str; 18] = ["tundra", "alpine", "moor and peat bog", "tropical high moor", "swamp", "wetland", "flooded grassland", "mangrove", "fertile valley", "taiga", "temperate forest", "rainforest", "savanna", "glacier", "ice", "salt flat", "badlands", "lava field"];
+    const LIVED: [&str; 20] = ["sand sea", "hot desert", "tundra", "alpine", "moor and peat bog", "tropical high moor", "swamp", "wetland", "flooded grassland", "mangrove", "fertile valley", "taiga", "temperate forest", "rainforest", "savanna", "glacier", "ice", "salt flat", "badlands", "lava field"];
 
     /// So with what only a biome has. (A few places in a thousand may change by more: the side of a termites' hill.)
     #[test]

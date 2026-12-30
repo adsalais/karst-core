@@ -541,7 +541,7 @@ impl Atlas {
                     let slope = (rise[0] * rise[0] + rise[1] * rise[1]).sqrt();
                     let ground = ground + bare_of_ice * self.shore_bent(place, slope, off, step as f64 * 0.01);
                     let stands = detail::outcrop(self.about.seed as u64, place, slope, ground * STEP, way);
-                    let bare = rock[m * wide + k].max(stands).max(detail::sheer(slope));
+                    let bare = (rock[m * wide + k] * detail::bared(way)).max(stands).max(detail::sheer(slope));
                     let split = match &frozen {
                         // (Not on the bed of the sea before it.)
                         Some(frozen) if bare_of_ice < 1.0 && (water == DRY || ground > water as f32) => (1.0 - bare_of_ice) * near.split(place, rise, frozen.stirs(place) * frozen.tongue(self.about.seed as u64, place).max(0.3), front, step as f64 * 0.01),
@@ -875,7 +875,7 @@ impl Atlas {
                 let slope = (up[0] * up[0] + up[1] * up[1]).sqrt();
                 let lie = sum((column.0, weights(column.1)), (row.0, weights(row.1)));
                 let [bare, fallen, hollow, wet] = &mut out[m * wide + k];
-                *bare = bare.max(detail::sheer(slope));
+                *bare = (*bare * detail::bared(way)).max(detail::sheer(slope));
                 if way.outcrop > 0.0 {
                     *bare = bare.max(if level > self.about.finest {
                         detail::outcrops(slope, way)
@@ -885,7 +885,7 @@ impl Atlas {
                     });
                 }
                 // Stones come to rest where it is less steep than some 38 degrees, under what is steeper.
-                let rests = detail::ramp((slope - 0.16) / 0.3) * (1.0 - detail::ramp((slope - 0.72) / 0.25));
+                let rests = detail::bared(way) * detail::ramp((slope - 0.16) / 0.3) * (1.0 - detail::ramp((slope - 0.72) / 0.25));
                 if rests > 0.0 {
                     let above = [1.3, 2.8].map(|far| {
                         let by = up.map(|up| up / slope * far);

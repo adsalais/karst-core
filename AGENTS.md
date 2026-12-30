@@ -70,6 +70,12 @@ measured, is in the commit messages. Keep it short.
   little, drew them as endless stripes. So do lines of equal height, or of one noise: each step
   must have its own place and die out. Blocks with all their cracks open look like the skin
   of a giraffe: half are closed, and they bend.
+- Dunes (`dune` in `detail.rs`): a slow rise to a sharp crest, then sand that slides and runs out into a hollow. Their two sides have one colour, only the light differs. A lee side
+  that was one plane down to a crease had the same light all over, and looked like a painted ribbon. Crests wind because the noise that shifts them changes fast across the wind and
+  slowly along it. Whatever stops the small dunes on a large one must do so over many metres: within a few it left a cliff, which the shaders draw as rock. `bared`: no rock nor
+  scree shows in a sand sea.
+- In deserts, sandstone walls stand in round columns (`flutes`), and most rock is red or orange.
+- White water that falls takes in light from its spray even in the shadow of its wall (`foam_lit`), or sheer parts were flat grey ribbons.
   What only a biome has is its `habit`, one number for each shape, blended across borders like the rock: pools, creeks, old river
   beds, tussocks, frost cells, termites' hills, gullies of badlands, crevasses, salt ridges, broken lava (`Near::lived`). A new one
   must pass the test over all habits: little handed over from ring to ring.
