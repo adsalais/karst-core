@@ -11,7 +11,7 @@ measured, is in the commit messages. Keep it short.
 - `src/world/`: the land, the octrees it is written into, the rings round the
   camera and the loading of them.
 - `src/world/atlas.rs`: the land of a generated world, read from its store on the
-  disk, and what the ground is there (`Atlas::ground`: bare rock, fallen stones, hollow or crest, near water). Bare rock cannot be worked out from slopes as wider
+  disk, and what the ground is there (`Atlas::ground`: bare rock, fallen stones or a sandy coast, hollow or crest, near water). Bare rock cannot be worked out from slopes as wider
   cells have gentler ones. `rock_share` in `materials.wgsl` then breaks that share into rock and
   ground by noises, so that as much rock is seen from any distance: keep that when noises change. Only worlds of format 1 have their mountains made taller (`tall`). `src/bin/karst-world.rs` is the game in such a world: no trees
   or built. world-builder, which must be beside this folder, makes the worlds and
@@ -19,12 +19,24 @@ measured, is in the commit messages. Keep it short.
   does not need goes behind it, or the other pays for it.
 - `src/world/water.rs`: the lakes and the sea of a generated world, as flat pieces round the
   camera. The land has their beds: the shore is where the two meet, so never write water into
-  the octrees. `water_seen.wgsl` finds the pixels that see some, `light.wgsl` lights the bed as
+  the octrees. `sea_seen.wgsl` finds the pixels that see some, `light.wgsl` lights the bed as
   water lets it be seen, `water.wgsl` draws the surface over that: the land mirrored by a ray, the
   ripples, and the look from under water (`Globals.dived`). How clear it is comes from the
   world's `mud`. Ripples smaller than a pixel are left out, or they flicker. Holes near a shore fill, and
   further off those joined to them under the water's level (`flooded`): nothing flows, and a
   lake never sinks.
+- `src/gpu/ocean.rs`, `src/sky/sea.rs` and `src/world/shore.rs`: the waves of the sea and the lakes. The weather makes the wind (`Sea`), and wind, swell and season
+  the spectrum: waves of the wind after Horvath 2015, and a swell that is higher in winter. `ocean.wgsl` turns it into three squares of waves (1109, 151 and 17 m wide,
+  an inverse Fourier transform each) on the graphics card; a test reads them back and compares their height to the spectrum. A tempest has waves of 11 m.
+  `shore.rs` tells how open each place is to wind and swell, how deep it is and how long a wave takes from there to the shore. `sea.wgsl` holds the waves back
+  by that (`sea_weights`): fjords and small lakes stay calm. Breakers (`surf_at`) follow that time, so their crests bend round capes; they fall where they are
+  0.78 times as high as the water is deep, then run up the beach.
+  Foam is kept in two maps round the camera and fades. It must fade sooner than the next breaker comes, or the surf is one white sheet. One net of cells alone
+  looks like a giraffe: `foam_looks` has three, torn by noises, in rafts. What the waves mirror far off lies high in the sky, or clouds look like flat islands.
+  All waves take 0.3 to 1 ms. The game asks for the height at the eye (`feel`), a few frames late, for swimming.
+- `src/world/coast.rs`: beaches and dunes of flat coasts. All of it goes by how far the sea is, from the finest tiles alone, whatever the ring. Sand needs an open sea
+  within 6 km and shallow water, so fjords have none, nor have mangroves, swamps and ice. The map of the ground tells it in the lower half of the
+  channel of fallen stones (`Coast::shows`). No slope there is steeper than sand lies: a test looks.
 - `src/world/rivers.rs`: the rivers of a generated world. World-builder has carved their beds into the 41 m ground and tells
   where they run, how wide, how high and how fast, every 4 m. `world-store` opens that into cells of 2.5 to 10 m (wider from afar)
   when a tile is read. `Rivers::shape` cuts bed, banks and bars into the ground from these cells, the same in every
@@ -70,12 +82,10 @@ measured, is in the commit messages. Keep it short.
   on each biome and in which colours: the grass to come should take them from there.
   `covers::bloom` holds the flowers of each biome. Snow that does not lie everywhere lies in drifts. All covers of a place are scaled
   to add up to one: where the main one falls to nothing, the least of the others is all there is (brown discs on snowy domes).
-  Near the eye they have depth (`relief_seen`): the line of sight goes on under the face until it meets the picture's relief, and
-  from there the way to the sun is looked along, so stones hide and shade each other. It needs `deep` of `grounds.rs` in `DEEP`,
-  goes by the width of a pixel, and only follows the ground that a place has most of. Water, plants and far land have none.
-  Only a hand's depth of it shifts with the eye (`LOOKED_INTO`), it fades slowly, and there is none where a face is seen aslant: deeper it slid
-  over the ground at each step and drew stones out into teeth. The shadows depend on the place alone, so they may be deeper and go on much further.
-  Never end an effect at a fixed distance while it is strong: the line walks along with the player.
+  They have shadows of their own (`relief_lit`): from each place the way to the sun is looked along over the picture's relief. It needs `deep` of
+  `grounds.rs` in `DEEP`, and only follows the ground that a place has most of. Water, plants and far land have none.
+  Do not shift the place seen with the eye (parallax): tried twice, 60 and 8 cm deep. It slides over the ground at each step, is wavy where two
+  grounds meet and ends in a line that walks along with the player. Never end an effect at a fixed distance while it is strong.
   A picture seen larger than drawn fades (cracks were like worms), and so does one of which a dozen lie side by side (the land
   looked woven from the air). For the same reason none may have stains wider than an eighth of it (`even_out`).
 - `src/world/rocks.rs`: how each rock looks (`LOOKS`, 32 at most) by climate and country, and what

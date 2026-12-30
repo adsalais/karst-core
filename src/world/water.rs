@@ -21,6 +21,7 @@
 use crate::world::atlas::Atlas;
 use crate::world::edits::{self, Edit, Shape};
 use crate::world::rivers::Corner;
+use crate::world::shore::{Map, maps};
 use glam::{DVec3, IVec3};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -263,11 +264,13 @@ fn streams(atlas: &Atlas, eye: DVec3) -> Streams {
 pub struct Water {
     pub pieces: Arc<Vec<Piece>>,
     pub streams: Arc<Streams>,
+    /// What the waves must know of it (shore.rs).
+    pub shores: Arc<Vec<Map>>,
     /// Round where they were made.
     middle: Option<[i64; 2]>,
     /// Something was dug since.
     dug: bool,
-    coming: Option<([i64; 2], Receiver<(Vec<Piece>, Streams)>)>,
+    coming: Option<([i64; 2], Receiver<(Vec<Piece>, Streams, Vec<Map>)>)>,
 }
 
 impl Water {
@@ -286,9 +289,9 @@ impl Water {
     /// Sees to it that there are pieces round `eye`. At the first call it waits for them.
     pub fn follow(&mut self, atlas: &'static Atlas, eye: DVec3) {
         if let Some((middle, made)) = &self.coming
-            && let Ok((pieces, streams)) = made.try_recv()
+            && let Ok((pieces, streams, shores)) = made.try_recv()
         {
-            self.streams = Arc::new(streams);
+            (self.streams, self.shores) = (Arc::new(streams), Arc::new(shores));
             (self.pieces, self.middle, self.coming) = (Arc::new(pieces), Some(*middle), None);
         }
         let now = atlas.cell_of(eye);
@@ -301,11 +304,11 @@ impl Water {
             let mut all = pieces(atlas, now);
             let more = flooded(&holes(eye), &all);
             all.extend(more);
-            (all, streams(atlas, eye))
+            (all, streams(atlas, eye), maps(atlas, eye).into())
         };
         if self.middle.is_none() {
-            let (pieces, streams) = all();
-            self.streams = Arc::new(streams);
+            let (pieces, streams, shores) = all();
+            (self.streams, self.shores) = (Arc::new(streams), Arc::new(shores));
             (self.pieces, self.middle) = (Arc::new(pieces), Some(now));
             return;
         }

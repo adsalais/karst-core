@@ -38,9 +38,11 @@ pub struct Pipelines {
     pub pulled: Option<[RenderPipeline; 3]>,
     pub first_rays: wgpu::ComputePipeline,
     pub light: RenderPipeline,
-    /// (A generated world) how far the water's surface is, and that surface over the picture: water_seen.wgsl, water.wgsl.
+    /// (A generated world) how far the water's surface is, where it is flat, and that surface over the picture: sea_seen.wgsl, water.wgsl.
     /// Then the rivers, as the first, and the spray of their falls: river_seen.wgsl, water.wgsl.
     pub water: Option<(RenderPipeline, RenderPipeline, [RenderPipeline; 2], RenderPipeline)>,
+    /// The net of the sea round the camera, that the waves move (sea_seen.wgsl).
+    pub sea_net: Option<RenderPipeline>,
     /// The voxel view's, in the light pass's place.
     pub voxels: RenderPipeline,
     /// The exposure (meter.wgsl).
@@ -320,11 +322,12 @@ impl Pipelines {
             const CORNER: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x3, 3 => Float32x3];
             const FALL: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
             let water = crate::world::atlas::there().map(|_| threads.spawn(|| {
-                let seen = |label, source, (vs, fs), piece, topology| {
+                let sea_given = given("sea", &[Some(layout), Some(&crate::gpu::ocean::layout(device))]);
+                let seen = |label, source, given: &PipelineLayout, (vs, fs), piece, topology| {
                     let (module, piece) = (shader(label, source), [piece]);
                     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                         label: Some(label),
-                        layout: Some(&world),
+                        layout: Some(given),
                         vertex: wgpu::VertexState { module: &module, entry_point: Some(vs), compilation_options: Default::default(), buffers: &piece },
                         fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(fs), compilation_options: Default::default(), targets: &[Some(WATER.into()), Some(FLOW.into())] }),
                         primitive: wgpu::PrimitiveState { topology, ..Default::default() },
@@ -334,11 +337,14 @@ impl Pipelines {
                         cache,
                     })
                 };
-                let far = seen("water seen", include_str!("../shaders/water_seen.wgsl"), ("vs_water", "fs_water"), each_of(20, wgpu::VertexStepMode::Instance, &PIECE), wgpu::PrimitiveTopology::TriangleStrip);
-                let river = seen("river seen", include_str!("../shaders/river_seen.wgsl"), ("vs_river", "fs_river"), each_of(56, wgpu::VertexStepMode::Vertex, &CORNER), wgpu::PrimitiveTopology::TriangleList);
+                let still = concat!(include_str!("../shaders/sea.wgsl"), include_str!("../shaders/sea_seen.wgsl"));
+                const TILE: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x4];
+                let net = seen("sea seen", still, &sea_given, ("vs_net", "fs_sea"), each_of(16, wgpu::VertexStepMode::Instance, &TILE), wgpu::PrimitiveTopology::TriangleList);
+                let far = seen("water seen", still, &sea_given, ("vs_flat", "fs_sea"), each_of(20, wgpu::VertexStepMode::Instance, &PIECE), wgpu::PrimitiveTopology::TriangleStrip);
+                let river = seen("river seen", include_str!("../shaders/river_seen.wgsl"), &world, ("vs_river", "fs_river"), each_of(56, wgpu::VertexStepMode::Vertex, &CORNER), wgpu::PrimitiveTopology::TriangleList);
                 // (A piece of four corners at a time, that the shader lays a grid over.)
                 let four: [wgpu::VertexAttribute; 16] = std::array::from_fn(|k| wgpu::VertexAttribute { format: CORNER[k % 4].format, offset: CORNER[k % 4].offset + 56 * (k as u64 / 4), shader_location: k as u32 });
-                let uneven = seen("river seen near", include_str!("../shaders/river_seen.wgsl"), ("vs_uneven", "fs_river"), each_of(224, wgpu::VertexStepMode::Instance, &four), wgpu::PrimitiveTopology::TriangleList);
+                let uneven = seen("river seen near", include_str!("../shaders/river_seen.wgsl"), &world, ("vs_uneven", "fs_river"), each_of(224, wgpu::VertexStepMode::Instance, &four), wgpu::PrimitiveTopology::TriangleList);
                 let module = shader("water", concat!(include_str!("../shaders/materials.wgsl"), include_str!("../shaders/grounds.wgsl"), include_str!("../shaders/sky.wgsl"), include_str!("../shaders/light.wgsl"), include_str!("../shaders/water.wgsl")));
                 let spray = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("spray"),
@@ -351,7 +357,7 @@ impl Pipelines {
                     multiview_mask: None,
                     cache,
                 });
-                (far, over(device, cache, "water", &module, ("vs", "fs_over"), Some(&water_given), &[SCENE.into()]), [river, uneven], spray)
+                ((far, over(device, cache, "water", &module, ("vs", "fs_over"), Some(&water_given), &[SCENE.into()]), [river, uneven], spray), net)
             }));
             let falling = threads.spawn(|| {
                 let module = shader("fall", include_str!("../shaders/fall.wgsl"));
@@ -399,8 +405,8 @@ impl Pipelines {
             let [light, voxels, meter, crowns, cover, taa] = screens.join().expect("the pipelines over the screen");
             let [fall_picture, fall] = falling.join().expect("the falling rain's pipelines");
             let (first_rays, blit, occlusion) = (first_rays.join().expect("the first rays' pipeline"), blit.join().expect("the last pass's pipeline"), occlusion.join().expect("the occlusion's pipelines"));
-            let water = water.map(|made| made.join().expect("the water's pipelines"));
-            Pipelines { water, chunks, cards, place, wood, loose: [loose_wood, loose_cards, loose_masses], lumber: [cut_wood, cut_cards, cut_masses], far, far_layout, pulled, first_rays, light, voxels, meter, crowns, cover, fall_picture, fall, taa, blit, occlusion }
+            let (water, sea_net) = water.map(|made| made.join().expect("the water's pipelines")).unzip();
+            Pipelines { water, sea_net, chunks, cards, place, wood, loose: [loose_wood, loose_cards, loose_masses], lumber: [cut_wood, cut_cards, cut_masses], far, far_layout, pulled, first_rays, light, voxels, meter, crowns, cover, fall_picture, fall, taa, blit, occlusion }
         })
     }
 }
@@ -421,7 +427,7 @@ fn drawn(kind: u32, base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot,
         shown = rock.shown;
         colour = skinned(rock.colour, base, local, n, foot, shown);
     } else if (kind == 10u) {
-        shown = sand_ground(base, local, n, foot, 0);
+        shown = sand_ground(base, local, n, foot, 0.0);
     } else {
         shown = lying_ground(i32(kind) - 11 + G_PEBBLES, base, local, foot, 190, 1500);
     }

@@ -86,7 +86,7 @@ pub fn name(w: f32, precip: f32, snowing: bool, fog: f32) -> &'static str {
 }
 
 /// A value read off a table of (weather number, value) pairs, straight lines between them.
-fn table(w: f32, pts: &[(f32, f32)]) -> f32 {
+pub(super) fn table(w: f32, pts: &[(f32, f32)]) -> f32 {
     let mut prev = pts[0];
     for &p in pts {
         if w <= p.0 {
@@ -104,7 +104,7 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 }
 
 /// Smooth noise of one number, 0 to 1.
-fn noise1(x: f64, seed: u32) -> f32 {
+pub(super) fn noise1(x: f64, seed: u32) -> f32 {
     let i = x.floor();
     let f = (x - i) as f32;
     let h = |k: f64| {
@@ -444,6 +444,11 @@ impl Weather {
         if let Some(depth) = self.snow_held {
             self.snow = [depth; BANDS];
         }
+    }
+
+    /// The weather's own clock (days).
+    pub fn days(&self) -> f64 {
+        self.clock
     }
 
     /// How bright the lightning is this instant, 0 to 1.

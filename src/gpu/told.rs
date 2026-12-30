@@ -163,6 +163,9 @@ pub struct View {
     pub month: f32,
     /// The pieces of the water's surface (water.rs).
     pub water: std::sync::Arc<Vec<crate::world::water::Piece>>,
+    /// What the waves must know of the water round the eye, and the sea they are of.
+    pub shores: std::sync::Arc<Vec<crate::world::shore::Map>>,
+    pub sea: crate::sky::sea::Sea,
     /// The rivers.
     pub streams: std::sync::Arc<crate::world::water::Streams>,
     /// How deep the eye is under water (cm), if it is.

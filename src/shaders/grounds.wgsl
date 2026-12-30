@@ -103,27 +103,21 @@ fn lying_ground(layer: i32, base: vec3<i32>, local: vec3<f32>, foot: Foot, tile:
 
 // ------------------------------------------------------- relief up close ---
 //
-// The pictures know how high they are, and near the eye that is seen: a pixel does not show the place where its line of sight comes to the
-// flat face, but the one where that meets the picture's relief under it. So stones stand before each other and cracks have depth.
-// And from there the way to the sun is looked along: stones throw shadows on their neighbours, that turn with the sun.
-// The two go different ways. A shadow lies where it lies whoever looks, so it may be as deep as the picture is, and goes on far.
-// What shifts with the eye slides over the face when that is not flat, and is drawn out like teeth where it is seen aslant: so it is
-// shallow (`look`), fades slowly as it gets further, and is none along the face. (60 cm deep, and cut off at 11 m, it was awful.)
+// The pictures know how high they are: from each place the way to the sun is looked along, so stones, tufts and the edges of beds throw
+// shadows on what lies beside them, that turn with the sun. Such a shadow lies where it lies, whoever looks and from where.
+// (The place seen was once shifted with the eye too, as if one saw into the relief. It slid over the ground at each step, drew stones out into
+// teeth, was wavy where two grounds meet, and ended in a line that walked along with the player.)
 
-// Which relief is followed: a picture, how wide it is (cm), how deep (cm, from its highest to its lowest), how much of that shifts with the eye (0 to 1), and the plane it lies on (the axis it is seen along).
+// Which relief is followed: a picture, how wide it is (cm), how deep (cm, from its highest to its lowest), and the plane it lies on (the axis it is seen along).
 struct Relief {
     layer: i32,
     tile: i32,
     deep: f32,
-    look: f32,
     axis: i32,
 }
 
 // How deep each picture is for its width: `deep` in grounds.rs.
 const DEEP: array<f32, 17> = array<f32, 17>(0.035, 0.095, 0.09, 0.05, 0.045, 0.07, 0.11, 0.075, 0.028, 0.03, 0.022, 0.055, 0.075, 0.07, 0.03, 0.012, 0.018);
-// How deep the eye sees into it at the most (cm).
-const LOOKED_INTO: f32 = 8.0;
-const INTO: i32 = 14;
 const TO_SUN: i32 = 10;
 
 // How far under its highest the relief is (cm), `by` cm from a place. `lod`: how coarse the picture is read.
@@ -144,35 +138,10 @@ fn relief_under(r: Relief, base: vec3<i32>, local: vec3<f32>, up: vec2<f32>, by:
     return (1.0 - high) * r.deep;
 }
 
-// From a place on a face to the one that is seen there (xyz, cm), and how much of the sun comes to that (w). `rd`: from the eye.
-fn relief_seen(r: Relief, base: vec3<i32>, local: vec3<f32>, up: vec2<f32>, n: vec3<f32>, rd: vec3<f32>, pixel: f32) -> vec4<f32> {
+// How much of the sun comes to a place on a face, past the relief round it.
+fn relief_lit(r: Relief, base: vec3<i32>, local: vec3<f32>, up: vec2<f32>, n: vec3<f32>, pixel: f32) -> f32 {
     let lod = max(log2(pixel * 1024.0 / f32(r.tile)), 0.0);
-    let faces = -dot(rd, n);
-    let slant = max(faces, 0.3);
-    let deep = r.deep * r.look * smoothstep(0.06, 0.4, faces);
-    let shift = r.look * smoothstep(0.06, 0.4, faces);
-    // (Along the face, and into it.)
-    let flat = rd + n * dot(-rd, n);
-    let long = deep / slant;
-    var before = 0.0;
-    var t = 0.0;
-    var over = 0.0;
-    if (deep > 0.1) {
-        over = shift * relief_under(r, base, local, up, vec3<f32>(0.0), lod);
-    }
-    for (var k = 1; k <= INTO && deep > 0.1; k++) {
-        t = f32(k) / f32(INTO);
-        let now = shift * relief_under(r, base, local, up, flat * long * t, lod) - t * deep;
-        if (now <= 0.0) {
-            // (Between the last two, as if the relief were straight there.)
-            t = mix(before, t, over / max(over - now, 1e-4));
-            break;
-        }
-        over = now;
-        before = t;
-    }
-    let by = flat * long * t;
-    let down = relief_under(r, base, local, up, by, lod);
+    let down = relief_under(r, base, local, up, vec3<f32>(0.0), lod);
     var lit = 1.0;
     let rises = dot(globals.sun.xyz, n);
     if (rises > 0.02 && down > 0.03 * r.deep) {
@@ -185,13 +154,13 @@ fn relief_seen(r: Relief, base: vec3<i32>, local: vec3<f32>, up: vec2<f32>, n: v
             // (Closer together near the place: small stones throw short shadows.)
             let s = f32(k) / f32(steps);
             let go = far * s * (0.4 + 0.6 * s);
-            let there = down - relief_under(r, base, local, up, by + along * go, lod) - go * rises;
+            let there = down - relief_under(r, base, local, up, along * go, lod) - go * rises;
             // (Softer the further off what throws it is.)
             hidden = max(hidden, there / (0.035 * r.deep + 0.10 * go));
         }
         lit = 1.0 - clamp(hidden, 0.0, 1.0);
     }
-    return vec4<f32>(by, lit);
+    return lit;
 }
 
 // ---------------------------------------------------------- the rock ---
@@ -463,12 +432,13 @@ fn spread_noise(base: vec3<i32>, local: vec3<f32>, period: i32, seed: u32, pixel
     return seen * land_noise(base.xz, local.xz, period, seed);
 }
 
-// `there`: what the maps tell (`ground_told`): bare rock, fallen stones, how hollow (0.5: neither), and the shore.
+// `there`: what the maps tell (`ground_told`): bare rock, fallen stones (0.5: none, and below that a sandy coast: 0 its beach, from 0.25 on its dunes), how hollow (0.5: neither), and the shore.
 // `under`: 0 dry land, 1 the bed of a lake or the sea, 2 of a river, 3 a bar that a river left, 4 the bed of a pool. `whole`: it is rock and nothing else (a stone, or what a hole laid bare).
-fn ground_look(base: vec3<i32>, on_face: vec3<f32>, n: vec3<f32>, foot: Foot, rd: vec3<f32>, far: f32, there: vec4<f32>, rock_in: f32, under: i32, whole: bool) -> GroundLook {
-    var local = on_face;
+fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far: f32, there: vec4<f32>, rock_in: f32, under: i32, whole: bool) -> GroundLook {
     // (A pool in wet land has the soil of the land for its bed, black and soaked.)
     let pool = under == 4;
+    let stones = clamp(2.0 * there.y - 1.01, 0.0, 1.0);
+    let coast = clamp(0.99 - 2.0 * there.y, 0.0, 1.0);
     let bed = select(under, 0, pool);
     let pixel = far * globals.up.w;
     let lie = pile_lies(base, local);
@@ -495,13 +465,13 @@ fn ground_look(base: vec3<i32>, on_face: vec3<f32>, n: vec3<f32>, foot: Foot, rd
     // Fallen stones, in tongues down the slope; grass comes over them where it rains.
     var fallen = 0.0;
     if (!whole && bed == 0) {
-        fallen = smoothstep(0.28, 0.62, there.y + 0.35 * blot + 0.25 * spot) * mix(1.0, 0.72, rock_skin.w);
+        fallen = smoothstep(0.28, 0.62, stones + 0.35 * blot + 0.25 * spot) * mix(1.0, 0.72, rock_skin.w);
     }
     let rock = select(select(rock_in * (1.0 - 0.9 * fallen), 0.0, bed == 3), 1.0, whole);
     // Near, the relief of what there is most of.
     var sun = 1.0;
     if (pixel < 30.0) {
-        var r = Relief(-1, 190, 0.0, 0.0, 1);
+        var r = Relief(-1, 190, 0.0, 1);
         var up = vec2<f32>(0.0);
         if (rock > 0.5) {
             let sort = sort_of(rock_kind);
@@ -547,12 +517,8 @@ fn ground_look(base: vec3<i32>, on_face: vec3<f32>, n: vec3<f32>, foot: Foot, rd
             r.deep *= min(deeps[r.layer] * f32(r.tile), 24.0);
             // (It goes as the pixels get as wide as the stones in the picture.)
             let kept = 1.0 - smoothstep(0.008, 0.045, pixel / f32(r.tile));
-            // (No more than a hand.)
-            r.look = min(LOOKED_INTO / max(r.deep, 0.01), 1.0) * (1.0 - smoothstep(0.2, 2.2, pixel));
             if (r.deep > 0.15 && kept > 0.0) {
-                let seen = relief_seen(r, base, local, up, n, rd, pixel);
-                local += seen.xyz;
-                sun = mix(1.0, seen.w, kept);
+                sun = mix(1.0, relief_lit(r, base, local, up, n, pixel), kept);
             }
         }
     }
@@ -599,7 +565,7 @@ fn ground_look(base: vec3<i32>, on_face: vec3<f32>, n: vec3<f32>, foot: Foot, rd
             b = vec4<f32>(0.25, 0.25, 0.9, 0.0);
             mud = 0.0;
             // A river's bed: stones that it rolled, sand where it slows.
-            pebbles = select(0.35 * smoothstep(-0.1, 0.25, field + 0.5 * blot) * smoothstep(0.0, 0.35, there.y + there.x), 1.6, bed >= 2);
+            pebbles = select(0.35 * smoothstep(-0.1, 0.25, field + 0.5 * blot) * smoothstep(0.0, 0.35, stones + there.x), 1.6, bed >= 2);
             b.z *= select(1.0, clamp(0.55 + 2.2 * blot + 1.6 * field, 0.05, 2.2), bed >= 2);
         } else {
             // Grass is lush in the hollows and thin on what stands out; steep ground is stony.
@@ -637,6 +603,34 @@ fn ground_look(base: vec3<i32>, on_face: vec3<f32>, n: vec3<f32>, foot: Foot, rd
         if (pool) {
             earth *= 0.45;
         }
+        // A sandy coast (coast.rs): bare sand, then dunes that marram grass holds, thick on their tops and thin between.
+        var marram = 0.0;
+        if (coast > 0.0 && bed == 0) {
+            let sandy = smoothstep(0.0, 0.22, coast + 0.10 * blot + 0.08 * spot + 0.10 * field);
+            marram = sandy * smoothstep(0.62, 0.42, coast + 0.10 * spot) * smoothstep(-0.10, 0.28, 0.12 + 0.55 * blot + 0.6 * spot - 0.35 * hollow + 0.5 * (0.42 - coast));
+            a *= 1.0 - sandy;
+            b *= 1.0 - sandy;
+            mud *= 1.0 - sandy;
+            pebbles *= 1.0 - sandy;
+            b.z += sandy * (1.0 - 0.72 * marram);
+            a.y += 0.95 * marram;
+            earth = mix(earth, mix(vec3<f32>(0.50, 0.43, 0.32), stone, 0.22) * (1.0 + 0.10 * field), sandy);
+        }
+        // Where the waves of the sea run up nothing grows: sand where the coast has any, and rolled stones. What the last ones reached is dark and wet.
+        if (there.w > 0.02 && bed == 0) {
+            let over = f32(base.y - i32(WATER)) + local.y + 45.0 * blot + 20.0 * spot;
+            let washed = smoothstep(0.02, 0.15, there.w) * (1.0 - smoothstep(110.0, 210.0, over)) * smoothstep(-400.0, -300.0, over) * (1.0 - 0.85 * smoothstep(0.08, 0.35, c.mud));
+            if (washed > 0.0) {
+                a *= 1.0 - washed;
+                b *= vec4<f32>(1.0 - washed, 1.0 - washed, 1.0, 1.0);
+                mud *= 1.0 - washed;
+                let sandy = smoothstep(0.0, 0.3, coast);
+                b.z += washed * mix(0.30, 1.6 * clamp(0.95 - 1.8 * field, 0.15, 1.0), sandy);
+                b.y += 0.5 * washed * (1.0 - sandy);
+                pebbles += 1.4 * washed * mix(1.0, smoothstep(0.05, 0.35, field + 0.3 * blot), sandy);
+                earth = mix(earth, mix(vec3<f32>(0.46, 0.39, 0.285), stone, mix(0.7, 0.25, sandy)), washed) * mix(1.0, 0.55, washed * (1.0 - smoothstep(25.0, 60.0, over)));
+            }
+        }
         let sum = left * (1.0 - 0.9 * fallen) / max(dot(a, vec4<f32>(1.0)) + dot(b, vec4<f32>(1.0)) + mud + pebbles, 1e-3);
         a *= sum;
         b *= sum;
@@ -655,7 +649,8 @@ fn ground_look(base: vec3<i32>, on_face: vec3<f32>, n: vec3<f32>, foot: Foot, rd
         if (a.y > least) {
             let g = lying_ground(G_TUSSOCK, base, local, foot, 330, 2100);
             let grown = smoothstep(-0.30, 0.02, g.high);
-            let colour = mix(earth, mix(c.green, c.dry, clamp(0.35 + 0.75 * parched + 0.5 * g.tone, 0.0, 1.0)), grown) * (1.0 + 0.6 * g.tone) * hollows(g.high, 0.55);
+            let blades = mix(mix(c.green, c.dry, clamp(0.35 + 0.75 * parched + 0.5 * g.tone, 0.0, 1.0)), mix(vec3<f32>(0.115, 0.150, 0.062), vec3<f32>(0.34, 0.31, 0.16), clamp(0.40 + 0.9 * g.tone + 0.5 * field, 0.0, 1.0)), min(marram / max(a.y / sum, 1e-3), 1.0));
+            let colour = mix(earth, blades, grown) * (1.0 + 0.6 * g.tone) * hollows(g.high, 0.55);
             lay(&pile, a.y, Shown(g.lean * 0.8, g.high * 0.7 + 0.03, 0.0), mix(colour, bloom.rgb * (1.0 + 0.5 * g.tone), 0.8 * bloom.a));
         }
         if (a.z > least) {
@@ -676,7 +671,7 @@ fn ground_look(base: vec3<i32>, on_face: vec3<f32>, n: vec3<f32>, foot: Foot, rd
             lay(&pile, b.y, Shown(g.lean, g.high * 0.9, 0.0), mix(earth * 0.92, stone * (1.0 + 0.9 * g.tone), 0.8 * out) * hollows(g.high, 0.4));
         }
         if (b.z > least) {
-            let sand = sand_ground(base, local, n, foot, bed);
+            let sand = sand_ground(base, local, n, foot, max(f32(bed > 0), 0.85 * smoothstep(0.0, 0.2, coast)));
             let grain = mix(earth, earth * vec3<f32>(1.10, 0.97, 0.82), clamp(0.5 + sand.tone, 0.0, 1.0)) * (1.0 + 0.45 * sand.tone);
             lay(&pile, b.z, Shown(sand.lean, sand.high * 0.4, 0.0), grain * hollows(sand.high, 0.18) * mix(1.0, 0.62, 0.6 * there.w * f32(bed == 0)));
         }
@@ -726,12 +721,12 @@ fn flowers(kind: vec4<f32>, base: vec3<i32>, local: vec3<f32>, foot: Foot, blot:
 
 // Sand: ripples across the wind, which blows one way all over the world, small ones on larger ones; smooth where it slides.
 // (Dunes are shapes of the land: detail.rs.)
-fn sand_ground(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, bed: i32) -> Shown {
-    // (Along and across the wind, whole numbers in both: the way of a triangle of 3, 4 and 5.)
+fn sand_ground(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, calm: f32) -> Shown {
+    // (`calm`: 1 where no wind lays it in long ripples: under water. Along and across the wind, whole numbers in both: the way of a triangle of 3, 4 and 5.)
     let fine = read_ground(G_RIPPLES, base.xz, local.xz, foot.x.xz, foot.y.xz, 260, true);
     let wide = read_ground(G_RIPPLES, base.xz + 71, local.xz, foot.x.xz, foot.y.xz, 3100, true);
     let slides = smoothstep(0.93, 0.84, n.y);
-    let much = (1.0 - slides) * select(1.0, 0.4, bed > 0);
-    let lean = fine.xy * much + select(0.7, 0.1, bed > 0) * wide.xy * (1.0 - 0.6 * slides);
-    return Shown(vec3<f32>(lean.x, 0.0, lean.y), 0.6 * fine.z * much + select(0.6, 0.1, bed > 0) * wide.z, 0.45 * fine.w + 0.7 * wide.w);
+    let much = (1.0 - slides) * mix(1.0, 0.4, calm);
+    let lean = fine.xy * much + mix(0.7, 0.1, calm) * wide.xy * (1.0 - 0.6 * slides);
+    return Shown(vec3<f32>(lean.x, 0.0, lean.y), 0.6 * fine.z * much + mix(0.6, 0.1, calm) * wide.z, 0.45 * fine.w + 0.7 * wide.w);
 }

@@ -15,6 +15,8 @@ pub mod rings;
 pub mod rivers;
 pub mod rocks;
 pub mod shapes;
+pub mod coast;
+pub mod shore;
 pub mod stones;
 pub mod strata;
 pub mod stream;

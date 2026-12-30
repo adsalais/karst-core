@@ -16,6 +16,7 @@ pub mod mesh;
 pub mod mesher;
 pub mod movers;
 pub mod occlusion;
+pub mod ocean;
 pub mod tree_culling;
 mod buffers;
 mod frame;
@@ -53,8 +54,8 @@ const SCENE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const PLACE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const FACING: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// How far the water's surface is that a pixel sees (cm), 0: none (water_seen.wgsl).
-const WATER: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+/// How far the water's surface is that a pixel sees (cm), 0: none; and how rough the waves too small to be seen make it (sea_seen.wgsl).
+const WATER: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 /// Into how many cells each way a piece of a river near the eye is cut (`vs_uneven`): of 43 cm.
 const GRID: u32 = 6;
 const GRID_INDICES: u32 = 6 * GRID * GRID;
@@ -175,6 +176,8 @@ pub struct Renderer {
     reduce: crate::gpu::occlusion::DepthReduce,
     occluders: Option<crate::gpu::occlusion::Occluders>,
     timer: Option<Timer>,
+    /// The waves of a generated world's sea and lakes.
+    ocean: Option<ocean::Ocean>,
     frame: u32,
     nodes: wgpu::Buffer,
     /// More room for the octrees, had of the graphics card and not used yet (`has_more_room`).
@@ -331,7 +334,8 @@ impl Renderer {
             ms: [0.0; 5],
         });
         let reduce = crate::gpu::occlusion::DepthReduce::new(&device, &pipelines.occlusion, &targets.place, width, height);
-        Renderer { mesher, device, queue, target, pipelines, maps, lumber_instances, far_bind: None, globals, layout, bind, hud, instead: None, taa_told, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, water_pieces, river_pieces, river_indices, river_grid, rivers_of: None, chunk_draws, late_draws, late_boxes, lacks, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, movers, moved_over: Vec::new(), frames_before: None, width, height }
+        let ocean = pipelines.water.as_ref().map(|_| ocean::Ocean::new(&device, &queue, &told));
+        Renderer { ocean, mesher, device, queue, target, pipelines, maps, lumber_instances, far_bind: None, globals, layout, bind, hud, instead: None, taa_told, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, water_pieces, river_pieces, river_indices, river_grid, rivers_of: None, chunk_draws, late_draws, late_boxes, lacks, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, movers, moved_over: Vec::new(), frames_before: None, width, height }
     }
 
     /// The window has changed size.
@@ -358,6 +362,11 @@ impl Renderer {
             self.queue.write_texture(picture.as_image_copy(), pixels, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(self.width * 4), rows_per_image: None }, picture.size());
             pipelines::blit_given(&self.device, &self.pipelines.blit, &self.hud, &picture.create_view(&Default::default()))
         });
+    }
+
+    /// How high the waves lift the water at the eye (cm). `seconds`: since the start.
+    pub fn waves_over(&self, seconds: f64) -> f32 {
+        self.ocean.as_ref().map_or(0.0, |ocean| ocean.over((seconds % CLOCK_TURN) as f32))
     }
 
     /// Waits until the card has done all it was sent.
