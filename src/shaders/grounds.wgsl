@@ -899,8 +899,8 @@ fn sand_ground(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, calm
     // (`calm`: 1 where no wind lays it in long ripples: under water. Along and across the wind, whole numbers in both: the way of a triangle of 3, 4 and 5.)
     let fine = read_ground(G_RIPPLES, base.xz, local.xz, foot.x.xz, foot.y.xz, 260, true);
     let wide = read_ground(G_RIPPLES, base.xz + 71, local.xz, foot.x.xz, foot.y.xz, 3100, true);
-    let slides = smoothstep(0.93, 0.84, n.y);
+    let slides = smoothstep(0.96, 0.89, n.y);
     let much = (1.0 - slides) * mix(1.0, 0.4, calm);
-    let lean = fine.xy * much + mix(0.7, 0.1, calm) * wide.xy * (1.0 - 0.6 * slides);
-    return Shown(vec3<f32>(lean.x, 0.0, lean.y), 0.6 * fine.z * much + mix(0.6, 0.1, calm) * wide.z, 0.45 * fine.w + 0.7 * wide.w);
+    let lean = fine.xy * much + mix(0.7, 0.1, calm) * wide.xy * (1.0 - slides);
+    return Shown(vec3<f32>(lean.x, 0.0, lean.y), 0.6 * fine.z * much + mix(0.6, 0.1, calm) * wide.z * (1.0 - slides), (0.45 * fine.w + 0.7 * wide.w) * (1.0 - 0.8 * slides));
 }

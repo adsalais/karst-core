@@ -192,13 +192,26 @@ fn from_within(px: vec2<i32>, at_px: vec2<f32>, rd: vec3<f32>, t: f32) -> vec3<f
 }
 
 // White water, `at` from the camera: it takes in light all through, so it is bright on the side away from the sun too.
-fn foam_lit(at: vec3<f32>, n: vec3<f32>, ring: u32, cell: f32, sunny: f32) -> vec3<f32> {
+fn foam_lit(base: vec3<i32>, here: vec3<f32>, at: vec3<f32>, n: vec3<f32>, ring: u32, cell: f32, sunny: f32, river: bool) -> vec3<f32> {
+    // (What falls stands off its wall and throws spray into the sun: with none in the shadow of the wall, sheer parts were flat grey ribbons between white ones.)
+    let falls = select(0.0, 1.0 - smoothstep(0.35, 0.80, n.y), river);
     var light = 0.35 + 0.65 * max(dot(n, globals.sun.xyz), 0.0);
-    if (globals.sun.y <= 0.0 || trace(at + 3.0 * cell * n, globals.sun.xyz, ring, REACH, 0.0, false, 0u, 0.0, 0.0).t >= 0.0) {
+    if (globals.sun.y <= 0.0) {
         light = 0.0;
+    } else if (trace(at + 3.0 * cell * n, globals.sun.xyz, ring, REACH, 0.0, false, 0u, 0.0, 0.0).t >= 0.0) {
+        light = 0.30 * falls;
+    }
+    // It comes down in threads, thick and thin.
+    var tone = 1.0;
+    if (falls > 0.0) {
+        let near = length(at) * globals.up.w;
+        let down = here + vec3<f32>(0.0, 1300.0 * globals.clock.x, 0.0);
+        let wide = vnoise3(base, down, vec3<i32>(170, 1900, 170)) - 0.5;
+        let fine = vnoise3(base, down, vec3<i32>(47, 700, 47)) - 0.5;
+        tone = 1.0 + falls * (0.55 * wide * (1.0 - smoothstep(40.0, 120.0, near)) + 0.50 * fine * (1.0 - smoothstep(11.0, 33.0, near)));
     }
     let up = normalize(n + vec3<f32>(0.0, 1.0, 0.0));
-    return lit_by(vec3<f32>(0.92, 0.89, 0.85), light * sunny, sky_on(up, up));
+    return lit_by(vec3<f32>(0.92, 0.89, 0.85) * min(tone, 1.06), light * sunny, sky_on(up, up));
 }
 
 @fragment
@@ -359,7 +372,7 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             let up = normalize(n + vec3<f32>(0.0, 1.0, 0.0));
             c = mix(c, lit_by(vec3<f32>(0.90, 0.91, 0.90), (0.35 + 0.65 * max(dot(n, globals.sun.xyz), 0.0)) * smoothstep(-0.02, 0.05, globals.sun.y) * sunny, sky_on(up, up)), flow.z * shore);
         } else {
-            c = mix(c, foam_lit(at, n, ring, cell, sunny), flow.z * max(shore, 0.6 * flow.w));
+            c = mix(c, foam_lit(base, here, at, n, ring, cell, sunny, flow.w > 0.0), flow.z * max(shore, 0.6 * flow.w));
         }
     }
     return vec4<f32>(struck(shown(exposure() * under_clouds(fogged(c, rd, t), rd, t, fc.xy)), rd, t), 1.0);
