@@ -89,10 +89,16 @@ fn make(atlas: &Atlas, square: [i64; 2], cell: f32) -> Option<Square> {
         return None;
     }
     // (The arms of fjords and creeks lie out of the waves, which bring the sand.)
-    let open_sea = ramp((atlas.open_sea(square.map(|v| v * SIDE + SIDE / 2)) - 0.20) / 0.16);
-    if open_sea <= 0.0 {
+    // (Told at the corners of the squares round it and evened out between: told once for each square, its sand ended along straight lines, as walls a metre high.)
+    let corners: [f32; 9] = std::array::from_fn(|n| ramp((atlas.open_sea([0, 1].map(|a| (square[a] + [n % 3, n / 3][a] as i64 - 1) * SIDE)) - 0.20) / 0.16));
+    if corners.iter().all(|&open| open <= 0.0) {
         return None;
     }
+    let open_sea = |n: usize| {
+        let [(i, f), (j, g)] = [n % NODES, n / NODES].map(|k| ((k + SIDE as usize - 1) / SIDE as usize, ((k + SIDE as usize - 1) % SIDE as usize) as f32 / SIDE as f32));
+        let of = |a: usize, b: usize| corners[a.min(2) + 3 * b.min(2)];
+        (1.0 - g) * ((1.0 - f) * of(i, j) + f * of(i + 1, j)) + g * ((1.0 - f) * of(i, j + 1) + f * of(i + 1, j + 1))
+    };
     let mut out_ = [[0.0; 2]; NODES * NODES];
     for (n, told) in out_.iter_mut().enumerate() {
         let (i, j) = (n % NODES + BEYOND as usize, n / NODES + BEYOND as usize);
@@ -120,7 +126,7 @@ fn make(atlas: &Atlas, square: [i64; 2], cell: f32) -> Option<Square> {
         let shallow = 1.0 - ramp((deep / wet.max(1) as f32 - 14.0) / 22.0);
         // (82 m further round, that is.)
         let flat = 1.0 - ramp((top - 7.0) / 9.0);
-        *told = [if high(i, j) < 0.0 { -near } else { near } * cell, open_sea * shallow * open * flat * atlas.sandy([0, 1].map(|a| first[a] + [i, j][a] as i64))];
+        *told = [if high(i, j) < 0.0 { -near } else { near } * cell, open_sea(n) * shallow * open * flat * atlas.sandy([0, 1].map(|a| first[a] + [i, j][a] as i64))];
     }
     out_.iter().any(|told| told[1] > 0.0).then_some(out_)
 }
@@ -177,7 +183,8 @@ impl Coast {
             let wide = (3.4 * tall).max(15.0);
             let ridge = ramp(far / wide) * (1.0 - 0.80 * ramp((far - wide - 2.0) / 34.0));
             let mounds = ramp((smooth(seed ^ 0xC0A6, place, 29.0) + 0.6 * smooth(seed ^ 0xC0A7, place, 13.0) + 0.10) / 0.45);
-            up += shown(48.0) * tall * ridge * (0.22 + 0.78 * whole);
+            // (All of it must end at END: the ridge did not, and stopped there as a wall a metre high along the whole coast.)
+            up += shown(48.0) * tall * ridge * (0.22 + 0.78 * whole) * ends;
             up += shown(26.0) * 0.28 * tall * mounds * ramp((far - 22.0) / 26.0) * ends;
             // Grass holds the sand in humps.
             up += shown(7.0) * 0.6 * smooth(seed ^ 0xC0A8, place, 5.5) * ramp(far / 9.0) * ends;
@@ -191,9 +198,11 @@ impl Coast {
         if sand <= 0.0 || far >= END {
             return 0.0;
         }
+        // (Bent, it would still be there at END: a straight line along the coast.)
+        let ends = ramp((END as f32 - far) / 40.0);
         let far = far - 26.0 * smooth(seed ^ 0xC0A1, place, 130.0) - 5.0 * smooth(seed ^ 0xC0A2, place, 31.0);
         let by = if far < FOOT { 1.0 - 0.5 * ramp(far / FOOT) } else { 0.5 * (1.0 - (far - FOOT) / (END - FOOT)).clamp(0.0, 1.0) };
-        by * ramp(3.0 * sand)
+        by * ramp(3.0 * sand) * ends
     }
 }
 
@@ -217,7 +226,7 @@ mod tests {
         assert!(top(65.0) > 3.0, "the dunes are {} m high", top(65.0));
         assert!(row(END as f64 + 1.0).all(|p| coast.shape(7, p, 0.01) == 0.0 && coast.shows(7, p) == 0.0));
         // (Nor does any step stand in them: nothing is steeper than sand lies.)
-        for p in row(5.0).flat_map(|p| (0..180).map(move |k| [p[0] + k as f64, p[1]])) {
+        for p in row(5.0).flat_map(|p| (0..2 * END as i32).map(move |k| [p[0] + 0.5 * k as f64, p[1]])) {
             let rises = coast.shape(7, [p[0] + 0.5, p[1]], 0.01) - coast.shape(7, p, 0.01);
             assert!(rises.abs() < 0.5 * 0.80, "{rises} m within half a metre at {p:?}");
         }

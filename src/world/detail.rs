@@ -726,30 +726,68 @@ impl Near {
         up
     }
 
-    /// How deep the ice is split at a place (m), where its surface rises by `rise` for each metre east and north.
-    pub fn split(&mut self, place: [f64; 2], rise: [f32; 2], way: Way, step: f64) -> f32 {
+    /// How deep the ice is split at a place (m), where its surface rises by `rise` for each metre east and north. `stirred`: how much it is torn by its sides and by the water it nears. `front`: how near it is to where it breaks off into water.
+    pub fn split(&mut self, place: [f64; 2], rise: [f32; 2], stirred: f32, front: f32, step: f64) -> f32 {
+        self.torn(place, length(rise), stirred, front, step as f32).max(self.crevasse(place, rise, stirred, step, 1.0)).max(self.crevasse(place, rise, stirred, step, 3.7))
+    }
+
+    /// Where the ice falls down a step of its bed, and along its sides and before its front, it is torn: into low
+    /// round lumps, and into tall blades only at its front (they were spikes all over).
+    fn torn(&self, place: [f64; 2], lies: f32, stirred: f32, front: f32, step: f32) -> f32 {
+        let shown = |wide: f32| (1.0 - (4.0 * step / wide).powi(2)).max(0.0);
+        let falls = ramp((lies - 0.24) / 0.25) * ramp(0.7 + 1.6 * smooth(self.seed ^ 0xF2B, place, 120.0));
+        let much = falls.max(front).max(ramp((stirred + 0.35 * smooth(self.seed ^ 0xF2F, place, 260.0) - 0.22) / 0.5) * ramp(0.72 + 1.5 * smooth(self.seed ^ 0xF2C, place, 420.0) + 0.6 * smooth(self.seed ^ 0xF2D, place, 90.0)));
+        let mut down = 0.0;
+        if much > 0.0 {
+            let tall = front.max(0.35 * falls);
+            // (Finely crumpled here, broad domes with narrow clefts there.)
+            let domed = ramp(0.5 + 1.7 * smooth(self.seed ^ 0xF2E, place, 800.0));
+            let lows = [0.02 + 0.12 * domed, 0.08 + 0.20 * domed, 0.28 - 0.06 * domed, 0.40 - 0.18 * domed];
+            down = much * BLADES.into_iter().enumerate().zip(lows).map(|((k, wide), low)| {
+                let deep = blades(self.seed ^ 0xF24 ^ (k as u64) << 44, place, wide, step);
+                let most = 0.42 * wide as f32;
+                let round = 1.3 * deep * deep / most;
+                // (Its teeth are a good part of the height of a front, the largest less for their width.)
+                low * round + tall * ([1.3, 1.7, 1.3, 1.0][k] * (deep - 0.25 * most).max(0.0) - low * round)
+            }).sum::<f32>();
+        }
+        if shown(23.0) > 0.0 {
+            down += (1.0 - much) * (shown(23.0) * 1.3 * (0.5 + smooth(self.seed ^ 0xF25, place, 23.0)) + shown(7.0) * 0.4 * (0.5 + smooth(self.seed ^ 0xF26, place, 7.0)));
+        }
+        down
+    }
+
+    /// The splits that open where ice is pulled along: short ones a few metres wide, or `size` times as large, which are seen from afar.
+    fn crevasse(&mut self, place: [f64; 2], rise: [f32; 2], stirred: f32, step: f64, size: f64) -> f32 {
         let lies = length(rise);
-        let much = way.splits * ramp((lies - 0.06) / 0.10) * (1.0 - ramp((lies - 0.75) / 0.3)) * ramp(0.35 + 2.4 * smooth(self.seed ^ 0xF20, place, 310.0));
-        if much <= 0.0 || step > 1.3 {
+        let (key, spread, size) = (self.seed ^ (size as u64) << 40, SPLITS * size, size as f32);
+        let small = step as f32 / size;
+        if small > 1.3 {
+            return 0.0;
+        }
+        // (Few in the middle of a glacier, where it is level.)
+        let much = ramp((lies - 0.025) / 0.07) * ramp(stirred / 0.6).max(ramp((lies - 0.09) / 0.12)) * (1.0 - ramp((lies - 0.75) / 0.3)) * ramp(0.42 + 2.4 * smooth(key ^ 0xF20, place, 310.0 * size as f64));
+        if much <= 0.0 {
             return 0.0;
         }
         // (Ice is torn as it goes over a step: across the way it goes. Each split is short and lies about its own middle.)
         // (Each goes one way, told by where its middle is: by the slope at each place they bent into rings on the floor of a valley.)
         let mut deep = 0.0f32;
         for set in 0..4 {
-            let own = self.seed ^ 0xF21 ^ (set as u64) << 48;
-            let (x, y) = (place[0] / SPLITS, place[1] / SPLITS);
+            let own = key ^ 0xF21 ^ (set as u64) << 48;
+            let (x, y) = (place[0] / spread, place[1] / spread);
             let (i, j) = (x.floor() as i64, y.floor() as i64);
             for n in 0..9 {
                 let (i, j) = (i + n % 3 - 1, j + n / 3 - 1);
                 let [a, b, lot] = luck(own, i, j);
+                // (All in metres of the short ones.)
                 let off = [((x - i as f64) as f32 - a) * SPLITS as f32, ((y - j as f64) as f32 - b) * SPLITS as f32];
                 let half = 9.0 + 30.0 * lot;
                 // (Most are too far off, and need no more.)
                 if off[0] * off[0] + off[1] * off[1] > half * half + 81.0 {
                     continue;
                 }
-                let middle = [(i as f64 + a as f64) * SPLITS, (j as f64 + b as f64) * SPLITS];
+                let middle = [(i as f64 + a as f64) * spread, (j as f64 + b as f64) * spread];
                 let way = [0xF22, 0xF23].map(|key| smooth(self.seed ^ key, middle, 620.0) + 0.02);
                 let down = way.map(|v| v / length(way));
                 let (along, across) = (off[1] * down[0] - off[0] * down[1], off[0] * down[0] + off[1] * down[1]);
@@ -757,12 +795,13 @@ impl Near {
                 if left <= 0.0 || across.abs() > 9.0 {
                     continue;
                 }
-                let wide = (0.7 + 3.4 * lot * lot) * left * much;
-                let across = across + 0.004 * along * along * (a - 0.5) + 1.7 * smooth(own ^ 0x7, place, 9.0) + 0.5 * smooth(own ^ 0x8, place, 2.4);
-                deep = deep.max(ramp((1.25 - across.abs() / wide.max(0.05)) / 0.6) * (3.0 + 11.0 * lot) * left.min(0.5) * 2.0 * (1.0 - ramp(((step as f32 / wide.max(0.05)) - 0.35) / 0.35)));
+                let wide = (0.7 + 3.4 * lot * lot) * left * much * if size > 1.0 { 0.7 } else { 1.0 };
+                let across = across + 0.004 * along * along * (a - 0.5) + 1.7 * smooth(own ^ 0x7, place, 9.0 * size as f64) + 0.5 * smooth(own ^ 0x8, place, 2.4 * size as f64);
+                let open = ramp((1.25 - across.abs() / wide.max(0.05)) / 0.6) * left.min(0.5) * 2.0 * (1.0 - ramp((small / wide.max(0.05) - 0.35) / 0.35));
+                deep = deep.max(open * (3.0 + 11.0 * lot) * if size > 1.0 { 2.0 } else { 1.0 });
             }
         }
-        deep * (1.0 - ramp(((step - 0.6) / 0.7) as f32))
+        deep * (1.0 - ramp((small - 0.6) / 0.7))
     }
 
     /// The prism a place is in, of those `wide` m wide that fill the land (all alike where `even` is 1, and of any shape where it is 0): how high it is (within 0.5 of 0), and how far its edge is (in widths).
@@ -837,6 +876,65 @@ pub fn fractured(seed: u64, place: [f64; 2], sizes: [f64; 3], step: f32) -> f32 
         back += shown * wide as f32 * (0.20 * out + 0.08 * open);
     }
     back
+}
+
+/// How wide the blades of torn ice are (m).
+pub const BLADES: [f64; 4] = [67.0, 29.0, 12.0, 4.6];
+
+/// How far under the highest tips the ice is (m), torn into points `wide` m wide with clefts between them. Cells too wide to show them have their mean.
+pub fn blades(seed: u64, place: [f64; 2], wide: f64, step: f32) -> f32 {
+    const MEAN: f32 = 0.52;
+    let lacks = FRACTURES_LACK * step / wide as f32;
+    let shown = (1.0 - lacks * lacks).max(0.0);
+    let mut low = MEAN;
+    if shown > 0.0 {
+        // (Bent, and twice as long as wide, one way here and another there.)
+        let at = [0, 1].map(|a| place[a] / wide + 0.9 * smooth(seed ^ 0x41 ^ (a as u64) << 8, place, 2.3 * wide) as f64);
+        let (i, j) = (at[0].floor(), at[1].floor());
+        let turn = 1.6 * smooth(seed ^ 0x43, place, 9.0 * wide);
+        low = f32::MAX;
+        for n in 0..9 {
+            let (a, b) = (i as i64 + n % 3 - 1, j as i64 + n / 3 - 1);
+            let [e, m, lot] = luck(seed, a, b);
+            let (x, y) = ((at[0] - a as f64) as f32 - e, (at[1] - b as f64) as f32 - m);
+            let long = x + turn * y;
+            low = low.min((long * long + 0.45 * y * y).sqrt() + 0.35 * lot);
+        }
+        low = MEAN + shown * (low.min(1.1) - MEAN);
+    }
+    0.42 * wide as f32 * low
+}
+
+/// Ice that has broken off a glacier and floats: how high a place of it stands over the water (m), or none. `many`: how much of the water has some, 0 to 1.
+pub fn floats(seed: u64, place: [f64; 2], many: f32, step: f32) -> Option<f32> {
+    let mut high = 0.0f32;
+    for (k, wide) in [90.0f64, 26.0, 8.0].into_iter().enumerate() {
+        // (Its largest are a third as wide as that.)
+        let shown = 1.0 - ramp((14.0 * step / wide as f32 - 1.0) / 1.5);
+        if shown <= 0.0 {
+            break;
+        }
+        let own = seed ^ 0xBE26 ^ (k as u64) << 44;
+        let (i, j) = ((place[0] / wide).floor() as i64, (place[1] / wide).floor() as i64);
+        for n in 0..9 {
+            let (a, b) = (i + n % 3 - 1, j + n / 3 - 1);
+            let [e, m, lot] = luck(own, a, b);
+            let [there, turn, tall] = luck(own ^ 0x51, a, b);
+            if there > 0.5 * many {
+                continue;
+            }
+            let half = wide as f32 * (0.07 + 0.16 * lot * lot) * shown;
+            let (x, y) = ((place[0] - (a as f64 + e as f64) * wide) as f32, (place[1] - (b as f64 + m as f64) * wide) as f32);
+            let skew = 1.6 * (turn - 0.5);
+            let ragged = 0.35 * smooth(own ^ 0x52, place, 0.8 * half.max(0.5) as f64);
+            let off = ((x + skew * y).powi(2) + (1.0 + turn) * y * y).sqrt() / half + ragged;
+            if off < 1.0 {
+                // (Steep sides, and a top that leans.)
+                high = high.max(half * (0.25 + 0.55 * tall) * ramp((1.0 - off) / 0.45) * (1.0 + 0.45 * x / half));
+            }
+        }
+    }
+    (high > 0.05).then_some(high)
 }
 
 /// Which part of all places have less than a place has, of a noise `wide` m wide: any number from 0 to 1 is as common as any other.

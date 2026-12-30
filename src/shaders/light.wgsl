@@ -585,7 +585,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         let told = ground_told(base, here, at.xz, far * globals.up.w);
         // (4: of a pool.)
         // (Whatever the map says between its cells of 20 m, no soil holds on what is as steep as a wall.)
-        let bare = max(told.x, smoothstep(0.52, 0.36, n.y));
+        let bare = max(told.x, smoothstep(0.52, 0.36, n.y) * (1.0 - smoothstep(0.55, 0.75, told.w)));
         let flows = textureLoad(flow_seen, vec2<i32>(fc.xy), 0);
         let bed = select(select(0, 3, material == SAND), select(1 + i32(flows.w > 0.0 && flow_told(flows.w).y < 0.25 + 0.5 * vnoise(base * vec3<i32>(1, 0, 1), vec3<f32>(here.x, 0.0, here.z), 260)), 4, flows.z < 0.0), sunk);
         let found = ground_look(base, here, n, foot_of(at.xyz / far, far, n), far, told, rock_share(base, here, bare, far * globals.up.w), bed, material == ROCK);

@@ -1086,6 +1086,12 @@ fn mud_at(base: vec3<i32>, local: vec3<f32>) -> f32 {
     return mud / 255.0;
 }
 
+// How much of it is the milk of glaciers, rock that they have ground: told by the colour of the lakes before them, as no other water has as much red for its blue.
+fn milky(own: vec3<f32>) -> f32 {
+    let red = own.r / max(own.b, 1e-4);
+    return smoothstep(0.13, 0.22, red) * (1.0 - smoothstep(0.32, 0.42, red));
+}
+
 // What a cm of it takes away of the light that goes through: clear water
 // the red within some metres and the rest within tens, mud all of it
 // within one, and the green last.
@@ -1111,7 +1117,7 @@ fn takes_at(base: vec3<i32>, local: vec3<f32>, mud: f32, flow: vec4<f32>) -> vec
     }
     let own = water_colour(base, local);
     let lakes = select(1.0, flow_told(flow.w).y, flow.w > 0.0);
-    return mix(water_takes(mud), vec3<f32>(0.0025, 0.0190, 0.0110), lakes * smoothstep(1.05, 1.5, own.r / max(own.b, 1e-4)));
+    return mix(water_takes(mud) + 0.008 * milky(own) * lakes, vec3<f32>(0.0025, 0.0190, 0.0110), lakes * smoothstep(1.05, 1.5, own.r / max(own.b, 1e-4)));
 }
 
 // The crowns' lumps (`far_wood`): a smooth noise over the ground, 0 to

@@ -475,11 +475,14 @@ fn spread_noise(base: vec3<i32>, local: vec3<f32>, period: i32, seed: u32, pixel
     return seen * land_noise(base.xz, local.xz, period, seed);
 }
 
-// `there`: what the maps tell (`ground_told`): bare rock, fallen stones (0.5: none, and below that a sandy coast: 0 its beach, from 0.25 on its dunes), how hollow (0.5: neither), and the shore.
+// `there`: what the maps tell (`ground_told`): bare rock, fallen stones (0.5: none, and below that a sandy coast: 0 its beach, from 0.25 on its dunes), how hollow (0.5: neither), and the shore up to a half, ice from there on.
+// (On ice: rubble for stones, and for hollows how much of a glacier's tongue it is, without its snow.)
 // `under`: 0 dry land, 1 the bed of a lake or the sea, 2 of a river, 3 a bar that a river left, 4 the bed of a pool. `whole`: it is rock and nothing else (a stone, or what a hole laid bare).
-fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far: f32, there: vec4<f32>, rock_in: f32, under: i32, whole: bool) -> GroundLook {
+fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far: f32, told: vec4<f32>, rock_in: f32, under: i32, whole: bool) -> GroundLook {
     // (A pool in wet land has the soil of the land for its bed, black and soaked.)
     let pool = under == 4;
+    let icy = smoothstep(0.35, 0.75, 2.0 * told.w - 1.0) * f32(!whole && under == 0);
+    let there = vec4<f32>(told.xy, mix(told.z, 0.5, icy), min(2.0 * told.w, 1.0) * (1.0 - icy));
     let stones = clamp(2.0 * there.y - 1.01, 0.0, 1.0);
     let coast = clamp(0.99 - 2.0 * there.y, 0.0, 1.0);
     let bed = select(under, 0, pool);
@@ -510,7 +513,8 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
     if (!whole && bed == 0) {
         fallen = smoothstep(0.28, 0.62, stones + 0.35 * blot + 0.25 * spot) * mix(1.0, 0.72, rock_skin.w);
     }
-    let rock = select(select(rock_in * (1.0 - 0.9 * fallen), 0.0, bed == 3), 1.0, whole);
+    fallen *= 1.0 - icy;
+    let rock = select(select(rock_in * (1.0 - 0.9 * fallen) * (1.0 - icy), 0.0, bed == 3), 1.0, whole);
     // Near, the relief of what there is most of.
     var sun = 1.0;
     if (pixel < 30.0) {
@@ -530,7 +534,7 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
                 let beds = lie.x + COLUMN_FOLDED[sort.column] * lie.y;
                 up = vec2<f32>(floor(beds) - WATER, beds - floor(beds));
             }
-        } else if (n.y > 0.5) {
+        } else if (n.y > 0.5 && icy < 0.5) {
             r.deep = smoothstep(0.5, 0.7, n.y) * smoothstep(0.5, 0.3, rock);
             if (fallen > 0.5) {
                 r.layer = G_SCREE;
@@ -582,9 +586,13 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
             lay(&pile, rock * mossy * 0.8, Shown(moss.lean * 0.8, moss.high * 0.4 - 0.5 * made.shown.high, 0.0), vec3<f32>(0.085, 0.115, 0.024) * (1.0 + 1.3 * moss.tone) * hollows(moss.high, 0.6));
         }
     }
-    let left = 1.0 - rock;
+    if (icy > 0.004) {
+        let made = glacier(base, local, n, foot, pixel, told.z, clamp(2.0 * told.y - 1.0, 0.0, 1.0), stain * mix(rock_tone, rock_other, 0.25), blot, spot, field);
+        lay(&pile, icy, made.shown, made.colour);
+    }
+    let left = (1.0 - rock) * (1.0 - icy);
     let stone = mix(rock_tone, rock_other, 0.25) * stain;
-    var material = select(GRASS, ROCK, rock > 0.5);
+    var material = select(select(GRASS, ROCK, rock > 0.5), SNOW, icy > 0.5);
     if (left > 0.004) {
         let c = covers_at(place);
         var earth = mix(c.earth, c.earth * rock_tone / max(dot(rock_tone, vec3<f32>(0.3333)), 0.02), c.of_rock) * stain;
@@ -649,7 +657,8 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
         // A sandy coast (coast.rs): bare sand, then dunes that marram grass holds, thick on their tops and thin between.
         var marram = 0.0;
         if (coast > 0.0 && bed == 0) {
-            let sandy = smoothstep(0.0, 0.22, coast + 0.10 * blot + 0.08 * spot + 0.10 * field);
+            // (From nothing on: what the noises add began at once where the coast does, along a line.)
+            let sandy = smoothstep(0.0, 0.22, coast + 0.10 * blot + 0.08 * spot + 0.10 * field) * smoothstep(0.0, 0.10, coast);
             marram = sandy * smoothstep(0.62, 0.42, coast + 0.10 * spot) * smoothstep(-0.10, 0.28, 0.12 + 0.55 * blot + 0.6 * spot - 0.35 * hollow + 0.5 * (0.42 - coast));
             a *= 1.0 - sandy;
             b *= 1.0 - sandy;
@@ -746,6 +755,70 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
     }
     let lean = pile.lean / pile.all;
     return GroundLook(max(pile.colour / pile.all, vec3<f32>(0.004)), normalize(n - (lean - n * dot(lean, n))), material, sun);
+}
+
+// The face of ice that has broken off: chipped and split at three sizes, as massive rock is.
+fn broken_ice(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot) -> Shown {
+    let read = 0.7 * on_the_face(G_BROKEN, base, local, n, foot, 640) + 0.8 * on_the_face(G_BROKEN, base + 311, local, n, foot, 2900) + 0.9 * on_the_face(G_BROKEN, base + 97, local, n, foot, 11000);
+    var lean = mix(vec3<f32>(read.xy, 0.0), vec3<f32>(0.0, read.y, read.x), f32(abs(n.x) > abs(n.z)));
+    lean = mix(lean, vec3<f32>(read.x, 0.0, read.y), smoothstep(0.55, 0.75, n.y));
+    return Shown(lean / sqrt(1.0 + dot(lean, lean) / 4.0), 0.5 * read.z, 0.5 * read.w);
+}
+
+// Ice that flows: under snow high up; bare on a glacier's tongue, grey and blue, wet and dirty, with the rubble it carries.
+fn glacier(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, pixel: f32, tongue_in: f32, rubble: f32, stone: vec3<f32>, blot: f32, spot: f32, field: f32) -> Rock {
+    let snow = lying_ground(G_SNOW, base, local, foot, 420, 3700);
+    // (Snow is left in patches where the two meet, the last of it in the hollows.)
+    let bare = max(smoothstep(0.30, 0.62, tongue_in + 0.35 * field + 0.10 * blot + 0.08 * spot), smoothstep(0.86, 0.66, n.y));
+    let white = mix(vec3<f32>(0.80, 0.84, 0.90), vec3<f32>(0.90, 0.905, 0.91), clamp(0.5 + snow.high + snow.tone, 0.0, 1.0));
+    var colour = white;
+    var lean = snow.lean;
+    var high = snow.high * 0.25;
+    if (bare > 0.004) {
+        // Its grain: the picture of broken rock laid flat, for the crust that the sun has rotted.
+        let crust = lying_ground(G_GRAVEL, base, local, foot, 330, 2300);
+        // Blue where it is fresh and steep, white where air is left in it, grey with dust where it is old.
+        // (Blue runs down a front in columns.)
+        let steep = smoothstep(0.90, 0.60, n.y);
+        // But not from top to bottom: read a little further along the higher it is, so that they lean and break off, and once more in blocks.
+        let high_up = base.y / 4 + i32(floor(local.y * 0.25));
+        let leaning = vec2<i32>(high_up, -(high_up / 2));
+        let block = vec2<i32>(3 * high_up, 5 * high_up);
+        let flute = 0.75 * land_noise(base.xz + leaning, local.xz, 1100, 331u) + 0.55 * land_noise(base.xz + block, local.xz, 700, 335u)
+            + 0.5 * (1.0 - smoothstep(0.15, 0.5, pixel / 260.0)) * land_noise(base.xz + block, local.xz, 260, 332u);
+        let old = mix(vec3<f32>(0.70, 0.77, 0.80), vec3<f32>(0.87, 0.88, 0.87), clamp(0.5 + 1.1 * field + 0.7 * crust.tone, 0.0, 1.0));
+        let face = mix(vec3<f32>(0.66, 0.82, 0.87), vec3<f32>(0.34, 0.66, 0.76), smoothstep(-0.55, 0.45, flute));
+        // (Whole parts of a face are older and paler.)
+        let fresh = mix(face, vec3<f32>(0.74, 0.85, 0.88), 0.55 * smoothstep(-0.05, 0.35, blot + 0.4 * field));
+        var ice = mix(old, fresh, clamp(0.85 * steep + 0.22 * smoothstep(-0.2, 0.4, field), 0.0, 1.0));
+        // Its blades from afar, where the ground has none any more: light tips, and blue between them.
+        let afar = smoothstep(100.0, 260.0, pixel) * tongue_in * (1.0 - steep);
+        if (afar > 0.01) {
+            let torn = land_noise(base.xz, local.xz, 3100, 333u) + 0.7 * (1.0 - smoothstep(0.15, 0.5, pixel / 1200.0)) * land_noise(base.xz, local.xz, 1200, 334u);
+            ice = mix(ice, mix(vec3<f32>(0.86, 0.89, 0.91), vec3<f32>(0.34, 0.55, 0.68), smoothstep(-0.22, 0.32, torn)), 0.28 * afar * (1.0 - smoothstep(0.25, 0.7, pixel / 3100.0)));
+        }
+        let dust = smoothstep(-0.25, 0.6, 0.30 * blot + 0.35 * spot + 0.5 * field + 0.5 * crust.tone) * (1.0 - steep);
+        ice *= 1.0 - 0.32 * dust;
+        var broken = Shown(crust.lean * 0.6, crust.high * 0.4, 0.0);
+        if (steep > 0.01) {
+            // A face breaks as a massive rock does.
+            let face_ = broken_ice(base, local, n, foot);
+            broken = Shown(mix(broken.lean, face_.lean, steep), mix(broken.high, face_.high, steep), 0.0);
+            ice *= mix(1.0, hollows(face_.high, 0.75) * (1.0 + 0.5 * face_.tone), steep);
+            // (And deep in its cracks.)
+            ice = mix(ice, vec3<f32>(0.12, 0.42, 0.66), 0.75 * steep * smoothstep(-0.12, -0.36, face_.high));
+        }
+        colour = mix(colour, ice, bare);
+        lean = mix(lean, broken.lean, bare);
+        high = mix(high, broken.high, bare);
+    }
+    let there = smoothstep(0.30, 0.62, rubble + 0.35 * blot + 0.35 * spot) * (1.0 - 0.6 * smoothstep(0.8, 0.5, n.y));
+    if (there > 0.004) {
+        let fine = read_twice(G_SCREE, base.xz, local.xz, foot.x.xz, foot.y.xz, 260, 1900, 0.8);
+        colour = mix(colour, mix(stone, vec3<f32>(0.24, 0.235, 0.225), 0.4) * (1.0 + 1.0 * fine.w) * hollows(fine.z, 0.72), there);
+        lean = mix(lean, vec3<f32>(fine.x, 0.0, fine.y), there);
+    }
+    return Rock(Shown(lean, high, 0.0), colour);
 }
 
 // The flowers at a place: their colour, and whether there is one. In drifts of many, and none for a while.

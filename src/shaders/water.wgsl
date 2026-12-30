@@ -272,7 +272,8 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let mud = mud_at(base, here);
     // (Pools are brown with peat and what rots in them.)
     let tint = select(mix(water_colour(base, here), MUD_COLOUR, smoothstep(0.05, 0.75, mud)), vec3<f32>(0.030, 0.022, 0.011), still);
-    var murk = tint * (sun * max(globals.sun.y, 0.0) * 0.5 * sunny + overhead * 0.8);
+    let milk = select(milky(water_colour(base, here)), 0.0, still || sea);
+    var murk = tint * (1.0 + 1.4 * milk) * (sun * max(globals.sun.y, 0.0) * 0.5 * sunny + overhead * 0.8);
     if (sea) {
         // (Light goes far under the water: what comes up in a cloud's shadow fell beside it. And air beaten into a rough sea makes it pale.)
         let rides = smoothstep(0.62, 1.0, globals.wx[6].x);

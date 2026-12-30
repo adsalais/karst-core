@@ -133,7 +133,7 @@ fn shows(biome: &str) -> u8 {
 
 /// Is it a biome of open water?
 fn is_water(biome: &str) -> bool {
-    matches!(biome, "ocean" | "lake" | "sea ice" | "coral reef" | "salt lake" | "kelp forest" | "pink lake")
+    matches!(biome, "ocean" | "lake" | "sea ice" | "coral reef" | "salt lake" | "kelp forest" | "pink lake" | "meltwater lake")
 }
 
 /// Opens the world in `folder`, for as long as the program runs.
@@ -183,6 +183,186 @@ fn tall(z: f32) -> f32 {
 /// How much each of three cells in a row counts for a place `f` of a cell into the middle one.
 fn weights(f: f32) -> [f32; 3] {
     [0.5 * (1.0 - f) * (1.0 - f), 0.75 - (f - 0.5) * (f - 0.5), 0.5 * f * f]
+}
+
+/// A layer at a place that lies in these cells, evened out as the ground is.
+fn sum_of(of: &Cells, (i, f): (i64, f32), (j, g): (i64, f32)) -> f32 {
+    let (across, down) = (weights(f), weights(g));
+    (0..9).map(|n| across[n % 3] * down[n / 3] * of.at(i - 1 + n as i64 % 3, j - 1 + n as i64 / 3) as f32).sum()
+}
+
+/// How far from a glacier ice floats (cells of 328 m).
+const AFLOAT: i64 = 4;
+
+/// The ice of some places: how it looks there.
+struct Frozen {
+    ice: Cells,
+    /// How much of a glacier's tongue it is on the widest cells: from which on, how many to a row.
+    tongues: Vec<f32>,
+    first: [i64; 2],
+    wide: usize,
+    /// The ice on cells of 328 m, some way round too: what has broken off floats before it.
+    round: Cells,
+    level: u32,
+    /// How stirred the ice is on those cells, 0 to 1: it slides along whole in the middle of a glacier, and is torn along its sides and towards the water it ends in.
+    stirred: Vec<f32>,
+}
+
+impl Frozen {
+    /// `first`, `size`: the cells of `level` that the places lie in. None: there is no ice.
+    fn new(atlas: &Atlas, level: u32, first: [i64; 2], size: [usize; 2]) -> Option<Frozen> {
+        let by = ATLAS.saturating_sub(level);
+        let from = first.map(|v| (v >> by) - AFLOAT - 1);
+        let round = atlas.cells(Layer::Ice, level.max(ATLAS), from, [0, 1].map(|a| (((first[a] + size[a] as i64) >> by) + AFLOAT + 2 - from[a]) as usize));
+        if round.values.iter().all(|&depth| depth <= 0) {
+            return None;
+        }
+        let high = round.values.len() / round.wide;
+        let water = atlas.cells(Layer::Water, level.max(ATLAS), from, [round.wide, high]);
+        let stirred = (0..round.values.len()).map(|c| {
+            let (i, j) = ((c % round.wide) as i64, (c / round.wide) as i64);
+            if round.values[c] <= 0 {
+                return 1.0;
+            }
+            let mut most = 0.0f32;
+            for (a, b) in (-AFLOAT..=AFLOAT).flat_map(|b| (-AFLOAT..=AFLOAT).map(move |a| (a, b))) {
+                let (k, m) = (i + a, j + b);
+                if !(0..round.wide as i64).contains(&k) || !(0..high as i64).contains(&m) {
+                    continue;
+                }
+                let n = k as usize + m as usize * round.wide;
+                if round.values[n] <= 0 {
+                    let far = ((a * a + b * b) as f32).sqrt();
+                    let reach = if water.values[n] != DRY { 4.5 } else { 2.6 };
+                    most = most.max(1.0 - (far - 1.0) / (reach - 1.0));
+                }
+            }
+            most
+        }).collect();
+        let ice = atlas.cells(Layer::Ice, level, first, size);
+        let of = |wide: u32, out: i64| {
+            let by = wide - level;
+            let from = first.map(|v| (v >> by) - out);
+            (from, [0, 1].map(|a| (((first[a] + size[a] as i64) >> by) + out + 1 - from[a]) as usize))
+        };
+        // A tongue is ice that lies low among land without any. (High up, and in the middle of an ice cap, snow never melts away from it.)
+        const ROUND: i64 = 3;
+        let (from, long) = of(TOP, 1);
+        let [ground, wide_ice] = [Layer::Height, Layer::Ice].map(|layer| atlas.cells(layer, TOP, from.map(|v| v - ROUND), long.map(|v| v + 2 * ROUND as usize)));
+        let tongues = (0..long[0] * long[1]).map(|k| {
+            let (i, j) = (from[0] + (k % long[0]) as i64, from[1] + (k / long[0]) as i64);
+            let (mut open, mut low) = (0, i32::MAX);
+            for (a, b) in (j - ROUND..=j + ROUND).flat_map(|b| (i - ROUND..=i + ROUND).map(move |a| (a, b))) {
+                open += (wide_ice.at(a, b) as f32 * STEP < 12.0) as i32;
+                low = low.min(ground.at(a, b).max(0));
+            }
+            let over = (ground.at(i, j) + wide_ice.at(i, j) - low) as f32 * STEP;
+            detail::ramp((open as f32 / 49.0 - 0.08) / 0.25) * (1.0 - detail::ramp((over - 450.0) / 800.0))
+        }).collect();
+        Some(Frozen { ice, tongues, first: from, wide: long[0], round, level, stirred })
+    }
+
+    /// Where it ends in water it breaks off: a sheer front, that the cells of 41 m would make a slope. `ground`: the surface they give. And how near that is, 0 to 1.
+    #[allow(clippy::too_many_arguments)]
+    fn fronts(&self, seed: u64, (land, water): (&Cells, &Cells), (i, f): (i64, f32), (j, g): (i64, f32), ground: f32, step: f32, place: [f64; 2]) -> (f32, f32) {
+        let (across, down) = (weights(f), weights(g));
+        let (mut iced, mut solid, mut top, mut bed) = (0.0, 0.0, 0.0, 0.0);
+        for n in 0..9 {
+            let (a, b) = (i - 1 + n as i64 % 3, j - 1 + n as i64 / 3);
+            let w = across[n % 3] * down[n / 3];
+            let (ice, high) = (self.ice.at(a, b).max(0), land.at(a, b));
+            if ice > 0 {
+                iced += w;
+            }
+            if ice > 0 || water.at(a, b) == DRY || high > water.at(a, b) {
+                (solid, top) = (solid + w, top + w * (high + ice) as f32);
+            } else {
+                bed += w * high as f32;
+            }
+        }
+        if iced <= 0.0 || solid >= 0.999 || solid <= 0.0 {
+            return (ground, 0.0);
+        }
+        // Fins stand out of it, and clefts cut into it. (Not those of its surface: a front that went round each tip of that had a level crest. A cell of 41 m is about one of `solid`.)
+        let shown = |wide: f32| (1.0 - (4.0 * step / wide).powi(2)).max(0.0);
+        let bent = 0.45 * shown(60.0) * detail::smooth(seed ^ 0x61B4, place, 60.0)
+            + detail::BLADES.iter().enumerate().zip([0.70, 0.45, 0.26, 0.10]).map(|((k, &wide), much)| much * (0.52 - detail::blades(seed ^ 0x61B5 ^ (k as u64) << 44, place, wide, step) / (0.42 * wide as f32))).sum::<f32>();
+        let into = solid + bent - 0.5;
+        let soft = (step / 41.0).max(0.03);
+        // Its bed up to the water, then what has crumbled off it, a sheer face, and a rim that is a little lower than what is behind.
+        let (bed, top) = (bed / (1.0 - solid), top / solid);
+        let level = (0..9).map(|n| water.at(i - 1 + n as i64 % 3, j - 1 + n as i64 / 3)).filter(|&w| w != DRY).max().map_or(bed, |w| w as f32).clamp(bed, top.max(bed));
+        let lumps = 1.0 + 0.9 * shown(19.0) * detail::smooth(seed ^ 0x61B6, place, 19.0) + 0.8 * shown(7.0) * detail::smooth(seed ^ 0x61B7, place, 7.0);
+        let stands = 0.24 * lumps * detail::ramp((into + 0.26) / 0.30) * (1.0 - detail::ramp(into / soft + 0.5)) + 0.88 * detail::ramp(into / soft + 0.5) + 0.12 * detail::ramp(into / 0.16);
+        let sheer = bed + (level - bed) * detail::ramp((into + 0.46) / 0.24) + stands * (top - level);
+        let near = detail::ramp(iced / 0.2);
+        (ground + (sheer - ground) * near, near * detail::ramp((1.0 - solid) / 0.10))
+    }
+
+    /// How high ice that floats there stands over the water (m).
+    fn floats(&self, seed: u64, place: [f64; 2], step: f32) -> Option<f32> {
+        if step > 6.0 {
+            return None;
+        }
+        let many = self.afloat(seed, place);
+        if many <= 0.0 { None } else { detail::floats(seed, place, many, step) }
+    }
+
+    /// How much ice floats round a place, 0 to 1.
+    fn afloat(&self, seed: u64, place: [f64; 2]) -> f32 {
+        // (Maps with cells wider than that are of the far distance.)
+        if self.level > ATLAS {
+            return 0.0;
+        }
+        let side = (1u64 << ATLAS) as f64 * 0.01;
+        let [(i, f), (j, g)] = place.map(|v| ((v / side).floor() as i64, (v / side - (v / side).floor()) as f32));
+        let mut near = 0.0;
+        for (a, b) in (-AFLOAT..=AFLOAT).flat_map(|b| (-AFLOAT..=AFLOAT).map(move |a| (a, b))) {
+            if self.round.at(i + a, j + b) > 0 {
+                let off = ((a as f32 + 0.5 - f).powi(2) + (b as f32 + 0.5 - g).powi(2)).sqrt();
+                near = f32::max(near, 1.0 - off / AFLOAT as f32);
+            }
+        }
+        near.max(0.0) * detail::ramp(0.6 + 1.5 * detail::smooth(seed ^ 0x61B8, place, 210.0))
+    }
+
+    /// How stirred the ice is at a place, 0 to 1.
+    fn stirs(&self, place: [f64; 2]) -> f32 {
+        let side = (1u64 << ATLAS) as f64 * 0.01;
+        let high = self.stirred.len() / self.round.wide;
+        let [(i, f), (j, g)] = [0, 1].map(|a| {
+            let at = place[a] / side - 0.5 - self.round.first[a] as f64;
+            let whole = at.floor().clamp(0.0, ([self.round.wide, high][a] - 2) as f64);
+            (whole as usize, detail::ramp((at - whole) as f32))
+        });
+        let of = |i: usize, j: usize| self.stirred[i + j * self.round.wide];
+        (1.0 - g) * ((1.0 - f) * of(i, j) + f * of(i + 1, j)) + g * ((1.0 - f) * of(i, j + 1) + f * of(i + 1, j + 1))
+    }
+
+    /// How much of a tongue a place is, 0 to 1.
+    fn tongue(&self, seed: u64, place: [f64; 2]) -> f32 {
+        let side = (1u64 << TOP) as f64 * 0.01;
+        let [(i, f), (j, g)] = [0, 1].map(|a| {
+            let at = place[a] / side - 0.5 - self.first[a] as f64;
+            let whole = at.floor().clamp(0.0, ([self.wide, self.tongues.len() / self.wide][a] - 2) as f64);
+            (whole as usize, (at - whole).clamp(0.0, 1.0) as f32)
+        });
+        let of = |i: usize, j: usize| self.tongues[i + j * self.wide];
+        let tongue = (1.0 - g) * ((1.0 - f) * of(i, j) + f * of(i + 1, j)) + g * ((1.0 - f) * of(i, j + 1) + f * of(i + 1, j + 1));
+        detail::ramp((tongue + 0.35 * detail::smooth(seed ^ 0x61AC, place, 900.0) + 0.2 * detail::smooth(seed ^ 0x61AD, place, 260.0) - 0.25) / 0.35)
+    }
+
+    /// The same, and how much rubble lies on it. `deep`: how deep the ice is (m).
+    fn told(&self, seed: u64, place: [f64; 2], deep: f32) -> (f32, f32) {
+        let tongue = self.tongue(seed, place);
+        if tongue <= 0.0 {
+            return (0.0, 0.0);
+        }
+        // Along its sides lies what fell on it, here a wide belt and there none. (Bands down the middle, along lines of equal depth, came out as rings.)
+        let much = detail::ramp(0.45 + 1.6 * detail::smooth(seed ^ 0x61AF, place, 520.0) + 0.7 * detail::smooth(seed ^ 0x61B0, place, 140.0));
+        let side = 1.0 - detail::ramp((deep + 16.0 * detail::smooth(seed ^ 0x61AE, place, 60.0) - 4.0) / (8.0 + 42.0 * much));
+        (tongue, tongue * side * much)
+    }
 }
 
 /// Some cells of one layer and level, whichever tiles they are in.
@@ -296,6 +476,7 @@ impl Atlas {
         let read = |layer| self.cells(layer, level, [west, south], size);
         let small = SMALL.load(Relaxed) && (step as i64) < cell;
         let (ground, ice, water) = (if small { self.crested(level, [west, south], size) } else { read(Layer::Height) }, read(Layer::Ice), read(Layer::Water));
+        let (tiles, wet_tiles) = (&ground, &water);
         // Each row of cells at the columns' places first, then those rows at the rows' places.
         let across: Vec<Vec<f32>> = (south..=north).map(|j| {
             columns.iter().map(|&(i, f)| weights(f).iter().zip(i - 1..).map(|(w, i)| w * (ground.at(i, j) + ice.at(i, j)) as f32).sum()).collect()
@@ -309,6 +490,7 @@ impl Atlas {
         let ways = if small { self.ways((x, z), step, wide, high) } else { Vec::new() };
         let near_water = if small { self.near_water(level, [west, south], size) } else { None };
         let icy = ice.values.iter().any(|&depth| depth > 0);
+        let frozen = if small { Frozen::new(self, level, [west, south], size) } else { None };
         let rivers = self.rivers_among((x, z), step, wide, high);
         let pools = if small { self.pools_near(self.on_map(x as i64 + (wide as i64 - 1) * step as i64, z as i64 + (high as i64 - 1) * step as i64), self.on_map(x as i64, z as i64), step as f32 * 0.01) } else { None };
         let coast = if small { self.coast_near(self.on_map(x as i64 + (wide as i64 - 1) * step as i64, z as i64 + (high as i64 - 1) * step as i64), self.on_map(x as i64, z as i64)) } else { None };
@@ -321,6 +503,10 @@ impl Atlas {
             let three = [0, 1, 2].map(|k| (j - 1 - south) as usize + k);
             for (k, &(i, f)) in columns.iter().enumerate() {
                 let ground: f32 = (0..3).map(|n| down[n] * across[three[n]][k]).sum();
+                let (ground, front) = match &frozen {
+                    Some(frozen) => frozen.fronts(self.about.seed as u64, (tiles, wet_tiles), columns[k], rows[m], ground, step as f32 * 0.01, [(self.half[0] - x as i64 - k as i64 * step as i64) as f64 * 0.01, (self.half[1] - z as i64 - m as i64 * step as i64) as f64 * 0.01]),
+                    None => (ground, 0.0),
+                };
                 // (Water lies level: the highest of the four cells whose middles are round the place, and the ground says where it ends.)
                 let (i, j) = (i - (f < 0.5) as i64, j - (g < 0.5) as i64);
                 let water = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| water.at(i + di, j + dj)).into_iter().max().unwrap();
@@ -347,7 +533,11 @@ impl Atlas {
                     let ground = ground + bare_of_ice * self.shore_bent(place, slope, off, step as f64 * 0.01);
                     let stands = detail::outcrop(self.about.seed as u64, place, slope, ground * STEP, way);
                     let bare = rock[m * wide + k].max(stands).max(detail::sheer(slope));
-                    let split = if bare_of_ice < 1.0 && way.splits > 0.0 { (1.0 - bare_of_ice) * near.split(place, rise, way, step as f64 * 0.01) } else { 0.0 };
+                    let split = match &frozen {
+                        // (Not on the bed of the sea before it.)
+                        Some(frozen) if bare_of_ice < 1.0 && (water == DRY || ground > water as f32) => (1.0 - bare_of_ice) * near.split(place, rise, frozen.stirs(place) * frozen.tongue(self.about.seed as u64, place).max(0.3), front, step as f64 * 0.01),
+                        _ => 0.0,
+                    };
                     let (ground, rock, sheer) = match &crags {
                         Some(crags) => {
                             let told = crags.at(self.about.seed as u64, place, ground * STEP, step as f32 * 0.01);
@@ -373,6 +563,12 @@ impl Atlas {
                     ground
                 };
                 let (mut ground, mut river, mut of) = (ground, None, 0);
+                if let Some(frozen) = frozen.as_ref().filter(|_| water != DRY && ground < water as f32) {
+                    let place = [(self.half[0] - x as i64 - k as i64 * step as i64) as f64 * 0.01, (self.half[1] - z as i64 - m as i64 * step as i64) as f64 * 0.01];
+                    if let Some(high) = frozen.floats(self.about.seed as u64, place, step as f32 * 0.01) {
+                        ground = ground.max(water as f32 + high / STEP);
+                    }
+                }
                 let mut pool = None;
                 if let Some(pools) = &pools {
                     let (shaped, water) = pools.shape(self.on_map(x as i64 + k as i64 * step as i64, z as i64 + m as i64 * step as i64), ground * STEP, step as f32 * 0.01);
@@ -650,6 +846,8 @@ impl Atlas {
         let ways = self.ways((x, z), step, wide, high);
         // (Wider cells than its beaches would only have some of them.)
         let coast = if step <= 8_400 { self.coast_near(ends[0], ends[1]) } else { None };
+        let frozen = Frozen::new(self, level, first, size);
+        let water = frozen.as_ref().map(|_| self.cells(Layer::Water, level, first, size));
         let crags = self.crags_among((x, z), step, wide, high);
         let per = STEP / (cell as f32 * 0.01);
         let lean = |f: f32| [f - 1.0, 1.0 - 2.0 * f, f];
@@ -709,6 +907,28 @@ impl Atlas {
                 }
                 if let Some((off, half)) = rivers.as_ref().and_then(|r| r.off(self.on_map(x as i64 + k as i64 * step as i64, z as i64 + m as i64 * step as i64))) {
                     *wet = wet.max(1.0 - detail::ramp(off / (14.0 + 2.6 * half).min(120.0)));
+                }
+                // (One number tells both: how near water is up to a half, and from there on how much is ice. So its rim is wet.)
+                *wet *= 0.5;
+                if let Some(frozen) = &frozen {
+                    let deep = sum_of(&frozen.ice, column, row) * STEP;
+                    let place = self.on_map(x as i64 + k as i64 * step as i64, z as i64 + m as i64 * step as i64);
+                    // (None on cliffs under thin ice: a blue curtain hung there.)
+                    let mut icy = detail::ramp(deep / 4.0) * (1.0 - detail::ramp((slope - 0.8) / 0.4) * (1.0 - detail::ramp((deep - 40.0) / 50.0)));
+                    let mut afloat = false;
+                    if icy < 1.0 && water.as_ref().is_some_and(|w| w.at(column.0, row.0) != DRY && lie < w.at(column.0, row.0) as f32) && frozen.afloat(self.about.seed as u64, place) > 0.0 {
+                        // (All the water there: most pieces are smaller than the cells of these maps, and were brown.)
+                        (icy, afloat) = (1.0, true);
+                    }
+                    if icy > 0.0 {
+                        let (tongue, rubble) = if afloat { (1.0, 0.0) } else { frozen.told(self.about.seed as u64, place, deep) };
+                        // (Snow stays longest where nothing stirs it.)
+                        let tongue = tongue * if afloat || level > ATLAS { 1.0 } else { 0.35 + 0.65 * frozen.stirs(place) };
+                        *bare *= 1.0 - icy;
+                        *fallen += (0.5 + 0.5 * rubble - *fallen) * icy;
+                        *hollow += (tongue - *hollow) * icy;
+                        *wet += (1.0 - *wet) * icy;
+                    }
                 }
             }
         }
