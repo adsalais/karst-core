@@ -82,6 +82,8 @@ measured, is in the commit messages. Keep it short.
 - `src/world/crags.rs`: plugs, towers, fins and needles on mountains, each a heap of blocks cut by planes along the cracks of the country. `style` gives each
   rock its own shape. They stand on slopes and crests in some countries, never in the bed of a river. Look only at those that reach a place (`Crags::round`): going
   through all of them, a mountain took 30 s to load, not 10. `detail::fractured` parts their faces, and all walls, into blocks.
+  Planes alone were boxes. `Crag::broken` parts them into columns that each stand as high as their middle, some fallen, more on one side than the next, and
+  most on crests, where crags are also smaller (wind and frost). Their rubble must run out softly, or it ends in a ridge or a line.
 - Rock must not repeat over a massif: colours, stains, pale scars and how much the beds show change over 3 to 400 m (`skinned` and `rock_ground` in `grounds.wgsl`).
   Use `wide_noise` there, which goes to its mean before it is thinner than a few pixels.
 - `coast::bends` keeps shores from running straight. `PACE` in `src/sky/sea.rs` is how fast all waves go.

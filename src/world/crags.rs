@@ -49,6 +49,9 @@ pub struct Crag {
     way: [f32; 2],
     /// Where its middle stands, for its rubble, how high that lies there and how far it goes.
     foot: [f32; 2],
+    /// How wide it is from its middle, and how much of it frost and wind have broken.
+    wide: f32,
+    ruin: f32,
     blocks: Vec<Block>,
 }
 
@@ -75,6 +78,10 @@ pub struct Told {
     /// How much of a wall that rock is, 0 to 1: nothing on a top.
     pub wall: f32,
 }
+
+/// How wide the columns are that a crag is broken into, for its own width, and how many cells wide they are where a ring has none of them.
+const COLUMNS: [f32; 2] = [0.13, 0.36];
+const COLUMNS_LACK: f32 = 1.7;
 
 const NONE: f32 = -1.0e6;
 
@@ -138,9 +145,11 @@ struct Style {
     corners: f32,
     /// How steep its beds or leaves lie, that its backs follow, all one way. 0: they do not show.
     dips: f32,
+    /// How readily it breaks into columns, some of them fallen.
+    breaks: f32,
 }
 
-const NEEDLES: Style = Style { hard: 1.15, high: [2.0, 3.6], thin: [0.14, 0.32], many: [9.0, 20.0], row: [1.2, 2.6], long: [1.0, 1.6], walls: [3.6, 10.0], tops: [0.9, 2.6], falls_off: 0.72, even: 0.45, corners: 0.7, dips: 0.0 };
+const NEEDLES: Style = Style { hard: 1.15, high: [2.0, 3.6], thin: [0.14, 0.32], many: [9.0, 20.0], row: [1.2, 2.6], long: [1.0, 1.6], walls: [3.6, 10.0], tops: [0.9, 2.6], falls_off: 0.72, even: 0.45, corners: 0.7, dips: 0.0, breaks: 0.8 };
 
 /// The style of a rock, by its number in `rock.rs` of world-builder. None: too soft to stand.
 fn style(rock: i32) -> Option<Style> {
@@ -150,21 +159,21 @@ fn style(rock: i32) -> Option<Style> {
         // Gneiss: stouter, their beds aslant.
         8 => Style { hard: 1.0, high: [1.4, 2.4], thin: [0.22, 0.45], many: [6.0, 13.0], tops: [0.6, 1.6], dips: 0.45, ..NEEDLES },
         // Dolomite: towers with sheer walls and ragged level tops, close together.
-        4 => Style { hard: 1.25, high: [1.9, 3.2], thin: [0.20, 0.42], many: [8.0, 17.0], row: [1.0, 2.2], walls: [5.0, 13.0], tops: [0.15, 0.9], falls_off: 0.6, even: 0.35, corners: 0.35, ..NEEDLES },
+        4 => Style { hard: 1.25, high: [1.9, 3.2], thin: [0.20, 0.42], many: [8.0, 17.0], row: [1.0, 2.2], walls: [5.0, 13.0], tops: [0.15, 0.9], falls_off: 0.6, even: 0.35, corners: 0.35, breaks: 1.3, ..NEEDLES },
         // Limestone: broad ramparts, their tops level with the beds.
-        3 => Style { hard: 1.0, high: [1.1, 2.0], thin: [0.28, 0.55], many: [6.0, 13.0], row: [1.4, 3.2], long: [1.0, 2.2], walls: [4.0, 11.0], tops: [0.08, 0.6], falls_off: 0.55, even: 0.5, corners: 0.4, dips: 0.0 },
+        3 => Style { hard: 1.0, high: [1.1, 2.0], thin: [0.28, 0.55], many: [6.0, 13.0], row: [1.4, 3.2], long: [1.0, 2.2], walls: [4.0, 11.0], tops: [0.08, 0.6], falls_off: 0.55, even: 0.5, corners: 0.4, dips: 0.0, breaks: 1.1 },
         // Marble: few and low, rounded.
-        25 => Style { hard: 0.7, high: [0.9, 1.7], thin: [0.25, 0.5], many: [4.0, 9.0], walls: [2.6, 6.0], corners: 1.0, ..NEEDLES },
+        25 => Style { hard: 0.7, high: [0.9, 1.7], thin: [0.25, 0.5], many: [4.0, 9.0], walls: [2.6, 6.0], corners: 1.0, breaks: 0.6, ..NEEDLES },
         // Sandstone: fins side by side, long and thin, all of about one height.
-        5 | 18 => Style { hard: 0.75, high: [0.9, 1.7], thin: [0.10, 0.24], many: [8.0, 17.0], row: [1.0, 1.8], long: [2.4, 5.0], walls: [5.0, 13.0], tops: [0.05, 0.45], falls_off: 0.35, even: 0.75, corners: 0.3, dips: 0.0 },
+        5 | 18 => Style { hard: 0.75, high: [0.9, 1.7], thin: [0.10, 0.24], many: [8.0, 17.0], row: [1.0, 1.8], long: [2.4, 5.0], walls: [5.0, 13.0], tops: [0.05, 0.45], falls_off: 0.35, even: 0.75, corners: 0.3, dips: 0.0, breaks: 0.7 },
         // Conglomerate: fat thumbs without a joint, all corners off.
-        19 => Style { hard: 1.0, high: [1.5, 2.6], thin: [0.26, 0.46], many: [5.0, 12.0], long: [1.0, 1.2], walls: [3.0, 8.0], tops: [0.5, 1.1], falls_off: 0.45, even: 0.5, corners: 2.0, ..NEEDLES },
+        19 => Style { hard: 1.0, high: [1.5, 2.6], thin: [0.26, 0.46], many: [5.0, 12.0], long: [1.0, 1.2], walls: [3.0, 8.0], tops: [0.5, 1.1], falls_off: 0.45, even: 0.5, corners: 2.0, breaks: 0.45, ..NEEDLES },
         // Quartzite: low broken stairs of sharp blocks.
-        21 => Style { hard: 1.1, high: [0.9, 1.8], thin: [0.14, 0.34], many: [14.0, 24.0], tops: [0.3, 1.8], falls_off: 0.7, even: 0.2, corners: 0.9, dips: 0.3, ..NEEDLES },
+        21 => Style { hard: 1.1, high: [0.9, 1.8], thin: [0.14, 0.34], many: [14.0, 24.0], tops: [0.3, 1.8], falls_off: 0.7, even: 0.2, corners: 0.9, dips: 0.3, breaks: 1.3, ..NEEDLES },
         // Schist and slate: thin blades that lean all one way, like the back of a dragon.
-        6 | 7 => Style { hard: 0.95, high: [1.0, 2.0], thin: [0.09, 0.20], many: [10.0, 20.0], row: [1.8, 4.0], long: [2.0, 4.0], walls: [3.4, 8.0], tops: [0.7, 2.0], falls_off: 0.65, even: 0.3, corners: 0.4, dips: 1.25 },
+        6 | 7 => Style { hard: 0.95, high: [1.0, 2.0], thin: [0.09, 0.20], many: [10.0, 20.0], row: [1.8, 4.0], long: [2.0, 4.0], walls: [3.4, 8.0], tops: [0.7, 2.0], falls_off: 0.65, even: 0.3, corners: 0.4, dips: 1.25, breaks: 0.8 },
         // Basalt and andesite: the plug of an old volcano, one mass of columns with a top almost level.
-        1 | 2 => Style { hard: 1.0, high: [1.5, 2.7], thin: [0.30, 0.50], many: [7.0, 14.0], row: [1.0, 1.2], long: [1.0, 1.25], walls: [4.0, 9.0], tops: [0.05, 0.5], falls_off: 0.42, even: 0.75, corners: 1.5, dips: 0.0 },
+        1 | 2 => Style { hard: 1.0, high: [1.5, 2.7], thin: [0.30, 0.50], many: [7.0, 14.0], row: [1.0, 1.2], long: [1.0, 1.25], walls: [4.0, 9.0], tops: [0.05, 0.5], falls_off: 0.42, even: 0.75, corners: 1.5, dips: 0.0, breaks: 0.9 },
         // Rhyolite: a wood of thin spires.
         24 => Style { hard: 1.15, high: [1.5, 2.8], thin: [0.09, 0.20], many: [15.0, 26.0], row: [1.0, 1.8], long: [1.0, 1.3], tops: [0.8, 2.6], falls_off: 0.5, even: 0.3, corners: 1.0, ..NEEDLES },
         _ => return None,
@@ -244,7 +253,9 @@ fn make(atlas: &Atlas, square: [i64; 2]) -> Vec<Arc<Crag>> {
                 if size < 0.25 {
                     continue;
                 }
-                let wide = sizes[0] + (sizes[1] - sizes[0]) * ((size - 0.25) / 0.75).min(1.0);
+                // (Wind and frost take most from what stands highest: on a crest only small and broken ones are left.)
+                let open = ramp((crest - 0.05) / 0.9);
+                let wide = (sizes[0] + (sizes[1] - sizes[0]) * ((size - 0.25) / 0.75).min(1.0)) * (1.0 - 0.45 * open);
                 // (Water has its way through: no crag in a bed.)
                 let rivers = rivers.get_or_insert_with(|| {
                     let out = REACH as f64;
@@ -253,7 +264,7 @@ fn make(atlas: &Atlas, square: [i64; 2]) -> Vec<Arc<Crag>> {
                 if rivers.as_ref().is_some_and(|r| r.comes_near(at, 1.9 * wide + 12.0)) {
                     continue;
                 }
-                out.extend(crag(own ^ 0xB10C, [i, j], at, wide, &land, sort, &style).map(Arc::new));
+                out.extend(crag(own ^ 0xB10C, [i, j], at, wide, open, &land, sort, &style).map(Arc::new));
             }
         }
     }
@@ -274,7 +285,7 @@ impl Lots {
     }
 }
 
-fn crag(seed: u64, cell: [i64; 2], at: [f64; 2], wide: f32, land: &Land, sort: usize, style: &Style) -> Option<Crag> {
+fn crag(seed: u64, cell: [i64; 2], at: [f64; 2], wide: f32, open: f32, land: &Land, sort: usize, style: &Style) -> Option<Crag> {
     let mut lots = Lots { seed, cell, n: 0 };
     let from = |[least, most]: [f32; 2], lot: f32| least + (most - least) * lot;
     // (The ways cracks go turn slowly from one country to the next.)
@@ -300,7 +311,7 @@ fn crag(seed: u64, cell: [i64; 2], at: [f64; 2], wide: f32, land: &Land, sort: u
         let (u, v) = (wide * out * c * row.sqrt(), wide * out * s / row.sqrt());
         let off = [u * cos - v * sin, u * sin + v * cos];
         let lies = land.at([at[0] + off[0] as f64, at[1] + off[1] as f64]);
-        let share = if k == 0 { 1.0 } else { (1.0 - style.falls_off * out) * (1.0 - (1.0 - style.even) * 0.9 * lots.next()) };
+        let share = if k == 0 { 1.0 } else { (1.0 - style.falls_off * out) * (1.0 - (1.0 - style.even * (1.0 - 0.6 * open)) * 0.9 * lots.next()) };
         // (Down the slope they stand on lower ground, but not by all of it.)
         let top = (base + 0.6 * (lies - base).min(0.5 * high) + share * high).min(top);
         let own = wide * from(style.thin, lots.next()) * [1.0, 1.5][sort];
@@ -325,7 +336,7 @@ fn crag(seed: u64, cell: [i64; 2], at: [f64; 2], wide: f32, land: &Land, sort: u
         }
         // Its top is cut by planes that lean, or by its beds.
         for _ in 0..if style.dips > 0.0 { 1 } else { 3 } {
-            plane(lots.next(), own * (0.55 * lots.next() - 0.12), from(style.tops, lots.next()));
+            plane(lots.next(), own * (0.55 * lots.next() - 0.12), (1.0 + open) * from(style.tops, lots.next()));
         }
         if style.dips > 0.0 {
             plane(dip + 0.03 * (lots.next() - 0.5), own * (0.3 * lots.next() - 0.35), style.dips * (0.85 + 0.3 * lots.next()));
@@ -333,7 +344,7 @@ fn crag(seed: u64, cell: [i64; 2], at: [f64; 2], wide: f32, land: &Land, sort: u
         blocks.push(Block { off, wide: 1.35 * own * long, top, falls: 1.4, planes });
     }
     // It ends where all of it is under the ground: cut off sooner, it would end in a wall of its own.
-    let mut crag = Crag { at, reach: 1.7 * wide, thin: 0.6 * wide, high, way: [sin, cos], foot: [base + 0.20 * high, 1.1 * wide], blocks };
+    let mut crag = Crag { at, reach: 1.7 * wide, thin: 0.6 * wide, high, way: [sin, cos], foot: [base + 0.20 * high, 1.1 * wide], wide, ruin: style.breaks * (0.45 + 0.55 * open), blocks };
     while crag.reach < REACH {
         let round = land.round(at, crag.reach);
         let clear = (0..16).all(|k| {
@@ -371,6 +382,50 @@ impl Crag {
     fn falls(&self, [x, y]: [f32; 2]) -> f32 {
         let of = self.blocks.iter().filter_map(|b| b.planes.iter().map(|p| (p[0] - p[1] * x - p[2] * y, (p[1] * p[1] + p[2] * p[2]).sqrt())).min_by(|a, b| a.0.total_cmp(&b.0)));
         of.max_by(|a, b| a.0.total_cmp(&b.0)).map_or(0.0, |of| of.1)
+    }
+
+    /// Where a place takes its height from, and how much of its column has fallen (m): the rock is parted into columns along its cracks, large ones made of small ones,
+    /// and each stands about as high all over as its middle does. So walls go up in steps, and no edge is straight.
+    fn broken(&self, seed: u64, [x, y]: [f32; 2], step: f32) -> ([f32; 2], f32) {
+        let [sin, cos] = self.way;
+        let mut at = [x * cos + y * sin, y * cos - x * sin];
+        let mut fallen = 0.0;
+        // (One side is whole and the next in pieces: with all of it in columns, each crag was an organ.)
+        let own = seed ^ 0xC02 ^ (self.at[0] as i64 as u64) << 20;
+        let there = |k: u64, wide: f32| ramp(0.15 + 0.6 * self.ruin + 1.7 * smooth(own ^ k << 8, at.map(|v| v as f64), (wide * self.wide) as f64));
+        let there = [there(0, 0.5), there(1, 0.9)];
+        // (The small ones first: each then lies in one of the large ones.)
+        for (k, share) in COLUMNS.into_iter().enumerate() {
+            let wide = share * self.wide;
+            let lacks = COLUMNS_LACK * step / wide;
+            let shown = (1.0 - lacks * lacks).max(0.0);
+            if shown == 0.0 {
+                continue;
+            }
+            let own = seed ^ 0xC01 ^ (k as u64) << 44 ^ (self.at[0] as i64 as u64) << 20;
+            let bent: [f32; 2] = std::array::from_fn(|a| at[a] / wide + 0.35 * smooth(own ^ 0x31 ^ (a as u64) << 8, at.map(|v| v as f64), 0.9 * wide as f64));
+            let cell = bent.map(f32::floor);
+            let mut nearest = [(f32::MAX, [0.0; 2], 0.0), (f32::MAX, [0.0; 2], 0.0)];
+            for n in 0..9 {
+                let (i, j) = (cell[0] + (n % 3) as f32 - 1.0, cell[1] + (n / 3) as f32 - 1.0);
+                let [a, b, lot] = luck(own, i as i64, j as i64);
+                let off = [i + 0.1 + 0.8 * a - bent[0], j + 0.1 + 0.8 * b - bent[1]];
+                // (Far as one goes along the cracks, more or less: their sides look that way.)
+                let (u, v) = (off[0].abs(), off[1].abs());
+                let one = (u.max(v) + 0.3 * u.min(v), off, lot);
+                if one.0 < nearest[0].0 {
+                    nearest = [one, nearest[0]];
+                } else if one.0 < nearest[1].0 {
+                    nearest[1] = one;
+                }
+            }
+            let [(near, off, lot), (next, ..)] = nearest;
+            let shown = shown * there[k];
+            let much = shown * [0.85, 0.7][k] * ramp((next - near) / 0.22);
+            at = [0, 1].map(|a| at[a] + much * off[a] * wide);
+            fallen += shown * self.ruin * wide * [0.55, 0.8][k] * lot * lot;
+        }
+        ([at[0] * cos - at[1] * sin, at[0] * sin + at[1] * cos], fallen)
     }
 
     /// How much lower all of it is toward its end: over a cliff its walls would go down for ever.
@@ -425,18 +480,28 @@ impl Crags {
             }
             let far = far.sqrt();
             let sunk = (1.0 - shown) * crag.high + crag.ends(far);
-            let plain = crag.solid(off, -5.0, ground.max(told.top) - 2.0 + sunk) - sunk;
+            let plain = crag.solid(off, -4.0 - 0.17 * crag.wide, ground.max(told.top) - 2.0 + sunk) - sunk;
             if plain > ground.max(told.top) - 2.0 {
                 let turned = [place[0] * crag.way[1] as f64 + place[1] * crag.way[0] as f64, place[1] * crag.way[1] as f64 - place[0] * crag.way[0] as f64];
                 let small = (crag.thin / 34.0).min(1.0);
                 let worn = detail::fractured(seed ^ 0xF4AC, turned, [31.0, 11.5, 4.2], step) * (0.35 + 0.65 * small);
-                let top = crag.solid(off, worn, NONE) - sunk;
+                let (from, fallen) = crag.broken(seed, off, step);
+                let whole = crag.solid(from, worn, NONE);
+                // (Less has fallen lower down.)
+                let top = whole - fallen * (0.25 + 0.75 * ramp((whole - crag.foot[0]) / (0.6 * crag.high))) - sunk;
                 if top > told.top {
                     // (Its beds are hollowed out in walls alone: under a level top the hollow went right through, and left a roof in the air.)
-                    (told.top, told.wall) = (top, if step < 1.5 { ramp((crag.falls(off) - 1.3) / 1.2) } else { 0.0 });
+                    (told.top, told.wall) = (top, if step < 1.5 { ramp((crag.falls(from) - 1.3) / 1.2) } else { 0.0 });
                 }
             }
-            told.rubble = told.rubble.max((crag.rubble(far) - (1.0 - shown) * crag.high).min(ground + 0.20 * crag.high * (1.0 - (far / (2.6 * crag.foot[1]).min(0.98 * crag.reach)).powi(2))));
+            // (More of it here than there, and it runs out into the slope: an even cone ended in a sharp ridge.)
+            let heaps = crag.high * (0.16 * smooth(seed ^ 0x4EAB, place, 0.8 * crag.wide as f64) + 0.07 * smooth(seed ^ 0x4EAC, place, 0.3 * crag.wide as f64));
+            let within = (1.0 - (far / (2.6 * crag.foot[1]).min(0.98 * crag.reach)).powi(2)).max(0.0);
+            let over = (crag.rubble(far) + heaps - (1.0 - shown) * crag.high - ground).min(0.20 * crag.high * within);
+            let soft = 0.09 * crag.high;
+            if over > -soft {
+                told.rubble = told.rubble.max(ground + ramp(within / 0.5) * if over < soft { (over + soft).powi(2) / (4.0 * soft) } else { over });
+            }
         }
         told
     }
@@ -452,7 +517,7 @@ mod tests {
         let high = (0..WIDE * WIDE).map(|c| 900.0 + 0.55 * cell as f32 * (c / WIDE) as f32).collect();
         let land = Land { seed: 5, cell, corner: [0.0; 2], high };
         let style = style(rock).unwrap();
-        (0..12).flat_map(|k| [0usize, 1].map(|sort| (k, sort))).filter_map(|(k, sort)| crag(5, [k, 3], [1100.0 + 7.0 * k as f64, 1200.0], [80.0, 22.0][sort], &land, sort, &style)).collect()
+        (0..12).flat_map(|k| [0usize, 1].map(|sort| (k, sort))).filter_map(|(k, sort)| crag(5, [k, 3], [1100.0 + 7.0 * k as f64, 1200.0], [80.0, 22.0][sort], 0.5, &land, sort, &style)).collect()
     }
 
     /// They end in the ground, and never in a wall of their own; and none stands lower for a wall worn back.
@@ -469,6 +534,31 @@ mod tests {
                     let ground = 900.0 + 0.55 * (crag.at[1] as f32 + off[1]);
                     let top = crag.solid(off, 0.0, ground - 30.0) - crag.ends(crag.reach);
                     assert!(top < ground + 6.0, "rock {rock}: {} m over the ground at its end", top - ground);
+                }
+            }
+        }
+    }
+
+    /// A ring hands over little to the next: the face moves by less than its cells, all but in a few places.
+    #[test]
+    fn a_ring_hands_over_little_of_a_crag() {
+        for rock in [0, 3, 4, 5, 7, 1] {
+            for crag in some(rock) {
+                for step in [0.32f32, 0.64, 1.28, 2.56, 5.12] {
+                    let mut apart: Vec<f32> = (0..2500).filter_map(|k| {
+                        let off = [(k % 50) as f32, (k / 50) as f32].map(|v| (v / 24.5 - 1.0) * crag.wide);
+                        // (How far up it moves, against how much the rock rises within a cell each way.)
+                        let of = |off: [f32; 2], step: f32| {
+                            let (from, fallen) = crag.broken(5, off, step);
+                            crag.solid(from, 0.0, NONE) - fallen
+                        };
+                        let here = of(off, step);
+                        let beside = [[step, 0.0], [-step, 0.0], [0.0, step], [0.0, -step]].map(|by| (of([off[0] + by[0], off[1] + by[1]], step) - here).abs());
+                        (here > 0.0).then(|| (of(off, 2.0 * step) - here).abs() / beside.into_iter().fold(step, f32::max))
+                    }).collect();
+                    apart.sort_by(f32::total_cmp);
+                    let most = apart[apart.len() * 95 / 100];
+                    assert!(most < 1.35, "rock {rock}, {} m wide: {most} cells between those of {step} m and the next", crag.wide);
                 }
             }
         }
