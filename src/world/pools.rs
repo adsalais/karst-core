@@ -303,6 +303,11 @@ fn found(atlas: &Atlas, square: [i64; 2]) -> Vec<Pool> {
             if !fits || high == f32::MIN {
                 continue;
             }
+            // (Sand holds no water.)
+            let ends = [-1.0, 1.0].map(|s| at.map(|v| v + s * pool.wide()));
+            if atlas.coast_near(ends[0], ends[1]).is_some_and(|coast| [at, ends[0], ends[1], [ends[0][0], ends[1][1]], [ends[1][0], ends[0][1]]].iter().any(|&p| coast.shows(seed, p) > 0.0)) {
+                continue;
+            }
             pool.level = low - 0.22;
             out.push(pool);
         }

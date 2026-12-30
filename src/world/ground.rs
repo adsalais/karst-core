@@ -108,7 +108,7 @@ fn levels_to(far: i64) -> u32 {
 }
 
 /// A cell of a map: how far it is into the rock, or how much of it is rock. Of a generated world, also how many fallen stones
-/// lie there, how hollow the land is (128: neither a hollow nor a crest) and how near it is to water.
+/// lie there (128: none; below that how much of a sandy coast it is, `Coast::shows`), how hollow the land is (128: neither a hollow nor a crest) and how near it is to water.
 pub type Cell = [u8; 4];
 
 /// Some cells of a map as the graphics card takes them: of which map,
@@ -267,7 +267,7 @@ fn into_rock(level: u32, from: IVec2, size: IVec2) -> Vec<Cell> {
             let at = |dx: i32, dz: i32| level[(i % size.x + apart + dx + fw * (i / size.x + apart + dz)) as usize];
             let (along_x, along_z) = ((at(apart, 0) - at(-apart, 0)) / between, (at(0, apart) - at(0, -apart)) / between);
             let away = (terrain::ROCK_LEVEL - at(0, 0)) / (along_x * along_x + along_z * along_z).sqrt().max(1e-12);
-            [((0.5 + away / (4 * cell) as f32).clamp(0.0, 1.0) * 255.0).round() as u8, 0, 128, 0]
+            [((0.5 + away / (4 * cell) as f32).clamp(0.0, 1.0) * 255.0).round() as u8, 128, 128, 0]
         })
         .collect()
 }

@@ -176,6 +176,9 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
         self.reduce.submitted();
         self.choose.sent();
+        if let Some(ocean) = &self.ocean {
+            ocean.submitted();
+        }
         if let Some(t) = timed {
             t.state.store(1, Ordering::Release);
             let state = t.state.clone();
@@ -497,20 +500,36 @@ impl Renderer {
             }
             self.rivers_of = Some(streams.clone());
         }
+        // The waves. (Timed with the pass after it: it begins the measure, that ends it.)
+        let half = (view.fov_y * 0.5).tan();
+        let ways = (view.forward, view.forward.cross(view.up) * half * self.aspect(), view.up * half);
+        let timer = self.timer.as_ref().map(|t| wgpu::ComputePassTimestampWrites { query_set: &t.set, beginning_of_pass_write_index: Some(8), end_of_pass_write_index: None });
+        if let Some(ocean) = &mut self.ocean {
+            ocean.make(&self.queue, encoder, &view.sea, &view.shores, view.eye, view.above_lake, ways, (view.seconds, (view.seconds % CLOCK_TURN) as f32), timer);
+        }
         // (With none too: the picture before had some.)
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("water seen"),
             color_attachments: &[&self.targets.water, &self.targets.flow].map(|view| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })),
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &self.targets.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard }), stencil_ops: None }),
-            timestamp_writes: timestamps(&self.timer, Some(8), Some(9)),
+            timestamp_writes: timestamps(&self.timer, None, Some(9)),
             occlusion_query_set: None,
             multiview_mask: None,
         });
         if !pieces.is_empty() {
             pass.set_pipeline(seen);
             pass.set_bind_group(0, &self.bind, &[]);
+            if let Some(ocean) = &self.ocean {
+                pass.set_bind_group(1, ocean.given(), &[]);
+            }
             pass.set_vertex_buffer(0, self.water_pieces.slice(..));
             pass.draw(0..4, 0..pieces.len() as u32);
+            if let (Some(net), Some(ocean)) = (&self.pipelines.sea_net, &self.ocean) {
+                pass.set_pipeline(net);
+                pass.set_vertex_buffer(0, ocean.tiles.slice(..));
+                pass.set_index_buffer(ocean.net.slice(..), wgpu::IndexFormat::Uint16);
+                pass.draw_indexed(0..6 * ocean::NET * ocean::NET, 0, 0..ocean.count);
+            }
         }
         if !streams.corners.is_empty() {
             pass.set_bind_group(0, &self.bind, &[]);

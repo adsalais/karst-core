@@ -18,6 +18,7 @@ use crate::sky;
 use crate::world::stream::Streamer;
 use crate::world::terrain;
 use crate::ui::title::{self, Button, Loading, Page, Title};
+use crate::sky::sea::Sea;
 use crate::sky::weather::{self, Weather};
 use crate::app::menu::Menu;
 use crate::app::opening;
@@ -46,6 +47,9 @@ pub struct Game {
     seconds: f64,
     /// What the sky is doing and how warm it is.
     pub weather: Weather,
+    sea: Sea,
+    /// How high the waves lift the water at the eye (cm).
+    waves: f64,
     /// On foot, or flying.
     pub walk: bool,
     walker: Walker,
@@ -165,7 +169,7 @@ impl Game {
     pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), loaded: usize, cache: (usize, u64)) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
         let eye = DVec3::new(x, ground(x, z) + above * 100.0, z);
-        Game { making: None, forest: None, title: Title::new(), wished: None, coming: None, bare: true, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), water: Default::default(), map_file: None, map: None, cover: None, clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, walker: Walker::default(), voxels: false, steps: false, shadows: gpu::SHADOWS_AT_FIRST, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels())), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), wonder: None, spent: [0.0; 2], frames: 0, frame_ms: 0.0, drawn: Drawn::default(), falls: Default::default(), cut_trees: Default::default(), waiting: Vec::new() }
+        Game { making: None, forest: None, title: Title::new(), wished: None, coming: None, bare: true, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), sea: Sea::default(), waves: 0.0, water: Default::default(), map_file: None, map: None, cover: None, clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, walker: Walker::default(), voxels: false, steps: false, shadows: gpu::SHADOWS_AT_FIRST, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels())), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), wonder: None, spent: [0.0; 2], frames: 0, frame_ms: 0.0, drawn: Drawn::default(), falls: Default::default(), cut_trees: Default::default(), waiting: Vec::new() }
     }
 
     /// Takes the land's trees from what was baked of them, in the
@@ -566,9 +570,14 @@ impl Game {
         self.walk && self.walker.swims
     }
 
+    /// How high the water stands at the eye, waves and all, if there is any.
+    fn water_at_eye(&self) -> Option<f64> {
+        self.water.level_at(self.eye.x, self.eye.z).map(|level| level + self.waves)
+    }
+
     /// How deep the eye is under water (cm).
     fn dived(&self) -> Option<f32> {
-        let deep = (self.water.level_at(self.eye.x, self.eye.z)? - self.eye.y) as f32;
+        let deep = (self.water_at_eye()? - self.eye.y) as f32;
         (deep > 0.0 && self.streamer.distance(self.eye).is_none_or(|d| d >= 0.0)).then_some(deep)
     }
 
@@ -587,7 +596,7 @@ impl Game {
             // (A river carries off who swims in it.)
             let river = atlas::there().filter(|_| self.walker.swims).and_then(|atlas| atlas.river_at(self.eye.x, self.eye.z));
             let carried = river.map_or(DVec3::ZERO, |(_, [x, z])| DVec3::new(x as f64, 0.0, z as f64));
-            self.eye = self.walker.step(&world, self.water.level_at(self.eye.x, self.eye.z), self.eye, wish.as_dvec3() + carried, jump, dt as f64);
+            self.eye = self.walker.step(&world, self.water_at_eye(), self.eye, wish.as_dvec3() + carried, jump, dt as f64);
         }
     }
 
@@ -818,6 +827,8 @@ impl Game {
         let night = [k.axes[0].extend(k.lit), k.axes[1].extend(k.shower), k.axes[2].extend(k.which), k.moon.extend(k.moon_size), k.sun.extend(0.0)].map(|v| v.to_array());
         self.weather.update(dt, self.month, self.hour, sun_height, self.eye, self.yaw);
         let (wx, snow) = self.weather.uniforms(self.eye, terrain::WATER as f64);
+        self.sea.update(dt, self.weather.now, winter, self.weather.days());
+        self.waves = r.waves_over(self.seconds) as f64;
         if let Some(atlas) = atlas::there() {
             self.water.follow(atlas, self.eye);
         }
@@ -829,7 +840,7 @@ impl Game {
         let widest = gpu::widest(FOV_Y, aspect);
         let lumber = self.cut_trees.shown(self.eye, forward, widest, self.streamer.firsts().0);
         let first = self.streamer.firsts().1.map_or([[0.0; 4]; 2], |(lo, hi, cell)| [lo, hi].map(|p| (p.as_dvec3() - self.eye).as_vec3().extend(cell as f32).to_array()));
-        let view = View { first, eye: self.eye, forward, up, fov_y: FOV_Y, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), water: self.water.pieces.clone(), streams: self.water.streams.clone(), dived: self.dived(), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, shadows: self.shadows, occlusion: self.occlusion, taa: self.taa, exposure: self.exposure, ground: self.viewer.and_then(|line| MENU[line].ground()), loose, lumber, frames, moving, movers };
+        let view = View { first, eye: self.eye, forward, up, fov_y: FOV_Y, sun, light, sky: night, seconds: self.seconds, month: self.month.rem_euclid(12.0), water: self.water.pieces.clone(), shores: self.water.shores.clone(), sea: self.sea, streams: self.water.streams.clone(), dived: self.dived(), above_lake, wx, snow, voxels: self.voxels, steps: self.steps, shadows: self.shadows, occlusion: self.occlusion, taa: self.taa, exposure: self.exposure, ground: self.viewer.and_then(|line| MENU[line].ground()), loose, lumber, frames, moving, movers };
         let draws: &[_] = if self.bare && self.viewer.is_none() { &[] } else { &self.streamer.drawn };
         let playing = loading.is_none() && self.held_at.is_none();
         let size = (r.width, r.height);

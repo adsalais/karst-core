@@ -12,6 +12,7 @@
 //! so that its sun crosses the south where that one does. The shaders draw
 //! all of this (`night_sky` in shaders/sky.wgsl). From Karst.
 
+pub mod sea;
 pub mod weather;
 
 use glam::{DVec3, Vec3};

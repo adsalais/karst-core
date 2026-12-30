@@ -157,7 +157,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // (A river moves with the camera still: the pictures before count for little, or its foam is a blur.)
     var flows = false;
     if (GENERATED) {
-        flows = textureLoad(flow_map, p, 0).w > 0.0;
+        flows = textureLoad(flow_map, p, 0).w != 0.0;
     }
     let still = !flows && taa.moved.w > 1.5 && (taa.sun.w == 0.0 || !by_moving(at));
     var kept = vec3<f32>(0.0);

@@ -172,7 +172,11 @@ fn from_within(px: vec2<i32>, at_px: vec2<f32>, rd: vec3<f32>, t: f32) -> vec3<f
         let path = select(length(bed.xyz), 1.0e6, bed.w == 0.0);
         return shown(exposure() * (behind_here + murk * (1.0 - exp(-path * takes))));
     }
-    let n = water_faces(base, eye + rd * t, t, rd);
+    let flow = textureLoad(flow_map, px, 0);
+    var n = water_faces(base, eye + rd * t, t, rd);
+    if (flow.w < 0.0) {
+        n = normalize(vec3<f32>(-flow.x, 1.0, -flow.y));
+    }
     // (The picture itself, looked up aside by as much as the ripples tilt.)
     let res = vec2<f32>(textureDimensions(place));
     let tilt = n - vec3<f32>(0.0, 1.0, 0.0);
@@ -239,7 +243,14 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     }
     var n: vec3<f32>;
     let still = flow.z < 0.0;
-    if (still) {
+    // (The sea and the lakes: sea_seen.wgsl has their waves.)
+    let sea = flow.w < 0.0;
+    let ruffled = textureLoad(water_map, px, 0).y;
+    if (sea) {
+        n = normalize(vec3<f32>(-flow.x, 1.0, -flow.y));
+        // (Of a slope that turns away from the eye nothing would be seen.)
+        n = normalize(n - rd * max(dot(n, rd) + 0.02, 0.0));
+    } else if (still) {
         // (Pools and creeks lie out of the wind.)
         n = normalize(water_faces(base, here, t, rd) + vec3<f32>(0.0, 3.0, 0.0));
     } else if (flow.w > 0.0) {
@@ -260,7 +271,19 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let overhead = plain_sky(vec3<f32>(0.0, 1.0, 0.0), true);
     let mud = mud_at(base, here);
     // (Pools are brown with peat and what rots in them.)
-    let murk = select(mix(water_colour(base, here), MUD_COLOUR, smoothstep(0.05, 0.75, mud)), vec3<f32>(0.030, 0.022, 0.011), still) * (sun * max(globals.sun.y, 0.0) * 0.5 * sunny + overhead * 0.8);
+    let tint = select(mix(water_colour(base, here), MUD_COLOUR, smoothstep(0.05, 0.75, mud)), vec3<f32>(0.030, 0.022, 0.011), still);
+    var murk = tint * (sun * max(globals.sun.y, 0.0) * 0.5 * sunny + overhead * 0.8);
+    if (sea) {
+        // (Light goes far under the water: what comes up in a cloud's shadow fell beside it. And air beaten into a rough sea makes it pale.)
+        let rides = smoothstep(0.62, 1.0, globals.wx[6].x);
+        murk = mix(tint, vec3<f32>(0.055, 0.082, 0.080), 0.75 * rides) * (sun * max(globals.sun.y, 0.0) * 0.6 * mix(0.45, 1.0, sunny) + overhead * 1.5);
+        // The crests let the sun through where it stands behind them, and all of the sea lets some come back (as in Atlas, and those who took it from there).
+        let high = clamp(-flow.w - 1.0, 0.0, 1.0);
+        let behind_ = pow(max(dot(rd, normalize(globals.sun.xyz + vec3<f32>(0.0, 0.15, 0.0))), 0.0), 4.0) * pow(0.5 - 0.5 * dot(globals.sun.xyz, n), 3.0);
+        let clear = tint * vec3<f32>(1.0, 1.9, 1.6);
+        murk += clear * sun * sunny * smoothstep(-0.02, 0.10, globals.sun.y) * (2.6 * smoothstep(0.45, 1.0, high) * behind_ + 0.25 * smoothstep(0.5, 1.0, high) * max(dot(n, -rd), 0.0));
+        murk += clear * (overhead * 2.0 + 0.10 * sun * sunny) * smoothstep(0.55, 1.0, high);
+    }
     var through = exp(-path * takes_at(base, here, mud, flow));
     flow.w = told.x;
     let runs = flow.w * (1.0 - lake);
@@ -272,7 +295,12 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // What it mirrors. (A ripple may not send the ray down into the water.)
     var dir = reflect(rd, n);
     dir = normalize(vec3<f32>(dir.x, max(dir.y, 0.004), dir.z));
-    let low = pow(1.0 - max(dot(n, -rd), 0.0), 5.0);
+    var low = pow(1.0 - max(dot(n, -rd), 0.0), 5.0);
+    if (sea) {
+        // (Waves too small to be seen turn some of the surface to the eye: seen low it mirrors less, and higher up in the sky. Bruneton and others, 2010.)
+        low = pow(1.0 - max(dot(n, -rd), 0.0), 5.0 * exp(-2.69 * ruffled)) / (1.0 + 22.7 * pow(ruffled, 1.5));
+        dir = normalize(dir + vec3<f32>(0.0, 2.4 * ruffled * (1.0 - max(dot(n, -rd), 0.0)), 0.0));
+    }
     // (What falls is torn, and no mirror.)
     var mirrors = (0.02 + 0.98 * low) * select(1.0, smoothstep(0.55, 0.9, n.y), flow.w > 0.0 && lake < 0.5);
     if (flow.w > 0.0) {
@@ -310,14 +338,26 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     if (flow.w > 0.0) {
         shore = max(shore, smoothstep(3000.0, 20000.0, t)) * flow.w;
     }
+    if (sea) {
+        // (Seen low, even a film of water is long: by how deep it is.)
+        shore = smoothstep(0.0, 4.0, path * max(-rd.y, 0.0) + 0.02 * max(path - 200.0, 0.0));
+    }
     var c = mix(under, image, mirrors * shore);
     if (glint > 0.0) {
         // (Far off the ripples are not drawn one by one: the sun's path on them is as wide as they would make it.)
-        let rough = mix(0.14, 0.24, smoothstep(500.0, 12000.0, t));
+        var rough = mix(0.14, 0.24, smoothstep(500.0, 12000.0, t));
+        if (sea) {
+            rough = clamp(sqrt(1.41 * ruffled), 0.12, 0.62);
+        }
         c += sun * glint * min(sun_glint(n, -rd, globals.sun.xyz, rough), 5.0) * shore;
     }
     if (flow.z > 0.0) {
-        c = mix(c, foam_lit(at, n, ring, cell, sunny), flow.z * max(shore, 0.6 * flow.w));
+        if (sea) {
+            let up = normalize(n + vec3<f32>(0.0, 1.0, 0.0));
+            c = mix(c, lit_by(vec3<f32>(0.90, 0.91, 0.90), (0.35 + 0.65 * max(dot(n, globals.sun.xyz), 0.0)) * smoothstep(-0.02, 0.05, globals.sun.y) * sunny, sky_on(up, up)), flow.z * shore);
+        } else {
+            c = mix(c, foam_lit(at, n, ring, cell, sunny), flow.z * max(shore, 0.6 * flow.w));
+        }
     }
     return vec4<f32>(struck(shown(exposure() * under_clouds(fogged(c, rd, t), rd, t, fc.xy)), rd, t), 1.0);
 }
