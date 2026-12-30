@@ -132,6 +132,11 @@ way! {
 }
 
 impl Way {
+    /// Which pile most of its beds are of, if they show at all.
+    pub fn pile(&self) -> Option<Column> {
+        [(Column::Limestone, self.lime), (Column::Sandstone, self.sandy), (Column::Folded, self.folded), (Column::Soft, self.soft), (Column::Lavas, self.flows)].into_iter().filter(|of| of.1 > 0.12).max_by(|a, b| a.1.total_cmp(&b.1)).map(|of| of.0)
+    }
+
     /// Does water stand on it, where it is level? (pools.rs)
     pub fn holds_water(&self) -> bool {
         self.ponds + self.creeks + self.scars > 0.0
@@ -316,7 +321,7 @@ impl Points {
 /// The sine and the cosine of `u` turns, `u` from -1 to 1, within 0.0002. (Not the
 /// system's: those are slower, and differ a little from one computer to the next.)
 #[inline(always)]
-fn turns(u: f32) -> (f32, f32) {
+pub(super) fn turns(u: f32) -> (f32, f32) {
     // (For `q` from minus a quarter of a turn to a quarter.).
     let quarter = |q: f32| {
         let x = std::f32::consts::TAU * q;
@@ -466,20 +471,19 @@ impl Near {
             (wide, soil) = (wide * 0.5, soil * smoothed);
         }
         if steep > 0.0 {
-            // Each bed wears as hard as it is: steps and treads, the same that its colours show (strata.rs).
             // (Not as much everywhere: soil and fallen stones hide them here and there.)
-            let [level, folds] = strata::lies([0, 1].map(|a| self.half[a] - (place[a] * 100.0).round() as i64).map(|v| v as i32));
-            let there = steep * (0.45 + 0.55 * ramp(0.5 + 2.0 * smooth(seed ^ 0x1ED6E, place, PATCH))) * lies.clamp(1.0, 1.8);
-            for (column, much) in [(Column::Limestone, way.lime), (Column::Sandstone, way.sandy), (Column::Folded, way.folded), (Column::Soft, way.soft), (Column::Lavas, way.flows)] {
-                if much > 0.0 {
-                    // (What a cell takes in of height, and somewhat more: a step must be some cells wide.)
-                    let wide = 1.6 * step as f32 * lies.clamp(0.35, 1.5);
-                    up += there * much / ledge * ledge.min(1.0) * strata::step(column, (high + up + 0.01 * (level + strata::folded(column) * folds)) as f64, wide);
-                }
-            }
+            let there = steep / ledge * (0.2 + 0.8 * ramp(0.5 + 1.9 * smooth(seed ^ 0x1ED6E, place, PATCH))) * lies.clamp(1.0, 1.8);
+            // (What a cell takes in of height, and somewhat more: a step must be some cells wide.)
+            up += self.beds(place, high + up, way, there * ledge, 1.6 * step as f32 * lies.clamp(0.35, 1.5));
         }
         // A wall is made of pillars, some out and some back. (What is added goes up: for the face to come out by a metre it takes as many as the wall is steep.)
         let wall = ramp((lies - WALL[0]) / (WALL[1] - WALL[0])) * ramp(crack * 2.0);
+        // And whole faces are parted by cracks that all go the same two ways, some walls much and some hardly.
+        let shattered = ramp((lies - 0.4) / 0.7) * bare * ramp(crack * 2.0);
+        if shattered > 0.0 {
+            let much = 0.25 + 1.15 * ramp(0.5 + 1.5 * smooth(seed ^ 0x5A77, place, 540.0) + 0.7 * smooth(seed ^ 0x5A78, place, 150.0));
+            up -= shattered * much * lies.min(2.6) * fractured(seed ^ 0x5A79, [0.788 * east + 0.616 * north, 0.788 * north - 0.616 * east], [58.0, 22.0, 8.0], step as f32);
+        }
         if wall > 0.0 {
             for (k, wide) in PILLARS.into_iter().enumerate() {
                 // (What a ring lacks falls fast with its cells: else all sizes changed as much from each ring to the next, and it added up.)
@@ -488,7 +492,7 @@ impl Near {
                     break;
                 }
                 let (high, open) = self.blocks(BLOCKS.len() + k, [east, north], wide, 0.17);
-                up += wall * much * lies.min(2.6) * OUT * (high - 0.05 * open * wide as f32);
+                up += 0.45 * wall * much * lies.min(2.6) * OUT * (high - 0.05 * open * wide as f32);
             }
         }
         // (Less where it is steep: what is added goes up, not out of the face, and cracks came out as teeth there.)
@@ -513,6 +517,33 @@ impl Near {
         // (Peat and mud have filled what was uneven in wet land. Its water lies level: `Atlas::still`.)
         let filled = 1.0 - 0.97 * (3.0 * (way.ponds + way.creeks + way.scars)).min(1.0) * level_enough(lies) * (1.0 - bare);
         (up + self.own(place, [lies, wall, bare, high + up], way, shown)) * filled + self.lived(place, [lies, wall, bare], way, shown)
+    }
+
+    /// What beds and small cracks add to a crag (m) that stands so high at a place.
+    pub fn on_crag(&mut self, place: [f64; 2], high: f32, way: Way, step: f64) -> f32 {
+        let mut up = self.beds(place, high, way, 1.7, 1.5 * step as f32);
+        let bent = self.bent(place);
+        for (k, wide) in BLOCKS.into_iter().enumerate() {
+            let lacks = CELLS * step / wide;
+            let shown = (1.0 - lacks * lacks).max(0.0) as f32;
+            if shown > 0.0 {
+                let (high, open) = self.blocks(k, bent, wide, 0.06);
+                up += way.crack.min(1.0) * shown * (0.9 * high - 0.10 * open * wide as f32);
+            }
+        }
+        up
+    }
+
+    /// Each bed wears as hard as it is: steps and treads, the same that its colours show (strata.rs). `wide`: how much height a cell takes in.
+    fn beds(&self, place: [f64; 2], high: f32, way: Way, much: f32, wide: f32) -> f32 {
+        if way.ledge <= 0.0 {
+            return 0.0;
+        }
+        let [level, folds] = strata::lies([0, 1].map(|a| self.half[a] - (place[a] * 100.0).round() as i64).map(|v| v as i32));
+        [(Column::Limestone, way.lime), (Column::Sandstone, way.sandy), (Column::Folded, way.folded), (Column::Soft, way.soft), (Column::Lavas, way.flows)].into_iter()
+            .filter(|of| of.1 > 0.0)
+            .map(|(column, of)| much * of / way.ledge * way.ledge.min(1.0) * strata::step(column, (high + 0.01 * (level + strata::folded(column) * folds)) as f64, wide))
+            .sum()
     }
 
     /// The shapes that only some rocks and climates have. After the place: how steep the land is, how much of a wall, how bare and how high.
@@ -775,6 +806,39 @@ impl Near {
     }
 }
 
+/// How many cells wide a block of `fractured` is where the next wider ring has none of it.
+const FRACTURES_LACK: f32 = 1.7;
+
+/// How far cracks have let a wall wear back (m, about 0 on the mean) at a place whose axes lie along them: blocks of three sizes, each out or back as a whole, with sheer steps
+/// between them, and a cleft along some of those. For a ring with cells of `step` m.
+pub fn fractured(seed: u64, place: [f64; 2], sizes: [f64; 3], step: f32) -> f32 {
+    let mut back = 0.0;
+    for (k, wide) in sizes.into_iter().enumerate() {
+        // (Not before a block is a cell or two wide: what goes at once in the next ring is then less than a cell.)
+        let lacks = FRACTURES_LACK * step / wide as f32;
+        let shown = (1.0 - lacks * lacks).max(0.0);
+        if shown == 0.0 {
+            break;
+        }
+        let own = seed ^ (k as u64) << 44;
+        // (No two cracks are as far apart as the next two, and none is straight.)
+        let at = [0, 1].map(|a| place[a] / wide + 1.5 * smooth(own ^ 0x31 ^ (a as u64) << 8, [place[a], 0.22 * place[1 - a]], 2.7 * wide) as f64 + 0.22 * smooth(own ^ 0x33 ^ (a as u64) << 8, place, 0.6 * wide) as f64);
+        let cell = at.map(f64::floor);
+        let f = [0, 1].map(|a| (at[a] - cell[a]) as f32);
+        // (A step takes a cell or two: at once, the next ring had it elsewhere.)
+        let soft = (0.7 * step / wide as f32).max(0.05);
+        let [u, v] = f.map(|f| ramp((f - 0.5) / soft + 0.5));
+        let of = |a: i64, b: i64| luck(own, cell[0] as i64 + a, cell[1] as i64 + b);
+        let [a, b, c, d] = [of(0, 0), of(1, 0), of(0, 1), of(1, 1)];
+        let out = (1.0 - v) * ((1.0 - u) * a[0] + u * b[0]) + v * ((1.0 - u) * c[0] + u * d[0]) - 0.5;
+        // (A cleft goes as far as the two blocks beside it do.)
+        let cleft = |f: f32, lot: f32| (1.0 - (f - 0.5).abs() / (1.7 * soft)).max(0.0) * ramp((lot - 0.55) / 0.3);
+        let open = cleft(f[0], (1.0 - v) * a[1] + v * c[1]).max(cleft(f[1], (1.0 - u) * a[2] + u * b[2]));
+        back += shown * wide as f32 * (0.20 * out + 0.08 * open);
+    }
+    back
+}
+
 /// Which part of all places have less than a place has, of a noise `wide` m wide: any number from 0 to 1 is as common as any other.
 pub fn rank(seed: u64, place: [f64; 2], wide: f64) -> f32 {
     ramp((smooth(seed, place, wide) + 0.4 * smooth(seed ^ 0xFF_0000, place, 0.3 * wide)) / 0.865 + 0.5)
@@ -884,6 +948,30 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// So with the cracks that part a wall, and with the soft beds that are hollowed out of it.
+    #[test]
+    fn a_ring_hands_over_cracks_and_hollows() {
+        for step in [0.08f32, 0.16, 0.32, 0.64, 1.28, 2.56, 5.12] {
+            let mut apart: Vec<f32> = (0..6000).map(|k| {
+                let place = [31_000.0 + 7.3 * k as f64, 52_000.0 + 3.1 * k as f64];
+                let of = |step: f32| fractured(5, place, [58.0, 22.0, 8.0], step);
+                (of(step) - of(2.0 * step)).abs()
+            }).collect();
+            apart.sort_by(f32::total_cmp);
+            let most = apart[apart.len() * 98 / 100];
+            assert!(most < 1.35 * step, "cracks: {most} m between cells of {step} m and the next");
+        }
+        for step in [8.0f32, 16.0, 32.0, 64.0] {
+            let mut apart: Vec<f32> = (0..6000).map(|k| {
+                let of = |step: f32| 230.0 * (1.0 - (step / 140.0).powi(2)).max(0.0) * crate::world::strata::hollowed(Column::Limestone, 37.0 * k as f32, step);
+                (of(step) - of(2.0 * step)).abs()
+            }).collect();
+            apart.sort_by(f32::total_cmp);
+            let most = apart[apart.len() * 98 / 100];
+            assert!(most < 1.35 * step, "hollows: {most} cm between cells of {step} cm and the next");
+        }
     }
 
     #[test]

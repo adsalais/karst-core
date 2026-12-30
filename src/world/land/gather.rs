@@ -62,13 +62,14 @@ impl ColumnSquare {
         let wide = POINTS + 2;
         let surface: Vec<Surface> = match atlas::there() {
             Some(atlas) => atlas.surface((x0 - s, z0 - s), s, wide, wide),
-            None => (0..wide * wide).map(|i| Surface { height: terrain::height(x0 + ((i % wide) as i32 - 1) * s, z0 + ((i / wide) as i32 - 1) * s), water: None, of: 0 }).collect(),
+            None => (0..wide * wide).map(|i| Surface { height: terrain::height(x0 + ((i % wide) as i32 - 1) * s, z0 + ((i / wide) as i32 - 1) * s), water: None, of: 0, beds: None }).collect(),
         };
         (0..POINTS * POINTS)
             .map(|i| {
                 let at = |dx: usize, dz: usize| surface[i % POINTS + dx + wide * (i / POINTS + dz)];
                 let h = |dx: usize, dz: usize| at(dx, dz).height;
-                GroundPoint { height: h(1, 1), of: at(1, 1).of, normal: Vec3::new(h(0, 1) - h(2, 1), 2.0 * s as f32, h(1, 0) - h(1, 2)).normalize() }
+                let normal = Vec3::new(h(0, 1) - h(2, 1), 2.0 * s as f32, h(1, 0) - h(1, 2)).normalize();
+                GroundPoint { height: h(1, 1), of: at(1, 1).of, normal, beds: at(1, 1).beds }
             })
             .collect()
     }
@@ -222,7 +223,7 @@ impl Found {
     pub(super) fn heights(&self, place: &ColumnSquare, ground: &[GroundPoint], boulders: &[Boulder]) -> (f32, f32) {
         let s = place.s;
         let wood_top = |w: &Stick| w.a.y.max(w.b.y) + w.ra + w.blend * 0.25;
-        let mut low = ground.iter().map(|g| g.height).fold(f32::MAX, f32::min);
+        let mut low = ground.iter().map(|g| g.height - g.hollow()).fold(f32::MAX, f32::min);
         let mut top = ground.iter().map(|g| g.height).fold(f32::MIN, f32::max);
         if terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed) {
             // (The viewer's scene has no land: only its shapes count, and a column without any has no chunk.)

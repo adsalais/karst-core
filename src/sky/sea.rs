@@ -64,6 +64,9 @@ fn jonswap(w: f32, peak: f32, sharp: f32) -> f32 {
     (-1.25 * (peak / w).powi(4)).exp() * sharp.powf(r) / w.powi(5)
 }
 
+/// How fast all waves go, for how fast they would: at 1 the surf looked hurried.
+pub const PACE: f32 = 0.7;
+
 impl Sea {
     /// Goes on by `dt` seconds. `weather`: its number, `winter`: how far into it (0 to 1), `days`: the weather's own clock.
     pub fn update(&mut self, dt: f32, weather: f32, winter: f32, days: f64) {
@@ -79,7 +82,7 @@ impl Sea {
         for k in 0..2 {
             self.swell[k] += (swell[k] - self.swell[k]) * part * if part < 1.0 { 0.3 } else { 1.0 };
         }
-        self.broken += (dt / self.surf_period()) as f64;
+        self.broken += (PACE * dt / self.surf_period()) as f64;
     }
 
     /// The time from one wave that breaks on the shore to the next (s).

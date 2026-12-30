@@ -13,6 +13,7 @@ use write::*;
 
 use crate::store::Stored;
 use crate::trees::{self, Skeleton, Stick};
+use crate::world::atlas;
 use crate::world::edits::Edit;
 use crate::world::octree::{self, POINTS, UNIT, Voxels, at};
 use crate::world::rings::{self, CHUNK};
@@ -28,6 +29,15 @@ struct GroundPoint {
     of: u8,
     /// Which way its surface faces.
     normal: Vec3,
+    /// Its beds, if it is a wall: the soft ones are hollowed out, and those over them hang out.
+    beds: Option<atlas::Beds>,
+}
+
+impl GroundPoint {
+    /// How far under its height hollows reach (cm).
+    fn hollow(&self) -> f32 {
+        self.beds.map_or(0.0, |beds| beds.deep)
+    }
 }
 
 /// How far out of a stick its distance counts where it joins another, in
@@ -402,7 +412,7 @@ impl Column {
         for (lo, hi) in foliage.iter().filter_map(|(tree, foot, _)| tree.foliage.bounds().map(|(lo, hi)| (lo.y + foot.y - further, hi.y + foot.y + further))) {
             (low, top) = (low.min(lo), top.max(hi));
         }
-        let ground = vec![GroundPoint { height: -1.0e7, of: 0, normal: Vec3::Y }; POINTS * POINTS];
+        let ground = vec![GroundPoint { height: -1.0e7, of: 0, normal: Vec3::Y, beds: None }; POINTS * POINTS];
         Column { l, shapes: Arc::new(Vec::new()), corner: (x0, z0), ground: Arc::new(ground), boulders: Arc::new(Vec::new()), sticks: Arc::new(sticks), known: Arc::new(known), fallen: Default::default(), trunks: Default::default(), handings: 0, foliage: Arc::new(foliage), cards: Arc::new(Vec::new()), grids: Arc::new(Vec::new()), apart: Default::default(), made: (low, top), edits: Vec::new(), numbers: Vec::new(), low, high: top }
     }
 
@@ -567,7 +577,7 @@ impl Column {
         // what is written is the same to the last number.
         let near: Vec<(i32, i32)> = self.ground.iter().map(|g| {
             let (middle, half) = ((g.height - origin.y) / s, 1.0 / g.normal.y);
-            ((middle - half).floor() as i32 - 1, (middle + half).ceil() as i32 + 1)
+            ((middle - half - g.hollow() / s).floor() as i32 - 1, (middle + half).ceil() as i32 + 1)
         }).collect();
         // A tree's foliage, from the one shape every ring reads
         // (`trees::Foliage`), and its wood: first, since most chunks of the

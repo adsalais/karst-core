@@ -215,7 +215,8 @@ fn sky_on(n: vec3<f32>, relief: vec3<f32>) -> f32 {
     let grain = clamp(1.0 + dot(relief - n, lighter), 0.4, 1.6);
     // (And what faces away from there gets less of it: a trunk's far side is darker.)
     let side = mix(0.7, 1.0, smoothstep(-0.3, 0.7, dot(n, lighter)));
-    return (0.5 + 0.5 * n.y) * grain * side;
+    // (Under a roof there is what the ground sends back: with none, the roofs of cliffs were holes of black.)
+    return (0.5 + 0.5 * n.y + 0.24 * max(-n.y, 0.0)) * grain * side;
 }
 
 // The colour shown of that surface, `far` cm away toward `toward`.

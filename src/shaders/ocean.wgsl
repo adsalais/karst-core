@@ -109,7 +109,7 @@ fn rows(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         var out = array<vec4<f32>, 2>(vec4<f32>(0.0), vec4<f32>(0.0));
         if (len >= sea.lengths[square].y && len < sea.lengths[square].z) {
             // (Of turns that come round when the clock does.)
-            let w = round(sqrt(G * len) * CLOCK_TURN / (2.0 * PI));
+            let w = round(WAVES_PACE * sqrt(G * len) * CLOCK_TURN / (2.0 * PI));
             let turn = 2.0 * PI * fract(w * fract(sea.clock.x / CLOCK_TURN));
             let c = vec2<f32>(cos(turn), -sin(turn));
             let one = times(wave(at, k, len, step, square), c);

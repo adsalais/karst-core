@@ -76,6 +76,15 @@ measured, is in the commit messages. Keep it short.
   A sum of waves may be more than 1: cut off there, crests got a low wall that ran up the hills as a dark line.
 - `src/world/strata.rs`: the piles of beds that rocks lie in. The relief (`strata::step`: hard beds stand out as steps) and
   the colours (`strata` in the shaders) read the same pile, so a step has its bed's colour. Never give one of them beds of its own.
+  Beds come in packets, massive ones and thinly bedded ones, and faults (`FAULTS`) throw them by some metres. `pile_lies` in `grounds.wgsl` must find
+  the same as `strata::lies`. Soft beds are hollowed out from under hard ones in the octree itself (`strata::hollowed`, `Beds`), so walls have real roofs, up to
+  2.3 m deep. How deep must change slowly from place to place, or thin posts are left under the roof; and never under a level top, or that hangs in the air.
+- `src/world/crags.rs`: plugs, towers, fins and needles on mountains, each a heap of blocks cut by planes along the cracks of the country. `style` gives each
+  rock its own shape. They stand on slopes and crests in some countries, never in the bed of a river. Look only at those that reach a place (`Crags::round`): going
+  through all of them, a mountain took 30 s to load, not 10. `detail::fractured` parts their faces, and all walls, into blocks.
+- Rock must not repeat over a massif: colours, stains, pale scars and how much the beds show change over 3 to 400 m (`skinned` and `rock_ground` in `grounds.wgsl`).
+  Use `wide_noise` there, which goes to its mean before it is thinner than a few pixels.
+- `coast::bends` keeps shores from running straight. `PACE` in `src/sky/sea.rs` is how fast all waves go.
 - `src/gpu/grounds.rs` makes the 17 pictures that all grounds of a generated world are laid out of (rock, scree, soil,
   turf, sand...), each a tile that repeats, the first time the game starts (kept in `~/.cache/karst-core`; no files of its own). `src/shaders/grounds.wgsl` lays them, each at two or three sizes at once,
   so there is as much to see at any distance; the higher ground covers the lower one. `src/world/covers.rs` tells what grows

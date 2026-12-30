@@ -30,7 +30,7 @@ pub const SLICES: usize = 2048;
 pub const SLICE: i32 = 10;
 pub const HIGH: i32 = SLICES as i32 * SLICE;
 
-/// What lies `k` slices up: how pale or dark (0.5: neither), how much of the rock's other colour, how hard, and a number of the bed's own.
+/// What lies `k` slices up: how pale or dark (0.5: neither), how much of the rock's other colour, how hard, and how much it shows its layers (0: it is one mass).
 pub type Slice = [f32; 4];
 
 /// A lot from 0 to 1.
@@ -60,11 +60,26 @@ pub fn slices(column: Column) -> Vec<Slice> {
         Column::Massive => (0.35, 0.25),
     };
     let mut out = Vec::with_capacity(SLICES);
+    // Beds come in packets: massive ones that make smooth sheer walls, and thinly bedded ones that wear into ledges. (All alike, a wall was a pile of paper.)
+    let (massive, least, most) = match column {
+        Column::Limestone => (0.5, 14.0, 42.0),
+        Column::Sandstone => (0.5, 12.0, 38.0),
+        Column::Folded => (0.35, 8.0, 25.0),
+        Column::Lavas => (0.35, 8.0, 22.0),
+        Column::Soft => (0.2, 5.0, 14.0),
+        Column::Massive => (0.6, 20.0, 50.0),
+    };
+    let (mut packet, mut whole, mut ends) = (0, false, 0);
     let mut bed = 0;
     while out.len() < SLICES {
-        let is_hard = lot(c, bed, 0) < hard;
+        if out.len() >= ends {
+            whole = if packet % 2 == 0 { lot(c, packet, 20) < 2.0 * massive } else { lot(c, packet, 20) < 2.0 * massive - 1.0 };
+            ends = out.len() + ((least + (most - least) * lot(c, packet, 21)) * 100.0 / SLICE as f32) as usize;
+            packet += 1;
+        }
+        let is_hard = whole || lot(c, bed, 0) < hard;
         let by = lot(c, bed, 1);
-        let high = (thin + (thick - thin) * by * by) * if is_hard { more } else { 1.0 };
+        let high = if whole { (ends - out.len()) as f32 * SLICE as f32 * 0.01 * if by < 0.4 { 0.45 } else { 1.0 } } else { (thin + (thick - thin) * by * by) * if is_hard { more } else { 1.0 } };
         let many = ((high * 100.0 / SLICE as f32) as usize).max(2);
         // (The last one ends with the column, and is no sliver.)
         let many = if SLICES - out.len() < many + 12 { SLICES - out.len() } else { many };
@@ -72,7 +87,7 @@ pub fn slices(column: Column) -> Vec<Slice> {
         let of_other = if lot(c, bed, 3) < other { 0.45 + 0.55 * lot(c, bed, 4) } else { 0.0 };
         let hardness = if is_hard { 0.75 + 0.25 * lot(c, bed, 5) } else { 0.3 * lot(c, bed, 5) };
         // Thinner layers in each, some more than others.
-        let (layered, own) = (lot(c, bed, 6), lot(c, bed, 7));
+        let (layered, own) = (lot(c, bed, 6) * if whole { 0.25 } else { 1.0 }, if whole { 0.0 } else { 0.75 + 0.25 * lot(c, bed, 7) });
         let layer = 2 + (lot(c, bed, 8) * 9.0) as usize;
         for k in 0..many {
             let one = lot(c, bed * 977 + k / layer, 9) - 0.5;
@@ -91,7 +106,12 @@ pub fn slices(column: Column) -> Vec<Slice> {
 /// How far piles are from level at a place of the world (cm): what is to be added to a height there to find it in a column,
 /// and what folds add to that, of which each column has its share (`folded`). (`pile_lies` in grounds.wgsl is the same.)
 pub fn lies([x, z]: [i32; 2]) -> [f32; 2] {
-    [LEVEL, FOLDS].map(|noises| noises.iter().map(|&(period, high, seed)| high * noise(x, z, period, seed)).sum())
+    let [level, folds] = [LEVEL, FOLDS].map(|noises| noises.iter().map(|&(period, high, seed)| high * noise(x, z, period, seed)).sum());
+    // (And at each fault all beds are a step higher or lower: no line goes on from one end of a wall to the other.)
+    [level + FAULTS.iter().map(|&(period, throw, seed)| {
+        let at = 3.4 * noise(x, z, period, seed);
+        throw * (at.floor() + ((at - at.floor() - 0.5) / FAULT + 0.5).clamp(0.0, 1.0))
+    }).sum::<f32>(), folds]
 }
 
 /// How folded a pile is, 0 (level) to 1.
@@ -107,6 +127,10 @@ pub const fn folded(column: Column) -> f32 {
 /// How wide (cm), how high (cm) and the seed of each noise that piles lie by.
 pub const LEVEL: [(i32, f32, u32); 2] = [(310_000, 1500.0, 611), (17_000, 220.0, 612)];
 pub const FOLDS: [(i32, f32, u32); 2] = [(530_000, 110_000.0, 613), (140_000, 14_000.0, 614)];
+
+/// The same of the noises whose steps are faults, with how far beds are thrown at each (cm); and how wide a fault is, in steps.
+pub const FAULTS: [(i32, f32, u32); 2] = [(14_000, 410.0, 615), (4_300, 130.0, 616)];
+pub const FAULT: f32 = 0.05;
 
 /// How far each height is moved as its beds wear, some faster than others (m): `[column][how blurred][slice]`.
 type Moved = [Vec<Vec<f32>>; COLUMNS.len()];
@@ -137,6 +161,23 @@ fn moved() -> &'static Moved {
             (0..BLURS).map(|k| blurred(&up, (6 << k) as usize)).collect()
         })
     })
+}
+
+/// How far soft beds have been hollowed out from under the hard ones over them, 0 to 1, `lie` cm up the column, where a cell is `cell` cm wide.
+pub fn hollowed(column: Column, lie: f32, cell: f32) -> f32 {
+    static SOFT: OnceLock<[[Vec<f32>; 4]; COLUMNS.len()]> = OnceLock::new();
+    let soft = SOFT.get_or_init(|| COLUMNS.map(|column| {
+        let hard: Vec<f32> = slices(column).iter().map(|s| s[2]).collect();
+        let mean = |k: usize, round: usize| (0..=2 * round).map(|n| hard[(k + SLICES + n - round) % SLICES]).sum::<f32>() / (2 * round + 1) as f32;
+        // (Against the rock within some 3 m: what is soft all through is worn back as a whole.)
+        let own: Vec<f32> = (0..SLICES).map(|k| ((mean(k, 30) - hard[k]) * 2.2).clamp(0.0, 1.0)).collect();
+        [1, 3, 6, 12].map(|round: usize| (0..SLICES).map(|k| (0..=2 * round).map(|n| own[(k + SLICES + n - round) % SLICES]).sum::<f32>() / (2 * round + 1) as f32).collect())
+    }));
+    let which = (cell / 16.0).max(1.0).log2().round().min(3.0) as usize;
+    let at = lie / SLICE as f32 - 0.5;
+    let (i, f) = (at.floor(), at - at.floor());
+    let [a, b] = [i as i32, i as i32 + 1].map(|i| soft[column as usize][which][i.rem_euclid(SLICES as i32) as usize]);
+    a + f * (b - a)
 }
 
 /// How much steeper than the land its hard beds are, and how much more level its soft ones.

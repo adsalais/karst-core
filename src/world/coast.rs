@@ -125,6 +125,17 @@ fn make(atlas: &Atlas, square: [i64; 2], cell: f32) -> Option<Square> {
     out_.iter().any(|told| told[1] > 0.0).then_some(out_)
 }
 
+/// How far the shore is moved from where the tiles have it (m, toward the land above 0): small bays and points, down to those one steps across.
+/// Between cells of 41 m it ran as if drawn with a ruler.
+pub fn bends(seed: u64, place: [f64; 2], step: f64) -> f32 {
+    const BENDS: [(f64, f32); 5] = [(74.0, 30.0), (27.0, 12.0), (10.5, 5.0), (4.1, 2.0), (1.7, 0.7)];
+    BENDS.iter().enumerate().map(|(k, &(wide, far))| {
+        let lacks = (4.0 * step / wide) as f32;
+        let shown = (1.0 - lacks * lacks).max(0.0);
+        if shown > 0.0 { shown * far * smooth(seed ^ 0xBE4D ^ (k as u64) << 40, place, wide) } else { 0.0 }
+    }).sum()
+}
+
 impl Coast {
     /// How far a place is from the sea (m), and how sandy its coast is.
     fn told(&self, place: [f64; 2]) -> [f32; 2] {
