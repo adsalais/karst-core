@@ -45,10 +45,14 @@ pub enum Ground {
     /// Sand the wind has rippled, along its second side.
     Ripples,
     Snow,
+    /// Old ice that the sun has polished: smooth swells, with long thin cracks.
+    Ice,
+    /// The face of ice that has broken off: columns side by side, along its second side, with sharp clefts between them.
+    Flutes,
 }
 
 use Ground::*;
-pub const GROUNDS: [Ground; 17] = [Massive, Broken, Bedded, Leaves, Karren, Lava, Scree, Pebbles, Gravel, Soil, Mud, Turf, Tussock, Heath, Litter, Ripples, Snow];
+pub const GROUNDS: [Ground; 19] = [Massive, Broken, Bedded, Leaves, Karren, Lava, Scree, Pebbles, Gravel, Soil, Mud, Turf, Tussock, Heath, Litter, Ripples, Snow, Ice, Flutes];
 
 impl Ground {
     /// How high it is, from its lowest to its highest, for how wide the picture is.
@@ -71,6 +75,8 @@ impl Ground {
             Litter => 0.03,
             Ripples => 0.012,
             Snow => 0.018,
+            Ice => 0.012,
+            Flutes => 0.075,
         }
     }
 }
@@ -160,6 +166,31 @@ fn blocks(u: f32, v: f32, [p, q]: [i32; 2], seed: u32) -> (f32, f32, u32) {
     let (far, h, dx, dy) = nearest[0];
     let [_, high, a, b] = lots(hash(h as i32, 7, seed));
     (high - 0.5 + 0.9 * (a - 0.5) * dx + 0.9 * (b - 0.5) * dy, nearest[1].0 - far, h)
+}
+
+/// Cracks, one to a square of `p` to a side at the most: nearly straight, thin to nothing at both ends, and more or less all one way. 1 in the middle of one, `wide` (of the picture) across.
+fn splits(u: f32, v: f32, p: i32, wide: f32, seed: u32) -> f32 {
+    let (x, y) = (u * p as f32, v * p as f32);
+    let (i, j) = (x.floor(), y.floor());
+    let mut most = 0.0f32;
+    for b in -1..=1 {
+        for a in -1..=1 {
+            let h = hash((i as i32 + a).rem_euclid(p), (j as i32 + b).rem_euclid(p), seed);
+            let [s, t, turn, lot] = lots(h);
+            if lot < 0.35 {
+                continue;
+            }
+            let (sin, cos) = (0.5 + 1.1 * (turn - 0.5) + if h & 7 == 0 { 1.4 } else { 0.0 }).sin_cos();
+            let (dx, dy) = (x - i - a as f32 - s, y - j - b as f32 - t);
+            let (along, over) = ((cos * dx + sin * dy) / (0.35 + 0.6 * lot), cos * dy - sin * dx);
+            if along.abs() < 1.0 {
+                let bent = 0.05 * noise(u, v, 3 * p, seed + 1) + 0.02 * noise(u, v, 9 * p, seed + 2);
+                let half = wide * p as f32 * (1.0 - along * along);
+                most = most.max(ramp(half, 0.0, (over + bent).abs()) * (1.0 - along * along).sqrt());
+            }
+        }
+    }
+    most
 }
 
 /// Stones, one to a square of `p` to a side where `full` of the squares have one: how high the highest is (in squares; 0 is the ground, less where there is none) and its number.
@@ -404,6 +435,24 @@ fn worked_out(ground: Ground, u: f32, v: f32) -> (f32, f32) {
             let (cos, sin) = stripes(u, v, 7.0, 5, 1.1, 440);
             let crest = (cos - 0.4 * sin * cos) * ramp(-0.2, 0.4, noise(u, v, 4, 450));
             (0.4 * rough(u, v, 3, 4, 0.45, 451) + 0.22 * crest + 0.05 * rough(u, v, 40, 3, 0.7, 452) + 0.03 * noise(u, v, 256, 453), 0.5 + 0.3 * rough(u, v, 6, 5, 0.6, 454) + 0.25 * noise(u, v, 256, 455))
+        }
+        Ice => {
+            let cracks = splits(u, v, 3, 0.0022, 461).max(0.6 * splits(u, v, 7, 0.0016, 462));
+            let film = rough(u, v, 5, 4, 0.55, 464);
+            (0.5 * noise(u, v, 4, 465) + 0.22 * noise(u, v, 11, 466) + 0.02 * noise(u, v, 60, 467) - 0.25 * cracks, 0.5 + 0.35 * film + 0.10 * noise(u, v, 90, 468) - 0.30 * cracks)
+        }
+        Flutes => {
+            let aside = u + 0.012 * noise2(u, v, [5, 3], 480) + 0.003 * noise2(u, v, [20, 14], 481);
+            // (Round columns with sharp clefts: how far a noise is from nothing. Some go up all the way and others end, and between them faces are smooth where a slab came off.)
+            let columns = |p: [i32; 2], seed: u32| noise2(aside, v, p, seed).abs().sqrt();
+            let slab = ramp(-0.25, 0.30, noise2(u, v, [4, 3], 488));
+            let large = 0.55 + (columns([6, 1], 482) - 0.55) * (0.45 + 0.55 * slab);
+            let small = 0.55 + (columns([19, 3], 483) - 0.55) * slab;
+            let steps = ramp(-0.05, 0.05, noise2(u, v + 0.04 * noise(u, v, 6, 489), [5, 4], 490));
+            let layers = noise2(u, v + 0.02 * noise(u, v, 4, 484), [2, 38], 485);
+            let streaks = noise2(aside, v, [60, 4], 486);
+            let cleft = ramp(0.30, 0.05, large) + 0.4 * ramp(0.25, 0.05, small);
+            (0.75 * large + 0.20 * small + 0.10 * steps + 0.02 * layers + 0.10 * rough(u, v, 9, 4, 0.5, 487), 0.55 + 0.16 * streaks + 0.12 * layers - 0.25 * cleft)
         }
         Turf | Tussock | Heath | Litter => unreachable!("these are laid, not worked out"),
     }

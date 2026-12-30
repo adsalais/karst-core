@@ -744,12 +744,17 @@ impl Near {
             let domed = ramp(0.5 + 1.7 * smooth(self.seed ^ 0xF2E, place, 800.0));
             let lows = [0.02 + 0.12 * domed, 0.08 + 0.20 * domed, 0.28 - 0.06 * domed, 0.40 - 0.18 * domed];
             down = much * BLADES.into_iter().enumerate().zip(lows).map(|((k, wide), low)| {
-                let deep = blades(self.seed ^ 0xF24 ^ (k as u64) << 44, place, wide, step);
+                let deep = blades(self.seed ^ 0xF24 ^ (k as u64) << 44, place, wide, step, 0.45 * (1.0 - tall).max(0.0));
                 let most = 0.42 * wide as f32;
                 let round = 1.3 * deep * deep / most;
                 // (Its teeth are a good part of the height of a front, the largest less for their width.)
                 low * round + tall * ([1.3, 1.7, 1.3, 1.0][k] * (deep - 0.25 * most).max(0.0) - low * round)
             }).sum::<f32>();
+        }
+        // Whatever is steep is parted into columns, from its top to its foot: cut back so much, it is that much lower for each metre it falls.
+        let sheer = ramp((lies - 0.75) / 0.6);
+        if sheer > 0.0 {
+            down += sheer * lies.min(4.0) * flutes(self.seed ^ 0xF31, place, step);
         }
         if shown(23.0) > 0.0 {
             down += (1.0 - much) * (shown(23.0) * 1.3 * (0.5 + smooth(self.seed ^ 0xF25, place, 23.0)) + shown(7.0) * 0.4 * (0.5 + smooth(self.seed ^ 0xF26, place, 7.0)));
@@ -878,11 +883,22 @@ pub fn fractured(seed: u64, place: [f64; 2], sizes: [f64; 3], step: f32) -> f32 
     back
 }
 
+/// How wide the columns of a steep face of ice are, and how deep the clefts between them (m).
+const FLUTES: [(f64, f32); 4] = [(97.0, 36.0), (38.0, 15.0), (13.0, 6.0), (4.2, 1.8)];
+/// How far a face of ice is cut back at a place (m): deep clefts here, and hardly any where a slab came off whole.
+pub fn flutes(seed: u64, place: [f64; 2], step: f32) -> f32 {
+    FLUTES.into_iter().enumerate().map(|(k, (wide, deep))| {
+        let much = 0.15 + 1.5 * ramp(0.45 + 1.6 * smooth(seed ^ 0x5B ^ (k as u64) << 32, place, 3.4 * wide));
+        much * deep * (blades(seed ^ (k as u64) << 44, place, wide, step, 0.0) / (0.42 * wide as f32) - 0.52)
+    }).sum()
+}
+
 /// How wide the blades of torn ice are (m).
 pub const BLADES: [f64; 4] = [67.0, 29.0, 12.0, 4.6];
 
 /// How far under the highest tips the ice is (m), torn into points `wide` m wide with clefts between them. Cells too wide to show them have their mean.
-pub fn blades(seed: u64, place: [f64; 2], wide: f64, step: f32) -> f32 {
+/// `soft`: how much where two of them meet is rounded (0: a sharp edge), or its light would change along a line on calm ice.
+pub fn blades(seed: u64, place: [f64; 2], wide: f64, step: f32, soft: f32) -> f32 {
     const MEAN: f32 = 0.52;
     let lacks = FRACTURES_LACK * step / wide as f32;
     let shown = (1.0 - lacks * lacks).max(0.0);
@@ -898,7 +914,9 @@ pub fn blades(seed: u64, place: [f64; 2], wide: f64, step: f32) -> f32 {
             let [e, m, lot] = luck(seed, a, b);
             let (x, y) = ((at[0] - a as f64) as f32 - e, (at[1] - b as f64) as f32 - m);
             let long = x + turn * y;
-            low = low.min((long * long + 0.45 * y * y).sqrt() + 0.35 * lot);
+            let own = (long * long + 0.45 * y * y).sqrt() + 0.35 * lot;
+            let near = (soft - (low - own).abs()).max(0.0);
+            low = low.min(own) - if soft > 0.0 { near * near / (4.0 * soft) } else { 0.0 };
         }
         low = MEAN + shown * (low.min(1.1) - MEAN);
     }

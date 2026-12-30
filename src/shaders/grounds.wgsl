@@ -34,6 +34,8 @@ const G_HEATH: i32 = 13;
 const G_LITTER: i32 = 14;
 const G_RIPPLES: i32 = 15;
 const G_SNOW: i32 = 16;
+const G_ICE: i32 = 17;
+const G_FLUTES: i32 = 18;
 
 // How far a place goes on the ground from one pixel to the next, across the picture and up it (cm).
 struct Foot {
@@ -117,7 +119,7 @@ struct Relief {
 }
 
 // How deep each picture is for its width: `deep` in grounds.rs.
-const DEEP: array<f32, 17> = array<f32, 17>(0.035, 0.095, 0.09, 0.05, 0.045, 0.07, 0.11, 0.075, 0.028, 0.03, 0.022, 0.055, 0.075, 0.07, 0.03, 0.012, 0.018);
+const DEEP: array<f32, 19> = array<f32, 19>(0.035, 0.095, 0.09, 0.05, 0.045, 0.07, 0.11, 0.075, 0.028, 0.03, 0.022, 0.055, 0.075, 0.07, 0.03, 0.012, 0.018, 0.012, 0.075);
 const TO_SUN: i32 = 10;
 
 // How far under its highest the relief is (cm), `by` cm from a place. `lod`: how coarse the picture is read.
@@ -757,12 +759,67 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
     return GroundLook(max(pile.colour / pile.all, vec3<f32>(0.004)), normalize(n - (lean - n * dot(lean, n))), material, sun);
 }
 
-// The face of ice that has broken off: chipped and split at three sizes, as massive rock is.
+// The face of ice that has broken off: columns of three sizes that go up all of it. (Laid as broken rock, it was rock.)
 fn broken_ice(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot) -> Shown {
-    let read = 0.7 * on_the_face(G_BROKEN, base, local, n, foot, 640) + 0.8 * on_the_face(G_BROKEN, base + 311, local, n, foot, 2900) + 0.9 * on_the_face(G_BROKEN, base + 97, local, n, foot, 11000);
-    var lean = mix(vec3<f32>(read.xy, 0.0), vec3<f32>(0.0, read.y, read.x), f32(abs(n.x) > abs(n.z)));
-    lean = mix(lean, vec3<f32>(read.x, 0.0, read.y), smoothstep(0.55, 0.75, n.y));
-    return Shown(lean / sqrt(1.0 + dot(lean, lean) / 4.0), 0.5 * read.z, 0.5 * read.w);
+    var on = pow(abs(n.xz), vec2<f32>(4.0));
+    on /= max(on.x + on.y, 1e-6);
+    var shown = Shown(vec3<f32>(0.0), 0.0, 0.0);
+    for (var k = 0; k < 2; k++) {
+        if (on[k] < 0.03) {
+            continue;
+        }
+        let x = k == 0;
+        let at = vec2<i32>(select(base.x, base.z, x), base.y);
+        let part = vec2<f32>(select(local.x, local.z, x), local.y);
+        let dx = vec2<f32>(select(foot.x.x, foot.x.z, x), foot.x.y);
+        let dy = vec2<f32>(select(foot.y.x, foot.y.z, x), foot.y.y);
+        // Upright here and aslant there, and where a slab came off hardly any: a smooth face, with the shells it broke along.
+        let own = land_noise(at, part, 2900, 341u) + 0.4 * land_noise(at, part, 900, 342u);
+        let leans = smoothstep(-0.06, 0.06, land_noise(at, part, 4300, 343u));
+        let columns = smoothstep(-0.20, 0.16, own);
+        let aslant = vec2<i32>(at.x + at.y / 3, at.y);
+        let over = f32(at.y - 3 * (at.y / 3)) / 3.0;
+        let p2 = vec2<f32>(part.x + over + part.y / 3.0, part.y);
+        let dx2 = vec2<f32>(dx.x + dx.y / 3.0, dx.y);
+        let dy2 = vec2<f32>(dy.x + dy.y / 3.0, dy.y);
+        var large = read_ground(G_FLUTES, aslant + 977, p2, dx2, dy2, 11300, false);
+        large.y += large.x / 3.0;
+        var small = read_ground(G_FLUTES, at, part, dx, dy, 2700, false);
+        var slanted = read_ground(G_FLUTES, aslant, p2, dx2, dy2, 3100, false);
+        slanted.y += slanted.x / 3.0;
+        let shells = read_twice(G_MASSIVE, at, part, dx, dy, 700, 3700, 0.9);
+        let read = (0.15 + 0.6 * columns) * (0.75 * large + 0.6 * mix(small, slanted, leans)) + (1.0 - 0.75 * columns) * 0.9 * shells;
+        shown.lean += on[k] * select(vec3<f32>(read.xy, 0.0), vec3<f32>(0.0, read.y, read.x), x);
+        shown.high += on[k] * 0.6 * read.z;
+        shown.tone += on[k] * 0.6 * read.w;
+    }
+    shown.lean /= sqrt(1.0 + dot(shown.lean, shown.lean) / 4.0);
+    return shown;
+}
+
+// The years of ice in a face: each layer as it lay on the ground it came from, a little bent. How dark its dirt is (0 to 1), how much paler or bluer it is than others, and how it stands out (the lean).
+fn ice_years(base: vec3<i32>, local: vec3<f32>, pixel: f32) -> vec3<f32> {
+    let bend = 420.0 * land_noise(base.xz, local.xz, 9000, 351u) + 110.0 * land_noise(base.xz, local.xz, 2300, 352u) + 9.0 * land_noise(base.xz, local.xz, 310, 353u);
+    let whole = floor(local.y + bend);
+    let at = base.y + i32(whole);
+    let into = local.y + bend - whole;
+    var told = vec3<f32>(0.0);
+    var sizes = array<i32, 3>(1300, 370, 95);
+    for (var k = 0; k < 3; k++) {
+        let size = sizes[k];
+        let seen = 1.0 - smoothstep(0.08, 0.35, pixel / f32(size));
+        if (seen <= 0.0) {
+            continue;
+        }
+        let own = land_noise(vec2<i32>(at, 17), vec2<f32>(into, 0.0), size, 354u + u32(k));
+        let next = land_noise(vec2<i32>(at + size / 12, 17), vec2<f32>(into, 0.0), size, 354u + u32(k));
+        // (A line of dirt where one summer ended: not all along, and not each year.)
+        let there = smoothstep(-0.12, 0.22, land_noise(base.xz + at, local.xz, 5 * size, 361u + u32(k)));
+        told.x = max(told.x, seen * there * (1.0 - smoothstep(0.015, 0.09, abs(own))));
+        told.y += seen * own * 0.8;
+        told.z += seen * (next - own) * 1.6;
+    }
+    return told;
 }
 
 // Ice that flows: under snow high up; bare on a glacier's tongue, grey and blue, wet and dirty, with the rubble it carries.
@@ -772,25 +829,22 @@ fn glacier(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, pixel: f
     let bare = max(smoothstep(0.30, 0.62, tongue_in + 0.35 * field + 0.10 * blot + 0.08 * spot), smoothstep(0.86, 0.66, n.y));
     let white = mix(vec3<f32>(0.80, 0.84, 0.90), vec3<f32>(0.90, 0.905, 0.91), clamp(0.5 + snow.high + snow.tone, 0.0, 1.0));
     var colour = white;
-    var lean = snow.lean;
-    var high = snow.high * 0.25;
+    var lean = snow.lean * 0.5;
+    var high = snow.high * 0.15;
     if (bare > 0.004) {
-        // Its grain: the picture of broken rock laid flat, for the crust that the sun has rotted.
-        let crust = lying_ground(G_GRAVEL, base, local, foot, 330, 2300);
+        // Smooth, with thin cracks and dust along them. (Gravel laid under it made it grainy.)
+        let crust = lying_ground(G_ICE, base, local, foot, 900, 6100);
         // Blue where it is fresh and steep, white where air is left in it, grey with dust where it is old.
-        // (Blue runs down a front in columns.)
-        let steep = smoothstep(0.90, 0.60, n.y);
-        // But not from top to bottom: read a little further along the higher it is, so that they lean and break off, and once more in blocks.
-        let high_up = base.y / 4 + i32(floor(local.y * 0.25));
-        let leaning = vec2<i32>(high_up, -(high_up / 2));
-        let block = vec2<i32>(3 * high_up, 5 * high_up);
-        let flute = 0.75 * land_noise(base.xz + leaning, local.xz, 1100, 331u) + 0.55 * land_noise(base.xz + block, local.xz, 700, 335u)
-            + 0.5 * (1.0 - smoothstep(0.15, 0.5, pixel / 260.0)) * land_noise(base.xz + block, local.xz, 260, 332u);
+        let steep = smoothstep(0.80, 0.50, n.y);
+        var face_ = Shown(vec3<f32>(0.0), 0.0, 0.0);
+        if (steep > 0.01) {
+            face_ = broken_ice(base, local, n, foot);
+        }
         let old = mix(vec3<f32>(0.70, 0.77, 0.80), vec3<f32>(0.87, 0.88, 0.87), clamp(0.5 + 1.1 * field + 0.7 * crust.tone, 0.0, 1.0));
-        let face = mix(vec3<f32>(0.66, 0.82, 0.87), vec3<f32>(0.34, 0.66, 0.76), smoothstep(-0.55, 0.45, flute));
-        // (Whole parts of a face are older and paler.)
-        let fresh = mix(face, vec3<f32>(0.74, 0.85, 0.88), 0.55 * smoothstep(-0.05, 0.35, blot + 0.4 * field));
-        var ice = mix(old, fresh, clamp(0.85 * steep + 0.22 * smoothstep(-0.2, 0.4, field), 0.0, 1.0));
+        // Columns are white on their backs and turquoise on their sides.
+        let face = mix(vec3<f32>(0.30, 0.62, 0.73), vec3<f32>(0.76, 0.87, 0.91), smoothstep(-0.30, 0.30, face_.high + 0.45 * blot + 0.40 * field));
+        let fresh = face * (1.0 + 0.7 * face_.tone);
+        var ice = mix(old, fresh, clamp(0.97 * steep + 0.16 * smoothstep(-0.2, 0.4, field) * (1.0 - steep), 0.0, 1.0));
         // Its blades from afar, where the ground has none any more: light tips, and blue between them.
         let afar = smoothstep(100.0, 260.0, pixel) * tongue_in * (1.0 - steep);
         if (afar > 0.01) {
@@ -798,15 +852,19 @@ fn glacier(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, pixel: f
             ice = mix(ice, mix(vec3<f32>(0.86, 0.89, 0.91), vec3<f32>(0.34, 0.55, 0.68), smoothstep(-0.22, 0.32, torn)), 0.28 * afar * (1.0 - smoothstep(0.25, 0.7, pixel / 3100.0)));
         }
         let dust = smoothstep(-0.25, 0.6, 0.30 * blot + 0.35 * spot + 0.5 * field + 0.5 * crust.tone) * (1.0 - steep);
-        ice *= 1.0 - 0.32 * dust;
-        var broken = Shown(crust.lean * 0.6, crust.high * 0.4, 0.0);
+        ice *= 1.0 - 0.20 * dust;
+        ice *= 1.0 + 0.5 * crust.tone * (1.0 - steep);
+        var broken = Shown(crust.lean, crust.high * 0.5, 0.0);
         if (steep > 0.01) {
-            // A face breaks as a massive rock does.
-            let face_ = broken_ice(base, local, n, foot);
             broken = Shown(mix(broken.lean, face_.lean, steep), mix(broken.high, face_.high, steep), 0.0);
-            ice *= mix(1.0, hollows(face_.high, 0.75) * (1.0 + 0.5 * face_.tone), steep);
-            // (And deep in its cracks.)
-            ice = mix(ice, vec3<f32>(0.12, 0.42, 0.66), 0.75 * steep * smoothstep(-0.12, -0.36, face_.high));
+            // Its years, one over the other.
+            let years = ice_years(base, local, pixel);
+            broken.lean.y += steep * years.z;
+            ice *= 1.0 + 0.45 * steep * years.y;
+            ice = mix(ice, mix(vec3<f32>(0.22, 0.42, 0.50), vec3<f32>(0.30, 0.28, 0.25), smoothstep(-0.1, 0.2, blot)), 0.62 * steep * years.x);
+            // Deep in the clefts it is a dark blue, and in some the dirt of its top has run down.
+            let cleft = steep * smoothstep(-0.10, -0.34, face_.high);
+            ice = mix(ice, mix(vec3<f32>(0.07, 0.33, 0.48), vec3<f32>(0.16, 0.13, 0.10), 0.6 * smoothstep(0.15, 0.45, field - 0.4 * blot)), 0.7 * cleft);
         }
         colour = mix(colour, ice, bare);
         lean = mix(lean, broken.lean, bare);
