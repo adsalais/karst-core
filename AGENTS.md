@@ -86,6 +86,12 @@ measured, is in the commit messages. Keep it short.
   most on crests, where crags are also smaller (wind and frost). Their rubble must run out softly, or it ends in a ridge or a line.
 - Rock must not repeat over a massif: colours, stains, pale scars and how much the beds show change over 3 to 400 m (`skinned` and `rock_ground` in `grounds.wgsl`).
   Use `wide_noise` there, which goes to its mean before it is thinner than a few pixels.
+- `Frozen` in `src/world/atlas.rs` tells how ice looks. Its middle is nearly level; it is torn along its sides, on steep slopes and before the water it ends
+  in (`stirs`), into low lumps or broad domes, never spikes. Tall blades only stand at a front (`fronts`), which is sheer with a crumbled foot. Ice floats in water
+  within 1.3 km of a glacier. The user chose photos for this, in `../images/glacier`.
+- The fourth value of the ground map holds both how near water is (up to a half) and how much is ice (from there on). On ice the second is rubble and the third
+  how much it is a tongue without snow. The biome does not tell where ice lies: its borders are frayed.
+- What `coast.rs` adds must fade to nothing before `END`, or it stops there as a wall, or a line of colour, along the whole coast.
 - `coast::bends` keeps shores from running straight. `PACE` in `src/sky/sea.rs` is how fast all waves go.
 - `src/gpu/grounds.rs` makes the 17 pictures that all grounds of a generated world are laid out of (rock, scree, soil,
   turf, sand...), each a tile that repeats, the first time the game starts (kept in `~/.cache/karst-core`; no files of its own). `src/shaders/grounds.wgsl` lays them, each at two or three sizes at once,
