@@ -49,9 +49,19 @@ const MOST_OF_NINE: f32 = 3.0;
 fn under_clouds(c_in: vec3<f32>, rd: vec3<f32>, seen_to: f32, px: vec2<f32>) -> vec3<f32> {
     var c = c_in;
     let jitter = pixel_jitter(px);
-    let cl = clouds(vec2<f32>(0.0), cam_alt(), rd, seen_to, 40, jitter);
+    // Rain that falls further off hangs under the clouds, before them: it is seen from below only.
+    let below = smoothstep(globals.wx[2].x + 0.35 * globals.wx[2].y, globals.wx[2].x, cam_alt());
+    var veil = 1.0;
+    if (below > 0.0) {
+        veil = mix(1.0, rain_between(rd, seen_to), below);
+    }
+    let cl = clouds(vec2<f32>(0.0), cam_alt(), rd, seen_to, 68, jitter);
     if (cl.a < 1.0) {
         c = c * cl.a + fogged(cl.rgb / (1.0 - cl.a), rd, cloud_dist) * (1.0 - cl.a);
+    }
+    if (veil < 1.0) {
+        let wet_air = mix(plain_sky(normalize(vec3<f32>(rd.x, 0.35, rd.z)), false), vec3<f32>(dot(plain_sky(vec3<f32>(0.0, 1.0, 0.0), false), vec3<f32>(0.33))), 0.6) * 0.62;
+        c = mix(wet_air, c, veil);
     }
     if (globals.wx[5].z > 0.01) {
         c += sun_rays(rd, seen_to, jitter);
@@ -180,6 +190,11 @@ fn sky_light(at: vec3<f32>, where_cm: vec2<i32>, part: vec2<f32>, h: f32) -> f32
         through += through_leaves(above) * mix(1.0 - f.x, f.x, f32(d.x)) * mix(1.0 - f.y, f.y, f32(d.y));
     }
     return mix(SKY_LEAST, 1.0, mix(1.0, through, counts));
+}
+
+// The snow that lies at a place, `at` from the camera (cm): the sky further north is colder.
+fn snow_at(at: vec3<f32>) -> f32 {
+    return snow_depth(cam_alt() + at.y - globals.wx[6].w * clamp(at.z, -8.0e6, 8.0e6));
 }
 
 fn snow_depth(alt: f32) -> f32 {
@@ -593,7 +608,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         }
         let flows = textureLoad(flow_seen, vec2<i32>(fc.xy), 0);
         let bed = select(select(0, 3, material == SAND), select(1 + i32(flows.w > 0.0 && flow_told(flows.w).y < 0.25 + 0.5 * vnoise(base * vec3<i32>(1, 0, 1), vec3<f32>(here.x, 0.0, here.z), 260)), 4, flows.z < 0.0), sunk);
-        let found = ground_look(base, here, n, foot_of(at.xyz / far, far, n), far, told, rock_share(base, here, bare, far * globals.up.w), bed, material == ROCK);
+        let found = ground_look(base, here, n, foot_of(at.xyz / far, far, n), far, told, rock_share(base, here, bare, far * globals.up.w), bed, material == ROCK, snow_at(at.xyz));
         material = found.material;
         look = Look(found.colour, found.normal, found.sun);
     } else if (frame >= 0) {
@@ -625,7 +640,7 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // What is over it (cover.wgsl): asked only where snow lies or
         // the ground is wet. Foliage is its own cover.
         var over = vec2<f32>(0.0);
-        // (None in a generated world: its biomes say where snow lies, `ground_look`.)
+        // (In a generated world it is one of the grounds: `ground_look`.)
         let fallen = select(snow_depth(above), 0.0, GENERATED);   // cm at this height, in the open
         if ((fallen > 0.0 || globals.wx[1].y > 0.0) && !is_foliage(material)) {
             let whole = vec3<i32>(floor(local));

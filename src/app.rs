@@ -74,7 +74,7 @@ impl Start {
         let (cam, sun) = (&self.cam, &self.sun);
         let mut game = Game::new(cam[0], cam[1], cam[2], cam[3] as f32, cam[4] as f32, (sun[0] as f32, sun[1] as f32), if self.viewer.is_some() { viewer::RINGS } else { rings::RINGS }, self.cache);
         (game.hour, game.month) = (self.hour, self.month);
-        game.weather = weather::Weather::new(self.month, self.hour, self.weather, self.temp);
+        game.weather = weather::Weather::new(game.eye, self.month, self.hour, self.weather, self.temp);
         game.map_file = self.map.clone();
         game.weather.held = self.haze;
         game.weather.hold();
@@ -260,8 +260,8 @@ fn starting(args: &[String], viewer: bool, world: Option<PathBuf>) -> Start {
         start.viewer = Some(viewer::Viewer::new(args));
     }
     if generated {
-        // (Clear weather, held: what is to be looked at is the land.)
-        start.weather = start.weather.or(Some(0.2));
+        // (Its weather is that of the place and the hour: mid-morning, unless the sun is placed by hand.)
+        start.hour = start.hour.or(if flag(args, "--sun") { None } else { Some(10.0) });
     }
     // The save: the game's own in a window, and none without one, unless a folder is named.
     let picture_asked = flag(args, "--screenshot");

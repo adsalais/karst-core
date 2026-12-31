@@ -127,7 +127,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> FallO
 
     let amount = globals.wx[0].y;
     // Snow instead of rain at the camera's height, by the temperature there (both, near freezing).
-    let snow_share = smoothstep(1.5, -0.5, globals.wx[1].x - LAPSE * cam_alt());
+    let snow_share = smoothstep(1.5, -0.5, globals.wx[10].x);
     let share = select(1.0 - snow_share, snow_share, snow);
     if (amount <= 0.0 || share <= 0.0) {
         return out;

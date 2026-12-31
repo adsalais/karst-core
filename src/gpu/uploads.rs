@@ -345,4 +345,31 @@ impl Renderer {
             wgpu::Extent3d { width: patch.size[0], height: patch.size[1], depth_or_array_layers: 1 },
         );
     }
+
+    /// Writes the map of the sky (`Weather::map`).
+    pub fn write_sky(&self, map: &[[f32; 4]]) {
+        let wide = crate::sky::weather::MAP as u32;
+        let cells: Vec<[u16; 4]> = map.iter().map(|cell| cell.map(half)).collect();
+        self.queue.write_texture(
+            self.maps.sky_over.as_image_copy(),
+            bytemuck::cast_slice(&cells),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(8 * wide), rows_per_image: Some(wide) },
+            wgpu::Extent3d { width: wide, height: wide, depth_or_array_layers: 3 },
+        );
+    }
+}
+
+/// A number from 0 to 65504 in 16 bits. (Under a sixteen-thousandth: 0.)
+fn half(v: f32) -> u16 {
+    let bits = v.max(0.0).to_bits();
+    if bits < 0x3880_0000 { 0 } else { ((bits - 0x3800_0000 + 0x1000) >> 13).min(0x7bff) as u16 }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn halves_are_what_they_were() {
+        assert_eq!([0.0, 1.0, 0.5, 2.0, 65504.0, 1e9].map(super::half), [0, 0x3c00, 0x3800, 0x4000, 0x7bff, 0x7bff]);
+        assert_eq!(super::half(1.0 + 1.0 / 1024.0), 0x3c01);
+    }
 }

@@ -40,6 +40,10 @@ pub const AGE_LEAST: f32 = 0.1;
 pub struct Now {
     pub month: f32,
     pub snowing: bool,
+    /// The latitude, how much of the year's seasons there is, and how often it rains in each month.
+    pub lat: f32,
+    pub seasons: f32,
+    pub rains: [f32; 12],
 }
 
 /// A stretch of a slider's track with a word under its middle, from where to where (0 to 1). One that is a place and no more has both the same.
@@ -54,6 +58,21 @@ fn up_to(ends: &[(f32, &'static str)]) -> Vec<Word> {
 fn steps(words: impl ExactSizeIterator<Item = &'static str>) -> Vec<Word> {
     let last = (words.len() - 1) as f32;
     words.enumerate().map(|(k, says)| (k as f32 / last, k as f32 / last, says)).collect()
+}
+
+/// The year by its rain: the months that have more than half as much as the wettest, and the others.
+fn rainy(rains: &[f32; 12]) -> Vec<Word> {
+    let most = rains.iter().copied().fold(0.0, f32::max);
+    let wet = |k: usize| most > 0.08 && rains[k] > 0.5 * most;
+    let mut words: Vec<Word> = Vec::new();
+    for k in 0..12 {
+        let (says, to) = (if wet(k) { "RAINS" } else { "DRY" }, (k + 1) as f32 / 12.0);
+        match words.last_mut() {
+            Some(last) if last.2 == says => last.1 = to,
+            _ => words.push((k as f32 / 12.0, to, says)),
+        }
+    }
+    words
 }
 
 impl Slider {
@@ -80,9 +99,11 @@ impl Slider {
         let degrees = |t: f32| (t - TEMP_LOW) / (TEMP_HIGH - TEMP_LOW);
         match self {
             Slider::Time => {
-                let (rise, long) = sky::day(now.month);
+                let (rise, long) = sky::day(now.month, now.lat);
                 up_to(&[(rise / 24.0, "NIGHT"), ((rise + long * 0.5) / 24.0, "MORNING"), ((rise + long) / 24.0, "AFTERNOON"), (1.0, "NIGHT")])
             }
+            // Without seasons of warmth the year has a rainy one and a dry one.
+            Slider::Date if now.seasons < 0.5 => rainy(&now.rains),
             // (The year begins and ends in winter: its last ten days are too short a stretch for the word.)
             Slider::Date => up_to(&[2.0, 5.0, 8.0, 11.0, 12.0].map(|month| if month < 12.0 { (month + 20.0 / 30.0) / 12.0 } else { 1.0 }).into_iter().zip(["WINTER", "SPRING", "SUMMER", "AUTUMN", ""]).collect::<Vec<_>>()),
             Slider::Weather => up_to(&[(weather::FAIR, "CLEAR"), (weather::CLOUDY, "FAIR"), (weather::GREY, "CLOUDY"), (weather::RAIN, "GREY"), (weather::STORM, if now.snowing { "SNOW" } else { "RAIN" }), (1.0, if now.snowing { "BLIZZARD" } else { "STORM" })]),
@@ -169,15 +190,24 @@ mod tests {
     use crate::ui::title::{LETTERS, MARKS_MOST, GLYPHS_MOST};
     use crate::sky::weather::Weather;
 
+    const NORTH: Now = Now { month: 0.0, snowing: false, lat: 48.0, seasons: 1.0, rains: [0.3; 12] };
     const ALL: [Slider; 9] = [Slider::Time, Slider::Date, Slider::Weather, Slider::Temp, Slider::Detail, Slider::Shadows, Slider::Snow, Slider::Seed, Slider::Age];
     const SIZES: [(u32, u32); 6] = [(640, 360), (1280, 720), (1920, 1080), (2560, 1440), (1000, 1000), (3440, 1440)];
 
     /// The words go along the track in order, from one end to the other, in the font's characters.
     #[test]
+    fn the_year_of_the_south_goes_by_its_rains() {
+        let words = |rains| Slider::Date.words(Now { month: 0.0, snowing: false, lat: 10.0, seasons: 0.0, rains }).into_iter().map(|word| word.2).collect::<Vec<_>>();
+        assert_eq!(words(std::array::from_fn(|k| if (4..9).contains(&k) { 0.4 } else { 0.03 })), ["DRY", "RAINS", "DRY"]);
+        assert_eq!(words([0.01; 12]), ["DRY"]);
+        assert_eq!(words([0.5; 12]), ["RAINS"]);
+    }
+
+    #[test]
     fn words_go_along_the_track() {
         for slider in ALL {
             for (month, snowing) in (0..48).map(|k| (k as f32 / 4.0, k % 2 == 0)) {
-                let words = slider.words(Now { month, snowing });
+                let words = slider.words(Now { month, snowing, ..NORTH });
                 assert_eq!((words[0].0, words.last().unwrap().1), (0.0, 1.0), "{slider:?}");
                 assert!(words.iter().all(|word| word.0 <= word.1) && words.windows(2).all(|pair| pair[0].1 <= pair[1].0), "{slider:?} in month {month}: {words:?}");
                 assert!(words.iter().flat_map(|word| word.2.chars()).all(|ch| ch == ' ' || glyph(ch) != glyph(' ')), "{slider:?}");
@@ -192,7 +222,7 @@ mod tests {
             for month in (0..12).map(|k| k as f32) {
                 let shown: Vec<_> = ALL.iter().enumerate().map(|(k, &slider)| (slider, k as f32 / 8.0)).collect();
                 let mut on = Sheet::new(size, 1.0);
-                draw(&mut on, size, &shown, Now { month, snowing: month < 3.0 });
+                draw(&mut on, size, &shown, Now { month, snowing: month < 3.0, ..NORTH });
                 assert!(on.marks.len() + 8 <= MARKS_MOST && on.glyphs.len() + 64 <= GLYPHS_MOST, "{} marks, {} glyphs", on.marks.len(), on.glyphs.len());
                 let written: Vec<[i32; 4]> = on.marks.iter().filter(|mark| mark.kind == LETTERS).map(|mark| mark.at).collect();
                 for (k, a) in written.iter().enumerate() {
@@ -213,18 +243,18 @@ mod tests {
     #[test]
     fn ticks_are_where_something_changes() {
         for month in (0..24).map(|k| k as f32 / 2.0) {
-            let words = Slider::Time.words(Now { month, snowing: false });
+            let words = Slider::Time.words(Now { month, snowing: false, ..NORTH });
             for hour in [words[0].1 * 24.0, words[2].1 * 24.0] {
-                let height = sky::light(month, hour).2;
+                let height = sky::light(month, hour, 48.0).2;
                 assert!(height.abs() < 1e-3, "month {month}, hour {hour}: the sun is {height} high");
             }
         }
-        let mut sky = Weather::new(5.5, Some(0.0), None, None);
+        let mut sky = Weather::new(glam::DVec3::ZERO, 5.5, Some(0.0), None, None);
         for snowing in [false, true] {
-            for (from, to, says) in Slider::Weather.words(Now { month: 0.0, snowing }) {
+            for (from, to, says) in Slider::Weather.words(Now { month: 0.0, snowing, ..NORTH }) {
                 for now in [from + 0.004, to - 0.004] {
                     sky.now = now;
-                    let said = weather::name(now, sky.precip(), snowing, 0.0);
+                    let said = weather::name(now, sky.precip(), snowing, 0.0, 0.0);
                     assert!(says == said || [("RAIN", "SHOWER"), ("SNOW", "FLURRY")].contains(&(says, said)), "{says} at {now}: the sky says {said}");
                 }
             }

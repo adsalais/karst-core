@@ -35,16 +35,18 @@ struct Globals {
     // has it (4). w of 0: how much of the moon's face is lit, of 1 and 2: how
     // strong tonight's meteor shower is and which, of 3: the moon's size.
     sky: array<vec4<f32>, 5>,
-    // The weather (weather.rs), eight rows:
+    // The weather where the camera is (weather.rs; over the land round it: `sky_over` in sky.wgsl), eleven rows. Heights are above the sea, or the lake.
     // 0: share of the sky under low cloud, rain or snow (0 to 1), fog, mist over low ground;
-    // 1: temperature at the lake (C), how wet the ground is, how far the lake is frozen, lightning's brightness now;
-    // 2: where the camera is in the pattern of the clouds' outlines (x, z, cm: see `CLOUD_LARGE` in weather.rs), their base above the lake and the layer's depth (cm);
+    // 1: temperature at the sea's level (C), how wet the ground is, how far the lake is frozen, lightning's brightness now;
+    // 2: the clouds' base and the layer's depth (cm); the lowest base and the highest top on the map (cm);
     // 3: their kind (0 layer, 0.5 heaps, 1 storm towers), their density, the high cirrus, the mean share of sunlight they let through;
     // 4: the lightning's foot from the camera (x, -, z; cm) with storminess in y, and its seed (-1: none) in w;
     // 5: how far rain is blown sideways per cm of fall (x, z), strength of sun rays in the haze, lightning held a few frames;
-    // 6: the weather's number (0 clear to 1 storm), its word, how much of a blizzard it is here;
-    // 7: where the camera is in the pattern of the clouds' billows (x, z) and of the cirrus (x, z).
-    wx: array<vec4<f32>, 8>,
+    // 6: the weather's number (0 clear to 1 storm), its word, how much of a blizzard it is here, how much higher up the snow is as deep for each cm to the north;
+    // 7, and xy of 8: where the camera is in the three layings of the clouds' outlines (`OUTLINES` in weather.rs); zw of 8: and in the map of the sky (cm);
+    // 9: where the camera is in the pattern of the clouds' billows (x, z) and of the cirrus (x, z);
+    // 10: the temperature at the eye, dust in the air, how high the valleys lie here (cm), the most rain anywhere on the map.
+    wx: array<vec4<f32>, 11>,
     // The snow lying (cm) at sixteen heights above the lake, BAND_CM apart.
     snow: array<vec4<f32>, 4>,
     // The exposure (meter.wgsl): x: not 0 if it follows the picture, y: not 0 if it does so at once. z: not 0 for the steps view.

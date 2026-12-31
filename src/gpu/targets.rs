@@ -18,6 +18,8 @@ pub(super) struct Maps {
     pub(super) ground: wgpu::Texture,
     /// A generated world's biomes (`Atlas::biomes`): one texel, for any other.
     pub(super) biomes: wgpu::Texture,
+    /// The sky round the camera (`Weather::map`).
+    pub(super) sky_over: wgpu::Texture,
     pub(super) detail: Detail,
 }
 
@@ -104,6 +106,7 @@ impl Targets {
                 wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&layers(&maps.biomes)) },
                 wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&water) },
                 wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(&flow) },
+                wgpu::BindGroupEntry { binding: 21, resource: wgpu::BindingResource::TextureView(&layers(&maps.sky_over)) },
             ].into_iter().chain(detail.grounds_given()).collect::<Vec<_>>(),
         }));
         let kept = [target("kept", KEPT, drawn_and_read), target("kept", KEPT, drawn_and_read)];

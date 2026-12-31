@@ -301,6 +301,7 @@ impl Renderer {
                 texture_binding_view_dimension: None,
             }),
             biomes: biome_map(&device, &queue),
+            sky_over: layered(&device, "sky", wgpu::TextureFormat::Rgba16Float, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, crate::sky::weather::MAP as u32, crate::sky::weather::MAP as u32, 3),
             detail,
         };
 

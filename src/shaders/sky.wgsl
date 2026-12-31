@@ -284,49 +284,97 @@ fn night_sky(d: vec3<f32>, day: f32, clear: f32) -> vec4<f32> {
 // drawn: clouds with depth to them, their shadows, haze, and the plain sky
 // behind. Heights are in cm above the lake.
 
-// (`CLOUD_TILE`: the billows repeat every 3.2 km: never seen, what lies where is set by `cloud_where`.)
-const CLOUD_FAR: f32 = 4.0e6;         // no cloud is drawn beyond 40 km
+// (`CLOUD_TILE`: the billows repeat every 3.2 km. Never seen: what lies where is set by the outlines, and these push the billows aside, `Column.aside`.)
+const CLOUD_FAR: f32 = 7.6e6;         // no cloud is drawn beyond 76 km: there the map of the sky ends
 const CLOUD_THICK: f32 = 1.0 / 8000.0;   // how fast full cloud dims what is behind it, per cm
 
-// Where the clouds are, seen from above: a number that is high in their
-// middles. Smooth and large (shapes of 1 to 12 km), drifting with the wind.
+// The map of the sky round the camera (weather.rs, `MAP`). First: the share of
+// the sky under cloud, their kind, their base above the sea and how thick
+// they are (km). Second: their density, rain, storm, dust.
+@group(1) @binding(21) var sky_over: texture_2d_array<f32>;
+
+fn sky_at(xz: vec2<f32>, layer: i32) -> vec4<f32> {
+    // (The map comes round again: beyond its rim the sky is that of the rim.)
+    let on = xz * min(1.0, 0.485 * MAP_WIDE / max(length(xz), 1.0));
+    return textureSampleLevel(sky_over, detail_sampler, (on + globals.wx[8].zw) / MAP_WIDE, layer, 0.0);
+}
+
+// The clouds over one place, from their base to their tops.
+struct Column {
+    inside: f32,    // how far inside a cloud's outline, seen from above; 0 or less: outside
+    base: f32,      // cm above the sea
+    top: f32,       // how high they stand over that here (cm)
+    heaped: f32,    // 0 a sheet, 1 heaps
+    tower: f32,     // 1 a thunderhead
+    dense: f32,
+    cover: f32,
+    aside: vec3<f32>,   // how far the billows are pushed aside there, in their tiles
+};
+
+// One of the three layings of the outlines (`OUTLINES` in weather.rs).
+fn outline(xz: vec2<f32>, wide: f32, turned: vec2<f32>, start: vec2<f32>, slice: f32) -> vec4<f32> {
+    let q = vec2<f32>(xz.x * turned.y - xz.y * turned.x, xz.x * turned.x + xz.y * turned.y) / wide + start;
+    return textureSampleLevel(cloud_tex, detail_sampler, vec3<f32>(q.x, slice, q.y), 0.0);
+}
+
 // `xz`: from the camera, as every place is in what follows.
-fn cloud_where(xz: vec2<f32>) -> f32 {
-    let q = xz + globals.wx[2].xy;
+fn cloud_column(xz: vec2<f32>) -> Column {
+    var c: Column;
+    let sky = sky_at(xz, 0);
+    c.cover = sky.x;
+    c.base = sky.z * 1.0e5;
+    c.top = sky.w * 1.0e5;
+    c.inside = -1.0;
+    if (sky.x <= 0.002) {
+        return c;
+    }
+    c.heaped = smoothstep(0.2, 0.5, sky.y);
+    c.tower = smoothstep(0.7, 1.0, sky.y);
+    let broad = outline(xz, OUTLINE_WIDE.x, OUTLINE_A, globals.wx[7].xy, 0.37);
+    let middle = outline(xz, OUTLINE_WIDE.y, OUTLINE_B, globals.wx[7].zw, 0.81);
+    let small = outline(xz, OUTLINE_WIDE.z, OUTLINE_C, globals.wx[8].xy, 0.13);
     // (Heaps are a field of separate clouds: more of the small shapes. A layer is one sheet: more of the large.)
-    let small = mix(0.34, 0.56, smoothstep(0.2, 0.5, globals.wx[3].x));
-    return (1.0 - small) * textureSampleLevel(cloud_tex, detail_sampler, vec3<f32>(q.x / CLOUD_LARGE, 0.37, q.y / CLOUD_LARGE), 0.0).a
-        + small * textureSampleLevel(cloud_tex, detail_sampler, vec3<f32>(q.y / CLOUD_SMALL, 0.81, q.x / CLOUD_SMALL), 0.0).a;
+    let much = mix(vec3<f32>(0.50, 0.35, 0.15), vec3<f32>(0.27, 0.35, 0.38), c.heaped);
+    let there = 0.5 + 1.2 * (dot(much, vec3<f32>(broad.a, middle.a, small.a)) - 0.5);
+    // The level that must be passed for there to be cloud: lower the more of the sky is covered.
+    // (By how the three readings are spread, measured: `clouds_cover_what_they_should` in weather.rs.)
+    c.inside = there - (0.712 - 0.443 * sky.x - 0.25 * pow(sky.x, 20.0)) + 0.10 * c.tower;
+    if (c.inside <= 0.0) {
+        return c;
+    }
+    c.dense = sky_at(xz, 1).x;
+    // (Gently: pushed by finer noise they were drawn out into threads.)
+    c.aside = vec3<f32>(broad.a, 0.0, 1.0 - broad.a) * 0.4;
+    // How tall this cloud is among its neighbours: a dome over its middle, some
+    // stunted and some far over the rest. (All filled the layer to its lid: from above the sky was a floor.)
+    let own = smoothstep(0.25, 0.85, 0.6 * middle.r + 0.4 * broad.r);
+    let dome = 1.0 - exp(-c.inside * 7.0);
+    let heap = (0.16 + 0.84 * dome) * (0.30 + 0.70 * own);
+    // (And a sheet has swells and troughs, wide ones and narrow.)
+    let sheet = 0.42 + 0.34 * own + 0.24 * small.r;
+    c.top *= mix(mix(sheet, heap, c.heaped), mix(0.22, 1.0, smoothstep(0.16, 0.34, c.inside)), c.tower);
+    // Its base hangs lower here and there: only that of fair-weather heaps is level.
+    c.base += (small.g - 0.5) * mix(26000.0, 5000.0, c.heaped);
+    return c;
 }
 
-// The level `cloud_where` must pass for there to be cloud: lower the more of the sky is covered.
-fn cloud_level() -> f32 {
-    return mix(0.74, 0.12, globals.wx[0].x);   // (0.74, not 0.78: outlines a little wider, to make up for the shreds `cloud_density` leaves out)
-}
-
-// How dense the cloud is at a point (world x, height above the lake, world
-// z), 0 = clear air. `fine`: with the small wisps at its edges (near
+// How dense the cloud is at a height above the sea, 0 = clear air, in the
+// column of its place. `p`: the place from the camera (x, z) and that height (y). `fine`: with the small wisps at its edges (near
 // clouds only: far ones are smaller than a step of the march). `coarse`:
 // which level of the noise the billows are read at, 0 the finest (see
 // `clouds`).
-fn cloud_density(p: vec3<f32>, fine: bool, coarse: f32) -> f32 {
-    let h = (p.y - globals.wx[2].z) / globals.wx[2].w;
-    if (h <= 0.0 || h >= 1.0) {
+fn cloud_density(p: vec3<f32>, c: Column, fine: bool, coarse: f32) -> f32 {
+    let h = (p.y - c.base) / c.top;
+    if (c.inside <= 0.0 || h <= 0.0 || h >= 1.0) {
         return 0.0;
     }
-    let inside = cloud_where(p.xz) - cloud_level();   // how far inside a cloud's outline, seen from above
+    // (A thunderhead spreads out again at its very top, the anvil: elsewhere its outline is that much narrower.)
+    let inside = c.inside - 0.10 * c.tower * (1.0 - smoothstep(0.74, 0.84, h));
     if (inside <= 0.0) {
         return 0.0;
     }
-    // Each kind of cloud has its shape from bottom to top. A layer is even.
-    // Heaps have flat bases and are tall only in their middles. Storm
-    // towers likewise, and spread out again at the very top (the anvil).
-    let kind = globals.wx[3].x;
-    let heaped = smoothstep(0.2, 0.5, kind);
-    let tower = smoothstep(0.7, 1.0, kind);
-    var top = mix(0.9, clamp(0.25 + inside * 3.4, 0.25, 1.0), heaped);
-    top = mix(top, 1.0, tower * smoothstep(0.80, 0.86, h) * smoothstep(0.08, 0.2, inside));
-    let shape = smoothstep(0.0, mix(0.12, 0.05, heaped), h) * (1.0 - smoothstep(top * mix(0.7, 0.25, heaped), top, h));
+    // Heaps have flat bases and round tops, a layer is even.
+    let shape = smoothstep(0.0, mix(0.12, 0.05, c.heaped), h) * (1.0 - smoothstep(mix(0.55, 0.30, c.heaped), 1.0, h));
     // How much cloud there may be here, 0 to 1; the billows decide what is
     // left of it. Where it is 1 all of the noise shows, cloud with thin
     // places; where it is small only the noise's peaks do, as separate
@@ -334,11 +382,11 @@ fn cloud_density(p: vec3<f32>, fine: bool, coarse: f32) -> f32 {
     // (No cloud at all where there is room for a shred only: at the rim of
     // an outline, and for outlines too small to hold a billow. Those came
     // out as lone smooth lumps.)
-    let room = max(smoothstep(0.0, mix(0.10, 0.26, heaped), inside) * shape * mix(1.0, 0.80, heaped) - 0.14 * heaped, 0.0) / (1.0 - 0.14 * heaped);
+    let room = max(smoothstep(0.0, mix(0.10, 0.22, c.heaped), inside) * shape * mix(1.0, 0.84, c.heaped) - 0.14 * c.heaped, 0.0) / (1.0 - 0.14 * c.heaped);
     if (room <= 0.0) {
         return 0.0;
     }
-    let q = vec3<f32>(p.x + globals.wx[7].x, p.y, p.z + globals.wx[7].y) / CLOUD_TILE;
+    let q = vec3<f32>(p.x + globals.wx[9].x, p.y, p.z + globals.wx[9].y) / CLOUD_TILE + c.aside;
     // (Two sizes of billow. The texture has 64 cells to its 3.2 km, 50 m
     // each: with the large size alone a small fair-weather cloud was four
     // or five cells across and showed them, as a smooth lump with corners.)
@@ -355,7 +403,7 @@ fn cloud_density(p: vec3<f32>, fine: bool, coarse: f32) -> f32 {
         // (Less of them as the billows are read coarser: they are finer still.)
         d = (d - wisp * 0.5 * (1.0 - 0.75 * smoothstep(0.0, 0.7, d)) * (1.0 - min(coarse, 1.0))) / (1.0 - 0.1);
     }
-    return clamp(d * mix(1.6, 2.1, heaped), 0.0, 1.0) * globals.wx[3].y;
+    return clamp(d * mix(1.6, 2.1, c.heaped), 0.0, 1.0) * c.dense;
 }
 
 // How much sun gets through the clouds to a point (world x and z, height
@@ -366,29 +414,55 @@ fn cloud_density(p: vec3<f32>, fine: bool, coarse: f32) -> f32 {
 // of the same layer, far more than one look at the cloud overhead (the
 // ground's shadow) or three toward the sun (the clouds' own shading)
 // cover. Left out, a storm at sunrise had orange streaks in its clouds
-// and orange patches on the slopes. The share of sunlight let in.
-fn low_sun_let_in() -> f32 {
-    return 1.0 - 0.94 * smoothstep(0.6, 0.95, globals.wx[0].x) * (1.0 - smoothstep(0.1, 0.45, globals.sun.y));
+// and orange patches on the slopes. The share of sunlight let in, under such a cover.
+fn low_sun_let_in(cover: f32) -> f32 {
+    return 1.0 - 0.94 * smoothstep(0.6, 0.95, cover) * (1.0 - smoothstep(0.1, 0.45, globals.sun.y));
 }
 
 fn cloud_shadow(xz: vec2<f32>, alt: f32) -> f32 {
-    if (globals.wx[0].x <= 0.001) {
+    let sky = sky_at(xz, 0) * vec4<f32>(1.0, 1.0, 1.0e5, 1.0e5);
+    if (sky.x <= 0.002) {
         return 1.0;
     }
     let s = globals.sun.xyz;
-    let up = globals.wx[2].z + 0.3 * globals.wx[2].w - alt;
-    if (up < -0.7 * globals.wx[2].w) {
+    let up = sky.z + 0.2 * sky.w - alt;
+    if (up < -0.8 * sky.w) {
         return 1.0;   // above the clouds
     }
-    let inside = cloud_where(xz + s.xz / max(s.y, 0.15) * max(up, 0.0)) - cloud_level();
-    let heaped = smoothstep(0.2, 0.5, globals.wx[3].x);
+    let c = cloud_column(xz + s.xz / max(s.y, 0.15) * max(up, 0.0));
+    if (c.inside <= 0.0) {
+        return low_sun_let_in(sky.x);
+    }
     // (Heaps let sun through between them and at their thin edges; a layer is thin everywhere but has no gaps.)
-    let thick = smoothstep(0.0, mix(0.10, 0.22, heaped), inside - mix(0.0, 0.05, heaped)) * globals.wx[2].w / 60000.0 * globals.wx[3].y;
-    return max(exp(-2.6 * thick), 0.02) * low_sun_let_in();
+    let inside = c.inside - 0.10 * c.tower;
+    let thick = smoothstep(0.0, mix(0.10, 0.20, c.heaped), inside - mix(0.0, 0.04, c.heaped)) * max(c.top - max(alt - c.base, 0.0), 0.0) / 45000.0 * c.dense;
+    return max(exp(-2.6 * thick), 0.02) * low_sun_let_in(sky.x);
 }
 
 // Where the last call of `clouds` found its cloud, on average (cm along the ray).
 var<private> cloud_dist: f32;
+
+// The part of a ray between two heights (from where, to where), and where it leaves it.
+fn between_heights(alt: f32, up: f32, low: f32, high: f32, t_max: f32) -> vec3<f32> {
+    if (abs(up) < 1e-4) {
+        return select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, t_max, 1.0e9), alt > low && alt < high);
+    }
+    let a = (low - alt) / up;
+    let b = (high - alt) / up;
+    return vec3<f32>(max(min(a, b), 0.0), min(max(a, b), t_max), max(a, b));
+}
+
+// The clouds as a rough sea mirrors them: their outlines alone, and soft. (`blur`: over how much of an outline's edge.)
+fn clouds_mirrored(at: vec2<f32>, alt: f32, rd: vec3<f32>, blur: f32) -> vec4<f32> {
+    let over = sky_at(at + rd.xz * 0.6 * CLOUD_FAR, 0);
+    let near = sky_at(at, 0);
+    let t = max(near.z * 1.0e5 + 0.25e5 - alt, 0.0) / max(rd.y, 0.02);
+    let c = cloud_column(at + rd.xz * min(t, CLOUD_FAR));
+    let edge = max(blur, 0.04);
+    let a = smoothstep(-edge, edge, c.inside) * (1.0 - smoothstep(0.5 * CLOUD_FAR, CLOUD_FAR, t)) + smoothstep(0.5 * CLOUD_FAR, CLOUD_FAR, t) * over.x;
+    let grey = plain_sky(vec3<f32>(0.0, 1.0, 0.0), false) * 0.75 + sun_color() * mix(0.16, 0.05, near.x);
+    return vec4<f32>(grey * a, 1.0 - a);
+}
 
 // The clouds along a ray from a point `alt` above the lake at world (x, z)
 // `at`, toward `rd`, as far as `t_max` (cm; the ground, if the ray ends on
@@ -400,25 +474,30 @@ var<private> cloud_dist: f32;
 // does not average that away).
 fn clouds(at: vec2<f32>, alt: f32, rd: vec3<f32>, t_max: f32, steps: i32, jitter: f32) -> vec4<f32> {
     cloud_dist = 0.0;
-    if (globals.wx[0].x <= 0.001) {
+    // The part of the ray between the lowest base and the highest top there is on the map.
+    let far = min(t_max, CLOUD_FAR);
+    var span = between_heights(alt, rd.y, globals.wx[2].z - 13000.0, globals.wx[2].w, far);
+    if (span.y <= span.x) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    // The part of the ray inside the layer.
-    let base = globals.wx[2].z;
-    let top = base + globals.wx[2].w;
-    var t0 = 0.0;
-    var t1 = min(t_max, CLOUD_FAR);
-    var leave = 1.0e9;   // where the ray comes out of the layer
-    if (abs(rd.y) > 1e-4) {
-        let a = (base - alt) / rd.y;
-        let b = (top - alt) / rd.y;
-        t0 = max(min(a, b), 0.0);
-        leave = max(a, b);
-        t1 = min(leave, t1);
-    } else if (alt <= base || alt >= top) {
+    // And of that the part between those of the clouds it comes by: with a
+    // thunderhead anywhere on the map, 9 km high, the steps through the thin
+    // clouds overhead were as long as those are thick.
+    var low = 1.0e9;
+    var high = 0.0;
+    var most = 0.0;
+    for (var k = 0; k < 7; k++) {
+        let s = f32(k) / 6.0;
+        let m = sky_at(at + rd.xz * mix(span.x, span.y, s * s), 0);
+        low = min(low, m.z * 1.0e5 - 13000.0);
+        high = max(high, (m.z + m.w) * 1.0e5);
+        most = max(most, m.x);
+    }
+    if (most <= 0.002) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    if (t1 <= t0) {
+    span = between_heights(alt, rd.y, low, high, far);
+    if (span.y <= span.x) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     let sun = globals.sun.xyz;
@@ -427,53 +506,66 @@ fn clouds(at: vec2<f32>, alt: f32, rd: vec3<f32>, t_max: f32, steps: i32, jitter
     // Toward the sun the edges of a cloud shine (light scattered forward).
     let toward = max(dot(rd, sun), 0.0);
     let shine = 0.62 + 1.5 * pow(toward, 6.0) + 6.0 * pow(toward, 48.0);
-    let sun_in = low_sun_let_in();
-    // Short steps first, longer ones further off: over a long, flat path
-    // (looking along the layer) the near cloud needs them most.
-    let len = t1 - t0;
-    let curve = 1.0 + clamp(len / 600000.0, 0.0, 1.2);
+    let level = max(length(rd.xz), 0.05);
     var through = 1.0;
     var light = vec3<f32>(0.0);
     var seen = 0.0;
-    var start = t0;
-    for (var i = 0; i < steps; i++) {
-        let to = t0 + len * pow(f32(i + 1) / f32(steps), curve);
-        let t = mix(start, to, jitter);
-        let dt = to - start;
-        start = to;
+    var start = span.x;
+    for (var i = 0; i < steps && start < span.y; i++) {
+        // Steps as long as what is seen there is wide, but no shorter than
+        // lets the ray come to its end with those that are left
+        // (some of it is leapt over), and never by leaps: those drew stripes along the outlines.
+        let round = start + 20000.0;
+        var dt = max(max(4000.0, 0.003 * round), round * min(pow((span.y + 20000.0) / round, 0.55 / f32(steps - i)) - 1.0, 0.07));
+        // (And longer the less shows through what is before them: that is where nearly all of them went.)
+        dt = min(dt * (1.0 + 2.5 * (1.0 - through)), span.y - start);
+        let t = start + jitter * dt;
         let p = vec3<f32>(at.x + rd.x * t, alt + rd.y * t, at.y + rd.z * t);
+        let c = cloud_column(p.xz);
+        if (c.inside <= 0.0) {
+            // (Clear air is leapt over: an outline is as far off as this at the least.)
+            start += max(1.3 * dt, -c.inside * 450000.0 / level);
+            continue;
+        }
+        // (And so is what lies over the tops, which are no steeper than this, and under the bases, which are nearly level.)
+        let over = max(0.8 * (p.y - c.base - c.top), min(c.base - p.y, 1.0e5) / max(rd.y, 0.2));
+        if (over >= 0.0) {
+            start += max(dt, over);
+            continue;
+        }
+        start += dt;
         // The billows are read no finer than the steps are long (a texel
         // of the noise is CLOUD_TILE / 64 across): see `cloud_noise.rs`.
-        let coarse = max(log2(dt * 64.0 / CLOUD_TILE), 0.0);
-        let d = cloud_density(p, t < 2.5e6 && coarse < 1.0, coarse);
+        let coarse = max(log2(dt * 64.0 / CLOUD_TILE) - 0.8, 0.0);
+        let d = cloud_density(p, c, coarse < 1.0, coarse);
         if (d <= 0.0) {
             continue;
         }
-        // How much cloud the sunlight has come through to get here: three
-        // looks toward the sun, each further than the last.
-        var shade = 0.0;
-        var reach = 5000.0;
-        var ps = p;
-        for (var k = 0; k < 3; k++) {
-            ps += sun * reach;
-            shade += cloud_density(ps, false, coarse) * reach;
-            reach *= 2.6;
-        }
-        shade *= CLOUD_THICK * 1.8;
+        // How much cloud the sunlight has come through to get here: two
+        // looks toward the sun, both over the same place, nearly. (A third,
+        // far on into the next cloud, made large dark blots in them.)
+        var shade = cloud_density(p + sun * 5000.0, c, false, coarse) * 5000.0;
+        shade += cloud_density(p + sun * 18000.0, c, false, coarse) * 13000.0;
+        shade *= CLOUD_THICK * 2.3;
         // (Light also arrives round about, scattered many times: it fades
         // more slowly than the direct beam, and keeps thick cloud from going black.)
         let lit = 0.72 * exp(-shade) + 0.28 * exp(-0.22 * shade);
-        let h = clamp((p.y - base) / (top - base), 0.0, 1.0);
-        // From the open sky above and around, less of it low inside the layer; a little from the ground.
-        let ambient = sky_up * (0.20 + 0.90 * h) * mix(1.0, 0.45, globals.wx[0].x * (1.0 - h)) + vec3<f32>(0.02, 0.022, 0.018) * dot(sun_c, vec3<f32>(0.3, 0.6, 0.1));
-        var c = sun_c * sun_in * lit * shine + ambient;
+        // From the open sky above and around, less of it low inside the cloud
+        // and in the folds between its billows; a little from the ground.
+        // (By how far under its own top it is. By how high in the layer, all tops
+        // had the same light, and the clouds were flat from above.)
+        let h = clamp((p.y - c.base) / c.top, 0.0, 1.0);
+        let under = exp(-(c.base + c.top - p.y) / mix(26000.0, 60000.0, c.tower));
+        let fold = mix(0.62, 1.0, smoothstep(0.05, 0.75, d / max(c.dense, 0.1)));
+        let ambient = sky_up * (0.20 + 0.42 * h + 0.55 * under) * fold * mix(1.0, 0.45, c.cover * (1.0 - h)) + vec3<f32>(0.02, 0.022, 0.018) * dot(sun_c, vec3<f32>(0.3, 0.6, 0.1));
+        var colour = sun_c * low_sun_let_in(c.cover) * lit * shine + ambient;
         if (globals.wx[1].w > 0.0) {
             // Lightning: the cloud round the stroke lights up from inside.
             let off = (p.xz - at - globals.wx[4].xz) / 90000.0;
-            c += vec3<f32>(3.2, 3.6, 5.5) * globals.wx[1].w / (1.0 + dot(off, off)) * (1.0 - 0.6 * h);
+            colour += vec3<f32>(3.2, 3.6, 5.5) * globals.wx[1].w / (1.0 + dot(off, off)) * (1.0 - 0.6 * h);
         }
         let a = 1.0 - exp(-d * dt * CLOUD_THICK);
-        light += through * a * c;
+        light += through * a * colour;
         seen += through * a * t;
         through *= 1.0 - a;
         if (through < 0.015) {
@@ -481,20 +573,47 @@ fn clouds(at: vec2<f32>, alt: f32, rd: vec3<f32>, t_max: f32, steps: i32, jitter
             break;
         }
     }
-    if (through > 0.0 && t_max > CLOUD_FAR && leave > CLOUD_FAR) {
+    if (through > 0.0 && t_max > CLOUD_FAR && span.z > CLOUD_FAR) {
         // The ray is still in the layer where the marching stops. What lies
         // beyond is taken as one even cloud, as much of it as the sky is
-        // covered: without it an overcast ended at a line above the
+        // covered there: without it an overcast ended at a line above the
         // horizon, with a strip of clear sky under it.
-        let beyond = min(leave, 4.0 * CLOUD_FAR) - CLOUD_FAR;
-        let a = pow(globals.wx[0].x, 1.5) * (1.0 - exp(-beyond / (0.35 * CLOUD_FAR)));
-        let c = sun_c * globals.wx[3].w * 0.3 * shine + sky_up * 0.65;
+        // (No call of `plain_sky` here: one more in this function, and the card had too few registers for the whole pass, which took a third longer.)
+        // (Only as high as the clouds are there, and in the colour of the air before them: it was a blue patch over the horizon.)
+        let last = sky_at(at + rd.xz * 1.4 * CLOUD_FAR, 0);
+        let there = last.x * smoothstep(last.z + 0.8 * last.w, last.z + 0.1 * last.w, (alt + rd.y * CLOUD_FAR) * 1.0e-5);
+        let beyond = min(span.z, 4.0 * CLOUD_FAR) - CLOUD_FAR;
+        let a = pow(there, 1.5) * (1.0 - exp(-beyond / (0.35 * CLOUD_FAR)));
+        let c = sun_c * (1.0 - 0.96 * smoothstep(0.3, 0.95, there)) * 0.3 * shine + mix(sky_up, vec3<f32>(dot(sky_up, vec3<f32>(0.33))), 0.45) * 1.35;
         light += through * a * c;
         seen += through * a * CLOUD_FAR;
         through *= 1.0 - a;
     }
     cloud_dist = seen / max(1.0 - through, 1e-4);
     return vec4<f32>(light, through);
+}
+
+// The rain and the snow that fall further off, as a grey veil from the clouds down: how much of what is `far` cm away shows through it.
+fn rain_between(rd: vec3<f32>, far: f32) -> f32 {
+    if (globals.wx[10].w <= 0.02) {
+        return 1.0;
+    }
+    let reach = min(far, 5.0e6);
+    var sum = 0.0;
+    var begun = 0.0;
+    for (var k = 0; k < 12; k++) {
+        let s = f32(k + 1) / 12.0;
+        let to = reach * s * s;
+        let t = 0.5 * (begun + to);
+        let y = cam_alt() + rd.y * t;
+        let falls = sky_at(rd.xz * t, 1).y;
+        if (falls > 0.0) {
+            let base = sky_at(rd.xz * t, 0).z * 1.0e5;
+            sum += falls * (to - begun) * smoothstep(base + 40000.0, base - 40000.0, y);
+        }
+        begun = to;
+    }
+    return exp(-sum * 2.2e-6);
 }
 
 // Where along its steps a ray through cloud takes its samples (0 to 1):
@@ -611,7 +730,7 @@ fn sky_seen(d: vec3<f32>) -> vec3<f32> {
         // Cirrus: ice cloud far above everything else, in long combed
         // streaks. Flat (at 6 km nothing passes in front of or through
         // it), thin, and the first sign of a change in the weather.
-        let q = (d.xz / (d.y + 0.06) * 600000.0 + globals.wx[7].zw) / CLOUD_LARGE;
+        let q = (d.xz / (d.y + 0.06) * 600000.0 + globals.wx[9].zw) / CIRRUS;
         let streak = textureSampleLevel(cloud_tex, detail_sampler, vec3<f32>(q.x * 0.35 + q.y * 0.1, 0.13, q.y), 0.0);
         let spot = textureSampleLevel(cloud_tex, detail_sampler, vec3<f32>(q.y * 0.21, 0.61, q.x * 0.21), 0.0).a;
         let a = smoothstep(0.50, 0.85, 0.55 * streak.a + 0.45 * streak.g + (spot - 0.5) * 0.9 + (globals.wx[3].z - 1.0) * 0.35) * smoothstep(0.02, 0.2, d.y);
