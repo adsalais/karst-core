@@ -102,22 +102,26 @@ fn through_layer(a0: f32, dy: f32, dist: f32, h: f32) -> f32 {
 // by thick fog only.
 const FOG_TOP: f32 = 30000.0;
 const MIST_TOP: f32 = 2500.0;
+const DUST_TOP: f32 = 90000.0;
 fn hazed(L: vec3<f32>, rd: vec3<f32>, dist_cm: f32) -> vec3<f32> {
     let fog = globals.wx[0].z;
     let mist = globals.wx[0].w;
-    if (fog + mist <= 0.001) {
+    if (fog + mist + globals.wx[10].y <= 0.001) {
         return L;
     }
-    let a0 = cam_alt();
+    // (Over the valleys here, not over the sea: in the mountains there was never any.)
+    let a0 = cam_alt() - globals.wx[10].z;
     let dist = min(dist_cm, 6.0e6);
-    let od = fog * fog * 5.0e-4 * through_layer(a0, rd.y, dist, FOG_TOP) + mist * 2.2e-4 * through_layer(a0, rd.y, dist, MIST_TOP);
+    // The dust that the wind lifts from a desert stands higher than fog.
+    let dusty = globals.wx[10].y * globals.wx[10].y * 5.0e-6 * through_layer(a0, rd.y, dist, DUST_TOP);
+    let od = dusty + fog * fog * 5.0e-4 * through_layer(a0, rd.y, dist, FOG_TOP) + mist * 2.2e-4 * through_layer(a0, rd.y, dist, MIST_TOP);
     // Lit by the whole sky, and by the sun as far as the clouds let it
     // through; brighter toward the sun.
     let toward = max(dot(rd, globals.sun.xyz), 0.0);
     // (Half way from the zenith's colour to grey: droplets scatter all colours alike, and blue sky alone made it violet at dawn.)
     let zenith = plain_sky(vec3<f32>(0.0, 1.0, 0.0), false) * 1.15;
     let c = mix(zenith, vec3<f32>(dot(zenith, vec3<f32>(0.25, 0.6, 0.15))), 0.5) + sun_color() * globals.wx[3].w * (0.10 + 0.35 * toward * toward);
-    return mix(c, L, exp(-od));
+    return mix(c * mix(vec3<f32>(1.0), vec3<f32>(1.02, 0.74, 0.46), dusty / max(od, 1e-6)), L, exp(-od));
 }
 
 

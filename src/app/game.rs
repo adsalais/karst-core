@@ -19,7 +19,7 @@ use crate::world::stream::Streamer;
 use crate::world::terrain;
 use crate::ui::title::{self, Button, Loading, Page, Title};
 use crate::sky::sea::Sea;
-use crate::sky::weather::{self, Weather};
+use crate::sky::weather::Weather;
 use crate::app::menu::Menu;
 use crate::app::opening;
 use crate::app::walk::Walker;
@@ -169,7 +169,7 @@ impl Game {
     pub fn new(x: f64, above: f64, z: f64, yaw: f32, pitch: f32, sun: (f32, f32), loaded: usize, cache: (usize, u64)) -> Game {
         let (x, z) = (x * 100.0, z * 100.0);
         let eye = DVec3::new(x, ground(x, z) + above * 100.0, z);
-        Game { making: None, forest: None, title: Title::new(), wished: None, coming: None, bare: true, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(5.5, None, None, None), sea: Sea::default(), waves: 0.0, water: Default::default(), map_file: None, map: None, cover: None, clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, walker: Walker::default(), voxels: false, steps: false, shadows: gpu::SHADOWS_AT_FIRST, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels())), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), wonder: None, spent: [0.0; 2], frames: 0, frame_ms: 0.0, drawn: Drawn::default(), falls: Default::default(), cut_trees: Default::default(), waiting: Vec::new() }
+        Game { making: None, forest: None, title: Title::new(), wished: None, coming: None, bare: true, fresh: Player { eye, yaw, pitch, walk: false, month: 5.5, hour: None }, kept: 0.0, forgot: eye, eye, yaw, pitch, sun, hour: None, month: 5.5, seconds: 0.0, weather: Weather::new(eye, 5.5, None, None, None), sea: Sea::default(), waves: 0.0, water: Default::default(), map_file: None, map: None, cover: None, clock: false, sliders: false, viewer: None, menu_scroll: 0, tree: (1, 1.0), walk: false, walker: Walker::default(), voxels: false, steps: false, shadows: gpu::SHADOWS_AT_FIRST, occlusion: true, taa: true, exposure: true, streamer: Streamer::new(loaded, cache.0, cache.1), ground: (!terrain::VIEWER.load(std::sync::atomic::Ordering::Relaxed)).then(|| ground::Map::new(ground::levels())), brush: 20.0, loading: true, most_waiting: 0, held_at: None, entered: false, veil: 1.0, readout: false, crosshair: false, lines: Vec::new(), wonder: None, spent: [0.0; 2], frames: 0, frame_ms: 0.0, drawn: Drawn::default(), falls: Default::default(), cut_trees: Default::default(), waiting: Vec::new() }
     }
 
     /// Takes the land's trees from what was baked of them, in the
@@ -304,7 +304,7 @@ impl Game {
     }
 
     fn set_player(&mut self, p: Player) {
-        (self.eye, self.yaw, self.pitch, self.month, self.hour) = (p.eye, p.yaw, p.pitch, p.month, p.hour);
+        (self.eye, self.yaw, self.pitch, self.month, self.hour) = (p.eye, p.yaw, p.pitch, p.month, p.hour.or(self.hour));
         self.set_walk(p.walk);
     }
 
@@ -819,14 +819,15 @@ impl Game {
         self.seconds += dt as f64;
         let (azimuth, elevation) = self.sun;
         let by_hand = (Vec3::new(elevation.cos() * azimuth.sin(), elevation.sin(), elevation.cos() * azimuth.cos()), false, elevation.sin());
-        let (sun, moon, sun_height) = self.hour.map_or(by_hand, |hour| sky::light(self.month, hour));
-        let winter = 0.5 - 0.5 * sky::summer(self.month);
+        let (sun, moon, sun_height) = self.hour.map_or(by_hand, |hour| sky::light(self.month, hour, self.weather.latitude()));
+        let winter = (0.5 - 0.5 * sky::summer(self.month)) * self.weather.strength();
         // (The sun is a little weaker in winter.)
         let light = [moon as u8 as f32, sun_height, 1.0 - 0.18 * winter, winter];
         let k = sky::at(self.month, self.hour.unwrap_or(sky::BY_HAND));
         let night = [k.axes[0].extend(k.lit), k.axes[1].extend(k.shower), k.axes[2].extend(k.which), k.moon.extend(k.moon_size), k.sun.extend(0.0)].map(|v| v.to_array());
         self.weather.update(dt, self.month, self.hour, sun_height, self.eye, self.yaw);
         let (wx, snow) = self.weather.uniforms(self.eye, terrain::WATER as f64);
+        r.write_sky(self.weather.map());
         self.sea.update(dt, self.weather.now, winter, self.weather.days());
         self.waves = r.waves_over(self.seconds) as f64;
         if let Some(atlas) = atlas::there() {
@@ -856,12 +857,12 @@ impl Game {
                 if let Some([from, to]) = self.map_button(size) {
                     on.button(from, to, false, "MAP");
                 }
-                sliders::draw(&mut on, size, &shown, sliders::Now { month: self.month.rem_euclid(12.0), snowing: self.weather.snowing_at(above_lake) });
+                sliders::draw(&mut on, size, &shown, sliders::Now { month: self.month.rem_euclid(12.0), snowing: self.weather.snowing_at(above_lake), lat: self.weather.latitude(), seasons: self.weather.strength(), rains: self.weather.rains() });
             }
             (on.marks, on.glyphs)
         };
         let here = self.here();
-        let screen = Screen { crosshair: playing && self.crosshair && !(self.sliders && self.map_file.is_some()), clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp - weather::lapse() * above_lake, word: wx[6][1] as u32 }), menu: self.viewer.filter(|_| playing).map(|line| (line, self.menu_scroll)), marks, loading, readout: self.readout.then_some(&self.lines[..]) };
+        let screen = Screen { crosshair: playing && self.crosshair && !(self.sliders && self.map_file.is_some()), clock: (playing && self.clock).then_some(Clock { hour: self.hour, month: self.month, temp_here: self.weather.temp_at(above_lake), word: wx[6][1] as u32 }), menu: self.viewer.filter(|_| playing).map(|line| (line, self.menu_scroll)), marks, loading, readout: self.readout.then_some(&self.lines[..]) };
         // (The map, in place of the world and of all that is written over it.)
         let screen = match (&mut self.cover, &mut self.map) {
             (Some(cover), _) => {

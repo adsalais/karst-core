@@ -399,6 +399,28 @@ struct Covers {
     bloom: vec4<f32>,
 }
 
+// The same as the year has them: in the north grass is fresh in spring, turns in autumn
+// and is dead in winter, heath and low leaves go red, and there are flowers in summer only. Further south less
+// and less of it, and in the tropics nothing: there the rains come and go, and the land stays as it is.
+fn in_season(whole: Covers, z: f32, up: f32) -> Covers {
+    var c = whole;
+    let much = seasons_at(z);
+    if (much <= 0.004) {
+        return c;
+    }
+    let season = season_of(z, up) * vec4<f32>(much, much, much, 1.0);
+    c.green *= mix(vec3<f32>(1.0), vec3<f32>(1.22, 1.28, 0.72), season.x);
+    c.green = mix(c.green, vec3<f32>(0.360, 0.255, 0.070), 0.62 * season.y);
+    c.low = mix(c.low, vec3<f32>(0.300, 0.110, 0.040), 0.58 * season.y);
+    c.dry = mix(c.dry, vec3<f32>(0.330, 0.200, 0.075), 0.45 * season.y);
+    c.green = mix(c.green, vec3<f32>(0.300, 0.255, 0.140), 0.78 * season.z);
+    c.low = mix(c.low, vec3<f32>(0.190, 0.145, 0.100), 0.60 * season.z);
+    c.dry = mix(c.dry, vec3<f32>(0.320, 0.265, 0.165), 0.55 * season.z);
+    c.a.w *= 1.0 + 0.3 * max(season.y, 0.7 * season.z);
+    c.bloom.a *= mix(1.0, season.w, much);
+    return c;
+}
+
 // Of the biomes round a place, the three cells each way counted as a quadratic B-spline does.
 fn covers_at(place: BiomePlace) -> Covers {
     let last = vec2<i32>(textureDimensions(biome_map).xy) - 1;
@@ -479,8 +501,9 @@ fn spread_noise(base: vec3<i32>, local: vec3<f32>, period: i32, seed: u32, pixel
 
 // `there`: what the maps tell (`ground_told`): bare rock, fallen stones (0.5: none, and below that a sandy coast: 0 its beach, from 0.25 on its dunes), how hollow (0.5: neither), and the shore up to a half, ice from there on.
 // (On ice: rubble for stones, and for hollows how much of a glacier's tongue it is, without its snow.)
+// `lies`: how much snow lies there (cm).
 // `under`: 0 dry land, 1 the bed of a lake or the sea, 2 of a river, 3 a bar that a river left, 4 the bed of a pool. `whole`: it is rock and nothing else (a stone, or what a hole laid bare).
-fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far: f32, told: vec4<f32>, rock_in: f32, under: i32, whole: bool) -> GroundLook {
+fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far: f32, told: vec4<f32>, rock_in: f32, under: i32, whole: bool, lies: f32) -> GroundLook {
     // (A pool in wet land has the soil of the land for its bed, black and soaked.)
     let pool = under == 4;
     let icy = smoothstep(0.35, 0.75, 2.0 * told.w - 1.0) * f32(!whole && under == 0);
@@ -596,7 +619,7 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
     let stone = mix(rock_tone, rock_other, 0.25) * stain;
     var material = select(select(GRASS, ROCK, rock > 0.5), SNOW, icy > 0.5);
     if (left > 0.004) {
-        let c = covers_at(place);
+        let c = in_season(covers_at(place), f32(base.z) + local.z, f32(base.y - i32(WATER)) + local.y);
         var earth = mix(c.earth, c.earth * rock_tone / max(dot(rock_tone, vec3<f32>(0.3333)), 0.02), c.of_rock) * stain;
         if (bed > 0) {
             // (Washed: grains of its rocks, not the red or black soil beside.)
@@ -758,8 +781,25 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
             material = SAND;
         }
     }
-    let lean = pile.lean / pile.all;
-    return GroundLook(max(pile.colour / pile.all, vec3<f32>(0.004)), normalize(n - (lean - n * dot(lean, n))), material, sun);
+    var lean = pile.lean / pile.all;
+    var colour = max(pile.colour / pile.all, vec3<f32>(0.004));
+    // The winter's snow: first a dusting in hollows and drifts, then all of
+    // it, and last what is steep. None where waves and rivers reach.
+    if (lies > 0.3 && under == 0) {
+        let need = 0.6 + 6.0 * clamp(0.5 + 0.8 * blot + 0.6 * spot + 0.5 * field - 0.45 * hollow, 0.0, 1.2) + 34.0 * (1.0 - n.y);
+        let dry = smoothstep(120.0, 320.0, f32(base.y - i32(WATER)) + local.y);
+        let snowed = smoothstep(need, 1.25 * need + 1.5, lies) * smoothstep(0.48, 0.72, n.y) * dry * (1.0 - icy);
+        if (snowed > 0.004) {
+            let g = lying_ground(G_SNOW, base, local, foot, 420, 3700);
+            let white = mix(vec3<f32>(0.78, 0.82, 0.89), vec3<f32>(0.89, 0.90, 0.915), clamp(0.5 + g.high + g.tone, 0.0, 1.0));
+            // (Deep snow has a surface of its own, thin snow that of what it lies on.)
+            colour = mix(colour, white, snowed);
+            lean = mix(lean, g.lean * 0.8, snowed * smoothstep(1.0, 9.0, lies));
+            sun = mix(sun, 1.0, snowed);
+            material = select(material, SNOW, snowed > 0.5);
+        }
+    }
+    return GroundLook(colour, normalize(n - (lean - n * dot(lean, n))), material, sun);
 }
 
 // The face of ice that has broken off: columns of three sizes that go up all of it. (Laid as broken rock, it was rock.)

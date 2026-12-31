@@ -11,6 +11,27 @@ fn grass_dry(m: f32) -> f32 {
     return select(1.0 - smoothstep(2.0, 4.3, m), smoothstep(8.0, 11.5, m), m > 6.0);
 }
 
+// (A generated world.) How much of the year's seasons a place has, by how far
+// north it is: `strength` in climate.rs. `z`: its place in the world (cm).
+fn seasons_at(z: f32) -> f32 {
+    let lat = mix(LATITUDES.x, LATITUDES.y, NORTH.x - z * NORTH.y);
+    // (The middle latitudes lie further south than on an even scale: world-store's climate.rs.)
+    return smoothstep(SEASONS.x, SEASONS.y, lat + 4.0 * exp(-pow((lat - 38.0) / 14.0, 2.0)));
+}
+
+// What the month does to the plants of the north, 0 to 1: x, how new they
+// are; y, how far they have turned; z, how dead they are; w, how much in
+// flower. `up`: how high above the sea (cm): in the mountains, and far north, summer is shorter.
+fn season_of(z: f32, up: f32) -> vec4<f32> {
+    let m = globals.clock.y;
+    let late = 0.5 * clamp(up / 150000.0, 0.0, 1.5) + 0.7 * smoothstep(0.72, 0.95, NORTH.x - z * NORTH.y);
+    let turned = smoothstep(8.2 - late, 9.6 - late, m) * (1.0 - smoothstep(10.4 - late, 11.6 - late, m));
+    let dead = select(1.0 - smoothstep(2.6 + late, 4.1 + late, m), smoothstep(10.0 - late, 11.5 - late, m), m > 6.0);
+    let fresh = smoothstep(2.8 + late, 4.0 + late, m) * (1.0 - smoothstep(4.6 + late, 5.9 + late, m));
+    let flowers = smoothstep(3.3 + late, 4.4 + late, m) * (1.0 - smoothstep(7.4, 8.6 - 0.5 * late, m));
+    return vec4<f32>(fresh, turned, dead, flowers);
+}
+
 // How new the leaves are: small, pale and yellow-green in April.
 fn leaf_fresh(m: f32) -> f32 {
     return 1.0 - smoothstep(3.2, 4.8, m);

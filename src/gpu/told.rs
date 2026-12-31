@@ -20,7 +20,7 @@ pub(super) struct Globals {
     pub(super) light: [f32; 4],
     pub(super) clock: [f32; 4],
     pub(super) sky: [[f32; 4]; 5],
-    pub(super) wx: [[f32; 4]; 8],
+    pub(super) wx: [[f32; 4]; crate::sky::weather::TOLD],
     pub(super) snow: [[f32; 4]; 4],
     pub(super) meter: [f32; 4],
     pub(super) rays: [i32; 4],
@@ -173,7 +173,7 @@ pub struct View {
     /// How high the eye is above the lake (cm).
     pub above_lake: f32,
     /// The weather, as globals.wgsl's `Globals` says (`Weather::uniforms`).
-    pub wx: [[f32; 4]; 8],
+    pub wx: [[f32; 4]; crate::sky::weather::TOLD],
     /// The snow lying (cm) at `weather::BANDS` heights above the lake.
     pub snow: [[f32; 4]; 4],
     /// The exposure follows how bright the picture is (meter.wgsl).

@@ -12,6 +12,7 @@
 //! so that its sun crosses the south where that one does. The shaders draw
 //! all of this (`night_sky` in shaders/sky.wgsl). From Karst.
 
+pub mod climate;
 pub mod sea;
 pub mod weather;
 
@@ -41,23 +42,28 @@ pub fn summer(month: f32) -> f32 {
     ((month - 5.5) / 12.0 * std::f32::consts::TAU).cos()
 }
 
-/// When the sun rises at that date, and how long it is up (hours). At
-/// midsummer it rises at 6 and sets at 18; at midwinter it is up from
-/// 7:30 to 16:30.
-pub fn day(month: f32) -> (f32, f32) {
+/// When the sun rises at that date and latitude, and how long it is up (hours). In
+/// the middle latitudes it rises at midsummer at 6 and sets at 18, and at midwinter it is up from
+/// 7:30 to 16:30. Further north the days of summer are longer and those of winter
+/// shorter still, and in the tropics all are as long.
+pub fn day(month: f32, lat: f32) -> (f32, f32) {
+    let (seasons, far) = (climate::strength(lat), climate::far_north(lat));
     let summer = summer(month);
-    (6.75 - 0.75 * summer, 10.5 + 1.5 * summer)
+    let long = 12.0 - 1.5 * seasons * (1.0 - summer) + far * if summer > 0.0 { 5.0 * summer } else { 3.0 * summer };
+    (12.0 - 0.5 * long, long)
 }
 
 /// The main light at that date and hour: the way to it, whether it is
 /// the moon, and the sine of the sun's height. By day it is the sun; once
 /// the sun has set the moon takes over.
-pub fn light(month: f32, hour: f32) -> (Vec3, bool, f32) {
+pub fn light(month: f32, hour: f32, lat: f32) -> (Vec3, bool, f32) {
     let dir = |az: f32, el: f32| Vec3::new(el.cos() * az.sin(), el.sin(), el.cos() * az.cos());
     let pi = std::f32::consts::PI;
-    // The sun's course follows the time of year (`day`): at midsummer it
-    // climbs to 60 degrees, at midwinter no higher than 24.
-    let (peak, (rise, len)) = (0.735 + 0.315 * summer(month), day(month));
+    // The sun's course follows the time of year (`day`): in the middle latitudes it
+    // climbs to 60 degrees at midsummer, and at midwinter no higher than 24. In the
+    // tropics to 66 all year, and in the far north to 14 at midwinter.
+    let seasons = climate::strength(lat);
+    let (peak, (rise, len)) = (1.15 - 0.415 * seasons + 0.315 * seasons * summer(month) - 0.17 * climate::far_north(lat), day(month, lat));
     let since = (hour - rise).rem_euclid(24.0);
     let sun_el = if since < len { peak * (since / len * pi).sin() } else { -1.05 * ((since - len) / (24.0 - len) * pi).sin() };
     let sun_az = 1.3 + (hour - 17.2) / 12.0 * pi;
@@ -140,13 +146,22 @@ mod tests {
 
     #[test]
     fn the_light_is_the_sun_by_day_and_the_moon_by_night() {
-        let (sun, moon, height) = light(5.5, 12.0);
+        let (sun, moon, height) = light(5.5, 12.0, 48.0);
         assert!(!moon && height > 0.7 && sun.y > 0.7);
         // (A full moon at midnight.)
-        let (to, moon, height) = light(14.77 / 30.0, 0.2);
+        let (to, moon, height) = light(14.77 / 30.0, 0.2, 48.0);
         assert!(moon && height < -0.5 && to.y > 0.3);
         // The sun's course and the sky's sun agree on the south.
-        assert!(light(5.5, NOON as f32).0.x.abs() < 0.05);
+        assert!(light(5.5, NOON as f32, 48.0).0.x.abs() < 0.05);
+    }
+
+    #[test]
+    fn days_are_as_long_all_year_in_the_tropics_only() {
+        let long = |month, lat| day(month, lat).1;
+        assert!((long(5.5, 10.0) - long(11.5, 10.0)).abs() < 0.01);
+        assert_eq!(day(5.5, 48.0), (6.0, 12.0));
+        assert_eq!(day(11.5, 48.0), (7.5, 9.0));
+        assert!(long(5.5, 68.0) > 16.0 && long(11.5, 68.0) < 6.5);
     }
 
     #[test]

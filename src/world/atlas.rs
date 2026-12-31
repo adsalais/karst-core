@@ -375,10 +375,10 @@ impl Frozen {
 }
 
 /// Some cells of one layer and level, whichever tiles they are in.
-pub(super) struct Cells {
+pub(crate) struct Cells {
     first: [i64; 2],
     wide: usize,
-    pub(super) values: Vec<i32>,
+    pub(crate) values: Vec<i32>,
 }
 
 impl Cells {
@@ -1113,7 +1113,7 @@ impl Atlas {
     }
 
     /// How high in the game a height of the store stands (cm).
-    fn stands(&self, steps: f32) -> f32 {
+    pub(crate) fn stands(&self, steps: f32) -> f32 {
         let up = steps * STEP;
         WATER + if self.true_heights() { up } else { tall(up) } * 100.0
     }
@@ -1162,7 +1162,7 @@ impl Atlas {
     }
 
     /// `size` cells from `first` on, and past the map's end open sea.
-    pub(super) fn cells(&self, layer: Layer, level: u32, first: [i64; 2], size: [usize; 2]) -> Cells {
+    pub(crate) fn cells(&self, layer: Layer, level: u32, first: [i64; 2], size: [usize; 2]) -> Cells {
         let began = Instant::now();
         let side = SIDE as i64;
         let past = match layer {

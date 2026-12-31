@@ -12,6 +12,7 @@
 //! others are there after 0.8 s.
 
 use crate::gpu::mesh::Vertex;
+use crate::sky::{climate, weather};
 use crate::ui::hud;
 use crate::world::rings::RINGS;
 use crate::world::rocks::{CLIMATES, LOOKS, skin};
@@ -73,6 +74,7 @@ pub fn numbers(lacks: wgpu::Features) -> String {
     let looks = atlas.map_or(vec![([0.0; 3], crate::world::terrain::GRASS)], |atlas| atlas.looks());
     // (Of the land that is worked out, 420 m high at the most, the air hides what is some km off; a generated world has mountains to be seen from 100 km.)
     let air: (f32, f32) = if atlas.is_some() { (4.0e6, 1.5e5) } else { (2.6e5, 1.2e4) };
+    let turned = |k: usize| { let (s, c) = weather::OUTLINES[k].1.sin_cos(); format!("vec2<f32>({s:?}, {c:?})") };
     let numbers = [
         ("RINGS: u32", format!("{RINGS}u")),
         ("MESH_WIDER: f32", format!("{:?}", (1 << crate::gpu::mesh::coarser_most()) as f32)),
@@ -91,9 +93,14 @@ pub fn numbers(lacks: wgpu::Features) -> String {
         ("COVER_N: i32", format!("{COVER_N}")),
         ("COVER_SHIFT: u32", format!("{COVER_SHIFT}u")),
         ("COVER_COL: i32", format!("{}", 1 << COVER_SHIFT)),
-        ("CLOUD_LARGE: f32", format!("{:?}", crate::sky::weather::CLOUD_LARGE)),
-        ("CLOUD_SMALL: f32", format!("{:?}", crate::sky::weather::CLOUD_SMALL)),
-        ("CLOUD_TILE: f32", format!("{:?}", crate::sky::weather::CLOUD_TILE)),
+        ("CLOUD_TILE: f32", format!("{:?}", weather::CLOUD_TILE)),
+        ("CIRRUS: f32", format!("{:?}", weather::CIRRUS)),
+        ("MAP_WIDE: f32", format!("{:?}", weather::MAP_CELL * weather::MAP as f64)),
+        ("OUTLINE_WIDE: vec3<f32>", format!("vec3<f32>({})", weather::OUTLINES.map(|(wide, _)| format!("{wide:?}")).join(", "))),
+        // (Sine and cosine of how far each is turned.)
+        ("OUTLINE_A: vec2<f32>", turned(0)),
+        ("OUTLINE_B: vec2<f32>", turned(1)),
+        ("OUTLINE_C: vec2<f32>", turned(2)),
         ("CLOCK_TURN: f32", format!("{CLOCK_TURN:?}")),
         ("WAVES_PACE: f32", format!("{:?}", crate::sky::sea::PACE)),
         ("CHUNK: f32", format!("{}.0", rings::CHUNK)),
@@ -108,8 +115,8 @@ pub fn numbers(lacks: wgpu::Features) -> String {
         ("BIAS_FAR: f32", format!("{:?}", 2.0 * crate::gpu::mesh::tolerance_far() + 0.05)),
         ("UNIT: f32", format!("{}.0", crate::world::octree::UNIT)),
         ("PLANE_REACH: f32", format!("{:?}", crate::world::octree::PLANE_REACH)),
-        ("LAPSE: f32", format!("{:?}", crate::sky::weather::lapse())),
-        ("BAND_CM: f32", format!("{:?}", crate::sky::weather::BAND_CM)),
+        ("LAPSE: f32", format!("{:?}", weather::lapse())),
+        ("BAND_CM: f32", format!("{:?}", weather::band_cm())),
         ("AXIS_STEPS: vec2<f32>", format!("vec2<f32>({:?}, {:?})", crate::trees::AXIS_STEPS.0, crate::trees::AXIS_STEPS.1)),
         ("AXIS_IN_PLACE: f32", "512.0".to_string()),
         ("FOLIAGE_CELL: f32", format!("{:?}", crate::trees::FOLIAGE_CELL)),
@@ -153,6 +160,10 @@ pub fn numbers(lacks: wgpu::Features) -> String {
         ("LOOK_COUNT: u32", format!("{}u", LOOKS.len())),
         ("ROCK_TONES: array<vec4<f32>, LOOK_COUNT>", fours("LOOK_COUNT", LOOKS.iter().map(|l| [l.tone[0], l.tone[1], l.tone[2], l.pattern as u32 as f32]))),
         ("ROCK_OTHERS: array<vec4<f32>, LOOK_COUNT>", fours("LOOK_COUNT", LOOKS.iter().map(|l| [l.other[0], l.other[1], l.other[2], 0.0]))),
+        // (The seasons by the latitude: climate.rs. How far north the middle of the map lies, and how far a cm goes, in shares of the map.)
+        ("NORTH: vec2<f32>", { let high = atlas.map_or(1.0, |atlas| atlas.extent()[1] * 1e5); format!("vec2<f32>(0.5, {:?})", (1.0 / high) as f32) }),
+        ("LATITUDES: vec2<f32>", { let (south, north) = world_store::climate::LATITUDES; format!("vec2<f32>({:?}, {:?})", south as f32, north as f32) }),
+        ("SEASONS: vec2<f32>", format!("vec2<f32>({:?}, {:?})", climate::SEASONS[0], climate::SEASONS[1])),
         ("CLIMATE_COUNT: u32", format!("{}u", CLIMATES.len())),
         ("ROCK_SKINS: array<vec4<f32>, CLIMATE_COUNT>", fours("CLIMATE_COUNT", CLIMATES.into_iter().map(skin))),
         // (The grounds of a generated world: grounds.wgsl.)
@@ -296,7 +307,7 @@ impl Pipelines {
         let world = given("world", &[Some(layout)]);
         let flat = |binding, view_dimension| wgpu::BindGroupLayoutEntry { ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension, multisampled: false }, ..read_texture(binding) };
         let sampler = wgpu::BindGroupLayoutEntry { ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), ..read_texture(4) };
-        let light_reads = group("light", &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), sampler, read_layers(5), read_layers(13), detail_texture(6), detail_texture(7), read_texture(8), read_texture(9), flat(10, wgpu::TextureViewDimension::D2), read_texture(11), flat(12, wgpu::TextureViewDimension::D2Array), whole_numbers(14), read_texture(15), read_texture(16), flat(17, wgpu::TextureViewDimension::D2Array), wgpu::BindGroupLayoutEntry { binding: 18, ..sampler }, flat(19, wgpu::TextureViewDimension::D2Array), read_texture(20)]);
+        let light_reads = group("light", &[read_texture(0), read_texture(1), detail_texture(2), detail_texture(3), sampler, read_layers(5), read_layers(13), detail_texture(6), detail_texture(7), read_texture(8), read_texture(9), flat(10, wgpu::TextureViewDimension::D2), read_texture(11), flat(12, wgpu::TextureViewDimension::D2Array), whole_numbers(14), read_texture(15), read_texture(16), flat(17, wgpu::TextureViewDimension::D2Array), wgpu::BindGroupLayoutEntry { binding: 18, ..sampler }, flat(19, wgpu::TextureViewDimension::D2Array), read_texture(20), flat(21, wgpu::TextureViewDimension::D2Array)]);
         let light_given = given("light", &[Some(layout), Some(&light_reads)]);
         let water_given = given("water", &[Some(layout), Some(&light_reads), Some(&group("water", &[read_texture(0), read_texture(1)]))]);
         let meter_given = given("meter", &[Some(layout), Some(&group("meter", &[read_texture(0), read_texture(1)]))]);

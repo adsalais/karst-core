@@ -8,6 +8,8 @@
 const MUD_COLOUR: vec3<f32> = vec3<f32>(0.078, 0.100, 0.055);
 // Where the surface mirrors less than this, no ray is sent for the land in it: only the sky's is worked out.
 const FAINT: f32 = 0.035;
+// How much the water must mirror for a ray through the octrees: from the first on it fades in.
+const PLAIN: vec2<f32> = vec2<f32>(0.08, 0.14);
 
 @group(2) @binding(0) var behind: texture_2d<f32>;   // the picture without the surface
 
@@ -66,6 +68,29 @@ fn ring_at(far: f32) -> u32 {
     return ring;
 }
 
+// From where on a ray from the water may meet land (cm along it), by the highest there is round each place; -1: it goes to the sky.
+// (On the open sea nearly all do, and to find that out through the octrees took three quarters of all that mirroring cost.)
+fn land_from(at: vec3<f32>, dir: vec3<f32>) -> f32 {
+    if (!GENERATED) {
+        return 0.0;
+    }
+    let up = cam_alt() + at.y;
+    let level = max(length(dir.xz), 1e-3);
+    // Eight looks a cell of the map apart, then five as far apart as the wider of its two heights is told.
+    for (var k = 0; k < 13; k++) {
+        let wide = k >= 8;
+        let apart = select(262144.0, 5.0 * 262144.0, wide) / level;
+        let begins = select(f32(k) * apart, 8.0 * 262144.0 / level + f32(k - 8) * apart, wide);
+        let high = sky_at(at.xz + dir.xz * (begins + 0.5 * apart), 2);
+        let top = select(high.x, high.y, wide) * 1.0e5;
+        // (None over open water: the hollows of the waves are under the sea's level.)
+        if (top > 0.0 && up + dir.y * begins < top) {
+            return begins;
+        }
+    }
+    return -1.0;
+}
+
 // What a ray from the water meets, as far as the picture tells: x: how far on (cm), y: 1 it is what the pixel `zw` shows, 0 the sky, -1 unknown, from `x` on.
 // (Rays through the octrees for all that water mirrors took up to 7 ms a frame. Most of it stands in the picture already.)
 fn seen_mirrored(at: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
@@ -116,6 +141,13 @@ fn seen_mirrored(at: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
             return vec4<f32>(before * c0.w / ((1.0 - before) * c1.w), -1.0, 0.0, 0.0);
         }
         before = u;
+    }
+    if (ends < 1.0 && way.y > 0.0 && room.y <= room.x) {
+        // It leaves by the top of the picture: where that shows the sky there is no land over it.
+        let px = vec2<i32>(((a + way * ends) * vec2<f32>(0.5, -0.5) + 0.5) * res);
+        if (textureLoad(place, px, 0).w == 0.0 && textureLoad(water_map, px, 0).x == 0.0) {
+            return vec4<f32>(1.0e9, 0.0, 0.0, 0.0);
+        }
     }
     if (ends < 1.0) {
         return vec4<f32>(before * c0.w / ((1.0 - before) * c1.w), -1.0, 0.0, 0.0);
@@ -328,9 +360,14 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     var told_by = vec4<f32>(0.0);
     // (White and rough water mirrors nothing that one could make out.)
     if (mirrors * (1.0 - 0.8 * max(flow.z, 0.0)) > FAINT + 0.08 * rough) {
-        told_by = seen_mirrored(at, dir);
-        if (told_by.y < 0.0) {
+        let land = land_from(at, dir);
+        if (land >= 0.0) {
+            told_by = seen_mirrored(at, dir);
+        }
+        // (Not where the mirror is so faint that the sky does as well.)
+        if (told_by.y < 0.0 && mirrors > PLAIN.x) {
             // (Through wider cells than the ground has here: a ripple bends it more than they are off.)
+            told_by.x = max(told_by.x, land);
             let from_ = at + dir * told_by.x + vec3<f32>(0.0, 4.0 * cell, 0.0);
             ray = trace(from_, dir, min(ring_at(length(from_)) + 2u, RINGS - 1u), 0.5 * REACH, 0.0, false, 0u, 0.0, 0.0);
             ray.t = select(ray.t, ray.t + told_by.x, ray.t >= 0.0);
@@ -342,10 +379,21 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         image = unshown(textureLoad(behind, vec2<i32>(told_by.zw), 0).rgb) / exposure();
     } else if (ray.t >= 0.0) {
         image = mirrored_land(at + dir * ray.t, ray, dir, ray.t);
+        if (mirrors < PLAIN.y) {
+            image = mix(plain_sky(dir, false), image, smoothstep(PLAIN.x, PLAIN.y, mirrors));
+        }
     } else {
         image = plain_sky(dir, false);
         // (Each pixel its own steps, as in the sky, left combs on water that lies still.)
-        let cl = clouds(at.xz, cam_alt() + at.y, dir, 1.0e9, 14, 0.5);
+        // (And a rough or a far water shows no more than that there are clouds.)
+        let near = 1.0 - smoothstep(60000.0, 160000.0, t);
+        var cl = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        if (near < 1.0 || sea) {
+            cl = clouds_mirrored(at.xz, cam_alt() + at.y, dir, select(0.08, 0.16, sea));
+        }
+        if (near > 0.0 && !sea) {
+            cl = mix(cl, clouds(at.xz, cam_alt() + at.y, dir, 1.0e9, 16, 0.5), near);
+        }
         image = image * cl.a + cl.rgb;
         glint = sunny * cl.a;
     }
@@ -373,6 +421,24 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             c = mix(c, lit_by(vec3<f32>(0.90, 0.91, 0.90), (0.35 + 0.65 * max(dot(n, globals.sun.xyz), 0.0)) * smoothstep(-0.02, 0.05, globals.sun.y) * sunny, sky_on(up, up)), flow.z * shore);
         } else {
             c = mix(c, foam_lit(base, here, at, n, ring, cell, sunny, flow.w > 0.0), flow.z * max(shore, 0.6 * flow.w));
+        }
+    }
+    // A lake freezes over where the winter's snow lies, from its shores in. (The sea and what runs stay open.)
+    if (flow.w == 0.0 || sea || still) {
+        let up = cam_alt() + at.y;
+        let cold = snow_at(at);
+        if (cold > 0.5 && up > 250.0) {
+            let pixel = t * globals.up.w;
+            let patchy = spread_noise(base, here, 23000, 91u, pixel) + 0.5 * spread_noise(base, here, 5100, 92u, pixel);
+            let ice = smoothstep(0.0, 0.10, smoothstep(1.0, 16.0, cold) * 1.6 - 0.45 + 0.6 * patchy - 0.4 * smoothstep(0.0, 1200.0, path));
+            if (ice > 0.0) {
+                let foot = foot_of(rd, t, vec3<f32>(0.0, 1.0, 0.0));
+                let drifts = lying_ground(G_SNOW, base, here, foot, 530, 4700);
+                let snowed = smoothstep(-0.12, 0.10, patchy + 0.8 * drifts.high + 0.02 * cold - 0.15);
+                let colour = mix(vec3<f32>(0.33, 0.43, 0.50) * (1.0 + 0.5 * drifts.tone), vec3<f32>(0.84, 0.87, 0.91), snowed);
+                let level = normalize(vec3<f32>(0.0, 1.0, 0.0) - 0.5 * drifts.lean * vec3<f32>(1.0, 0.0, 1.0));
+                c = mix(c, lit_by(colour, max(dot(level, globals.sun.xyz), 0.0) * sunny, sky_on(level, level)), ice);
+            }
         }
     }
     return vec4<f32>(struck(shown(exposure() * under_clouds(fogged(c, rd, t), rd, t, fc.xy)), rd, t), 1.0);

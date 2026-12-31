@@ -44,6 +44,9 @@ measured, is in the commit messages. Keep it short.
   same cells, and no river ends where cells get too wide for it: it thins out by `share`.
   `river_seen.wgsl`: the patterns lie in the time the water takes to a place, less the clock, so foam goes as fast as the water.
   Far off a river is drawn a little higher and nearer than it is, and ends at its own shore, or rings of wide cells hide it in dashes.
+  Before any ray, `land_from` asks the map of the highest land round the camera (`Climate::peaks`, third layer of the map of the sky) whether there is land to be met
+  that way at all, and a look that leaves the picture upwards through the sky meets none. Where the water mirrors less than `PLAIN` the sky does. Together: 3 ms for 10 on
+  the sea, with the same picture. Rough and far water shows clouds by their outlines alone (`clouds_mirrored`).
   What water mirrors is looked for in the picture first (`seen_mirrored`), and a ray goes through the octrees only from where that does not know, in wider
   cells: rays for all of it took 2 to 7 ms. No random start for each pixel there, or there are dots.
   Within 45 m white water has a shape (`vs_uneven`): the pieces come from the same buffer as instances, the graphics card lays a grid of
@@ -143,6 +146,15 @@ measured, is in the commit messages. Keep it short.
 - `src/gpu/`: the graphics card: meshes, textures, what is hidden, the passes.
 - `src/shaders/`: the passes themselves.
 - `src/sky/`: the sun, the moon, the stars and the weather.
+  `climate.rs` tells what weather each place of a generated world is made for, from its latitude, biomes and mountains (wet to windward, dry behind), evened out over
+  kilometres. Seasons go by the latitude alone (`strength`): in the north warmth, snow, length of the day, plants; none of it in the south, where only the rains come and go.
+  The shaders have the same by the place, not the camera (`seasons_at`, `season_of` in `seasons.wgsl`, `in_season` and the snow in `grounds.wgsl`, ice on lakes in `water.wgsl`).
+  `weather.rs` works out one number for any place and time (`sky_over`: fronts, afternoon storms, blizzards, dust), and each frame some rows of a map of 64 cells of 2.6 km each way
+  round the camera, that the shaders read (`sky_at`). So a storm stands where it is, seen from afar too. Tests hold how often it rains in each climate, and that nothing changes at a line.
+- Clouds (`sky.wgsl`): their outlines are three readings of one noise, turned and of sizes that share no measure (`OUTLINES`), or rows of the same cloud showed from above. Each cloud has a
+  top of its own (`cloud_column`), and light by how far under that top a place is: by its height in the layer, all were flat from above. When the readings change,
+  `clouds_cover_what_they_should` says how to set the level.
+  One more call of `plain_sky` in `clouds` made the whole light pass a third slower on an integrated AMD chip, as it ran out of registers: time each change there.
 - `src/store/`: what is kept on the disk.
 - `src/ui/`: what is written over the picture.
 - `src/app/`: the game, the viewer, the window, and pictures without one.
@@ -327,7 +339,7 @@ pictures with `import -window root FILE.png`:
 Comparing two builds:
 
 - Two runs of one build differ by thousands of pixels. Count that first.
-- Hold the weather (`--weather 0.2`) and the hour, or the light changes.
+- Hold the weather (`--weather 0.2`) and the hour (`--hour 12`), or the light changes: a generated world begins with the weather of the place. `--month` shows the seasons, `--cam` far north or south.
 - Flicker: the last frames of one run (`--frames N --kept 4`), standing, and
   with `--creep`. Clipping: the same thing from either side of a hand-over.
 - Time in the order A B B A, both built the same way, each started once
@@ -349,6 +361,8 @@ Rays:
 - a queue of rays for the sun; leaving a ring early, or starting coarser;
 - several rays or a wide beam for soft shadows, in place of the near miss;
 - foliage read inside the ray's loop.
+- wider cells or a shorter reach for what water mirrors: the time went on the long way to the sky;
+- clouds: halving the way in to where a ray enters one, a look at two of the three outlines first, a third look towards the sun.
 
 Meshes and drawing:
 - simplifying the surface further: most triangles are leaf cards;
