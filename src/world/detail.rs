@@ -131,6 +131,9 @@ way! {
     heaps,
     /// Dunes as high as houses and hills: 1 all over, less in fields here and there.
     dunes,
+    // What only the place tells:
+    /// How near a river with water runs: its valley has no dunes.
+    river,
 }
 
 impl Way {
@@ -648,7 +651,7 @@ impl Near {
                 // Low dunes across the wind, of any length, each leaning the way it blows.
                 // (Not waves an even way apart: from above they were a raked garden.)
                 // (Beside true dunes they were rows of pits.)
-                let much = way.waves * (1.0 - 0.7 * way.dunes) * (1.0 - ramp((lies - 0.3) / 0.25)) * ramp(0.4 + 1.8 * smooth(seed ^ 0x321, place, 260.0));
+                let much = way.waves * (1.0 - 0.7 * way.dunes) * (1.0 - ramp((way.dunes - 0.5) / 0.4)) * (1.0 - ramp((lies - 0.3) / 0.25)) * ramp(0.4 + 1.8 * smooth(seed ^ 0x321, place, 260.0));
                 for (k, wide) in WAVES.into_iter().enumerate() {
                     let much = much * shown(0.4 * wide);
                     if much > 0.0 {
@@ -724,7 +727,7 @@ impl Near {
             }
         }
         if way.dunes > 0.0 {
-            let much = ramp((1.5 * way.dunes - 0.88 + smooth(seed ^ 0xD50, place, 3_600.0)) / 0.4) * ramp(way.dunes * 4.0) * (1.0 - ramp((lies - 0.36) / 0.34));
+            let much = ramp((1.5 * way.dunes - 0.88 + smooth(seed ^ 0xD50, place, 3_600.0)) / 0.4) * ramp(way.dunes * 4.0) * (1.0 - ramp((lies - 0.36) / 0.34)) * (1.0 - way.river);
             if much > 0.0 {
                 let turn = luck(seed ^ 0x31D, 0, 0)[0];
                 let blown = |turn: f32| {

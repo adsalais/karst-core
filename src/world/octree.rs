@@ -61,6 +61,47 @@ pub struct Cell {
     pub axis: u8,
 }
 
+impl Cell {
+    /// How the distance grows along each axis (cells a cell), and what it is in the middle.
+    /// (A corner a cell or more away only says that much: on steep ground some are, in one cell and not in the next, and all lee sides of dunes were mottled where the
+    /// sun grazes them. So those are put where the others say they are. Left out instead, one edge told alone of a sharp crest, and teeth stood along it.)
+    pub fn slope(&self) -> (Vec3, f32) {
+        let place = |c: usize| Vec3::new((c & 1) as f32 - 0.5, (c >> 1 & 1) as f32 - 0.5, (c >> 2) as f32 - 0.5);
+        let (mut slope, mut middle) = (Vec3::ZERO, 0.0);
+        let mut cut = 0u32;
+        for (c, d) in self.corners.iter().enumerate() {
+            (slope, middle) = (slope + d * place(c) * 0.5, middle + d / 8.0);
+            cut |= ((d.abs() > 0.997) as u32) << c;
+        }
+        let plain = (slope, middle);
+        let mut found = plain;
+        if cut != 0 {
+            let mut corners = self.corners;
+            for _ in 0..4 {
+                let (was, mut moved) = (found, false);
+                for c in (0..8usize).filter(|c| cut >> c & 1 == 1) {
+                    let told = self.corners[c].signum();
+                    let by = told * (told * (was.1 + was.0.dot(place(c)))).clamp(1.0, 1.8) - corners[c];
+                    if by.abs() > 0.004 {
+                        corners[c] += by;
+                        (found, moved) = ((found.0 + by * place(c) * 0.5, found.1 + by / 8.0), true);
+                    }
+                }
+                if !moved {
+                    break;
+                }
+            }
+            // (Where the surface is bent within the cell, as a crest, no plane tells it: there it stays as it was.)
+            if found != plain {
+                let off = (0..8usize).filter(|c| cut >> c & 1 == 0).map(|c| (self.corners[c] - found.1 - found.0.dot(place(c))).abs()).fold(0.0, f32::max);
+                let trust = ((0.14 - off) / 0.10).clamp(0.0, 1.0);
+                found = (plain.0.lerp(found.0, trust), plain.1 + (found.1 - plain.1) * trust);
+            }
+        }
+        found
+    }
+}
+
 #[derive(Clone)]
 pub struct Tree(pub Vec<u32>);
 
@@ -355,11 +396,7 @@ impl Tree {
         let mut out = self.0[..first].to_vec();
         out.extend(self.0[first..].chunks_exact(3).map(|words| {
             let cell = unpack(words);
-            let (mut slope, mut middle) = (Vec3::ZERO, 0.0);
-            for (c, d) in cell.corners.into_iter().enumerate() {
-                middle += d / 8.0;
-                slope += d * Vec3::new((c & 1) as f32 - 0.5, (c >> 1 & 1) as f32 - 0.5, (c >> 2) as f32 - 0.5) * 0.5;
-            }
+            let (slope, middle) = cell.slope();
             // (A cell with no slope: a sheet thinner than itself. Level, where its corners are on average.)
             let (n, middle) = if slope.length() < 1e-3 { (Vec3::Y, middle) } else { (slope.normalize(), middle / slope.length()) };
             let mut o = n.truncate() / (n.x.abs() + n.y.abs() + n.z.abs());

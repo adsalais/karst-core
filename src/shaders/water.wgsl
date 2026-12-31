@@ -399,12 +399,13 @@ fn vs_spray(@builtin(vertex_index) i: u32, @builtin(instance_index) which: u32, 
     let b = f32((lots >> 10u) & 1023u) / 1023.0 - 0.5;
     let c = f32((lots >> 20u) & 1023u) / 1023.0;
     // (As high as the water throws it: a quarter of what it fell, and less of a trickle.)
-    let throws = fall.x * (0.12 + 0.22 * c) * clamp(0.4 + 0.25 * sqrt(fall.z), 0.4, 1.0);
-    let radius = (0.45 * throws + 0.35 * fall.y + 40.0) * (0.45 + 1.1 * age);
+    // (But never far up: from a high wall it hung in the air, over the place where the water comes down.)
+    let throws = min(fall.x * (0.12 + 0.22 * c), 1300.0 + 2600.0 * c * c) * clamp(0.4 + 0.25 * sqrt(fall.z), 0.4, 1.0);
+    let radius = (0.6 * throws + 0.5 * fall.y + 60.0) * (0.45 + 1.1 * age);
     let up = throws * (1.0 - (1.0 - age) * (1.0 - age));
-    let rel = foot + globals.dived.yzw + vec3<f32>(2.0 * a * fall.y + a * throws * age, up + 0.2 * radius, 2.0 * b * fall.y + b * throws * age);
+    let rel = foot + globals.dived.yzw + vec3<f32>(2.0 * a * fall.y + 1.7 * a * throws * age, up - 0.15 * radius, 2.0 * b * fall.y + 1.7 * b * throws * age);
     let at = rel + (normalize(globals.right.xyz) * corner.x + normalize(globals.up.xyz) * corner.y) * radius;
-    let thick = clamp(0.10 + 0.05 * sqrt(fall.x * 0.01) + 0.04 * sqrt(fall.z), 0.0, 0.7) * smoothstep(0.0, 0.15, age) * (1.0 - age) * (1.0 - age * 0.3);
+    let thick = clamp(0.13 + 0.05 * sqrt(fall.x * 0.01) + 0.04 * sqrt(fall.z), 0.0, 0.7) * smoothstep(0.0, 0.15, age) * (1.0 - age) * (1.0 - age * 0.3);
     return Puff(globals.view_proj * vec4<f32>(at, 1.0), corner, at, vec3<f32>(thick, radius, f32(lots & 255u)));
 }
 

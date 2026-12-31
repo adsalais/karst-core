@@ -51,6 +51,7 @@ measured, is in the commit messages. Keep it short.
   (`met`, which looks into the octrees), so it follows what was built or dug. `waves` gives height and slopes in one: worked out from three heights the pass took 4.5 ms in a torrent, now 1.5. Calm water stays flat (`LIVELY`), or it
   would come up through the lake it runs into. WGSL: no entry point may call another, and `from` is a reserved word; the driver only says "parsing error".
   Water flows for the eye only: digging does not turn a river. `--dry` leaves the rivers out. Worlds before format 5 have none.
+  Behind falls and all steep water the rock lies back, more in wide cells (`behind` in `shape`): it came through the water, and the fall seemed to vanish into it.
   Where a river nears the sea or a lake it becomes it (`sea`): bed, colour and waves go over into those of the lake, and marsh
   lies along its sides. A wide river is ended by the ground, a small one by its own shore (`told_by_ground`).
   `bend` puts gravel bars inside the bends and steep banks outside, `braid` parts the water into threads (`threads`).
@@ -74,6 +75,9 @@ measured, is in the commit messages. Keep it short.
   that was one plane down to a crease had the same light all over, and looked like a painted ribbon. Crests wind because the noise that shifts them changes fast across the wind and
   slowly along it. Whatever stops the small dunes on a large one must do so over many metres: within a few it left a cliff, which the shaders draw as rock. `bared`: no rock nor
   scree shows in a sand sea.
+  None stand in the valley of a river with water (`Way::river`, from `Rivers::valley`): it cut steep white walls through them.
+- The octree keeps distances of up to one cell, so on steep ground some corners are cut off at 1. `Cell::slope` puts them where the others say they are. With them as they are, all steep
+  ground had uneven normals: a grain on the lee sides of dunes under a low sun, which looked like a fault of the texture or of the shadows.
 - In deserts, sandstone walls stand in round columns (`flutes`), and most rock is red or orange.
 - White water that falls takes in light from its spray even in the shadow of its wall (`foam_lit`), or sheer parts were flat grey ribbons.
   What only a biome has is its `habit`, one number for each shape, blended across borders like the rock: pools, creeks, old river

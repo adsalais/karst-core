@@ -623,9 +623,12 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
         } else {
             // Grass is lush in the hollows and thin on what stands out; steep ground is stony.
             let dry = 0.55 * hollow + 0.55 * field + 0.5 * blot - 0.8 * mottle;
-            let steep = smoothstep(0.90, 0.72, n.y);
+            // (Not in a sand sea, which is sand however steep: the last of its gravel was all that stood on the folds of dunes, blue and grey.)
+            let loose = smoothstep(0.85, 0.98, c.b.z) * (1.0 - smoothstep(0.20, 0.30, c.of_rock));
+            let steep = smoothstep(0.90, 0.72, n.y) * (1.0 - loose);
             a *= max(vec4<f32>(1.0 + 0.9 * dry, 1.0 - 1.0 * dry + 0.5 * steep, 1.0 + 1.5 * (field - 0.6 * blot + 0.4 * spot), 1.0 + 1.0 * (hollow - field)), vec4<f32>(0.0));
             b *= max(vec4<f32>(1.0 - 0.8 * dry + 1.4 * steep + 0.9 * spot, 1.0 - 1.2 * hollow + 1.2 * blot + 0.8 * steep, 1.0 + 1.6 * hollow + 1.0 * field - 1.2 * steep, 1.0 + 1.5 * hollow + 0.8 * blot), vec4<f32>(0.0));
+            b.z = max(b.z, 0.7 * loose * c.b.z);
             // (In a country of snow it lies on round tops too: with none there, the few stones of it were all there was.)
             b.w = max(b.w, 0.45 * c.b.w * step(0.5, c.b.w));
             // Near bare rock the ground is thin and full of its stones.

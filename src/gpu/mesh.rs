@@ -50,11 +50,10 @@ pub struct Mesh {
 /// Where the surface passes in a cell, from the corner of the cell (the
 /// middle of the places its edges cross the surface), and which way it faces.
 pub fn vertex(cell: &Cell) -> (Vec3, Vec3) {
-    let (mut sum, mut crossings, mut slope) = (Vec3::ZERO, 0.0, Vec3::ZERO);
+    let (mut sum, mut crossings) = (Vec3::ZERO, 0.0);
     for c in 0..8usize {
         for axis in (0..3).filter(|axis| c >> axis & 1 == 0) {
             let (a, b) = (cell.corners[c], cell.corners[c | 1 << axis]);
-            slope[axis] += b - a;
             if (a < 0.0) != (b < 0.0) {
                 let mut p = Vec3::new((c & 1) as f32, (c >> 1 & 1) as f32, (c >> 2) as f32);
                 p[axis] = a / (a - b);
@@ -63,7 +62,7 @@ pub fn vertex(cell: &Cell) -> (Vec3, Vec3) {
             }
         }
     }
-    (sum / crossings, slope.normalize_or(Vec3::Y))
+    (sum / crossings, cell.slope().0.normalize_or(Vec3::Y))
 }
 
 /// How far (in cells) the simplified surface may be from the whole one.
