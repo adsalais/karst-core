@@ -344,7 +344,8 @@ fn fs_river(v: Flowing) -> Flows {
         p += 0.34 * finest * (pattern(run, aside, speed, 120.0 * k, 6.5 * k, 23u) - 0.5);
         // (Some of it always comes down at the same places, as the lip has its notches.)
         p += 0.55 * wide * (lumps_of(0.0, aside / (70.0 * k), 1, 24u) - 0.5);
-        let torn = foam * (0.32 + 0.55 * pow(min(frayed, 1.2), 4.0));
+        // (Hardly a hole in the middle: with more, the water was lost in the rock.)
+        let torn = foam * (0.14 + 0.60 * pow(min(frayed, 1.2), 4.0));
         if (p < torn * mix(0.4, 1.0, fine) + 0.75 * smoothstep(0.78, 0.95, frayed)) {
             discard;
         }

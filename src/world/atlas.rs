@@ -541,7 +541,7 @@ impl Atlas {
                     let slope = (rise[0] * rise[0] + rise[1] * rise[1]).sqrt();
                     let ground = ground + bare_of_ice * self.shore_bent(place, slope, off, step as f64 * 0.01);
                     let stands = detail::outcrop(self.about.seed as u64, place, slope, ground * STEP, way);
-                    let bare = (rock[m * wide + k] * detail::bared(way)).max(stands).max(detail::sheer(slope));
+                    let bare = (rock[m * wide + k].max(detail::sheer(slope)) * detail::bared(way)).max(stands);
                     let split = match &frozen {
                         // (Not on the bed of the sea before it.)
                         Some(frozen) if bare_of_ice < 1.0 && (water == DRY || ground > water as f32) => (1.0 - bare_of_ice) * near.split(place, rise, frozen.stirs(place) * frozen.tongue(self.about.seed as u64, place).max(0.3), front, step as f64 * 0.01),
@@ -586,7 +586,7 @@ impl Atlas {
                 // (A river goes on under a glacier: it was a black trench round the ice.)
                 if let Some(rivers) = rivers.as_ref().filter(|_| bare_of_ice > 0.0) {
                     let lie = ground;
-                    let shaped = rivers.shape(self.on_map(x as i64 + k as i64 * step as i64, z as i64 + m as i64 * step as i64), ground * STEP, if water == DRY { f32::MIN } else { water as f32 * STEP }, step as f32 * 0.01);
+                    let shaped = rivers.shape(self.on_map(x as i64 + k as i64 * step as i64, z as i64 + m as i64 * step as i64), ground * STEP, if water == DRY { f32::MIN } else { water as f32 * STEP }, step as f32 * 0.01).buried(lie * STEP, ways.get(m * wide + k).map_or(0.0, |way| way.dunes));
                     (ground, river, of) = (shaped.ground / STEP, shaped.water.map(|w| self.stands(w / STEP)), if shaped.rock { ROCK } else if shaped.bar { SAND } else { 0 });
                     if bare_of_ice < 1.0 {
                         ground = lie + (ground - lie) * bare_of_ice;
@@ -649,10 +649,14 @@ impl Atlas {
         };
         let coast = self.coast_near(ends(i64::min).map(|v| v - 3.0), ends(i64::max).map(|v| v + 3.0));
         let crags = if self.has_rivers() { self.crags.near(self, ends(i64::min).map(|v| v - 9.0), ends(i64::max).map(|v| v + 9.0)) } else { None };
+        let valleys = self.valleys(ends(i64::min), ends(i64::max));
         let mut near = detail::Near::new(seed, self.half);
         of.iter().zip(places).enumerate().map(|(n, (&[east, north], &(_, _, round)))| {
             let place = [east as f64 * 0.01, north as f64 * 0.01];
-            let way = self.way_at(&rocks, place);
+            let mut way = self.way_at(&rocks, place);
+            if way.dunes > 0.0 {
+                way.river = valleys.as_ref().map_or(0.0, |rivers| rivers.valley(place));
+            }
             let (_, rise, slope, bare, _, _, covered) = land([east, north], way);
             // What may have fallen here from above.
             let foot = UPHILL.iter().map(|&(far, much)| {
@@ -695,7 +699,7 @@ impl Atlas {
                     high
                 });
                 let Some(rivers) = &rivers else { return high };
-                let shaped = rivers.shape(place, high, f32::MIN, 0.01);
+                let shaped = rivers.shape(place, high, f32::MIN, 0.01).buried(high, way.dunes);
                 rapid = rapid.max(shaped.rocky);
                 in_river |= shaped.water.is_some();
                 shaped.ground
@@ -794,7 +798,16 @@ impl Atlas {
         let cells = || (first[1]..=last[1]).flat_map(|j| (first[0]..=last[0]).map(move |i| [i, j]));
         let biome = self.land_at(first);
         let one = (rocks.values.iter().all(|&rock| rock == rocks.values[0]) && cells().all(|cell| self.land_at(cell) == biome)).then(|| self.wears(rocks.values[0], biome));
-        (0..wide * high).map(|n| one.unwrap_or_else(|| self.way_at(&rocks, place(n % wide, n / wide)))).collect()
+        let mut ways: Vec<detail::Way> = (0..wide * high).map(|n| one.unwrap_or_else(|| self.way_at(&rocks, place(n % wide, n / wide)))).collect();
+        if ways.iter().any(|way| way.dunes > 0.0) && let Some(rivers) = self.valleys([west, south], [east, north]) {
+            ways.iter_mut().enumerate().for_each(|(n, way)| way.river = rivers.valley(place(n % wide, n / wide)));
+        }
+        ways
+    }
+
+    /// The rivers whose valleys may reach into such a box, on wide cells.
+    fn valleys(&self, lo: [f64; 2], hi: [f64; 2]) -> Option<rivers::Rivers> {
+        self.rivers(lo, hi, (1u32 << world_store::streams::WIDEST) as f32 * 0.01)
     }
 
     /// The heights of some cells, with sharper crests where they are bare rock: a crest is one cell wide, and what is drawn through the cells is round.
@@ -875,7 +888,7 @@ impl Atlas {
                 let slope = (up[0] * up[0] + up[1] * up[1]).sqrt();
                 let lie = sum((column.0, weights(column.1)), (row.0, weights(row.1)));
                 let [bare, fallen, hollow, wet] = &mut out[m * wide + k];
-                *bare = (*bare * detail::bared(way)).max(detail::sheer(slope));
+                *bare = bare.max(detail::sheer(slope)) * detail::bared(way);
                 if way.outcrop > 0.0 {
                     *bare = bare.max(if level > self.about.finest {
                         detail::outcrops(slope, way)
