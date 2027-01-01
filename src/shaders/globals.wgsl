@@ -35,7 +35,7 @@ struct Globals {
     // has it (4). w of 0: how much of the moon's face is lit, of 1 and 2: how
     // strong tonight's meteor shower is and which, of 3: the moon's size.
     sky: array<vec4<f32>, 5>,
-    // The weather where the camera is (weather.rs; over the land round it: `sky_over` in sky.wgsl), eleven rows. Heights are above the sea, or the lake.
+    // The weather where the camera is (weather.rs; over the land round it: `sky_over` in sky.wgsl), twenty rows. Heights are above the sea, or the lake.
     // 0: share of the sky under low cloud, rain or snow (0 to 1), fog, mist over low ground;
     // 1: temperature at the sea's level (C), how wet the ground is, how far the lake is frozen, lightning's brightness now;
     // 2: the clouds' base and the layer's depth (cm); the lowest base and the highest top on the map (cm);
@@ -46,7 +46,11 @@ struct Globals {
     // 7, and xy of 8: where the camera is in the three layings of the clouds' outlines (`OUTLINES` in weather.rs); zw of 8: and in the map of the sky (cm);
     // 9: where the camera is in the pattern of the clouds' billows (x, z) and of the cirrus (x, z);
     // 10: the temperature at the eye, dust in the air, how high the valleys lie here (cm), the most rain anywhere on the map.
-    wx: array<vec4<f32>, 11>,
+    // 11: the most fog in banks anywhere on the map, between which heights they lie (cm), how milky the distance is (-1 in a desert, 1 over wet warm land);
+    // 12: hard frost, northern lights, ice in the high air (halos), fireflies;
+    // 13: where the camera is in the pattern of the banks (x, z), and where the wind goes (x, z);
+    // 14 to 19: the nearest volcanoes, two rows each (`volcanoes` in weather.rs).
+    wx: array<vec4<f32>, 20>,
     // The snow lying (cm) at sixteen heights above the lake, BAND_CM apart.
     snow: array<vec4<f32>, 4>,
     // The exposure (meter.wgsl): x: not 0 if it follows the picture, y: not 0 if it does so at once. z: not 0 for the steps view.
@@ -176,3 +180,15 @@ fn much_falls(looks: vec3<f32>) -> f32 {
 
 // The steepest waves too small to be seen that a river tells of (the mean of their slopes, squared, and its root).
 const RUFFLED: f32 = 0.35;
+
+// What a river tells beside how far off it is, in one number that is whole: how much air is beaten into it, how ruffled it is, how much it falls, and how far the bed or the
+// wall there is under it at all, gaps in it or not (0 to 1 each, but for `ruffled`). All go over from running to falling water without a step: where one of them began at once there was a line along the lip.
+fn river_packed(air: f32, ruffled: f32, falls: f32, covers: f32) -> f32 {
+    let q = floor(clamp(vec4<f32>(air, ruffled / RUFFLED, falls, covers), vec4<f32>(0.0), vec4<f32>(1.0)) * vec4<f32>(63.0, 255.0, 63.0, 15.0) + 0.5);
+    return q.x + 64.0 * (q.y + 256.0 * (q.z + 64.0 * q.w));
+}
+
+fn river_told(packed_: f32) -> vec4<f32> {
+    let q = u32(max(packed_, 0.0));
+    return vec4<f32>(f32(q & 63u) / 63.0, f32((q >> 6u) & 255u) / 255.0 * RUFFLED, f32((q >> 14u) & 63u) / 63.0, f32((q >> 20u) & 15u) / 15.0);
+}

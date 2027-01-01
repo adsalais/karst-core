@@ -113,6 +113,56 @@ struct FallOut {
     @location(3) @interpolate(flat) h: u32,
 };
 
+// Fireflies, in the place of the drops of a dry evening: each keeps to some metres of the world, goes round there a hand or a man's height over the
+// ground, and glows for a second or two, then not for some.
+fn firefly(vi: u32, k: u32, twin: u32, idx: vec3<f32>) -> FallOut {
+    var out: FallOut;
+    out.clip = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+    let cell = array<f32, 3>(30.0, 105.0, 367.0)[k];
+    let period = i32(cell) * 256;
+    let whole = globals.window[0].xyz * i32(CHUNK);
+    let wrapped = ((whole % vec3<i32>(period)) + vec3<i32>(period)) % vec3<i32>(period);
+    let o = vec3<f32>(wrapped) + globals.eye_in_window[0].xyz;
+    let c = floor(o / cell) + idx;
+    var h = hash_cell3(vec3<i32>(c) & vec3<i32>(255), 71u + k + 7u * twin);
+    h = h * 747796405u + 2891336453u;
+    if (f32(h >> 22u) / 1023.0 >= array<f32, 3>(0.0, 0.10, 0.90)[k] * globals.wx[12].w) {
+        return out;
+    }
+    let h2 = (h ^ (h >> 15u)) * 2654435761u;
+    let r3 = vec3<f32>(f32(h2 & 1023u), f32((h2 >> 10u) & 1023u), f32((h2 >> 20u) & 1023u)) / 1023.0;
+    let turns = 2.0 * 3.14159265 * globals.clock.x / CLOCK_TURN;
+    // (Whole rounds in a turn of the clock.)
+    let w = floor(vec3<f32>(500.0, 700.0, 400.0) + 400.0 * r3);
+    let rel = (c + r3) * cell - o + vec3<f32>(sin(w.x * turns + 9.0 * r3.y), 0.5 * sin(w.y * turns + 7.0 * r3.z), cos(w.z * turns + 8.0 * r3.x)) * 0.3 * cell;
+    let dist = length(rel);
+    let far = 7.0 * cell;
+    let fwd = globals.forward.xyz;
+    if (dot(rel, fwd) < 60.0 || dist > far) {
+        return out;
+    }
+    let column = (globals.window[0].xz * i32(CHUNK) + vec2<i32>(floor(globals.eye_in_window[0].xz + rel.xz))) >> vec2<u32>(COVER_SHIFT);
+    let over = cam_alt() + rel.y - textureLoad(cover, column & vec2<i32>(COVER_N - 1), 0).x;
+    let low = smoothstep(5.0, 40.0, over) * (1.0 - smoothstep(160.0, 330.0, over));
+    let beat = sin(floor(1100.0 + 700.0 * r3.z) * turns + 40.0 * r3.x);
+    let glow = smoothstep(0.1, 0.8, beat) * low * (1.0 - smoothstep(0.7 * far, far, dist)) * smoothstep(60.0, 160.0, dist);
+    if (glow <= 0.01) {
+        return out;
+    }
+    let px = dist * globals.up.w;
+    let r = max(7.0, 2.6 * px);
+    let d = (vec2<f32>(f32(vi & 1u), f32(((vi + 1u) / 3u) & 1u)) * 2.0 - 1.0) * r;
+    let ax = normalize(cross(rel, globals.up.xyz));
+    let ay = normalize(cross(ax, rel));
+    let p = rel + ax * d.x + ay * d.y;
+    let ahead = dot(p, fwd);
+    out.clip = vec4<f32>(dot(p, globals.right.xyz) / (dot(globals.right.xyz, globals.right.xyz) * ahead), dot(p, globals.up.xyz) / (dot(globals.up.xyz, globals.up.xyz) * ahead), 0.5, 1.0);
+    out.d = d;
+    out.shape = vec4<f32>(r, max(0.6, 0.8 * px), 0.0, glow);
+    out.more = vec4<f32>(0.0, 0.0, dist, 2.0);
+    return out;
+}
+
 @vertex
 fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> FallOut {
     var out: FallOut;
@@ -126,6 +176,9 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> FallO
     let idx = vec3<f32>(f32(n % FALL_SIDE), f32((n / FALL_SIDE) % FALL_SIDE), f32(n / (FALL_SIDE * FALL_SIDE))) - f32(FALL_SIDE / 2u);
 
     let amount = globals.wx[0].y;
+    if (amount <= 0.0 && !snow && k > 0u && globals.wx[12].w > 0.01) {
+        return firefly(vi, k, twin, idx);
+    }
     // Snow instead of rain at the camera's height, by the temperature there (both, near freezing).
     let snow_share = smoothstep(1.5, -0.5, globals.wx[10].x);
     let share = select(1.0 - snow_share, snow_share, snow);
@@ -257,6 +310,12 @@ fn fs(v: FallOut) -> @location(0) vec4<f32> {
     let drawn = textureLoad(place, vec2<i32>(v.clip.xy), 0);
     if (floor(drawn.w) != 0.0 && v.more.z >= length(drawn.xyz)) {
         discard;
+    }
+    if (v.more.w > 1.5) {
+        // A firefly: a bright point in a soft light.
+        let off = length(v.d);
+        let light = 0.9 * exp(-pow(off / v.shape.y, 2.0)) + 0.16 * pow(max(1.0 - off / v.shape.x, 0.0), 2.0);
+        return vec4<f32>(0.78, 1.0, 0.30, light * v.shape.w);
     }
     var hit: f32;
     var tone: vec3<f32>;

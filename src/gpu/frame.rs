@@ -650,11 +650,11 @@ impl Renderer {
             drop(pass);
             self.kept = 1 - self.kept;
         }
-        // The rain or the snow, if any falls: over a copy of the finished
+        // The rain or the snow, if any falls, or fireflies: over a copy of the finished
         // picture, which is then the one shown. (Not while the world
         // loads, nor in the views that show how the picture is made.)
         let mut showing = if blended { 1 + self.kept } else { 0 };
-        if view.wx[0][1] > 0.0 && screen.loading.is_none() && !view.voxels && !view.steps {
+        if (view.wx[0][1] > 0.0 || view.wx[12][3] > 0.01) && screen.loading.is_none() && !view.voxels && !view.steps {
             let mut pass = over(encoder, "fall", &[&self.targets.wet], &self.timer, None, None);
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_bind_group(1, &self.targets.fall_bind[showing], &[]);

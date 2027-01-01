@@ -1137,6 +1137,11 @@ impl Atlas {
         [(self.half[0] - x) as f64 * 0.01, (self.half[1] - z) as f64 * 0.01]
     }
 
+    /// Where in the world a place of the map is (x and z, cm).
+    pub(crate) fn from_map(&self, place: [f64; 2]) -> [f64; 2] {
+        [self.half[0] as f64 - place[0] * 100.0, self.half[1] as f64 - place[1] * 100.0]
+    }
+
     /// How high in the game a height of the store stands (cm).
     pub(crate) fn stands(&self, steps: f32) -> f32 {
         let up = steps * STEP;
@@ -1361,7 +1366,7 @@ mod tests {
             store.close(&all).unwrap();
         }
         let biome = |name: &str| Biome { name: name.into(), rgb: [255, 0, 0] };
-        let about = About { format: 1, seed: 1, size: [wide, wide], finest, start: [0.0; 2], biomes: vec![biome("ocean"), biome("hot desert")], wonders: Vec::new() };
+        let about = About { format: 1, seed: 1, size: [wide, wide], finest, start: [0.0; 2], biomes: vec![biome("ocean"), biome("hot desert")], wonders: Vec::new(), volcanoes: Vec::new() };
         store.describe(&about).unwrap();
         let half = about.size.map(|cells| (cells as i64) << (ATLAS - 1));
         (Atlas { store, about, half, lands: OnceLock::new(), lived: OnceLock::new(), rivers: rivers::Read::default(), pools: pools::Read::default(), coast: coast::Read::default(), crags: crags::Read::default() }, folder)

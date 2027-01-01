@@ -69,7 +69,12 @@ pub const MAP_CELL: f64 = 262_144.0;
 const ROWS: usize = 8;
 
 /// Rows of numbers that the shaders are told (`Globals::wx`).
-pub const TOLD: usize = 11;
+pub const TOLD: usize = 20;
+/// The maps of the sky (`Weather::map`): clouds, weather, the highest land, and the fog that lies in banks.
+pub const LAYERS: usize = 4;
+/// The pattern of these banks comes round after so many cm, and how many volcanoes are told.
+const BANKS: f64 = 3.2e6;
+const VOLCANOES: usize = 3;
 
 /// The words `name` can give, in the order the display shader has them (hud.rs writes them for it).
 pub const NAMES: [&str; 12] = ["CLEAR", "FAIR", "CLOUDY", "GREY", "SHOWER", "RAIN", "STORM", "SNOW", "FLURRY", "FOG", "BLIZZARD", "DUST"];
@@ -230,6 +235,9 @@ pub struct Weather {
     flash_tail: f32,
     rng: u32,
     month: f32,
+    hour: Option<f32>,
+    /// How far the banks of fog have drifted (cm).
+    banks: DVec2,
     /// The month as the sky has it, which follows the calendar when that is turned by hand, and how much thunder the hour brews (`brewing`).
     sky_month: f32,
     brew: f32,
@@ -300,7 +308,9 @@ impl Weather {
             here: Over { w: 0.0, air: climate.air(place), lat: climate.latitude(place), dust: 0.0, heaps: 0.0, cirrus: 0.0 },
             climate,
             place,
-            map: vec![[0.0; 4]; 3 * MAP * MAP],
+            map: vec![[0.0; 4]; LAYERS * MAP * MAP],
+            hour,
+            banks: DVec2::ZERO,
             middle: None,
             row: 0,
         };
@@ -468,6 +478,70 @@ impl Weather {
         (mist.max(0.25 * self.wet * cool * calm), fog.max(hangs))
     }
 
+    /// The fog that lies in banks over a place: how much (0 to 1), and the ground it lies on and how thick it is (km).
+    /// It gathers over wet ground as the day ends, is thickest before the sun is up and then goes, in the sun sooner than under cloud.
+    fn bank_at(&self, place: [f64; 2], over: &Over) -> [f32; 4] {
+        let [day, night, thick, floor] = self.climate.banks(place);
+        if night <= 0.005 {
+            return [0.0, floor * 0.001, 0.01, 0.0];
+        }
+        // (That of a coast holds till noon.)
+        let late = mix(8.0, 10.5, smoothstep(0.55, 1.0, night) * smoothstep(40.0, 120.0, thick));
+        let dark = self.hour.map_or(0.0, |h| (0.75 * smoothstep(17.5, 21.5, h)).max(1.0 - smoothstep(late, late + 2.8, h)));
+        // Some days have more than others, and hardly any are without.
+        let today = smoothstep(0.05, 0.75, chance(place.map(|v| v * 0.001), self.clock, 34.0, 0.45, 51));
+        // (A grey sky keeps the sun off it, and the wind of a storm blows it away.)
+        let grey = smoothstep(0.35, 0.65, over.w);
+        let much = mix(day * (1.0 + 0.9 * grey), night, dark) * mix(0.72, 1.0, today) * (1.0 - 0.8 * smoothstep(0.86, 0.96, over.w)) * (1.0 - 0.6 * over.dust);
+        let much = if self.held[0] == Some(0.0) { 0.0 } else { much };
+        // (A little of it is already to be seen.)
+        [much.clamp(0.0, 1.0).powf(0.65), floor * 0.001, thick * 0.001 * mix(0.75, 1.25, today), 0.0]
+    }
+
+    /// How milky the air is in the distance: 1 over wet and warm land, -1 in a desert.
+    fn milky(&self) -> f32 {
+        if !self.climate.is_mapped() {
+            return 0.0;
+        }
+        let warm = smoothstep(12.0, 24.0, self.mean_at(self.here.lat, self.sky_month));
+        let humid = self.here.air.humid();
+        humid * humid * warm - self.here.air.dust * (1.0 - humid)
+    }
+
+    /// The northern lights, 0 to 1: in the far north, on some nights and by the hour (the shaders know when it is dark).
+    fn northern_lights(&self) -> f32 {
+        if !self.climate.is_mapped() {
+            return 0.0;
+        }
+        let tonight = smoothstep(0.30, 0.65, noise1((self.clock + 0.5).floor(), 63));
+        smoothstep(53.0, 64.0, self.here.lat) * (0.25 + 0.75 * tonight) * (0.6 + 0.4 * noise1(self.clock * 40.0, 64))
+    }
+
+    /// Fireflies, 0 to 1: on warm and calm evenings, where the land is not dry.
+    fn fireflies(&self) -> f32 {
+        if !self.climate.is_mapped() {
+            return 0.0;
+        }
+        let evening = self.hour.map_or(0.0, |h| smoothstep(19.8, 21.3, h).max(1.0 - smoothstep(1.0, 3.5, h)));
+        evening * smoothstep(12.0, 18.0, self.temp) * smoothstep(0.25, 0.6, self.here.air.humid()) * (1.0 - smoothstep(0.45, 0.6, self.now))
+    }
+
+    /// The volcanoes that are nearest, two rows each: the floor of the crater from the eye and the radius of its rim (cm),
+    /// then how high the rim is over that floor (cm) and how much it burns.
+    fn volcanoes(&self, cam: DVec3) -> [[f32; 4]; 2 * VOLCANOES] {
+        let mut out = [[0.0; 4]; 2 * VOLCANOES];
+        let Some(atlas) = atlas::there() else { return out };
+        let mut list: Vec<_> = atlas.about.volcanoes.iter().filter(|v| v.fire > 0.05).map(|v| (DVec2::from(v.at).distance(DVec2::from(self.place)), v)).filter(|(far, _)| *far < 74_000.0).collect();
+        list.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (rows, (_, v)) in out.chunks_exact_mut(2).zip(list) {
+            let [x, z] = atlas.from_map(v.at);
+            let [floor, rim] = [v.floor, v.rim].map(|up| atlas.stands((up / world_store::tiles::STEP as f64) as f32) as f64);
+            rows[0] = [(x - cam.x) as f32, (floor - cam.y) as f32, (z - cam.z) as f32, v.wide as f32 * 100.0];
+            rows[1] = [(rim - floor) as f32, v.fire as f32, 0.0, 0.0];
+        }
+        out
+    }
+
     /// The share of the sky the low clouds cover.
     pub fn cover(&self) -> f32 {
         cover_of(self.now)
@@ -540,6 +614,7 @@ impl Weather {
             self.put += (m - self.put) * eased(4.0);
         }
         self.by_hand += (self.manual.is_some() as u32 as f32 - self.by_hand) * eased(if self.manual.is_some() { 1.0 } else { 8.0 });
+        self.hour = hour;
         self.sky_month += ((month - self.sky_month + 6.0).rem_euclid(12.0) - 6.0) * eased(4.0);
         self.brew += (brewing(hour) - self.brew) * eased(8.0);
         let went = DVec2::from(place).distance(DVec2::from(self.place));
@@ -557,6 +632,7 @@ impl Weather {
         // The clouds go with the wind, faster in bad weather.
         let wind = 250.0 + 500.0 * self.now as f64 + 900.0 * self.storm() as f64; // cm/s
         self.drift -= DVec2::from(self.wind().map(|v| v as f64)) * wind * dt as f64;
+        self.banks -= DVec2::from(self.wind().map(|v| v as f64)) * (70.0 + 0.15 * wind) * dt as f64;
 
         // Snow, by height: it builds up where it is freezing and something
         // falls, and melts where it is not (faster in rain).
@@ -659,6 +735,7 @@ impl Weather {
             self.map[MAP * MAP + c] = [clouds.dense, precip_of(over.w), smoothstep(0.86, 1.0, over.w), over.dust];
             let [near, wide] = self.climate.peaks(on_map(DVec3::new(at[0], 0.0, at[1])));
             self.map[2 * MAP * MAP + c] = [near, wide, 0.0, 0.0];
+            self.map[3 * MAP * MAP + c] = self.bank_at(on_map(DVec3::new(at[0], 0.0, at[1])), &over);
         }
     }
 
@@ -731,6 +808,12 @@ impl Weather {
         // How much higher snow lies for each cm to the north: the sky there is colder than the one here.
         let north = if self.climate.is_mapped() { (self.mean_at(self.here.lat - 0.5, self.month) - self.mean_at(self.here.lat + 0.5, self.month)) * 80.0 / 1.258e8 / lapse() } else { 0.0 };
         let km = 1e5;
+        // Between which heights there are banks of fog, and how much at the most.
+        let (most, floor, top) = self.map[3 * MAP * MAP..].iter().filter(|m| m[0] > 0.004).fold((0.0f32, f32::MAX, 0.0f32), |(most, floor, top), m| (most.max(m[0]), floor.min(m[1]), top.max(m[1] + 2.2 * m[2])));
+        let banks = (eye + self.banks).rem_euclid(DVec2::splat(BANKS)).as_vec2();
+        let wind = Vec2::from(self.wind()).normalize_or(Vec2::X);
+        let frost = smoothstep(-4.0, -14.0, temp_here);
+        let v = self.volcanoes(cam);
         (
             [
                 [self.cover() * under, precip, (self.fog + 0.1 * precip + 0.8 * blizzard).min(1.0), self.mist],
@@ -745,6 +828,10 @@ impl Weather {
                 [outlines[2].x, outlines[2].y, map.x, map.y],
                 [billows.x, billows.y, cirrus.x, cirrus.y],
                 [temp_here, dust, self.here.air.floor * 100.0, raining],
+                [most, floor.min(1e3) * km, top * km, self.milky()],
+                [frost, self.northern_lights(), frost.max(0.8 * smoothstep(0.35, 0.75, self.here.cirrus)) * (1.0 - smoothstep(0.35, 0.6, self.now)), self.fireflies()],
+                [banks.x, banks.y, wind.x, wind.y],
+                v[0], v[1], v[2], v[3], v[4], v[5],
             ],
             snow,
         )

@@ -267,8 +267,9 @@ fn found(atlas: &Atlas, square: [i64; 2]) -> Vec<Pool> {
             // (Many here and none there.)
             let habit = land.habit(at);
             let much = if n == 0 { (0.6 * habit.scars).max(habit.creeks) } else { habit.ponds };
-            let some = ramp(0.5 + 2.2 * smooth(seed ^ 0xD0, at, 620.0) + 0.9 * smooth(seed ^ 0xD1, at, 170.0));
-            if lot > many * much.min(1.0) * some {
+            // (And nearly everywhere in the wettest land.)
+            let some = ramp(0.5 + 0.55 * (much - 1.0).max(0.0) + 2.2 * smooth(seed ^ 0xD0, at, 620.0) + 0.9 * smooth(seed ^ 0xD1, at, 170.0));
+            if lot > (many * much.min(1.5)).min(0.95) * some {
                 continue;
             }
             // As large as the land is level: its water would stand high on one side, or cut deep into the other.

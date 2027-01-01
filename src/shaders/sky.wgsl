@@ -279,6 +279,62 @@ fn night_sky(d: vec3<f32>, day: f32, clear: f32) -> vec4<f32> {
     return vec4<f32>(c + disc.rgb, disc.a);
 }
 
+// The northern lights toward `d`: curtains some 100 km up, which hang in folds, green at their foot and red or violet far up.
+// (Read along the ray at a few heights. They move slowly: a fold takes minutes to go by.)
+fn northern_lights(d: vec3<f32>) -> vec3<f32> {
+    if (globals.wx[12].y <= 0.01 || d.y < 0.03) {
+        return vec3<f32>(0.0);
+    }
+    let t = globals.clock.x / CLOCK_TURN;
+    var c = vec3<f32>(0.0);
+    for (var k = 0; k < 10; k++) {
+        let h = f32(k) / 9.0;
+        let p = d.xz / (d.y + 0.10) * (1.0 + 0.55 * h);
+        // (Most of them stand across the north: z goes south.)
+        let q = vec2<f32>(p.x * 0.05, p.y * 0.11);
+        let bent = textureSampleLevel(cloud_tex, detail_sampler, vec3<f32>(q.x * 1.3 + 3.0 * t, 0.21 + 2.0 * t, q.y * 0.7), 1.0).a;
+        let n = textureSampleLevel(cloud_tex, detail_sampler, vec3<f32>(q.x - 2.0 * t, 0.67 + 3.0 * t, q.y + 0.35 * bent), 2.0).a;
+        let fold = exp(-abs(n - 0.5) * mix(42.0, 22.0, h));
+        // Rays stand up in it.
+        let ray = textureSampleLevel(cloud_tex, detail_sampler, vec3<f32>(q.x * 7.0 + bent * 2.0, 0.4 + 6.0 * t, q.y * 1.5), 1.0).g;
+        let tint = mix(mix(vec3<f32>(0.10, 1.0, 0.42), vec3<f32>(0.16, 0.62, 0.72), smoothstep(0.15, 0.55, h)), vec3<f32>(0.72, 0.20, 0.62), smoothstep(0.45, 1.0, h));
+        c += tint * fold * mix(0.35, 1.3, ray) * exp(-2.0 * h) * smoothstep(0.0, 0.12, h + 0.06);
+    }
+    // (Strongest over the north, and none where the air is thick.)
+    return c * 0.055 * globals.wx[12].y * smoothstep(0.03, 0.22, d.y) * mix(0.35, 1.0, smoothstep(0.5, -0.6, d.z));
+}
+
+// A rainbow, where rain falls opposite the sun and the sun shines here: `rain` is how much of it there is toward `d`.
+fn rainbow(d: vec3<f32>, rain: f32) -> vec3<f32> {
+    if (rain < 0.01 || globals.light.x > 0.5) {
+        return vec3<f32>(0.0);
+    }
+    let away = acos(clamp(-dot(d, globals.sun.xyz), -1.0, 1.0)) * 57.29578;
+    // Red outside and violet inside at 42 and 40 degrees; fainter and the other way round at 51 and 54.
+    let bow = exp(-pow((vec3<f32>(away) - vec3<f32>(42.1, 41.3, 40.3)) / vec3<f32>(0.55, 0.6, 0.65), vec3<f32>(2.0)));
+    let second = exp(-pow((vec3<f32>(away) - vec3<f32>(50.9, 52.2, 53.8)) / vec3<f32>(0.9, 1.0, 1.1), vec3<f32>(2.0)));
+    // (And the sky inside it is lighter.)
+    let inside = 0.05 * (1.0 - smoothstep(38.0, 42.0, away));
+    return sun_color() * (0.22 * bow + 0.055 * second + inside * 0.3) * rain;
+}
+
+// A ring of light 22 degrees round the sun, with a bright spot on either side of it: ice in the high air.
+fn halo(d: vec3<f32>) -> vec3<f32> {
+    if (globals.wx[12].z <= 0.01 || globals.light.x > 0.5) {
+        return vec3<f32>(0.0);
+    }
+    let sun = globals.sun.xyz;
+    let away = acos(clamp(dot(d, sun), -1.0, 1.0)) * 57.29578;
+    if (away > 32.0) {
+        return vec3<f32>(0.0);
+    }
+    // (Its inner edge is sharp and reddish, the outer one fades.)
+    let w = vec3<f32>(away) - vec3<f32>(21.7, 22.0, 22.4);
+    let ring = select(exp(-w * 0.38), exp(w * 2.6), w < vec3<f32>(0.0));
+    let level = exp(-pow((d.y - sun.y) * 30.0, 2.0)) * smoothstep(19.0, 22.0, away);
+    return sun_color() * globals.wx[12].z * (0.045 * ring + 0.30 * ring * level) * smoothstep(-0.02, 0.05, d.y);
+}
+
 // ------------------------------------------------------------- weather ---
 // The sky's weather. weather.rs decides what it is (see there); here it is
 // drawn: clouds with depth to them, their shadows, haze, and the plain sky
@@ -724,6 +780,7 @@ fn sky_seen(d: vec3<f32>) -> vec3<f32> {
     let day = daylight();
     // The moon hides the stars behind it, not the sky's own glow: that is air, in front of it.
     var c = plain_sky(d, false) + night_sky(d, day, 1.0 - closed).rgb;
+    c += northern_lights(d) * (1.0 - smoothstep(0.0, 0.35, day)) * (1.0 - closed) + halo(d) * (1.0 - closed);
     let sun_c = sun_color();
     let sd = max(dot(d, globals.sun.xyz), 0.0);
     if (globals.wx[3].z > 0.01 && d.y > 0.02) {
@@ -739,6 +796,154 @@ fn sky_seen(d: vec3<f32>) -> vec3<f32> {
     // The sun's disc.
     if (sd > 0.99965 && globals.light.x < 0.5) {
         c += sun_c * 30.0;
+    }
+    return c;
+}
+
+// How many places along a view ray the banks of fog are looked at.
+const BANK_STEPS: i32 = 14;
+// Fog that lies in banks (`bank_at` in weather.rs): over marshes, in the hollows of moors, along the slopes of a cloud forest. `c`
+// is seen `dist` cm away toward `rd` through it. It thins out upward, its top has swells, and it drifts.
+fn through_banks(c: vec3<f32>, rd: vec3<f32>, dist: f32, jitter: f32) -> vec3<f32> {
+    if (globals.wx[11].x <= 0.005) {
+        return c;
+    }
+    let alt = cam_alt();
+    let far = min(dist, 2.4e6);
+    var span = between_heights(alt, rd.y, globals.wx[11].y - 30000.0, globals.wx[11].z, far);
+    if (span.y <= span.x) {
+        return c;
+    }
+    // (And of that what the ray comes by: with a high moor anywhere on the map its steps were too long for a marsh.)
+    var low = 1.0e9;
+    var high_at = 0.0;
+    for (var k = 0; k < 6; k++) {
+        let s = f32(k) / 5.0;
+        let m = sky_at(rd.xz * mix(span.x, span.y, s * s), 3);
+        if (m.x > 0.004) {
+            low = min(low, (m.y - 1.0 * m.z) * 1.0e5);
+            high_at = max(high_at, (m.y + 2.0 * m.z) * 1.0e5);
+        }
+    }
+    if (high_at <= 0.0) {
+        return c;
+    }
+    // (What lies lower is under the ground, or in its own valley.)
+    span = between_heights(alt, rd.y, low - 40000.0, high_at, far);
+    if (span.y <= span.x) {
+        return c;
+    }
+    var od = 0.0;
+    var at = 0.0;
+    var begun = span.x;
+    for (var k = 0; k < BANK_STEPS; k++) {
+        let s = f32(k + 1) / f32(BANK_STEPS);
+        // (Short steps near the eye, where its shapes are seen.)
+        let to = mix(span.x, span.y, pow(s, 2.4));
+        let dt = to - begun;
+        let t = begun + dt * (0.2 + 0.6 * jitter);
+        begun = to;
+        let xz = rd.xz * t;
+        let bank = sky_at(xz, 3);
+        if (bank.x <= 0.004) {
+            continue;
+        }
+        let y = alt + rd.y * t;
+        let high = (y - bank.y * 1.0e5) / (bank.z * 1.0e5);
+        if (high > 2.0) {
+            continue;
+        }
+        let q = (xz + globals.wx[13].xy) / 3.2e6;
+        // (Read no finer than the steps are long: a texel is 31 and 10 m.)
+        let wide = textureSampleLevel(cloud_tex, detail_sampler, vec3<f32>(q.x * 16.0, y / 90000.0 + 0.2, q.y * 16.0), max(log2(dt / 3100.0), 0.0)).a;
+        let small = textureSampleLevel(cloud_tex, detail_sampler, vec3<f32>(q.y * 50.0, y / 30000.0 + 0.7, -q.x * 50.0), max(log2(dt / 1000.0), 0.0)).a;
+        let n = 0.58 * wide + 0.42 * small;
+        let there = smoothstep(0.64 - 0.34 * bank.x, 0.76 - 0.34 * bank.x, n);
+        let under = 1.0 - smoothstep(0.35, 1.5, high + 1.6 * (0.5 - n));
+        // (Thick fog is thinner than what lies low over a marsh, or nothing was left of a cloud forest.)
+        let d = bank.x * mix(0.22, 1.0, there) * under * dt * mix(2.0e-4, 9.0e-5, smoothstep(0.03, 0.12, bank.z));
+        at += d * t * exp(-od);
+        od += d;
+        if (od > 5.0) {
+            break;
+        }
+    }
+    if (od <= 0.002) {
+        return c;
+    }
+    return mix(fogged(mix(haze_light(rd), vec3<f32>(dot(haze_light(rd), vec3<f32>(0.3, 0.5, 0.2))), 0.45) * 1.55, rd, at / max(1.0 - exp(-od), 1e-3)), c, max(exp(-od), 0.02));
+}
+
+// What rises from the volcanoes that are near: smoke from one that burns, steam from the others. `c` is seen `dist` cm away toward `rd`.
+const SMOKE_STEPS: i32 = 20;
+fn through_smoke(c_in: vec3<f32>, rd: vec3<f32>, dist: f32, jitter: f32) -> vec3<f32> {
+    var c = c_in;
+    for (var k = 2; k >= 0; k--) {
+        let foot = globals.wx[14 + 2 * k];
+        let fire = globals.wx[15 + 2 * k].y;
+        if (fire <= 0.0) {
+            continue;
+        }
+        let wind = globals.wx[13].zw;
+        // How far up it goes (cm). It leaves the crater as wide as its floor, and leans over as it rises.
+        let size = mix(0.9e5, 3.4e5, smoothstep(0.1, 1.0, fire));
+        let middle = foot.xyz + vec3<f32>(wind.x * 0.95 * size, 0.75 * size, wind.y * 0.95 * size);
+        let along = dot(middle, rd);
+        let off2 = dot(middle, middle) - along * along;
+        let reach = 1.55 * size;
+        if (off2 > reach * reach) {
+            continue;
+        }
+        let half = sqrt(reach * reach - off2);
+        let from_t = max(along - half, 0.0);
+        let to_t = min(along + half, dist);
+        if (to_t <= from_t) {
+            continue;
+        }
+        let dt = (to_t - from_t) / f32(SMOKE_STEPS);
+        let rise = globals.clock.x / CLOCK_TURN;
+        var through = 1.0;
+        var light = vec3<f32>(0.0);
+        let sky_up = plain_sky(vec3<f32>(0.0, 1.0, 0.0), false);
+        let sun_c = sun_color() * globals.wx[3].w;
+        let ash = mix(vec3<f32>(0.82, 0.84, 0.86), vec3<f32>(0.34, 0.31, 0.30), smoothstep(0.4, 0.9, fire));
+        for (var i = 0; i < SMOKE_STEPS; i++) {
+            let t = from_t + (f32(i) + jitter) * dt;
+            let p = rd * t - foot.xyz;
+            let y = p.y / size;
+            if (y < 0.0 || y > 1.9) {
+                continue;
+            }
+            let axis = wind * size * 0.62 * pow(y, 1.5);
+            let r = min(foot.w * 0.45, 0.2 * size) + size * 0.30 * y;
+            let aside = (p.xz - axis) / r;
+            let away = length(aside);
+            if (away > 1.5) {
+                continue;
+            }
+            let q = vec3<f32>(p.x, p.y, p.z) / (0.62 * size);
+            let wide = textureSampleLevel(cloud_tex, detail_sampler, vec3<f32>(q.x - wind.x * 10.0 * rise, q.y - 28.0 * rise, q.z - wind.y * 10.0 * rise), 0.0).r;
+            let small = textureSampleLevel(cloud_tex, detail_sampler, vec3<f32>(q.x * 3.1, q.y * 3.1 - 110.0 * rise, q.z * 3.1), 0.0).r;
+            let n = 0.6 * wide + 0.4 * small;
+            let much = smoothstep(0.10, 0.55, 1.0 - away + 1.5 * (n - 0.62)) * (1.0 - smoothstep(0.8, 1.7, y + 0.5 * (0.5 - n)));
+            if (much <= 0.0) {
+                continue;
+            }
+            let a = 1.0 - exp(-much * dt / size * mix(5.0, 22.0, fire));
+            // (Lit on the sun's side, and in the folds darker.)
+            let side = clamp(0.5 + 0.5 * dot(normalize(vec3<f32>(aside.x, 0.35, aside.y)), globals.sun.xyz) * min(away * 1.6, 1.0), 0.0, 1.0);
+            var l = ash * (sun_c * (0.10 + 0.52 * side * side) + sky_up * (0.55 + 0.45 * y)) * mix(0.62, 1.1, n);
+            // The lava in the crater lights it from below.
+            l += vec3<f32>(2.2, 0.55, 0.10) * smoothstep(0.85, 1.0, fire) * exp(-y * 9.0) * mix(1.0, 0.25, daylight());
+            light += through * a * l;
+            through *= 1.0 - a;
+            if (through < 0.02) {
+                break;
+            }
+        }
+        if (through < 1.0) {
+            c = c * through + fogged(light / (1.0 - through), rd, max(along, 0.0)) * (1.0 - through);
+        }
     }
     return c;
 }

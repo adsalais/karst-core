@@ -41,9 +41,19 @@ fn vs_river(@location(0) at: vec4<f32>, @location(1) going: vec4<f32>, @location
     return corner(at, going, looks, across);
 }
 
-// How thick a fall is (cm).
+// How thick a fall is in its middle (cm).
 fn thick(half: f32, falls: f32) -> f32 {
-    return clamp(0.07 * half, 16.0, 75.0) * smoothstep(0.15, 0.6, falls);
+    return clamp(0.13 * half, 25.0, 130.0) * smoothstep(0.10, 0.75, falls);
+}
+
+// It is round: full in its middle, and at its sides it bends back to the rock and goes into it. (As thick up to its sides it was a board that stood off the wall, and from beside it a thin line in the air.)
+// How far it stands out (cm) so far from its middle (1: its side), and how fast that changes with it.
+const TUCKS: f32 = 70.0;
+fn round_of(edge: f32, full: f32, falls: f32) -> vec2<f32> {
+    let e = min(edge, 1.25);
+    let e2 = e * e;
+    let back = TUCKS * smoothstep(0.1, 0.6, falls);
+    return vec2<f32>(full * (1.0 - e2 * e2) - back * e2 * e2 * e2, -4.0 * full * e2 * e - 6.0 * back * e2 * e2 * e);
 }
 
 // How much the water is as torrent.wgsl has it: near the eye, and not where it falls, is calm or becomes a lake.
@@ -60,8 +70,8 @@ fn corner(at: vec4<f32>, going: vec4<f32>, looks: vec3<f32>, across: vec3<f32>) 
     var rel = at.xyz + globals.dived.yzw;
     // (Falling water has a thickness: this is its outer side, and the pixels look for its strands behind that.)
     let falls = much_falls(looks);
-    let off = thick(at.w, falls);
-    if (off > 0.0) {
+    if (falls > 0.1) {
+        let off = round_of(abs(across.x) / at.w, thick(at.w, falls), falls).x;
         let way = downstream(going.xy) * looks.z;
         rel += off * normalize(vec3<f32>(-way.x, 1.0, -way.y));
     }
@@ -175,7 +185,7 @@ fn slow_of(run: f32, aside: f32, wide: f32, level: f32) -> vec2<f32> {
 
 // The strands of a fall: `run` the time of the water there, less the clock, `aside` and `half` in cm, `level` of the pictures. `ledge`: how much the rock
 // behind throws it out there, 0 to 1.
-fn strands_at(run: f32, aside: f32, half: f32, speed: f32, wide: f32, level: f32, ledge: f32, slow: vec2<f32>) -> Fallen {
+fn strands_at(run: f32, aside: f32, half: f32, speed: f32, wide: f32, level: f32, ledge: f32, slow: vec3<f32>) -> Fallen {
     let a = textureSampleLevel(foams, again, vec2<f32>(run, aside / wide), 2, level);
     let b = textureSampleLevel(foams, again, vec2<f32>(2.0 * run + 0.31, aside / (0.43 * wide) + 0.5), 2, level + 1.0);
     let notch = slow.x;
@@ -183,7 +193,9 @@ fn strands_at(run: f32, aside: f32, half: f32, speed: f32, wide: f32, level: f32
     let afar = smoothstep(1.0, 4.0, level);
     let high = mix(0.60 * a.x + 0.40 * b.x, clamp(0.5 + 1.1 * (0.60 * a.x + 0.40 * b.x - 0.5) + 0.8 * (surge - 0.5), 0.0, 1.0), 0.35 + 0.65 * afar);
     // It tears into threads toward its edges.
-    let there = 1.0 - smoothstep(0.50, 1.0, abs(aside) / half + mix(0.42, 0.75, afar) * (0.5 - high) + 0.38 * (0.5 - notch));
+    // (And into no more than that: single ones beside it hung in the air.)
+    let side = abs(aside) / half + slow.z;
+    let there = (1.0 - smoothstep(0.55, 1.0, side + mix(0.42, 0.75, afar) * (0.5 - high) + 0.30 * (0.5 - notch))) * (1.0 - smoothstep(0.82, 1.02, side));
     let lean = (0.60 * vec2<f32>(a.z - 0.5, a.w - 0.5) + 0.40 * vec2<f32>(2.0, 1.0 / 0.43) * (b.zw - 0.5)) / FOAM_SLOPES * FOAM_TILE * vec2<f32>(1.0 / speed, 1.0 / wide);
     return Fallen(there * (0.12 + 0.50 * high + 0.20 * notch + 0.18 * ledge), 0.72 * high + 0.20 * a.y + 0.25 * ledge - 0.02, there * 0.50 * lean);
 }
@@ -293,7 +305,9 @@ fn fs_river(v: Flowing) -> Flows {
         }
     }
     let now = globals.clock.x;
-    let falls = smoothstep(0.35, 0.8, v.looks.y);
+    let falls = smoothstep(0.25, 0.9, v.looks.y);
+    // How far the fall covers what is behind it, gaps or not.
+    var covers = 1.0;
     // (Neither where there is none of it nor where it is all white: that changes nothing there.)
     var foam = clamp(v.looks.x, 0.0, 1.0);
     if (foam > 0.0 && falls < 1.0) {
@@ -329,10 +343,14 @@ fn fs_river(v: Flowing) -> Flows {
     }
     if (falls > 0.0) {
         // A fall is a slab with strands in it: the look goes in through its outer side, until it meets one.
-        let slab = thick(v.across.y, v.looks.y);
+        let full = thick(v.across.y, v.looks.y);
+        let bulges = round_of(edge, full, v.looks.y);
+        let slab = max(full * (1.0 - edge * edge), 0.3 * full);
         let down = normalize(vec3<f32>(along.x, v.going.z, along.y));
         let side = vec3<f32>(v.aside.x, 0.0, v.aside.y);
-        let into = max(-dot(rd, facing), 0.5);
+        // (Which way its outer side faces: to the left on its left.)
+        let outer = normalize(facing - side * sign(v.across.x) * clamp(bulges.y / v.across.y, -1.6, 0.0));
+        let into = max(-dot(rd, outer), 0.5);
         // (How far on down the fall, in time, and across it for each cm into the slab.)
         let slips = vec2<f32>(dot(rd, down) / speed, dot(rd, side)) / into;
         let wide = 400.0 * clamp(v.across.y / 500.0, 0.6, 3.0);
@@ -342,7 +360,10 @@ fn fs_river(v: Flowing) -> Flows {
         let ledge = pattern_and_leans(time, v.across.x, speed, 170.0, 120.0, 51u);
         let turned = v.across.x + 44.0 * (pattern(time, v.across.x, speed, 480.0, 150.0, 52u) - 0.5);
         let thrown = smoothstep(0.50, 0.90, ledge.x);
-        let slow = slow_of(run, turned, wide, level);
+        // (Nor are its sides: they follow the rock, out here and in there, and lumps of the water leap over that.)
+        let ragged_ = 0.34 * (pattern(time, 0.15 * v.across.x, speed, 620.0, 300.0, 53u) - 0.35) + 0.20 * (pattern(time, 0.3 * v.across.x, speed, 190.0, 130.0, 54u) - 0.5)
+            + 0.16 * (pattern(run, 0.3 * v.across.x, speed, 240.0, 110.0, 55u) - 0.5);
+        let slow = vec3<f32>(slow_of(run, turned, wide, level), ragged_);
         var met = Fallen(0.0, 0.0, vec2<f32>(0.0));
         var whole = 0.0;
         if (slab > 1.5 * across) {
@@ -369,18 +390,20 @@ fn fs_river(v: Flowing) -> Flows {
             deeper = slab * (1.0 - met.high);
         }
         // (Its thin edges are a veil: cut off at once they had teeth.)
-        there *= mix(1.0, whole * smoothstep(0.0, 0.6, whole), smoothstep(0.2, 0.7, falls));
+        // (Over the lip it is still whole, a clear sheet that bends down: torn from there on, a strip of bare rock parted it from the river.)
+        covers = mix(1.0, 1.0 - smoothstep(0.75, 1.0, edge + ragged_), falls);
+        there *= mix(1.0, whole * smoothstep(0.0, 0.6, whole), smoothstep(0.45, 1.0, falls)) * covers;
         // (Only past its sides is there none at all. Where its gaps were left out, each had a dark line round it: what runs and what stands still are kept apart from one picture to the next.)
         if (there < 0.02 && edge > 1.1) {
             discard;
         }
         there = max(there, 0.004);
         let bent = 0.25 * vec2<f32>(ledge.y / speed, ledge.z);
-        let n = normalize(facing - slab * (down * (0.9 * met.lean.x + bent.x) + side * (0.9 * met.lean.y + bent.y)));
+        let n = normalize(outer - slab * (down * (0.9 * met.lean.x + bent.x) + side * (0.9 * met.lean.y + bent.y)));
         // (Clear and green where it goes over the lip, white where it stands out, darker between the strands and in their creases.)
-        let body = smoothstep(0.10, 0.80, met.lit) * smoothstep(0.10, 0.34, met.high);
+        let body = smoothstep(0.16, 0.78, met.lit) * smoothstep(0.10, 0.42, met.high);
         // (A veil is spray, and pale.)
-        white = mix(white, mix(0.80, 0.20 + 0.78 * body, smoothstep(0.35, 0.95, whole)), falls);
+        white = mix(white, mix(0.72, 0.12 + 0.86 * body, smoothstep(0.35, 0.95, whole)), falls);
         lean = mix(lean, vec2<f32>(-n.x, -n.z) / max(n.y, 0.12) - along * v.going.z, falls);
         deeper *= falls / into;
     }
@@ -410,6 +433,5 @@ fn fs_river(v: Flowing) -> Flows {
         patches = smoothstep(0.12, 0.88, 0.6 * broadly + 0.4 * finely);
     }
     let ruffled = 0.030 + 0.0005 * min(speed, 300.0) * (0.3 + 0.7 * foam) + 0.065 * broad * mix(0.55, 0.15 + 0.8 * patches, drawn(700.0, pixel)) + 0.05 * rough;
-    // (Beside how far it is, how much it falls, or below 0 both how much air is beaten into it and that: `river_told` of water.wgsl.)
-    return Flows(vec4<f32>(far + deeper, select(-floor(62.0 * air * (1.0 - sea) + 0.5) - min(ruffled / RUFFLED, 0.98), falls, falls > 0.0), 0.0, 0.0), vec4<f32>(leans * (1.0 - sea), 0.98 * white * (1.0 - sea) + 2.0 * floor(7.0 * clamp(foam, 0.0, 1.0) * (1.0 - sea) * (1.0 - falls) + 0.5), min(there, 0.98) + 2.0 * floor(sea * 62.0 + 0.5)));
+    return Flows(vec4<f32>(far + deeper, river_packed(air * (1.0 - sea), ruffled, falls, covers), 0.0, 0.0), vec4<f32>(leans * (1.0 - sea), 0.98 * white * (1.0 - sea) + 2.0 * floor(7.0 * clamp(foam, 0.0, 1.0) * (1.0 - sea) * (1.0 - falls) + 0.5), min(there, 0.98) + 2.0 * floor(sea * 62.0 + 0.5)));
 }

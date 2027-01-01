@@ -367,7 +367,7 @@ impl Renderer {
             self.maps.sky_over.as_image_copy(),
             bytemuck::cast_slice(&cells),
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(8 * wide), rows_per_image: Some(wide) },
-            wgpu::Extent3d { width: wide, height: wide, depth_or_array_layers: 3 },
+            wgpu::Extent3d { width: wide, height: wide, depth_or_array_layers: crate::sky::weather::LAYERS as u32 },
         );
     }
 }
