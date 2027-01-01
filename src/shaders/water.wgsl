@@ -369,22 +369,30 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // (The mud of a great river comes with boils and eddies, that leave no clear image.)
         ruffled *= 1.0 + 0.55 * smoothstep(0.08, 0.7, mud);
     }
+    // (A river is that already where it runs into it: with two ways to reckon the light in it, one could see where each began.)
+    let as_sea = select(select(0.0, lake, flow.w > 0.0 && !still), 1.0, sea);
+    if (as_sea > 0.0 && !sea) {
+        // (About what the sea has of waves that are too small to be drawn from there: sea_seen.wgsl.)
+        ruffled = mix(ruffled, 0.07 + 0.10 * smoothstep(5000.0, 60000.0, t), as_sea);
+    }
     // (Pools are brown with peat and what rots in them.)
     var tint = select(mix(own, MUD_COLOUR, smoothstep(0.05, 0.75, mud)), vec3<f32>(0.030, 0.022, 0.011), still);
     if (!still) {
         tint = mix(tint, vec3<f32>(0.10, 0.50, 0.42), milk);
     }
     var murk = tint * (sun * max(globals.sun.y, 0.0) * 0.5 * sunny + overhead * 0.8);
-    if (sea) {
+    if (as_sea > 0.0) {
+        let of_river = murk;
         // (Light goes far under the water: what comes up in a cloud's shadow fell beside it. And air beaten into a rough sea makes it pale.)
         let rides = smoothstep(0.62, 1.0, globals.wx[6].x);
         murk = mix(tint, vec3<f32>(0.055, 0.082, 0.080), 0.75 * rides) * (sun * max(globals.sun.y, 0.0) * 0.6 * mix(0.45, 1.0, sunny) + overhead * 1.5);
         // The crests let the sun through where it stands behind them, and all of the sea lets some come back (as in Atlas, and those who took it from there).
-        let high = clamp(-flow.w - 1.0, 0.0, 1.0);
+        let high = select(0.5, clamp(-flow.w - 1.0, 0.0, 1.0), sea);
         let behind_ = pow(max(dot(rd, normalize(globals.sun.xyz + vec3<f32>(0.0, 0.15, 0.0))), 0.0), 4.0) * pow(0.5 - 0.5 * dot(globals.sun.xyz, n), 3.0);
         let clear = tint * vec3<f32>(1.0, 1.9, 1.6);
         murk += clear * sun * sunny * smoothstep(-0.02, 0.10, globals.sun.y) * (2.6 * smoothstep(0.45, 1.0, high) * behind_ + 0.25 * smoothstep(0.5, 1.0, high) * max(dot(n, -rd), 0.0));
         murk += clear * (overhead * 2.0 + 0.10 * sun * sunny) * smoothstep(0.55, 1.0, high);
+        murk = mix(of_river, murk, as_sea);
     }
     var through = exp(-path * select(takes_of(own, milk, mud, select(1.0, lake, flow.w > 0.0)), PEATY, still));
     // (Air beaten into running water makes it pale and hides the bed.)
@@ -405,18 +413,19 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     dir = normalize(vec3<f32>(dir.x, max(dir.y, 0.004), dir.z));
     // (Waves too small to be seen turn some of the surface to the eye: seen low it mirrors less, and higher up in the sky. Bruneton and others, 2010.)
     let low = pow(1.0 - max(dot(n, -rd), 0.0), 5.0 * exp(-2.69 * ruffled)) / (1.0 + 22.7 * pow(ruffled, 1.5));
-    dir = normalize(dir + vec3<f32>(0.0, select(0.8, 2.4, sea) * ruffled * (1.0 - max(dot(n, -rd), 0.0)), 0.0));
+    dir = normalize(dir + vec3<f32>(0.0, mix(0.8, 2.4, as_sea) * ruffled * (1.0 - max(dot(n, -rd), 0.0)), 0.0));
     // (What falls is torn, and no mirror.)
     var mirrors = (0.02 + 0.98 * low) * select(1.0, smoothstep(0.55, 0.9, n.y), flow.w > 0.0 && lake < 0.5);
     if (flow.w > 0.0) {
         // (Running water has all slopes in a pixel far off, and some of them mirror the sky: as black lines, rivers looked like roads.)
-        mirrors = max(mirrors, 0.33 * smoothstep(8000.0, 60000.0, t) * (1.0 - lake));
+        // (Nor less of it as it becomes the sea, that has as much: between them it was a dark patch.)
+        mirrors = max(mirrors, 0.33 * smoothstep(8000.0, 60000.0, t));
     }
     var ray: Hit;
     ray.t = -1.0;
     var told_by = vec4<f32>(0.0);
     // (How little the image is one that the eye would make out.)
-    let dull = select(smoothstep(0.03, 0.09, ruffled), 0.0, sea);
+    let dull = smoothstep(0.03, 0.09, ruffled) * (1.0 - as_sea);
     let plain = PLAIN + vec2<f32>(0.14 * dull);
     // (White and rough water mirrors nothing that one could make out.)
     if (mirrors * (1.0 - 0.8 * max(flow.z, 0.0)) > FAINT + max(0.20 * rough, 0.08 * dull)) {
@@ -448,11 +457,11 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // (And a rough or a far water shows no more than that there are clouds.)
         let near = (1.0 - smoothstep(60000.0, 160000.0, t)) * (1.0 - smoothstep(0.05, 0.08, ruffled));
         var cl = vec4<f32>(0.0, 0.0, 0.0, 1.0);
-        if (near < 1.0 || sea) {
-            cl = clouds_mirrored(at.xz, cam_alt() + at.y, dir, select(0.08 + 0.5 * ruffled, 0.16, sea));
+        if (near < 1.0 || as_sea > 0.0) {
+            cl = clouds_mirrored(at.xz, cam_alt() + at.y, dir, mix(0.08 + 0.5 * ruffled, 0.16, as_sea));
         }
         if (near > 0.0 && !sea) {
-            cl = mix(cl, clouds(at.xz, cam_alt() + at.y, dir, 1.0e9, 16, 0.5), near);
+            cl = mix(cl, clouds(at.xz, cam_alt() + at.y, dir, 1.0e9, 16, 0.5), near * (1.0 - as_sea));
         }
         image = image * cl.a + cl.rgb;
         // (Torn water sparkled all over: points of white that came and went.)
@@ -470,7 +479,7 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     var c = mix(under, image, mirrors * shore);
     if (glint > 0.0) {
         // (Far off the ripples are not drawn one by one: the sun's path on them is as wide as they would make it.)
-        let rough = clamp(sqrt(1.41 * ruffled), select(mix(0.14, 0.24, smoothstep(500.0, 12000.0, t)), 0.12, sea), 0.62);
+        let rough = clamp(sqrt(1.41 * ruffled), mix(mix(0.14, 0.24, smoothstep(500.0, 12000.0, t)), 0.12, as_sea), 0.62);
         c += sun * glint * min(sun_glint(n, -rd, globals.sun.xyz, rough), 5.0) * shore;
     }
     if (flow.z > 0.0) {

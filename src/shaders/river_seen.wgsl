@@ -65,6 +65,9 @@ fn corner(at: vec4<f32>, going: vec4<f32>, looks: vec3<f32>, across: vec3<f32>) 
         let way = downstream(going.xy) * looks.z;
         rel += off * normalize(vec3<f32>(-way.x, 1.0, -way.y));
     }
+    // (Past its shore it goes down into the ground. Where that is lower than the water it ended along the sides of its cells, as steps of blue in the air.)
+    let away_ = length(rel);
+    rel.y -= 90.0 * smoothstep(-10.0, 35.0, abs(across.x) - at.w) * (1.0 - falls) * (1.0 - smoothstep(4000.0, 8000.0, away_));
     // (Drawn a little nearer and higher than it is: the ground of far rings is up to a cell off, or two pixels, and has no beds
     // narrower than that. So it covered rivers here and there, and they were rows of dashes.)
     let away = length(rel);
@@ -136,7 +139,7 @@ fn vs_uneven(@builtin(vertex_index) i: u32, q: Four) -> Flowing {
 // again, the one strongest as the other starts anew (Vlachos, 2010: "Water flow in Portal 2"). Not all over at once, or the river has a pulse.
 // (`size` is a whole part of `TORRENT_WIDE`, as the places come round there.)
 fn carried(layer: i32, p: vec2<f32>, runs: vec2<f32>, size: f32, turn: f32, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
-    const LASTS: f32 = 0.8;
+    const LASTS: f32 = 0.42;
     var sum = vec4<f32>(0.0);
     var norm = 0.0;
     for (var k = 0; k < 2; k++) {
@@ -233,8 +236,11 @@ fn foam_near(p: vec2<f32>, rough: f32, pixel: f32, dx: vec2<f32>, dy: vec2<f32>)
     let place = torrent.eye.zw + p;
     let turn = turn_at(place);
     let foam = clamp(here.y, 0.0, 1.0);
-    let looks = foam_of(place, here.zw, foam, turn, pixel, dx, dy);
-    return vec4<f32>(slope + looks.lean + (1.0 - 0.7 * looks.bulk) * small_waves(place, here.zw, rough, turn, dx, dy), looks.white, foam);
+    // (Carried by the water of a metre or two round it: by each eddy of a hand's width its pictures were drawn out into strands, like paint that is stirred.)
+    const ROUND: f32 = 110.0;
+    let runs = 0.2 * (here.zw + torrent_at(p + vec2<f32>(ROUND, 0.0)).zw + torrent_at(p - vec2<f32>(ROUND, 0.0)).zw + torrent_at(p + vec2<f32>(0.0, ROUND)).zw + torrent_at(p - vec2<f32>(0.0, ROUND)).zw);
+    let looks = foam_of(place, runs, foam, turn, pixel, dx, dy);
+    return vec4<f32>(slope + looks.lean + (1.0 - 0.7 * looks.bulk) * small_waves(place, runs, rough, turn, dx, dy), looks.white, foam);
 }
 
 @fragment
@@ -279,12 +285,19 @@ fn fs_river(v: Flowing) -> Flows {
     if (there <= 0.01 || v.share.y > 0.985) {
         discard;
     }
+    // (Toward there more and more pixels are the lake's, each picture others: taa.wgsl makes one of them. Along a line one saw where it began.)
+    if (v.share.y > 0.90) {
+        let lot = fract(52.9829189 * fract(dot(v.clip.xy + 5.588238 * floor(60.0 * fract(globals.clock.x)), vec2<f32>(0.06711056, 0.00583715))));
+        if (lot < smoothstep(0.90, 0.985, v.share.y)) {
+            discard;
+        }
+    }
     let now = globals.clock.x;
     let falls = smoothstep(0.35, 0.8, v.looks.y);
     // (Neither where there is none of it nor where it is all white: that changes nothing there.)
     var foam = clamp(v.looks.x, 0.0, 1.0);
-    if (foam > 0.0 && foam < 0.9) {
-        foam = ragged(v.looks.x, time, aside, speed);
+    if (foam > 0.0 && falls < 1.0) {
+        foam = mix(ragged(foam, time, aside, speed), foam, falls);
     }
     // Slower and calmer by the banks.
     let rough = min(foam * 1.15, 1.0) * (1.0 - 0.5 * edge * edge);

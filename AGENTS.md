@@ -50,6 +50,7 @@ measured, is in the commit messages. Keep it short.
   What water mirrors is looked for in the picture first (`seen_mirrored`), and a ray goes through the octrees only from where that does not know, in wider
   cells: rays for all of it took 2 to 7 ms. No random start for each pixel there, or there are dots.
   Foam is one from near and far: `foam_of` in `river_seen.wgsl` and `torrent.wgsl` share the patterns of `flow_patterns.wgsl`, and running water has at least the foam the river has laid. Change them together.
+  `ragged` leaves the water clear between its white places: with foam all over, near water looked like stirred paint. Its pictures are carried by the water of a metre round them (`foam_near`), for the same reason.
   Within some 40 m of the eye the water of torrents really runs: `src/gpu/torrent.rs` and `torrent.wgsl` keep a square of 512 by 512 cells of 16 cm, moved with the
   eye by whole cells. Each step (1/120 s, 4 a frame at most) lets the water run over the bed that rays find in the octrees (`look_down`, 32 rows a frame), so it
   goes round stones, piles up before them, leaves an eddy behind, and follows what was dug. It is drawn back to the river that the store tells of, or it would run dry.
@@ -64,7 +65,9 @@ measured, is in the commit messages. Keep it short.
   Water flows for the eye only: digging does not turn a river. `--dry` leaves the rivers out. Worlds before format 6 have none.
   Behind falls and all steep water the rock lies back, more in wide cells (`behind` in `shape`): it came through the water, and the fall seemed to vanish into it.
   Where a river nears the sea or a lake it becomes it (`sea`): bed, colour and waves go over into those of the lake, and marsh
-  lies along its sides. Large rivers have islands (`Cell::isle`): their shores count in `off` like the banks, and the ground stands over the water there.
+  lies along its sides. Where the sea's own water is there already (`Still::much`), the river lies a hand over it, goes over into it pixel by pixel and then sinks (`BECOMES`), and there are no waves
+  until it has (`Rivers::ends`). Both must be lit the same way there (`as_sea` in `water.wgsl`): dark shapes with sharp edges in a bay come from that.
+  Large rivers have islands (`Cell::isle`): their shores count in `off` like the banks, and the ground stands over the water there.
   Bars and the rise of the bed near a shore go by metres in wide rivers, not by their width. A wide river is ended by the ground, a small one by its own shore (`told_by_ground`).
   `bend` puts gravel bars inside the bends and steep banks outside, `braid` parts the water into threads (`threads`).
 - `src/world/pools.rs`: the small still waters, pools and old bends of rivers. Each is a thing of its own with a fixed outline and a level

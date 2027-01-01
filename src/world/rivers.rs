@@ -116,6 +116,9 @@ fn bed(off: f32, half: f32, inside: f32, rocky: f32) -> f32 {
     deep(half) * slopes * (1.0 - 0.45 * inside) * (1.0 - 0.35 * rocky)
 }
 
+/// From which share of the lake on a river is drawn as that (`Cell::sea`), to which it is all that.
+const BECOMES: [f32; 2] = [0.25, 0.85];
+
 /// How far past its shore the water of a river is drawn (m), by half its width. (river_seen.wgsl reckons back from it.)
 fn past(half: f32) -> f32 {
     (0.32 * half).min(5.0) + 0.4
@@ -309,7 +312,8 @@ impl Rivers {
         if marsh > 0.0 && off < 0.0 {
             // (On the inside of its bends, and where the noise says, as far as half way out.)
             // (From its banks alone: an island would bring it half way over.)
-            let out = (1.0 - aside.abs() / half) - 0.55 * ramp(-0.15, 0.5, inside + 1.3 * (noise(place, 190.0, 71) - 0.5)) + 0.12 * broad;
+            // (And no further than so many metres: in the widest mouths it ran out into the water as a long strip.)
+            let out = (half - aside.abs()) / half.min(55.0) - 0.55 * ramp(-0.15, 0.5, inside + 1.3 * (noise(place, 190.0, 71) - 0.5)) + 0.12 * broad;
             let there = marsh * (1.0 - ramp(-0.10, 0.02, out));
             if there > 0.0 {
                 // Creeks part it into islands, that are as high as the tide.
@@ -415,6 +419,11 @@ impl Rivers {
         (all > 0.0).then(|| (off, half / all))
     }
 
+    /// How far the river at a place has become the lake or the sea that it runs into, from 0 to 1; 1 without a river.
+    pub fn ends(&self, place: [f64; 2]) -> f32 {
+        self.cell(place.map(|v| (v / side(self.level)).floor() as i64)).map_or(1.0, |c| ramp(mix(BECOMES[0], BECOMES[1], 0.6), BECOMES[1], c.sea))
+    }
+
     /// How much a place is in the valley of a river that has water, from 0 to 1, from the widest cells. (As far as those reach.)
     pub fn valley(&self, place: [f64; 2]) -> f32 {
         let h = side(self.level);
@@ -485,6 +494,8 @@ impl Rivers {
                 continue;
             }
             let first = of.map(|v| v * SIDE as i64);
+            // (Where it comes to a lake or the sea: that water is there already, and has waves of its own.)
+            let still = tile.iter().any(|c| c.is_there() && c.sea > 0.02).then(|| atlas.still(of.map(|v| v as f64 * SIDE as f64 * h as f64), of.map(|v| (v + 1) as f64 * SIDE as f64 * h as f64), h as f64));
             // (What the cells round each corner tell is asked for four times: once for all of them.)
             let leans: Vec<Option<Leans>> = (0..(SIDE + 2) * (SIDE + 2)).map(|n| {
                 let at = [first[0] - 1 + (n % (SIDE + 2)) as i64, first[1] - 1 + (n / (SIDE + 2)) as i64];
@@ -539,8 +550,15 @@ impl Rivers {
                         sum.iter_mut().zip(told).for_each(|(s, v)| *s += weight * v);
                     }
                     let [aside, time, level, half, speed, foam, falls, down, x, y, sea] = sum.map(|s| s / count.max(1e-3));
-                    let p = atlas.place([0, 1].map(|a| (whole[a] as f64 + into[a] as f64) * side(self.level))) - origin;
-                    let high = (atlas.level(level) as f64 - origin.y) as f32;
+                    let place = [0, 1].map(|a| (whole[a] as f64 + into[a] as f64) * side(self.level));
+                    let p = atlas.place(place) - origin;
+                    // Over such water it becomes that, and then goes down under it: with both as high, one showed in the hollows of the other's waves. Where there is none it stays a river.
+                    let much = still.as_ref().filter(|_| sea > 0.02).map_or(0.0, |still| still.much(place, level));
+                    let drowns = ramp(0.5, 1.0, much) * ramp(BECOMES[0], BECOMES[1], sea);
+                    let sea = mix(sea.min(0.88), 1.0, drowns);
+                    // (Until then a hand over it: a river is told to 3 cm, and its last stretch lay under the sea here and there.)
+                    let over = mix(0.16 * ramp(0.0, 0.5, much), -1.2, ramp(0.93, 1.0, drowns));
+                    let high = (atlas.level(level + over) as f64 - origin.y) as f32;
                     let long = x.hypot(y).max(1e-3);
                     // (None where it goes over a lip: there is no bank there that would end it.)
                     let past = past(half) * (1.0 - ramp(0.02, 0.3, falls).max(ramp(0.4, 1.0, -down)));

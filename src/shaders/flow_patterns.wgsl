@@ -55,5 +55,12 @@ fn pattern_and_leans(time: f32, aside: f32, speed: f32, long: f32, wide: f32, ki
 // How white the water is here. (A riffle does not begin along a line across the river, but here sooner and there later.)
 fn ragged(foam: f32, time: f32, aside: f32, speed: f32) -> f32 {
     let more = pattern(time, aside, speed, 1700.0, 330.0, 32u) + 0.6 * pattern(time, aside, speed, 600.0, 150.0, 33u) - 0.8;
-    return clamp(foam + 0.75 * more * smoothstep(0.0, 0.35, foam) * (1.0 - smoothstep(0.55, 0.9, foam)), 0.0, 1.0);
+    let torn = clamp(foam + 0.75 * more * smoothstep(0.0, 0.35, foam) * (1.0 - smoothstep(0.55, 0.9, foam)), 0.0, 1.0);
+    // Between its white places the water is clear, at the same places all the time: where it slides over a stone or runs deep. (White all over, a torrent was paint that is stirred.)
+    // (Bent, and one of the two aslant: along the river and across it they were tiles.)
+    let sway = pattern(time, aside, speed, 800.0, 420.0, 36u) - 0.5;
+    let way = aside + 330.0 * sway;
+    let when = time + 0.9 * (aside - 260.0 * sway) / speed;
+    let opens = smoothstep(0.34, 0.74, 0.5 * pattern(when, way, speed, 620.0, 230.0, 34u) + 0.5 * pattern(time - 1.1 * way / speed, way, speed, 300.0, 140.0, 35u));
+    return torn * mix(0.22, 1.0, opens);
 }
