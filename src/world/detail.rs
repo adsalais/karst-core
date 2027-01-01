@@ -452,30 +452,40 @@ impl Near {
             let slope = length(rise);
             // (Across the slope, the unit of the waves.)
             let across = [-rise[1] / slope.max(1e-6), rise[0] / slope.max(1e-6)];
+            // (Badlands have them whole on less of a slope. But no sooner than others: level ground leans no way in particular, and they tore it into walls.)
+            let much = GULLY * gully * ramp((slope - FROM) / (WHOLE - 0.18 * way.rills - FROM)) * (1.0 - 0.75 * way.rills.min(1.0) * ramp((slope - 0.6) / 0.6)) * (bare + (1.0 - bare) * soil);
+            // (The widest are wider than the land keeps one slope for: where that is gentle they ran together into cones and split mounds.)
+            let much = much * if band < 2 { ramp((slope - 0.08) / 0.22) } else { 1.0 };
             let cell = [i as i64, j as i64];
             let points = self.round(band, cell);
             // (Four points at a time, which the processor does at once.)
             let mut sums = [[0.0f32; 4]; 4];
             for four in 0..3 {
+                let mut far = [[0.0f32; 4]; 3];
                 for k in 0..4 {
                     let (dx, dy) = (x - points.east[four][k], y - points.north[four][k]);
                     let near = (1.0 - (dx * dx + dy * dy)).max(0.0);
                     let near = near * near;
-                    // (Further than a turn away, it counts for nothing.)
-                    let (sin, cos) = turns(dx * across[0] + dy * across[1]);
-                    sums[0][k] += near * points.deep[four][k] * cos;
-                    sums[1][k] -= near * points.deep[four][k] * sin;
+                    far[0][k] = dx;
+                    far[1][k] = dy;
+                    far[2][k] = near;
                     sums[2][k] += near * points.high[four][k];
                     sums[3][k] += near;
+                }
+                // (Level ground has no waves: a third of the time of all this.)
+                if much > 0.0 {
+                    for k in 0..4 {
+                        let [dx, dy, near] = far.map(|of| of[k]);
+                        // (Further than a turn away, it counts for nothing.)
+                        let (sin, cos) = turns(dx * across[0] + dy * across[1]);
+                        sums[0][k] += near * points.deep[four][k] * cos;
+                        sums[1][k] -= near * points.deep[four][k] * sin;
+                    }
                 }
             }
             let [wave, lean, mound, all] = sums.map(|of| of[0] + of[1] + of[2] + of[3]);
             // (Where no point is near, the waves are nothing.)
             let all = all + 0.05;
-            // (Badlands have them whole on less of a slope. But no sooner than others: level ground leans no way in particular, and they tore it into walls.)
-            let much = GULLY * gully * ramp((slope - FROM) / (WHOLE - 0.18 * way.rills - FROM)) * (1.0 - 0.75 * way.rills.min(1.0) * ramp((slope - 0.6) / 0.6)) * (bare + (1.0 - bare) * soil);
-            // (The widest are wider than the land keeps one slope for: where that is gentle they ran together into cones and split mounds.)
-            let much = much * if band < 2 { ramp((slope - 0.08) / 0.22) } else { 1.0 };
             let w = wide as f32;
             // (Mounds of soil are as round as its gullies.)
             let round = bare + (1.0 - bare) * (soil / SOIL);
@@ -1115,8 +1125,34 @@ pub(super) fn smooth(seed: u64, [east, north]: [f64; 2], wide: f64) -> f32 {
     let (x, y) = (east / wide, north / wide);
     let (i, j) = (down(x), down(y));
     let (u, v) = (ramp((x - i) as f32), ramp((y - j) as f32));
-    let at = |a: i64, b: i64| luck(seed, i as i64 + a, j as i64 + b)[0] - 0.5;
-    (1.0 - v) * ((1.0 - u) * at(0, 0) + u * at(1, 0)) + v * ((1.0 - u) * at(0, 1) + u * at(1, 1))
+    let [a, b, c, d] = corners(seed, i as i64, j as i64);
+    (1.0 - v) * ((1.0 - u) * a + u * b) + v * ((1.0 - u) * c + u * d)
+}
+
+/// A cell of a noise, and what it is at its four corners.
+type Corners = (u64, i64, i64, [f32; 4]);
+/// How many cells each thread keeps.
+const KEPT: usize = 256;
+
+thread_local! {
+    /// The cells of noises met last, each where its numbers put it: places beside each other are mostly in the same, of some tens of noises.
+    static CORNERS: [std::cell::Cell<Corners>; KEPT] = const { [const { std::cell::Cell::new((0, i64::MIN, i64::MIN, [0.0; 4])) }; KEPT] };
+}
+
+/// `smooth` at the corners of a cell.
+#[inline(always)]
+fn corners(seed: u64, i: i64, j: i64) -> [f32; 4] {
+    let at = (seed ^ (i as u64) << 1 ^ (j as u64) << 4).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56;
+    CORNERS.with(|kept| {
+        let kept = &kept[at as usize];
+        let (s, a, b, found) = kept.get();
+        if (s, a, b) == (seed, i, j) {
+            return found;
+        }
+        let found = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| luck(seed, i + a, j + b)[0] - 0.5);
+        kept.set((seed, i, j, found));
+        found
+    })
 }
 
 #[cfg(test)]

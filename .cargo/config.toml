@@ -1,0 +1,4 @@
+# The instructions that every processor of 64 bits has had since about 2009: making land takes 3% less time, and the land is the same.
+# (Those of 2013 on, `x86-64-v3`, made it 7% slower.)
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ["-C", "target-cpu=x86-64-v2"]

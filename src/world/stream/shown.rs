@@ -355,14 +355,15 @@ impl Streamer {
     /// Of each chunk drawn where finer ones should be, which have not all
     /// arrived (`mark`): by how many rings it is too coarse for the nearest
     /// point of it.
-    pub fn too_coarse(&self) -> Vec<usize> {
+    /// `looks`: of those in sight alone, if it says where the camera looks.
+    pub fn too_coarse(&self, looks: Option<glam::Vec3>) -> Vec<usize> {
         let off = |d: &Draw| {
             let size = rings::chunk_size(d.ring) as f64;
             let lo = (d.chunk.as_dvec3() * size - self.eye).as_vec3();
             lo.max(-(lo + size as f32)).max(glam::Vec3::ZERO).length()
         };
         let finest = |d: &Draw| (0..d.ring).find(|&l| off(d) < rings::reach_cm(l) as f32);
-        self.drawn.iter().flatten().filter(|d| !d.under).filter_map(|d| Some(d.ring - finest(d)?)).collect()
+        self.drawn.iter().flatten().filter(|d| !d.under && looks.is_none_or(|looks| threads::in_sight((d.ring, d.chunk.x, d.chunk.z), self.eye, looks))).filter_map(|d| Some(d.ring - finest(d)?)).collect()
     }
 
     /// What is loaded of ring `l`: its chunks with a mesh, their triangles and bytes, and the numbers of its octrees.

@@ -133,7 +133,8 @@ fn grad2(h: u32, x: f32, y: f32) -> f32 {
 pub fn noise(x: i32, z: i32, period: i32, seed: u32) -> f32 {
     let (xi, zi) = (x.div_euclid(period), z.div_euclid(period));
     let inv = 1.0 / period as f32;
-    let (fx, fz) = (x.rem_euclid(period) as f32 * inv, z.rem_euclid(period) as f32 * inv);
+    // (What is left over, without dividing again.)
+    let (fx, fz) = ((x - xi * period) as f32 * inv, (z - zi * period) as f32 * inv);
     let (u, v) = (fade(fx), fade(fz));
     let g = |dx: i32, dz: i32| grad2(hash3(xi + dx, zi + dz, 0, seed), fx - dx as f32, fz - dz as f32);
     lerp(lerp(g(0, 0), g(1, 0), u), lerp(g(0, 1), g(1, 1), u), v) * 0.7

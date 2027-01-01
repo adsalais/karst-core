@@ -61,7 +61,7 @@ impl Torrent {
     /// `shared`: what comes before every shader that draws the world, `world`: the layout of what they are given. `corners`: that of the rivers' corners.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, shared: &str, world: &wgpu::BindGroupLayout, corners: &[wgpu::VertexAttribute]) -> Torrent {
         use wgpu::{BindingResource::TextureView as View, TextureUsages as T};
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("torrent"), source: wgpu::ShaderSource::Wgsl((shared.to_string() + include_str!("../shaders/torrent.wgsl")).into()) });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("torrent"), source: wgpu::ShaderSource::Wgsl((shared.to_string() + include_str!("../shaders/flow_patterns.wgsl") + include_str!("../shaders/torrent.wgsl")).into()) });
         let told = buffer(device, "torrent", size_of::<Told>() as u64, wgpu::BufferUsages::UNIFORM);
         let made = |label, format, usage| texture(device, label, format, usage | T::TEXTURE_BINDING, N, N).create_view(&Default::default());
         let laid = [("torrent as laid", RUNS), ("torrent's looks", LOOKS)].map(|(label, format)| made(label, format, T::RENDER_ATTACHMENT));

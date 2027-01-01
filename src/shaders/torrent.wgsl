@@ -34,6 +34,7 @@ struct Laid {
     @location(0) runs: vec4<f32>,
     @location(1) looks: vec4<f32>,
     @location(2) across: vec2<f32>,
+    @location(3) goes: vec2<f32>,     // when the water here set out (s), its speed (cm/s)
 };
 
 @vertex
@@ -43,7 +44,7 @@ fn vs_laid(@location(0) at: vec4<f32>, @location(1) going: vec4<f32>, @location(
     // (A torrent's own speed is told for the eye: here no faster than the cells can follow.)
     let speed = going.w * 620.0 / max(going.w, 620.0);
     let runs = downstream(going.xy) * speed;
-    return Laid(vec4<f32>(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.5, 1.0), vec4<f32>(cam_alt() + rel.y, runs, 1.0), vec4<f32>(looks.x, much_falls(looks), across.z, 0.0), vec2<f32>(across.x, at.w));
+    return Laid(vec4<f32>(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.5, 1.0), vec4<f32>(cam_alt() + rel.y, runs, 1.0), vec4<f32>(looks.x, much_falls(looks), across.z, 0.0), vec2<f32>(across.x, at.w), going.zw);
 }
 
 struct LaidOut {
@@ -53,7 +54,8 @@ struct LaidOut {
 
 @fragment
 fn fs_laid(v: Laid) -> LaidOut {
-    return LaidOut(v.runs, vec4<f32>(v.looks.xyz, abs(v.across.x) / v.across.y));
+    // (As white in the same places as it is from afar.)
+    return LaidOut(v.runs, vec4<f32>(ragged(v.looks.x, v.goes.x, v.across.x, max(v.goes.y, 20.0)), v.looks.yz, abs(v.across.x) / v.across.y));
 }
 
 fn round_(c: vec2<i32>) -> vec2<i32> {
@@ -161,7 +163,10 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
     let steep = length(vec2<f32>(bed_at(c + vec2<i32>(1, 0)) + east.x - ground - s.x, bed_at(c + vec2<i32>(0, 1)) + south.x - ground - s.x) * vec2<f32>(f32(min(east.x, s.x) > 8.0), f32(min(south.x, s.x) > 8.0))) / TORRENT_CELL;
     let beaten = wet * (6.0 * smoothstep(2.0, 9.0, pressed) + 2.5 * smoothstep(6.0, 22.0, sheared) + 2.0 * smoothstep(0.35, 1.1, steep)) + 8.0 * falls;
     foam += dt * beaten * (1.0 - foam);
-    foam *= exp(-dt / mix(0.7, 1.7, looks.x));
+    let fades = mix(0.7, 1.7, looks.x);
+    foam *= exp(-dt / fades);
+    // At the least what the river has there, seen from afar (`foam_of` in river_seen.wgsl): with only what it makes itself, rapids lost their foam as one came near.
+    foam += max(looks.x * (1.0 - 0.5 * looks.w * looks.w) - foam, 0.0) * (1.0 - exp(-3.0 * dt));
     textureStore(state_out, kept, vec4<f32>(s.x, v, foam));
 }
 

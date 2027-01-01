@@ -143,7 +143,7 @@ impl Streamer {
     /// The cache may hold `room` bytes, and the chunks kept on the graphics card when no ring shows them `parked_room`.
     pub fn new(rings: usize, room: usize, parked_room: u64) -> Streamer {
         let width = rings::window_width();
-        let shared = Arc::new(Shared { queue: Mutex::new(Queue { jobs: Vec::new(), paused: false, eye: DVec3::ZERO, quit: false }), wake: Condvar::new(), cache: Cache::new(room, false), wooded: Cache::new(room / 8, true) });
+        let shared = Arc::new(Shared { queue: Mutex::new(Queue { jobs: Vec::new(), paused: false, eye: DVec3::ZERO, looks: glam::Vec3::Z, goes: DVec3::ZERO, quit: false }), wake: Condvar::new(), cache: Cache::new(room, false), wooded: Cache::new(room / 8, true) });
         let (send, done) = channel();
         // (One thread is left for drawing.)
         for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get() - 1).max(1) {
@@ -157,7 +157,15 @@ impl Streamer {
 
     /// Brings what is loaded to where the camera is: drops the columns no
     /// longer kept and asks for those now wanted.
-    pub fn set_camera(&mut self, eye: DVec3) {
+    pub fn set_camera(&mut self, eye: DVec3, looks: glam::Vec3, dt: f32) {
+        {
+            let mut queue = self.shared.queue.lock().unwrap();
+            queue.looks = looks;
+            // (One who is put elsewhere at once goes nowhere.)
+            let goes = (eye - self.eye) / dt.max(1e-3) as f64;
+            let goes = if goes.length() > 100_000.0 { DVec3::ZERO } else { goes };
+            queue.goes = queue.goes.lerp(goes, 0.3);
+        }
         self.follow(eye, 2.0);
     }
 

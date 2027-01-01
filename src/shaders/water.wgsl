@@ -311,7 +311,7 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // (Procedural Riverscapes, Peytavie and others, 2019: foam gathers at obstacles.)
         let deep = path * max(-rd.y, 0.05);
         // (Nearer torrent.wgsl knows where it does.)
-        let near = smoothstep(0.6 * WAVES_TO, 0.85 * WAVES_TO, t) * (1.0 - smoothstep(4500.0, 9000.0, t));
+        let near = smoothstep(0.45 * WAVES_TO, 0.9 * WAVES_TO, t) * (1.0 - smoothstep(4500.0, 9000.0, t));
         if (rough > 0.12 && near > 0.0) {
             let torn = 0.65 * vnoise3(base, here + vec3<f32>(0.0, 60.0 * globals.clock.x, 0.0), vec3<i32>(37, 60, 37)) + 0.35 * vnoise3(base, here + vec3<f32>(0.0, 80.0 * globals.clock.x, 0.0), vec3<i32>(13, 40, 13));
             let reach = 4.0 + 11.0 * rough;

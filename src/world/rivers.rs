@@ -16,7 +16,7 @@ use crate::world::detail::down;
 use crate::world::atlas::Atlas;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use world_store::streams::{BANK, Cell, FINEST, Spot, WIDEST, deep};
+use world_store::streams::{BANK, Cell, FINEST, INLAND, Spot, WIDEST, deep};
 use world_store::tiles::SIDE;
 
 /// The patterns on the water come again after this long (s). (`TURN` in river_seen.wgsl.)
@@ -237,22 +237,28 @@ impl Rivers {
         }
         let (across, down) = (weights(f), weights(g));
         // The cells round the place: how far off the water is, how high it stands, how wide it is, how rocky beside, whether that is the inside of a bend, and how far it is a lake.
-        let (mut all, mut sum) = (0.0f32, [0.0f32; 10]);
-        for n in 0..9 {
-            let Some(c) = self.cell([i - 1 + n % 3, j - 1 + n / 3]) else { continue };
-            let weight = across[n as usize % 3] * down[n as usize / 3];
+        let cells: [Option<&Cell>; 9] = std::array::from_fn(|n| self.cell([i - 1 + n as i64 % 3, j - 1 + n as i64 / 3]));
+        let weight = |n: usize| across[n % 3] * down[n / 3];
+        let there = || cells.iter().enumerate().filter_map(|(n, c)| c.map(|c| (weight(n), c)));
+        // (Most places with cells are so far off that the river has no say there, `hold`: those need no more than that.)
+        let [all, far, half] = there().fold([0.0f32; 3], |[all, far, half], (weight, c)| [all + weight, far + weight * c.off(), half + weight * c.half]);
+        if all < 1e-3 || 2.0 * (half / all) <= cell || far / all >= 0.92 * BANK {
+            return out;
+        }
+        let (mut all, mut sum) = (0.0f32, [0.0f32; 11]);
+        for (weight, c) in there() {
             all += weight;
-            let told = [c.off(), c.level, c.half, c.rocky, c.bend * (c.aside / (0.4 * c.half)).clamp(-1.0, 1.0), c.sea, c.braid, c.aside, c.falls, c.dry];
+            let told = [c.off(), c.level, c.half, c.rocky, c.bend * (c.aside / (0.4 * c.half)).clamp(-1.0, 1.0), c.sea, c.braid, c.aside, c.falls, c.dry, c.isle().max(-INLAND)];
             sum.iter_mut().zip(told).for_each(|(s, v)| *s += weight * v);
         }
-        if all < 1e-3 {
-            return out;
-        }
-        let [far, level, half, rocky, inside, sea, braid, aside, falls, dry] = sum.map(|s| s / all);
         // (A river narrower than the ring's cells is not in its ground: its water lies over it.)
-        if 2.0 * half <= cell || far > BANK {
-            return out;
-        }
+        let [far, level, half, rocky, inside, sea, braid, aside, falls, dry, isle] = sum.map(|s| s / all);
+        // Its islands stand over the water, the larger ones as high as land that is flooded now and then. (The ground of 41 m hardly tells of them.)
+        let ground = if isle > 0.0 {
+            ground.max(level + ramp(0.5, INLAND, isle) * (0.5 + 1.9 * noise(place, 64.0, 111) + 0.5 * noise(place, 17.0, 112)))
+        } else {
+            ground
+        };
         // How much the river has a say: nothing at the end of its cells, and where it has become a lake.
         let hold = (1.0 - ramp(0.5 * BANK, 0.92 * BANK, far)) * ramp(0.0, 0.3, all) * (1.0 - ramp(0.6, 0.97, sea));
         // (Banks are no straight lines: the way to the water is taken a little longer here and shorter there.)
@@ -279,7 +285,7 @@ impl Rivers {
             let (east, north) = (lean(f), lean(g));
             let (mut e, mut n) = (0.0f32, 0.0f32);
             for q in 0..9usize {
-                let Some(c) = self.cell([i - 1 + q as i64 % 3, j - 1 + q as i64 / 3]) else { continue };
+                let Some(c) = cells[q] else { continue };
                 e += east[q % 3] * down[q / 3] * (c.level - level);
                 n += across[q % 3] * north[q / 3] * (c.level - level);
             }
@@ -302,7 +308,8 @@ impl Rivers {
         let marsh = ramp(0.02, 0.12, sea) * (1.0 - ramp(0.5, 0.75, sea)) * (1.0 - ramp(0.05, 0.3, rocky)) * ramp(9.0, 16.0, half);
         if marsh > 0.0 && off < 0.0 {
             // (On the inside of its bends, and where the noise says, as far as half way out.)
-            let out = (-off / half) - 0.55 * ramp(-0.15, 0.5, inside + 1.3 * (noise(place, 190.0, 71) - 0.5)) + 0.12 * broad;
+            // (From its banks alone: an island would bring it half way over.)
+            let out = (1.0 - aside.abs() / half) - 0.55 * ramp(-0.15, 0.5, inside + 1.3 * (noise(place, 190.0, 71) - 0.5)) + 0.12 * broad;
             let there = marsh * (1.0 - ramp(-0.10, 0.02, out));
             if there > 0.0 {
                 // Creeks part it into islands, that are as high as the tide.
@@ -372,7 +379,8 @@ impl Rivers {
             if bar > 0.0 {
                 // From under the water up to a hand or two over it, and out over the bank.
                 let floor = level - bed(off.min(0.0), half, inside, rocky);
-                let top = floor + (level + 0.27 + 0.10 * large - floor) * ramp(-0.95, -0.15, off / half);
+                // (By no more than so many metres: in the widest rivers they filled a third of the bed.)
+                let top = floor + (level + 0.27 + 0.10 * large - floor) * ramp(-0.95, -0.15, off / half.min(34.0));
                 // (It goes down again behind: cut off at the water's edge, it ended in a step where the land is lower.)
                 shaped = mix(shaped, shaped.max(top - 0.3 * off.max(0.0)), bar);
                 out.bar = bar * hold * ramp(wide, 0.0, off + 2.0 * large + 1.2 * small + 0.6 * least) > 0.4 && shaped < level + 0.9;

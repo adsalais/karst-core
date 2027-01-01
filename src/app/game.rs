@@ -778,7 +778,7 @@ impl Game {
             self.take_trees();
         }
         if self.making.is_none() {
-            self.streamer.set_camera(self.eye);
+            self.streamer.set_camera(self.eye, self.basis().0, dt);
             if self.forgot.distance(self.eye) >= edits::FORGET_EACH {
                 self.forgot = self.eye;
                 edits::forget_far(self.eye);

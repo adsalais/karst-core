@@ -49,6 +49,7 @@ measured, is in the commit messages. Keep it short.
   the sea, with the same picture. Rough and far water shows clouds by their outlines alone (`clouds_mirrored`).
   What water mirrors is looked for in the picture first (`seen_mirrored`), and a ray goes through the octrees only from where that does not know, in wider
   cells: rays for all of it took 2 to 7 ms. No random start for each pixel there, or there are dots.
+  Foam is one from near and far: `foam_of` in `river_seen.wgsl` and `torrent.wgsl` share the patterns of `flow_patterns.wgsl`, and running water has at least the foam the river has laid. Change them together.
   Within some 40 m of the eye the water of torrents really runs: `src/gpu/torrent.rs` and `torrent.wgsl` keep a square of 512 by 512 cells of 16 cm, moved with the
   eye by whole cells. Each step (1/120 s, 4 a frame at most) lets the water run over the bed that rays find in the octrees (`look_down`, 32 rows a frame), so it
   goes round stones, piles up before them, leaves an eddy behind, and follows what was dug. It is drawn back to the river that the store tells of, or it would run dry.
@@ -60,13 +61,19 @@ measured, is in the commit messages. Keep it short.
   WGSL: no entry point may call another, and `from` is a reserved word; the driver only says "parsing error". Names must differ in all files that are put together.
   Water mirrors less the more it is ruffled (`RUFFLED` in `globals.wgsl`): by its speed and width, in patches, by gusts on lakes, and more where it is muddy.
   It then takes a smeared reading of the picture, and the sky instead of a ray. The time of the water's surface is told apart from the light pass.
-  Water flows for the eye only: digging does not turn a river. `--dry` leaves the rivers out. Worlds before format 5 have none.
+  Water flows for the eye only: digging does not turn a river. `--dry` leaves the rivers out. Worlds before format 6 have none.
   Behind falls and all steep water the rock lies back, more in wide cells (`behind` in `shape`): it came through the water, and the fall seemed to vanish into it.
   Where a river nears the sea or a lake it becomes it (`sea`): bed, colour and waves go over into those of the lake, and marsh
-  lies along its sides. A wide river is ended by the ground, a small one by its own shore (`told_by_ground`).
+  lies along its sides. Large rivers have islands (`Cell::isle`): their shores count in `off` like the banks, and the ground stands over the water there.
+  Bars and the rise of the bed near a shore go by metres in wide rivers, not by their width. A wide river is ended by the ground, a small one by its own shore (`told_by_ground`).
   `bend` puts gravel bars inside the bends and steep banks outside, `braid` parts the water into threads (`threads`).
 - `src/world/pools.rs`: the small still waters, pools and old bends of rivers. Each is a thing of its own with a fixed outline and a level
   surface under the lowest place of its rim. As a noise in the ground, they grew and shrank as one came nearer.
+- Making land stays on the processor. A second graphics card did it faster, but players may have none, and on the card that draws it took a fifth of the frames.
+  `LAND=folder/tiles cargo test --release land_speed -- --ignored --nocapture` measures it on one thread and prints a fingerprint of the land: it must not change.
+  `cargo build --profile player` gives the fastest game (6% less time to make land, over 2 minutes to build). `.cargo/config.toml` sets the oldest processor that will do.
+- Land is made in this order (`Queue` in `src/world/stream/threads.rs`): coarse rings first, what is in sight before what is not, and what will soon be left behind last.
+- The mesher (`src/gpu/mesher.rs`) makes one batch a frame, so what it holds (`SLOTS`) bounds how fast land can appear. Look at what waits there before making the threads faster.
 - `src/world/detail.rs`: the relief of a generated world finer than its tiles (41 m):
   gullies, ledges, mounds, cracks, pillars on walls, and outcrops where hills are steep, by the kind of rock. Worked out from the place alone and
   kept nowhere. No sine or other function of the system there: they differ between
