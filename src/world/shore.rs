@@ -142,10 +142,10 @@ fn open(wet: &[bool], cell: f32, way: [f32; 2], beyond: f32, aside: &[(f32, f32)
 pub fn maps(atlas: &Atlas, eye: DVec3) -> [Map; 2] {
     let [near, wide] = CELLS.map(|cell| {
         let corner = [eye.x, eye.z].map(|v| (v / cell as f64).round() as i64 * cell - SIDE as i64 / 2 * cell);
-        let (levels, deep) = atlas.beds([corner[0] + cell / 2, corner[1] + cell / 2], cell, SIDE);
-        (corner, levels, deep)
+        let (levels, deep, calm) = atlas.beds([corner[0] + cell / 2, corner[1] + cell / 2], cell, SIDE);
+        (corner, levels, deep, calm)
     });
-    let made = [near, wide].into_iter().zip(CELLS).map(|((corner, levels, deep), cell)| {
+    let made = [near, wide].into_iter().zip(CELLS).map(|((corner, levels, deep, calm), cell)| {
         let metres = cell as f32 * 0.01;
         let wet: Vec<bool> = levels.iter().zip(&deep).map(|(l, d)| *l != NONE && *d > 0.0).collect();
         let mut time = times(&deep, metres);
@@ -162,9 +162,9 @@ pub fn maps(atlas: &Atlas, eye: DVec3) -> [Map; 2] {
             same as u8 as f32
         }).collect();
         let covers = smoothed(&alone, |_| true).into_iter().zip(&alone).map(|(mean, own)| if *own == 0.0 { 0.0 } else { mean }).collect();
-        (Map { corner, levels, told: deep.iter().zip(&time).map(|(&deep, &time)| [deep.clamp(-60.0, 400.0), time, 0.0, 0.0]).collect(), covers }, wet)
+        (Map { corner, levels, told: deep.iter().zip(&time).map(|(&deep, &time)| [deep.clamp(-60.0, 400.0), time, 0.0, 0.0]).collect(), covers }, wet, smoothed(&calm, |_| true))
     });
-    let [(mut near, _), (mut wide, wet)]: [_; 2] = made.collect::<Vec<_>>().try_into().ok().expect("two maps");
+    let [(mut near, _, near_calm), (mut wide, wet, wide_calm)]: [_; 2] = made.collect::<Vec<_>>().try_into().ok().expect("two maps");
     let metres = CELLS[1] as f32 * 0.01;
     // (The wind's waves come from round where it blows from. Swell bends round capes: a shore that faces away has some as well.)
     let wind = open(&wet, metres, WIND, FETCH, &[(-40.0, 0.5), (0.0, 1.0), (40.0, 0.5)], |f| (f / FETCH).min(1.0).sqrt());
@@ -193,6 +193,10 @@ pub fn maps(atlas: &Atlas, eye: DVec3) -> [Map; 2] {
             let get = |dx: usize, dz: usize| of[(i[1] as usize + dz) * SIDE + i[0] as usize + dx];
             told[2 + a] = (get(0, 0) * (1.0 - f[0]) + get(1, 0) * f[0]) * (1.0 - f[1]) + (get(0, 1) * (1.0 - f[0]) + get(1, 1) * f[0]) * f[1];
         }
+    }
+    // (No waves where a river still runs.)
+    for (map, calm) in [(&mut near, near_calm), (&mut wide, wide_calm)] {
+        map.told.iter_mut().zip(calm).for_each(|(told, calm)| (told[2], told[3]) = (told[2] * calm, told[3] * calm));
     }
     [near, wide]
 }

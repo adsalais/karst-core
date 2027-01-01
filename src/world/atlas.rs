@@ -381,6 +381,27 @@ pub(crate) struct Cells {
     pub(crate) values: Vec<i32>,
 }
 
+/// The lakes and the sea, as they are without the rivers.
+pub(super) struct Still {
+    level: u32,
+    water: Cells,
+}
+
+impl Still {
+    /// How much there is of a lake or the sea at a place, from 0 to 1, that stands as high as `level`. (It goes on under the land by the shore: where a river
+    /// has dug that away, this is its water.)
+    pub(super) fn much(&self, place: [f64; 2], level: f32) -> f32 {
+        let cell = (1i64 << self.level) as f64 * 0.01;
+        let [(i, f), (j, g)] = place.map(|v| ((v / cell).floor() as i64, (v / cell - (v / cell).floor()) as f32));
+        let (across, down) = (weights(f), weights(g));
+        (0..9).map(|n| {
+            let high = self.water.at(i - 1 + n as i64 % 3, j - 1 + n as i64 / 3);
+            let there = high != DRY && (high as f32 * STEP - level).abs() < 0.8;
+            across[n % 3] * down[n / 3] * there as u8 as f32
+        }).sum()
+    }
+}
+
 impl Cells {
     fn at(&self, east: i64, north: i64) -> i32 {
         self.values[(east - self.first[0]) as usize + self.wide * (north - self.first[1]) as usize]
@@ -1134,7 +1155,7 @@ impl Atlas {
 
     /// Of `side` by `side` places `step` cm apart from `(x, z)` on, x first: how high the water stands over the sea (cm; `shore::NONE`: there is
     /// none), and how deep it is (m; below 0: how high the land is over it).
-    pub(super) fn beds(&self, [x, z]: [i64; 2], step: i64, side: usize) -> (Vec<f32>, Vec<f32>) {
+    pub(super) fn beds(&self, [x, z]: [i64; 2], step: i64, side: usize) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
         let level = (step as u32).ilog2().clamp(self.about.finest, TOP);
         let cell = 1i64 << level;
         let [columns, rows] = [(self.half[0] - x), (self.half[1] - z)].map(|from| along(from, -step, side, cell));
@@ -1154,7 +1175,29 @@ impl Atlas {
                 deep.push(if high == DRY { -60.0 } else { (high as f32 - lie) * STEP });
             }
         }
-        (levels, deep)
+        // (How much the waves of the open water come in: where a river still runs its own surface lies over it, and they came up through that.)
+        let mut open = vec![1.0f32; side * side];
+        // (The rivers have dug their mouths into it. Without them waves broke in the middle of the water, where the shore of the tiles was.)
+        let corner = |k: i64| [self.half[0] - x - k * step, self.half[1] - z - k * step].map(|v| v as f64 * 0.01);
+        if let Some(rivers) = self.rivers(corner(side as i64), corner(0), step as f32 * 0.01) {
+            for (k, deep) in deep.iter_mut().enumerate().filter(|(k, _)| levels[*k] != super::shore::NONE) {
+                let place = self.on_map(x + (k % side) as i64 * step, z + (k / side) as i64 * step);
+                if let Some((off, half)) = rivers.off(place).filter(|(off, _)| *off < 0.0) {
+                    let into = (1.0 + off / half).clamp(0.0, 1.0);
+                    open[k] = rivers.ends(place);
+                    *deep = deep.max(world_store::streams::deep(half) * (1.0 - into * into));
+                }
+            }
+        }
+        (levels, deep, open)
+    }
+
+    /// The lakes and the sea in a box of the map (m).
+    pub(super) fn still(&self, lo: [f64; 2], hi: [f64; 2], cell: f64) -> Still {
+        let level = ((cell * 100.0) as u32).ilog2().clamp(self.about.finest, TOP);
+        let first = lo.map(|v| ((v * 100.0) as i64 >> level) - 2);
+        let size = [0, 1].map(|a| (((hi[a] * 100.0) as i64 >> level) + 3 - first[a]) as usize);
+        Still { level, water: self.cells(Layer::Water, level, first, size) }
     }
 
     /// The water of the cells of a level from `first` to before `end`, half a cell wider all round.

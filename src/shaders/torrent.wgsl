@@ -55,7 +55,7 @@ struct LaidOut {
 @fragment
 fn fs_laid(v: Laid) -> LaidOut {
     // (As white in the same places as it is from afar.)
-    return LaidOut(v.runs, vec4<f32>(ragged(v.looks.x, v.goes.x, v.across.x, max(v.goes.y, 20.0)), v.looks.yz, abs(v.across.x) / v.across.y));
+    return LaidOut(v.runs, vec4<f32>(mix(ragged(v.looks.x, v.goes.x, v.across.x, max(v.goes.y, 20.0)), v.looks.x, smoothstep(0.35, 0.8, v.looks.y)), v.looks.yz, abs(v.across.x) / v.across.y));
 }
 
 fn round_(c: vec2<i32>) -> vec2<i32> {
@@ -166,7 +166,7 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
     let fades = mix(0.7, 1.7, looks.x);
     foam *= exp(-dt / fades);
     // At the least what the river has there, seen from afar (`foam_of` in river_seen.wgsl): with only what it makes itself, rapids lost their foam as one came near.
-    foam += max(looks.x * (1.0 - 0.5 * looks.w * looks.w) - foam, 0.0) * (1.0 - exp(-3.0 * dt));
+    foam += max(0.8 * looks.x * (1.0 - 0.5 * looks.w * looks.w) - foam, 0.0) * (1.0 - exp(-3.0 * dt));
     textureStore(state_out, kept, vec4<f32>(s.x, v, foam));
 }
 
