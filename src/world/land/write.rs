@@ -33,10 +33,19 @@ impl<'a> Writing<'a> {
     /// The ground: `near` says over each of its points from which lattice point to which it is worked out; none where all of the chunk is over it.
     /// (Each array is written once, and only if the chunk needs it: what a chunk waits for is the memory it goes through.)
     pub(super) fn ground(column: &'a Column, origin: Vec3, s: f32, near: Option<&Vec<(i32, i32)>>, shapes: bool) -> Writing<'a> {
+        // (Most rows are all in the ground or all over it: from which point up each has some of its surface, and to which.)
+        let rows: Vec<(i32, i32)> = near.map_or(Vec::new(), |near| near.chunks_exact(POINTS).map(|row| row.iter().fold((i32::MAX, i32::MIN), |(a, b), &(lo, hi)| (a.min(lo), b.max(hi)))).collect());
         let lattice = if let Some(near) = near {
             let mut lattice = Vec::with_capacity(POINTS * POINTS * POINTS);
             for y in 0..POINTS {
-                lattice.extend(column.ground.iter().zip(near).map(|(g, &(lo, hi))| if (y as i32) < lo { -(UNIT as i16) } else if y as i32 > hi { UNIT as i16 } else { kept(height_over(origin, s, g, y) / s) }));
+                for (z, &(least, most)) in rows.iter().enumerate() {
+                    let of_row = z * POINTS..(z + 1) * POINTS;
+                    if (y as i32) < least || y as i32 > most {
+                        lattice.resize(lattice.len() + POINTS, if (y as i32) < least { -(UNIT as i16) } else { UNIT as i16 });
+                    } else {
+                        lattice.extend(column.ground[of_row.clone()].iter().zip(&near[of_row]).map(|(g, &(lo, hi))| if (y as i32) < lo { -(UNIT as i16) } else if y as i32 > hi { UNIT as i16 } else { kept(height_over(origin, s, g, y) / s) }));
+                    }
+                }
             }
             lattice
         } else {
@@ -53,12 +62,17 @@ impl<'a> Writing<'a> {
                     near(z).any(|z| near(x).any(|x| column.ground[x + POINTS * z].of == terrain::ROCK))
                 })
                 .collect();
-            for (i, made) in made.iter_mut().enumerate() {
-                let c = i % (POINTS * POINTS);
-                if lattice[i] < 0 && (column.ground[c].of == terrain::ROCK || beside[c] && origin.y + ((i / (POINTS * POINTS)) as f32 + 1.0) * s < column.ground[c].height) {
-                    *made = (terrain::ROCK, 0);
-                } else if lattice[i] < 0 {
-                    *made = (column.ground[c].of, 0);
+            for (row, (made, lattice)) in made.chunks_exact_mut(POINTS).zip(lattice.chunks_exact(POINTS)).enumerate() {
+                let (y, z) = (row / POINTS, row % POINTS);
+                // (All of it in the air.)
+                if y as i32 > rows[z].1 {
+                    continue;
+                }
+                let above = origin.y + (y as f32 + 1.0) * s;
+                for (x, (made, _)) in made.iter_mut().zip(lattice).enumerate().filter(|(_, (_, d))| **d < 0) {
+                    let c = x + POINTS * z;
+                    let g = &column.ground[c];
+                    *made = (if g.of == terrain::ROCK || beside[c] && above < g.height { terrain::ROCK } else { g.of }, 0);
                 }
             }
         }

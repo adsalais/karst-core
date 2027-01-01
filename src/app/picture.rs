@@ -117,7 +117,7 @@ impl<'a> Shot<'a> {
                 self.game.draw(&mut self.r, 1.0 / 60.0);
                 self.r.wait();
                 longest = longest.max(frame.elapsed().as_secs_f64());
-                coarse += !self.game.streamer.too_coarse().is_empty() as usize;
+                coarse += !self.game.streamer.too_coarse(None).is_empty() as usize;
             }
             println!("rings changed to {name} in {:.0} ms: all there after {:.2} s, {} chunks sent, the longest frame {:.0} ms; a coarser chunk stood in for finer ones in {coarse} frames; {} MB of meshes in buffers of {} MB; {} octrees left out", changed.as_secs_f64() * 1e3, began.elapsed().as_secs_f64(), self.game.streamer.sent - sent, longest * 1e3, self.r.slabs_hold().0 >> 20, self.r.slabs_hold().1 >> 20, self.game.streamer.left_out());
         }
@@ -255,6 +255,7 @@ impl<'a> Shot<'a> {
         let (mut gone, mut frames, mut most_waiting, mut lagging, mut worst) = (0.0, 0, 0, 0, 0f32);
         // (The chunks standing in for finer ones: how many in all the frames, and by how many rings the coarsest of each frame was too coarse, summed and at the most.)
         let (mut stood, mut too_coarse, mut coarsest) = (0, 0, 0);
+        let mut in_sight = (0, 0);
         let (start, mut last) = (Instant::now(), Instant::now());
         let (_, asked, made) = self.game.streamer.cache();
         let (sent, found) = (self.game.streamer.sent, self.game.streamer.found);
@@ -273,7 +274,9 @@ impl<'a> Shot<'a> {
             self.r.read_image();   // (waits for the frame to be drawn, as a window waits for the screen)
             frames += 1;
             most_waiting = most_waiting.max(self.game.streamer.outstanding());
-            let by = self.game.streamer.too_coarse();
+            let by = self.game.streamer.too_coarse(None);
+            let seen = self.game.streamer.too_coarse(Some(self.game.basis().0));
+            in_sight = (in_sight.0 + seen.len(), in_sight.1 + seen.iter().copied().max().unwrap_or(0));
             lagging += !by.is_empty() as usize;
             stood += by.len();
             too_coarse += by.iter().copied().max().unwrap_or(0);
@@ -282,7 +285,7 @@ impl<'a> Shot<'a> {
         }
         let took = start.elapsed().as_secs_f32();
         let (bytes, asked, made) = (self.game.streamer.cache().0, self.game.streamer.cache().1 - asked, self.game.streamer.cache().2 - made);
-        println!("{name} {:.1} m at {speed} m/s: {frames} frames in {took:.1} s, the longest {:.0} ms; at most {most_waiting} columns waiting; a coarser chunk was seen in place of finer ones in {lagging} frames, {:.1} of them a frame, the coarsest {:.2} rings too coarse (at most {coarsest}); {made} chunks made of {asked} asked for, {} MB kept; {} chunks sent to the graphics card and {} found still on it, where {} MB are parked", gone / 100.0, worst * 1000.0, stood as f32 / frames as f32, too_coarse as f32 / frames as f32, bytes >> 20, self.game.streamer.sent - sent, self.game.streamer.found - found, self.game.streamer.parked() >> 20);
+        println!("{name} {:.1} m at {speed} m/s: {frames} frames in {took:.1} s, the longest {:.0} ms; at most {most_waiting} columns waiting; a coarser chunk was seen in place of finer ones in {lagging} frames, {:.1} of them a frame, the coarsest {:.2} rings too coarse (at most {coarsest}), {:.1} of them in sight and {:.2} rings; {made} chunks made of {asked} asked for, {} MB kept; {} chunks sent to the graphics card and {} found still on it, where {} MB are parked", gone / 100.0, worst * 1000.0, stood as f32 / frames as f32, too_coarse as f32 / frames as f32, in_sight.0 as f32 / frames as f32, in_sight.1 as f32 / frames as f32, bytes >> 20, self.game.streamer.sent - sent, self.game.streamer.found - found, self.game.streamer.parked() >> 20);
     }
 
     /// Opens a page of the title screen over the world, if asked to.

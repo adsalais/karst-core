@@ -554,7 +554,7 @@ impl Atlas {
                         }
                         None => (ground, f32::MIN, 0.0),
                     };
-                    let shaped = ground + (shore * (detail::STANDS * stands + near.at(place, rise, bare, ground * STEP, way, step as f64 * 0.01)) - split + coast.as_ref().map_or(0.0, |c| c.shape(self.about.seed as u64, place, step as f64 * 0.01))) / STEP;
+                    let shaped = ground + (if shore > 0.0 { shore * (detail::STANDS * stands + near.at(place, rise, bare, ground * STEP, way, step as f64 * 0.01)) } else { 0.0 } - split + coast.as_ref().map_or(0.0, |c| c.shape(self.about.seed as u64, place, step as f64 * 0.01))) / STEP;
                     if (step as f32) < HOLLOWS_TO {
                         // (All of this goes to nothing slowly: a column that had none beside one that had was left as a post under the roof.)
                         let on = detail::ramp((rock - shaped * STEP) / 6.0);
@@ -1006,9 +1006,9 @@ impl Atlas {
         }).collect()
     }
 
-    /// (Of worlds whose heights are drawn as they are: the water has to fit them. Until format 5 rivers were told in another way.)
+    /// (Of worlds whose heights are drawn as they are: the water has to fit them. Until format 6 rivers were told in another way.)
     pub fn has_rivers(&self) -> bool {
-        self.about.format > 4 && RIVERS.load(Relaxed)
+        self.about.format > 5 && RIVERS.load(Relaxed)
     }
 
     /// The rivers near a box of the map (m from its south-west corner), if there are any, for cells `cell` m wide.

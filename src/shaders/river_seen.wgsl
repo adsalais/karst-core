@@ -388,9 +388,15 @@ fn fs_river(v: Flowing) -> Flows {
     let broad = smoothstep(600.0, 6000.0, v.across.y);
     var patches = 0.0;
     if (broad > 0.0) {
-        patches = smoothstep(0.30, 0.70, 0.6 * pattern(time - now, aside, speed, 2600.0, 900.0, 41u) + 0.4 * pattern(time - now, aside, speed, 700.0, 380.0, 42u));
+        // (Aslant to the water, one to the left and one to the right, and bent: along it and across it they were a wall of bricks.)
+        let run = time - now;
+        let bent = pattern(run, aside, speed, 4700.0, 2300.0, 43u) - 0.5;
+        let way = aside + 1700.0 * bent;
+        let broadly = pattern(run + 1.1 * aside / speed, way, speed, 5200.0, 2100.0, 41u);
+        let finely = pattern(run - 1.4 * way / speed, aside + 600.0 * broadly, speed, 1700.0, 850.0, 42u);
+        patches = smoothstep(0.12, 0.88, 0.6 * broadly + 0.4 * finely);
     }
-    let ruffled = 0.030 + 0.0005 * min(speed, 300.0) * (0.3 + 0.7 * foam) + 0.075 * broad * mix(0.55, patches, drawn(700.0, pixel)) + 0.05 * rough;
+    let ruffled = 0.030 + 0.0005 * min(speed, 300.0) * (0.3 + 0.7 * foam) + 0.065 * broad * mix(0.55, 0.15 + 0.8 * patches, drawn(700.0, pixel)) + 0.05 * rough;
     // (Beside how far it is, how much it falls, or below 0 both how much air is beaten into it and that: `river_told` of water.wgsl.)
     return Flows(vec4<f32>(far + deeper, select(-floor(62.0 * air * (1.0 - sea) + 0.5) - min(ruffled / RUFFLED, 0.98), falls, falls > 0.0), 0.0, 0.0), vec4<f32>(leans * (1.0 - sea), 0.98 * white * (1.0 - sea) + 2.0 * floor(7.0 * clamp(foam, 0.0, 1.0) * (1.0 - sea) * (1.0 - falls) + 0.5), min(there, 0.98) + 2.0 * floor(sea * 62.0 + 0.5)));
 }

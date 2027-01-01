@@ -107,6 +107,10 @@ pub(super) struct Queue {
     /// No job is begun: a change by hand is being told (`Streamer::first`, `all_told`).
     pub(super) paused: bool,
     pub(super) eye: DVec3,
+    /// Where it looks.
+    pub(super) looks: glam::Vec3,
+    /// How fast it goes (cm/s).
+    pub(super) goes: DVec3,
     pub(super) quit: bool,
 }
 
@@ -116,6 +120,21 @@ pub(super) struct Shared {
     pub(super) cache: Cache,
     /// Land with the plants of the ring that makes its surface from it, where its own ring does not draw them all (`mesh::wooded`).
     pub(super) wooded: Cache,
+}
+
+/// Of what is out of sight, the coarser rings' turn comes with that of rings so much finer in sight.
+const UNSEEN: i32 = 2;
+/// The same of what the camera will have left behind so soon that it would hardly be seen (s).
+const LEFT: i32 = 4;
+const SOON: f64 = 0.5;
+
+/// Whether some of a column may be seen: it is before the camera, or round it. (By east and north alone: one who looks far up or down sees to all sides.)
+pub(super) fn in_sight((l, cx, cz): Key, eye: DVec3, looks: glam::Vec3) -> bool {
+    let size = rings::chunk_size(l) as f64;
+    let (x, z) = ((cx as f64 + 0.5) * size - eye.x, (cz as f64 + 0.5) * size - eye.z);
+    let level = (looks.x * looks.x + looks.z * looks.z).sqrt() as f64;
+    // (The picture is some 100 degrees wide, and the corner of a column may be in it when its middle is not.)
+    level < 0.6 || (x * looks.x as f64 + z * looks.z as f64) / level > 0.55 * (x * x + z * z).sqrt() - 1.1 * size
 }
 
 /// A thread's work: of the waiting columns, one of the coarsest ring
@@ -139,6 +158,9 @@ pub(super) struct Shared {
 /// 285, at 3 m/s none either way, a hole dug shown in 183 ms for 186,
 /// a load of 15.7 and 15.8 s for 14.7 and 16.3.
 ///
+/// What is in sight comes before what is not, and the nearest is that of where the camera will be in half a second. Flights at 300 and 100 m/s (order A B B A): the
+/// coarsest chunk in sight 1.75 rings too coarse for 2.07 and 0.34 for 0.40.
+///
 /// (A waiting column that the camera has left is taken out of the list
 /// before any of this, as the camera moves: `Streamer::set_camera`.)
 pub(super) fn work(shared: Arc<Shared>, done: Sender<Loaded>) {
@@ -151,16 +173,59 @@ pub(super) fn work(shared: Arc<Shared>, done: Sender<Loaded>) {
             if queue.quit {
                 return;
             }
+            let soon = queue.eye + queue.goes * SOON;
             let far = |&Job { key: (l, cx, cz), .. }: &Job| {
                 let size = rings::chunk_size(l) as f64;
-                ((cx as f64 + 0.5) * size - queue.eye.x).abs().max(((cz as f64 + 0.5) * size - queue.eye.z).abs())
+                ((cx as f64 + 0.5) * size - soon.x).abs().max(((cz as f64 + 0.5) * size - soon.z).abs())
             };
-            let before = |a: &Job, b: &Job| b.first.cmp(&a.first).then_with(|| a.last.cmp(&b.last)).then_with(|| b.key.0.cmp(&a.key.0)).then_with(|| far(a).total_cmp(&far(b)));
-            let first = (0..queue.jobs.len()).min_by(|&a, &b| before(&queue.jobs[a], &queue.jobs[b])).unwrap();
+            let turn = |job: &Job| {
+                let (l, x, z) = job.key;
+                l as i32 - if !rings::wanted(l, x, z, soon) { LEFT } else if in_sight(job.key, queue.eye, queue.looks) { 0 } else { UNSEEN }
+            };
+            let before = |a: &(i32, &Job), b: &(i32, &Job)| b.1.first.cmp(&a.1.first).then_with(|| a.1.last.cmp(&b.1.last)).then_with(|| b.0.cmp(&a.0)).then_with(|| far(a.1).total_cmp(&far(b.1)));
+            let first = queue.jobs.iter().map(|job| (turn(job), job)).enumerate().min_by(|a, b| before(&a.1, &b.1)).unwrap().0;
             queue.jobs.swap_remove(first)
         };
         if done.send(Loaded { part, ..atlas::timed(|| load(&shared.cache, &shared.wooded, key, &wanted)) }).is_err() {
             return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod speed {
+    use super::*;
+    /// How long one thread takes to make the same chunks of some countries, and a number that changes with any bit of them: for changes that are to make it
+    /// faster and nothing else. `LAND=folder/tiles cargo test --release --lib land_speed -- --ignored --nocapture` (the places are of world 42).
+    #[test]
+    #[ignore]
+    fn land_speed() {
+        atlas::open(std::path::Path::new(&std::env::var("LAND").expect("LAND: the tiles of a world"))).unwrap();
+        for round in 0..3 {
+            let (mut told, mut all) = (String::new(), 0.0);
+            for (name, x, z) in [("mountain", -110547.0, -107400.0), ("torrent", -36224.0, 152715.0), ("dry", -32147.0, -66586.0), ("plain", 186439.0, -49195.0)] {
+                let cache = Cache::new(4 << 30, false);
+                let (mut sum, mut count) = (0xcbf29ce484222325u64, 0);
+                let began = std::time::Instant::now();
+                for l in 0..13 {
+                    let size = rings::chunk_size(l) as f64;
+                    for n in 0..9 {
+                        let (cx, cz) = ((x * 100.0 / size) as i32 + n % 3, (z * 100.0 / size) as i32 + n / 3);
+                        let c = cache.column((l, cx, cz));
+                        let wanted: Vec<i32> = (c.first..c.first + c.count).collect();
+                        for (_, _, f) in load(&cache, &cache, (l, cx, cz), &wanted).chunks {
+                            count += 1;
+                            for &w in f.mesh.cells.iter().chain(f.rays.iter().flatten()) {
+                                sum = (sum ^ w as u64).wrapping_mul(0x100000001b3);
+                            }
+                        }
+                    }
+                }
+                let took = began.elapsed().as_secs_f64() * 1e3;
+                all += took;
+                told += &format!("{name} {took:.0} ms {count} chunks {sum:016x}; ");
+            }
+            println!("{round}: {all:.0} ms: {told}");
         }
     }
 }

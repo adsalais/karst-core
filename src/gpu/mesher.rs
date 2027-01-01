@@ -10,8 +10,8 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-/// How many chunks are made at once.
-const SLOTS: usize = 64;
+/// How many chunks are made at once. (With 64, one batch a frame, a thousand chunks waited for their surface in a flight at 300 m/s, as soon as the land was made faster.)
+const SLOTS: usize = 256;
 /// How many cells a batch may have, all its chunks together.
 const CELLS: usize = 1 << 20;
 /// How many indices a cell may write: three squares, two triangles each
@@ -160,21 +160,30 @@ impl Mesher {
         if self.state.load(Ordering::Acquire) != 0 || self.waiting.is_empty() {
             return;
         }
-        let mut all: Vec<u32> = Vec::new();
+        let (mut all, mut count): (Vec<Vec<u32>>, usize) = (Vec::new(), 0);
         let mut slots: Vec<[u32; 3]> = Vec::new();
         while let Some((_, cells, _, _)) = self.waiting.front() {
-            if self.flying.len() == SLOTS || (all.len() + cells.len()) / 3 > CELLS - 64 {
+            if self.flying.len() == SLOTS || count + cells.len() / 3 > CELLS - 64 {
                 break;
             }
             let (ticket, cells, tolerance, place_only) = self.waiting.pop_front().unwrap();
-            self.flying.push((ticket, all.len() as u32 / 3, place_only));
-            slots.push([all.len() as u32 / 3, tolerance.to_bits(), place_only as u32]);
-            all.extend(cells);
+            self.flying.push((ticket, count as u32, place_only));
+            slots.push([count as u32, tolerance.to_bits(), place_only as u32]);
+            count += cells.len() / 3;
+            all.push(cells);
         }
-        let count = all.len() / 3;
         // (The cells are gone through 64 at a time: those past the last say that they are none.)
-        all.resize(count.next_multiple_of(64) * 3, u32::MAX);
-        queue.write_buffer(&self.cells, 0, bytemuck::cast_slice(&all));
+        all.push(vec![u32::MAX; (count.next_multiple_of(64) - count) * 3]);
+        // (Each chunk's straight to where the card takes them from: put in a row first, it took 5 to 10 ms of a frame in a fast flight.)
+        let bytes = count.next_multiple_of(64) as u64 * 12;
+        if let Some(mut view) = std::num::NonZeroU64::new(bytes).and_then(|bytes| queue.write_buffer_with(&self.cells, 0, bytes)) {
+            let mut at = 0;
+            for cells in &all {
+                let cells: &[u8] = bytemuck::cast_slice(cells);
+                view.slice(at..at + cells.len()).copy_from_slice(cells);
+                at += cells.len();
+            }
+        }
         queue.write_buffer(&self.slots, 0, bytemuck::cast_slice(&slots));
         for (l, (told, _)) in self.levels.iter().enumerate() {
             queue.write_buffer(told, 0, bytemuck::cast_slice(&[l as u32 + 1, self.flying.len() as u32, count as u32, 0]));
