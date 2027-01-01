@@ -157,6 +157,29 @@ fn over(biome: &str) -> Option<[f32; 7]> {
     })
 }
 
+/// The fog that lies in banks over a biome: how much by day, how much from dusk to morning, how thick it lies (m).
+/// (`over` tells of the air for kilometres round. These stay with the land they belong to.)
+fn banks(biome: &str) -> [f32; 3] {
+    match biome {
+        "wetland" => [0.14, 0.90, 24.0],
+        "swamp" => [0.30, 0.90, 20.0],
+        "moor and peat bog" => [0.38, 0.95, 34.0],
+        "mangrove" => [0.10, 0.75, 14.0],
+        "flooded grassland" => [0.06, 0.85, 13.0],
+        "cloud forest" => [0.72, 0.85, 190.0],
+        "tropical high moor" => [0.50, 0.80, 110.0],
+        "fog desert" => [0.10, 1.00, 170.0],
+        "giant tree forest" => [0.48, 0.95, 120.0],
+        "temperate rainforest" => [0.34, 0.75, 75.0],
+        "rainforest" => [0.12, 0.70, 45.0],
+        "fertile valley" | "meltwater lake" => [0.0, 0.50, 14.0],
+        "taiga" => [0.02, 0.38, 22.0],
+        "temperate forest" => [0.0, 0.34, 20.0],
+        "tundra" => [0.03, 0.34, 22.0],
+        _ => [0.0; 3],
+    }
+}
+
 /// The biomes of the sea.
 const AT_SEA: [&str; 4] = ["ocean", "sea ice", "coral reef", "kelp forest"];
 
@@ -179,6 +202,8 @@ struct Map {
     /// How far the map goes to the north (m).
     north: f64,
     cells: Vec<[f32; FIELDS]>,
+    /// The fog of each cell's own land (`banks`), and how high the ground lies that it gathers on (m).
+    banks: Vec<[f32; 4]>,
     /// The highest land there may be round each cell, up to `NEAR` and `WIDE` cells away (km above the sea).
     peaks: Vec<[f32; 2]>,
 }
@@ -278,6 +303,11 @@ impl Climate {
         }
     }
 
+    /// The fog that lies there by day and by night (0 to 1), how thick, and on what ground (m): `banks`.
+    pub fn banks(&self, place: [f64; 2]) -> [f32; 4] {
+        self.map.as_ref().map_or([0.0; 4], |map| between(&map.banks, map.wide, place.map(|v| (v / CELL) as f32)))
+    }
+
     /// The highest that land can stand round a place, near it and further round (km above the sea): what is over that is in the open.
     pub fn peaks(&self, place: [f64; 2]) -> [f32; 2] {
         let Some(map) = &self.map else { return [100.0; 2] };
@@ -325,6 +355,25 @@ impl Map {
         }
         let airs = evened(&evened(&airs, wide, EVENED), wide, EVENED);
         let broad = evened(&evened(&ground, wide, 1), wide, 1);
+        let fogs: Vec<[f32; 3]> = names.iter().map(|name| banks(name)).collect();
+        let own: Vec<[f32; 5]> = (0..wide * high).map(|c| {
+            let of = |k: usize| (c / wide * BY + k / BY) * size[0] + c % wide * BY + k % BY;
+            let mut sum = [0.0f32; 5];
+            let mut low = f32::MAX;
+            for k in 0..BY * BY {
+                let [day, night, thick] = fogs.get(biomes[of(k)].max(0) as usize).copied().unwrap_or_default();
+                // (How thick it is counts by how much there is.)
+                sum.iter_mut().zip([day, night, thick * night, night, 0.0]).for_each(|(s, v)| *s += v / (BY * BY) as f32);
+                low = low.min(heights[of(k)].max(0.0));
+            }
+            // (Where it is thin it lies on the lowest ground. Thick, it drifts along the slopes.)
+            let thin = 1.0 - smoothstep(30.0, 90.0, sum[2] / sum[3].max(1e-3));
+            sum[4] = ground[c][0] + (low - ground[c][0]) * thin;
+            sum
+        }).collect();
+        let banks = evened(&own, wide, 1).into_iter().zip(&own)
+            // (Small marshes have as much of it as large ones.)
+            .map(|([day, night, thick, all, _], own)| [(1.7 * day).min(0.8), (1.7 * night).min(0.95), (thick / all.max(1e-3)).max(10.0), own[4]]).collect();
         // The valleys: the lowest ground round each cell.
         let low: Vec<[f32; 1]> = (0..wide * high).map(|c| {
             let (x, y) = (c % wide, c / wide);
@@ -350,7 +399,7 @@ impl Map {
             let [july, january, clear, storms, fogs, dust, cold, _] = airs[c].map(|v| v / counts);
             Air { rains: 0.5 * (july + january), turns: 0.5 * (july - january), clear, storms, fogs, dust, cold, floor: low[c][0], lift: lifts[c][0] }.row()
         }).collect();
-        Map { wide, north, cells, peaks: Vec::new() }
+        Map { wide, north, cells, banks, peaks: Vec::new() }
     }
 }
 
@@ -408,6 +457,16 @@ mod tests {
         assert!(rain("savanna", 7.0) > 0.3 && rain("savanna", 1.0) < 0.05);
         assert!(rain("mediterranean", 7.0) < 0.05 && rain("mediterranean", 1.0) > 0.25);
         assert!(over("ocean").is_none() && over("lake").is_none());
+    }
+
+    #[test]
+    fn a_marsh_has_its_own_fog() {
+        let size = [64usize, 64];
+        let biomes: Vec<i32> = (0..size[0] * size[1]).map(|c| (c % 64 >= 32) as i32).collect();
+        let climate = Climate::made(size, &vec![30.0; biomes.len()], &biomes, &["steppe", "wetland"]);
+        let [_, dry, ..] = climate.banks([6.0 * CELL, 16.0 * CELL]);
+        let [day, night, thick, floor] = climate.banks([26.0 * CELL, 16.0 * CELL]);
+        assert!(dry == 0.0 && night > 0.8 && day < night && floor == 30.0 && thick > 15.0, "{dry} {day} {night} {thick} {floor}");
     }
 
     #[test]

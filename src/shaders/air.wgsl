@@ -33,9 +33,15 @@ fn plain_sky(d: vec3<f32>, as_light: bool) -> vec3<f32> {
     // blue, not to white, so snow stands out against it.)
     let zenith = vec3<f32>(0.035, 0.14, 0.58);
     let horizon = mix(vec3<f32>(0.95, 0.62, 0.38), vec3<f32>(0.42, 0.64, 0.95), smoothstep(0.0, 0.5, sun_h));
-    var c = mix(horizon, zenith, pow(up, 0.42));
+    // (Over wet warm land the blue is pale and milky, in a desert deep overhead and the colour of sand low down.)
+    let wet_air = max(globals.wx[11].w, 0.0);
+    let dry_air = max(-globals.wx[11].w, 0.0);
+    let day_part = smoothstep(0.0, 0.5, sun_h);
+    let top = mix(mix(zenith, vec3<f32>(0.065, 0.21, 0.62), 0.7 * wet_air), vec3<f32>(0.030, 0.115, 0.50), 0.7 * dry_air);
+    let rim = mix(mix(horizon, vec3<f32>(0.60, 0.79, 0.95), 0.6 * wet_air * day_part), vec3<f32>(0.66, 0.72, 0.84), 0.5 * dry_air * day_part);
+    var c = mix(rim, top, pow(up, 0.42));
     if (d.y < 0.0) {
-        c = mix(horizon, vec3<f32>(0.28, 0.27, 0.25), clamp(-d.y * 5.0, 0.0, 1.0));
+        c = mix(rim, vec3<f32>(0.28, 0.27, 0.25), clamp(-d.y * 5.0, 0.0, 1.0));
     }
     // Under a closed deck the sky is its underside: grey, a little lighter
     // toward the horizon, about as bright as the blue was (a grey day is
@@ -74,13 +80,15 @@ fn cam_alt() -> f32 {
 // (`AIR_REACH`: the cm over which low air takes on most of the blue; `AIR_TOP`: how high it is, thinning out by e.)
 fn fogged(L: vec3<f32>, rd: vec3<f32>, dist_cm: f32) -> vec3<f32> {
     let mid_alt = max(cam_alt() + 0.5 * rd.y * dist_cm, 0.0);
-    let depth = dist_cm / AIR_REACH * (0.35 + 1.0 * exp(-mid_alt / AIR_TOP));
+    // (The air of a frost is clear, that of a rainforest is not.)
+    let thick = 1.0 + 0.45 * max(globals.wx[11].w, 0.0) - 0.30 * globals.wx[12].x;
+    let depth = thick * dist_cm / AIR_REACH * (0.35 + 1.0 * exp(-mid_alt / AIR_TOP));
     // The air's own colour: the blue of the sky a third of the way up in
     // that direction (so it follows the hour), deepened toward violet.
     // (The sky behind it, at the horizon or above.)
     let behind = normalize(vec3<f32>(rd.x, max(rd.y, 0.0), rd.z) + vec3<f32>(0.0, 1e-4, 0.0));
     let flat = normalize(vec3<f32>(rd.x, 0.0, rd.z) + vec3<f32>(1e-5, 0.0, 0.0));
-    let blue = plain_sky(normalize(flat + vec3<f32>(0.0, 0.45, 0.0)), false) * vec3<f32>(0.55, 0.66, 1.0);
+    let blue = plain_sky(normalize(flat + vec3<f32>(0.0, 0.45, 0.0)), false) * mix(mix(vec3<f32>(0.55, 0.66, 1.0), vec3<f32>(0.74, 0.86, 0.96), max(globals.wx[11].w, 0.0)), vec3<f32>(0.86, 0.74, 0.84), max(-globals.wx[11].w, 0.0));
     let air = mix(blue, plain_sky(behind, false), 1.0 - exp(-depth * 0.22));
     return hazed(mix(air, L, exp(-depth)), rd, dist_cm);
 }
@@ -115,13 +123,18 @@ fn hazed(L: vec3<f32>, rd: vec3<f32>, dist_cm: f32) -> vec3<f32> {
     // The dust that the wind lifts from a desert stands higher than fog.
     let dusty = globals.wx[10].y * globals.wx[10].y * 5.0e-6 * through_layer(a0, rd.y, dist, DUST_TOP);
     let od = dusty + fog * fog * 5.0e-4 * through_layer(a0, rd.y, dist, FOG_TOP) + mist * 2.2e-4 * through_layer(a0, rd.y, dist, MIST_TOP);
+    let c = haze_light(rd);
+    return mix(c * mix(vec3<f32>(1.0), vec3<f32>(1.02, 0.74, 0.46), dusty / max(od, 1e-6)), L, exp(-od));
+}
+
+// The light that fog and haze send toward the eye from `rd`.
+fn haze_light(rd: vec3<f32>) -> vec3<f32> {
     // Lit by the whole sky, and by the sun as far as the clouds let it
     // through; brighter toward the sun.
     let toward = max(dot(rd, globals.sun.xyz), 0.0);
     // (Half way from the zenith's colour to grey: droplets scatter all colours alike, and blue sky alone made it violet at dawn.)
     let zenith = plain_sky(vec3<f32>(0.0, 1.0, 0.0), false) * 1.15;
-    let c = mix(zenith, vec3<f32>(dot(zenith, vec3<f32>(0.25, 0.6, 0.15))), 0.5) + sun_color() * globals.wx[3].w * (0.10 + 0.35 * toward * toward);
-    return mix(c * mix(vec3<f32>(1.0), vec3<f32>(1.02, 0.74, 0.46), dusty / max(od, 1e-6)), L, exp(-od));
+    return mix(zenith, vec3<f32>(dot(zenith, vec3<f32>(0.25, 0.6, 0.15))), 0.5) + sun_color() * globals.wx[3].w * (0.10 + 0.35 * toward * toward);
 }
 
 

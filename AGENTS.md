@@ -64,6 +64,8 @@ measured, is in the commit messages. Keep it short.
   It then takes a smeared reading of the picture, and the sky instead of a ray. The time of the water's surface is told apart from the light pass.
   Water flows for the eye only: digging does not turn a river. `--dry` leaves the rivers out. Worlds before format 6 have none.
   Behind falls and all steep water the rock lies back, more in wide cells (`behind` in `shape`): it came through the water, and the fall seemed to vanish into it.
+  A fall is a round body (`round_of` in `river_seen.wgsl`): its sides bend back into the rock and are ragged, or it was a flat slab with a thin line on either side.
+  The river's surface tells four things in one number (`river_packed`, `river_told` in `globals.wgsl`): air, ruffled, falls, covers. Rock behind a fall is wet and dark.
   Where a river nears the sea or a lake it becomes it (`sea`): bed, colour and waves go over into those of the lake, and marsh
   lies along its sides. Where the sea's own water is there already (`Still::much`), the river lies a hand over it, goes over into it pixel by pixel and then sinks (`BECOMES`), and there are no waves
   until it has (`Rivers::ends`). Both must be lit the same way there (`as_sea` in `water.wgsl`): dark shapes with sharp edges in a bay come from that.
@@ -72,6 +74,7 @@ measured, is in the commit messages. Keep it short.
   `bend` puts gravel bars inside the bends and steep banks outside, `braid` parts the water into threads (`threads`).
 - `src/world/pools.rs`: the small still waters, pools and old bends of rivers. Each is a thing of its own with a fixed outline and a level
   surface under the lowest place of its rim. As a noise in the ground, they grew and shrank as one came nearer.
+  Marshes also stand under a film of water between their tufts (`film` in `grounds.wgsl`): only a look, without depth, where the cover has mud and dark earth. Pools alone left them lawns.
 - Making land stays on the processor. A second graphics card did it faster, but players may have none, and on the card that draws it took a fifth of the frames.
   `LAND=folder/tiles cargo test --release land_speed -- --ignored --nocapture` measures it on one thread and prints a fingerprint of the land: it must not change.
   `cargo build --profile player` gives the fastest game (6% less time to make land, over 2 minutes to build). `.cargo/config.toml` sets the oldest processor that will do.
@@ -169,6 +172,11 @@ measured, is in the commit messages. Keep it short.
   The shaders have the same by the place, not the camera (`seasons_at`, `season_of` in `seasons.wgsl`, `in_season` and the snow in `grounds.wgsl`, ice on lakes in `water.wgsl`).
   `weather.rs` works out one number for any place and time (`sky_over`: fronts, afternoon storms, blizzards, dust), and each frame some rows of a map of 64 cells of 2.6 km each way
   round the camera, that the shaders read (`sky_at`). So a storm stands where it is, seen from afar too. Tests hold how often it rains in each climate, and that nothing changes at a line.
+  A fourth layer of that map holds fog in banks (`bank_at`; how much of it each biome has by day and by night is `banks` in `climate.rs`). `through_banks` in `sky.wgsl` walks
+  through it: thin over marshes, thick along the slopes of cloud forests and on the coast of a fog desert. It gathers at dusk and goes in the morning. `--mist 0` takes it away.
+  The air itself goes by the climate (`milky`): pale over warm wet land, deep blue and sandy low down in deserts, clear in hard frost.
+  Also there: northern lights north of about 55 degrees, rainbows where rain is seen opposite the sun, rings round the sun in ice cloud and frost, fireflies on warm evenings (in `fall.wgsl`).
+  Volcanoes that the world's sheet tells of smoke (`through_smoke`), and the one with `fire` 1 has lava in its crater (`lava_light` in `light.wgsl`). Only the three nearest are told.
 - Clouds (`sky.wgsl`): their outlines are three readings of one noise, turned and of sizes that share no measure (`OUTLINES`), or rows of the same cloud showed from above. Each cloud has a
   top of its own (`cloud_column`), and light by how far under that top a place is: by its height in the layer, all were flat from above. When the readings change,
   `clouds_cover_what_they_should` says how to set the level.

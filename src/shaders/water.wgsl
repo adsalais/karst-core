@@ -285,7 +285,10 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     }
     let bed = textureLoad(place, px, 0);
     var ruffled = textureLoad(water_map, px, 0).y;
-    let falls = select(0.0, max(ruffled, 0.0), textureLoad(flow_map, px, 0).w > 0.0);
+    var flow = textureLoad(flow_map, px, 0);
+    // (Of a river several numbers in one.)
+    let river = select(vec4<f32>(0.0), river_told(ruffled), flow.w > 0.0 && flow.z >= 0.0);
+    let falls = river.z;
     // (The strands of a fall that would lie in its wall lie on it.)
     if (falls > 0.0 && bed.w != 0.0) {
         t = min(t, length(bed.xyz) - 2.0);
@@ -298,7 +301,6 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let base = globals.window[ring].xyz * i32(CHUNK * cell);
     let here = globals.eye_in_window[ring].xyz * cell + at;
     // (Of a river, river_seen.wgsl has drawn the waves.)
-    var flow = textureLoad(flow_map, px, 0);
     // (Toward its mouth a river becomes the lake: `lake` of it is, and what differs between the two is mixed by that.)
     let told = flow_told(flow.w);
     let lake = told.y;
@@ -359,8 +361,8 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     var air = 0.0;
     if (!sea) {
         if (flow.w > 0.0 && !still) {
-            air = floor(-min(ruffled, 0.0)) / 62.0;
-            ruffled = RUFFLED * fract(-min(ruffled, 0.0));
+            air = river.x;
+            ruffled = river.y;
         } else {
             // On a lake the wind goes in gusts, and between them it lies still.
             let gusts = vnoise(base * vec3<i32>(1, 0, 1), vec3<f32>(here.x + 60.0 * globals.clock.x, 0.0, here.z), 4100);
@@ -402,12 +404,13 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         through *= 1.0 - thick;
     }
     flow.w = told.x;
-    let runs = flow.w * (1.0 - lake);
+    // (Behind a fall all is wet, in its gaps too: dry there, they were brown panes.)
+    let runs = max(flow.w, falls * river.w) * (1.0 - lake);
     if (flow.w > 0.0) {
         through = mix(vec3<f32>(1.0), through, flow.w);
     }
     // (Wet, and stirred.)
-    let under = unshown(textureLoad(behind, px, 0).rgb) / exposure() * mix(vec3<f32>(1.0), vec3<f32>(0.62, 0.61, 0.58), runs * smoothstep(0.0, 25.0, path)) + murk * (1.0 - through);
+    let under = unshown(textureLoad(behind, px, 0).rgb) / exposure() * mix(vec3<f32>(1.0), vec3<f32>(0.62, 0.61, 0.58), runs * max(smoothstep(0.0, 25.0, path), falls)) + murk * (1.0 - through);
     // What it mirrors. (A ripple may not send the ray down into the water.)
     var dir = reflect(rd, n);
     dir = normalize(vec3<f32>(dir.x, max(dir.y, 0.004), dir.z));

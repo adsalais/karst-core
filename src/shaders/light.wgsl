@@ -55,18 +55,45 @@ fn under_clouds(c_in: vec3<f32>, rd: vec3<f32>, seen_to: f32, px: vec2<f32>) -> 
     if (below > 0.0) {
         veil = mix(1.0, rain_between(rd, seen_to), below);
     }
+    c = through_smoke(c, rd, seen_to, jitter);
     let cl = clouds(vec2<f32>(0.0), cam_alt(), rd, seen_to, 68, jitter);
     if (cl.a < 1.0) {
         c = c * cl.a + fogged(cl.rgb / (1.0 - cl.a), rd, cloud_dist) * (1.0 - cl.a);
     }
     if (veil < 1.0) {
         let wet_air = mix(plain_sky(normalize(vec3<f32>(rd.x, 0.35, rd.z)), false), vec3<f32>(dot(plain_sky(vec3<f32>(0.0, 1.0, 0.0), false), vec3<f32>(0.33))), 0.6) * 0.62;
-        c = mix(wet_air, c, veil);
+        c = mix(wet_air, c, veil) + rainbow(rd, smoothstep(0.0, 0.5, 1.0 - veil) * smoothstep(0.03, 0.45, globals.wx[3].w) * (1.0 - smoothstep(0.25, 0.7, globals.wx[0].y)) * below);
     }
+    c = through_banks(c, rd, seen_to, jitter);
     if (globals.wx[5].z > 0.01) {
         c += sun_rays(rd, seen_to, jitter);
     }
     return c;
+}
+
+// What the lava in the crater of a volcano that burns gives a surface `at` from the camera: the cracks of its own crust, and its light on the walls round it.
+fn lava_light(at: vec3<f32>, n: vec3<f32>, colour: vec3<f32>) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    for (var k = 0; k < 3; k++) {
+        let foot = globals.wx[14 + 2 * k];
+        let fire = smoothstep(0.8, 1.0, globals.wx[15 + 2 * k].y);
+        let d = at - foot.xyz;
+        let off = length(d.xz) / max(foot.w, 1.0);
+        if (fire <= 0.0 || off > 1.5) {
+            continue;
+        }
+        let t = globals.clock.x / CLOCK_TURN;
+        let wide = textureSampleLevel(cloud_tex, detail_sampler, vec3<f32>(d.x / 21000.0, 6.0 * t, d.z / 21000.0), 0.0);
+        let fine = textureSampleLevel(cloud_tex, detail_sampler, vec3<f32>(d.z / 5300.0, 0.4 + 9.0 * t, d.x / 5300.0), 0.0);
+        // Plates of crust, and the glow between them: most of it where the lake is open.
+        let open = smoothstep(0.34, 0.12, off + 0.25 * (wide.r - 0.5)) * smoothstep(2500.0, 900.0, abs(d.y)) * smoothstep(0.6, 0.9, n.y);
+        let crack = 1.0 - smoothstep(0.0, 0.055, abs(wide.a - 0.5)) + 0.6 * (1.0 - smoothstep(0.0, 0.05, abs(fine.a - 0.5)));
+        let hot = smoothstep(0.58, 0.72, wide.g);
+        sum += fire * open * (vec3<f32>(5.5, 1.35, 0.16) * crack + vec3<f32>(7.5, 2.3, 0.35) * hot + vec3<f32>(0.25, 0.03, 0.005));
+        let to = normalize(vec3<f32>(-d.x, 0.10 * foot.w - d.y, -d.z));
+        sum += fire * colour * vec3<f32>(3.4, 0.75, 0.10) * (0.35 + 0.65 * max(dot(n, to), 0.0)) * smoothstep(1.3, 0.2, off) / (1.0 + 3.0 * off * off);
+    }
+    return sum;
 }
 
 // Snow lying at a height above the lake, cm.
@@ -384,8 +411,13 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     var surface_at = 0.0;
     if (GENERATED) {
         let water = textureLoad(water_map, vec2<i32>(fc.xy), 0);
-        // (Not through a fall: what is behind it, wall or sky, is no bed, and where the water has gaps it was dark along each of them.)
-        surface_at = select(water.x, 0.0, globals.dived.x == 0.0 && water.y >= 0.5);
+        // (Less and less of it where it falls: what is behind that is wet, but lies at the bottom of nothing, and where the water has gaps it was dark along each of them.)
+        surface_at = water.x;
+        let flow = textureLoad(flow_seen, vec2<i32>(fc.xy), 0);
+        if (water.x > 0.0 && globals.dived.x == 0.0 && flow.w > 0.0 && flow.z >= 0.0) {
+            let falls = river_told(water.y).z;
+            surface_at = select(mix(water.x, max(length(drawn.xyz) - 3.0, 1.0), smoothstep(0.1, 0.7, falls)), select(water.x, 0.0, falls >= 0.5), at.w == 0.0);
+        }
     }
     if (at.w == 0.0) {
         if ((surface_at > 0.0) != (globals.dived.x > 0.0)) {
@@ -755,7 +787,12 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // sun's glint with half: with all of it the film was streaked along
     // every ridge of the ground's grain, and every grain glinted alone.
     var shine = vec3<f32>(0.0);
-    if (wet > 0.0 && !is_foliage(material)) {
+    if (GENERATED && film > 0.004) {
+        // Water that stands on a marsh mirrors the sky, more the lower one looks over it.
+        let low = pow(1.0 - clamp(-rd.y, 0.0, 1.0), 5.0);
+        let up = normalize(vec3<f32>(rd.x, max(-rd.y, 0.02), rd.z) + 0.03 * vec3<f32>(relief.x, 0.0, relief.z));
+        shine = film * (0.03 + 0.97 * low) * (plain_sky(up, false) + sun_color() * sunlight * 2.5 * pow(max(dot(up, globals.sun.xyz), 0.0), 500.0));
+    } else if (wet > 0.0 && !is_foliage(material)) {
         let much = select(1.0, 0.35, material == GRASS);
         let rough = mix(DRY_ROUGH, WET_ROUGH, 0.75 * wet * much);
         let level = normalize(3.0 * n + relief);
@@ -767,5 +804,5 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         let reaching = sunlight / max(dot(relief, globals.sun.xyz), 1e-3);
         shine += sun_color() * reaching * max(sun_glint(facing, -rd, globals.sun.xyz, rough) - sun_glint(facing, -rd, globals.sun.xyz, DRY_ROUGH), 0.0);
     }
-    return vec4<f32>(struck(shown(exposure() * under_clouds(fogged(lit_by(colour, sunlight, open * select(sky_on(n * turned, relief * turned), MASS_SKY, mass)) + shine, rd, far), rd, far, fc.xy)), rd, far), 1.0);
+    return vec4<f32>(struck(shown(exposure() * under_clouds(fogged(lit_by(colour, sunlight, open * select(sky_on(n * turned, relief * turned), MASS_SKY, mass)) + shine + lava_light(at.xyz, relief, colour), rd, far), rd, far, fc.xy)), rd, far), 1.0);
 }
