@@ -17,7 +17,7 @@ const LEVELS: u32 = 7;
 const FOAM_N: i64 = 512;
 const FOAM_CELLS: [i64; 2] = [40, 320];
 /// How far waves have a shape (cm).
-const FAR: f32 = 1.0e6;
+pub const FAR: f32 = 1.0e6;
 /// Squares each way of a tile of the net, how wide the smallest tile is (cm), how many times wider the widest, and up to how many times its width each is used.
 pub const NET: u32 = 32;
 const TILE: f64 = 800.0;
@@ -135,6 +135,11 @@ impl Ocean {
         let net = buffer("sea net", triangles.len() as u64 * 2, B::INDEX | B::COPY_DST);
         queue.write_buffer(&net, 0, bytemuck::cast_slice(&triangles));
         Ocean { told, #[cfg(test)] moves, shores, shores_of: None, corners: [[0; 2]; 2], level: 0.0, transform, halve, halves, whiten, feel, whitens, feels, seen, foam: 0, foam_corners: None, seconds: None, net, tiles: buffer("sea tiles", 16 * 1024, B::VERTEX | B::COPY_DST), count: 0, felt, read, state: Default::default(), heard: [None; 2] }
+    }
+
+    /// Whether there have been waves at all: water further off than they are drawn still has their mean.
+    pub fn made(&self) -> bool {
+        self.seconds.is_some()
     }
 
     /// What the pass that draws the surface is given this frame.

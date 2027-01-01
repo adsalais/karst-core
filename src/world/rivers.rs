@@ -12,6 +12,7 @@
 //! Each cell tells how long the water takes to it (`time`): the patterns drawn on the water (river_seen.wgsl)
 //! go by that, and so move just as fast as it does and stretch where it speeds up.
 
+use crate::world::detail::down;
 use crate::world::atlas::Atlas;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -98,7 +99,7 @@ fn lot(i: i64, j: i64, kind: u64) -> f32 {
 
 /// A smooth noise over the map, 0 to 1, with bumps `wide` m wide.
 fn noise(at: [f64; 2], wide: f64, kind: u64) -> f32 {
-    let [(i, f), (j, g)] = at.map(|v| ((v / wide).floor(), (v / wide - (v / wide).floor()) as f32));
+    let [(i, f), (j, g)] = at.map(|v| (down(v / wide), (v / wide - down(v / wide)) as f32));
     let (i, j) = (i as i64, j as i64);
     let [f, g] = [f, g].map(|t| t * t * (3.0 - 2.0 * t));
     mix(mix(lot(i, j, kind), lot(i + 1, j, kind), f), mix(lot(i, j + 1, kind), lot(i + 1, j + 1, kind), f), g)
@@ -182,7 +183,7 @@ impl Read {
     pub fn near(&self, atlas: &Atlas, lo: [f64; 2], hi: [f64; 2], cell: f32) -> Rivers {
         let level = ((cell * 100.0).max(1.0) as u32).ilog2().clamp(FINEST, WIDEST);
         let h = side(level);
-        let tile = |v: f64, cells: f64| ((v / h + cells) / SIDE as f64).floor() as i64;
+        let tile = |v: f64, cells: f64| down((v / h + cells) / SIDE as f64) as i64;
         let first = lo.map(|v| tile(v, -2.0));
         let last = hi.map(|v| tile(v, 2.0));
         self.tiles(atlas, level, first, [0, 1].map(|a| (last[a] - first[a] + 1) as usize))
@@ -205,14 +206,19 @@ impl Rivers {
         self.tiles.iter().any(Option::is_some)
     }
 
-    /// The cell at a place of the level, counted from the map's south-west corner.
-    fn cell(&self, [east, north]: [i64; 2]) -> Option<&Cell> {
-        let of = [east, north].map(|v| v.div_euclid(SIDE as i64));
-        let (i, j) = (of[0] - self.first[0], of[1] - self.first[1]);
+    /// The tile that lies so many tiles east and north of the map's south-west corner.
+    fn tile(&self, east: i64, north: i64) -> Option<&Arc<[Cell]>> {
+        let (i, j) = (east - self.first[0], north - self.first[1]);
         if i < 0 || j < 0 || i as usize >= self.wide {
             return None;
         }
-        let tile = self.tiles.get(j as usize * self.wide + i as usize)?.as_ref()?;
+        self.tiles.get(j as usize * self.wide + i as usize)?.as_ref()
+    }
+
+    /// The cell at a place of the level, counted from the map's south-west corner.
+    fn cell(&self, [east, north]: [i64; 2]) -> Option<&Cell> {
+        let of = [east, north].map(|v| v.div_euclid(SIDE as i64));
+        let tile = self.tile(of[0], of[1])?;
         let at = [east, north].map(|v| v.rem_euclid(SIDE as i64) as usize);
         Some(&tile[at[1] * SIDE + at[0]]).filter(|cell| cell.is_there())
     }
@@ -222,8 +228,13 @@ impl Rivers {
     pub fn shape(&self, place: [f64; 2], ground: f32, lake: f32, cell: f32) -> Shaped {
         let mut out = Shaped { ground, ..Shaped::default() };
         let h = side(self.level);
-        let [(i, f), (j, g)] = place.map(|v| ((v / h).floor() as i64, (v / h - (v / h).floor()) as f32));
+        let [(i, f), (j, g)] = place.map(|v| (down(v / h) as i64, (v / h - down(v / h)) as f32));
         let weights = |f: f32| [0.5 * (1.0 - f) * (1.0 - f), 0.75 - (f - 0.5) * (f - 0.5), 0.5 * f * f];
+        // (Most of the land has no river in its tile, nor in one beside.)
+        let of = |v: i64| (v - 1).div_euclid(SIDE as i64)..=(v + 1).div_euclid(SIDE as i64);
+        if of(j).all(|j| of(i).all(|i| self.tile(i, j).is_none())) {
+            return out;
+        }
         let (across, down) = (weights(f), weights(g));
         // The cells round the place: how far off the water is, how high it stands, how wide it is, how rocky beside, whether that is the inside of a bend, and how far it is a lake.
         let (mut all, mut sum) = (0.0f32, [0.0f32; 10]);
@@ -381,7 +392,7 @@ impl Rivers {
     /// How far from its shore a place is, and half the width of the river (m), if one is near.
     pub fn off(&self, place: [f64; 2]) -> Option<(f32, f32)> {
         let h = side(self.level);
-        let [(i, f), (j, g)] = place.map(|v| ((v / h).floor() as i64, (v / h - (v / h).floor()) as f32));
+        let [(i, f), (j, g)] = place.map(|v| (down(v / h) as i64, (v / h - down(v / h)) as f32));
         let weights = |f: f32| [0.5 * (1.0 - f) * (1.0 - f), 0.75 - (f - 0.5) * (f - 0.5), 0.5 * f * f];
         let (across, down) = (weights(f), weights(g));
         // (Where there are no cells it is further than they reach.)
@@ -399,7 +410,7 @@ impl Rivers {
     /// How much a place is in the valley of a river that has water, from 0 to 1, from the widest cells. (As far as those reach.)
     pub fn valley(&self, place: [f64; 2]) -> f32 {
         let h = side(self.level);
-        let [(i, f), (j, g)] = place.map(|v| ((v / h).floor() as i64, (v / h - (v / h).floor()) as f32));
+        let [(i, f), (j, g)] = place.map(|v| (down(v / h) as i64, (v / h - down(v / h)) as f32));
         let weights = |f: f32| [0.5 * (1.0 - f) * (1.0 - f), 0.75 - (f - 0.5) * (f - 0.5), 0.5 * f * f];
         let (across, down) = (weights(f), weights(g));
         const FAR: f32 = 300.0;
@@ -413,7 +424,7 @@ impl Rivers {
     /// Does the water of any come within `reach` m of a place?
     pub fn comes_near(&self, place: [f64; 2], reach: f32) -> bool {
         let h = side(self.level);
-        let range = |a: usize| ((place[a] - reach as f64) / h).floor() as i64..=((place[a] + reach as f64) / h).floor() as i64;
+        let range = |a: usize| down((place[a] - reach as f64) / h) as i64..=down((place[a] + reach as f64) / h) as i64;
         range(1).any(|j| range(0).any(|i| {
             let far = ((i as f64 + 0.5) * h - place[0]).hypot((j as f64 + 0.5) * h - place[1]) as f32;
             self.cell([i, j]).is_some_and(|c| c.off() + far < reach || far < reach && c.off() < 0.7 * h as f32)
@@ -523,7 +534,8 @@ impl Rivers {
                     let p = atlas.place([0, 1].map(|a| (whole[a] as f64 + into[a] as f64) * side(self.level))) - origin;
                     let high = (atlas.level(level) as f64 - origin.y) as f32;
                     let long = x.hypot(y).max(1e-3);
-                    let past = past(half) * (1.0 - ramp(0.02, 0.3, falls));
+                    // (None where it goes over a lip: there is no bank there that would end it.)
+                    let past = past(half) * (1.0 - ramp(0.02, 0.3, falls).max(ramp(0.4, 1.0, -down)));
                     // (x and z go the other way than east and north.)
                     [
                         p.x as f32, high, p.z as f32, (half + past) * 100.0,

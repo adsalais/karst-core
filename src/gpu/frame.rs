@@ -16,6 +16,10 @@ use std::sync::atomic::{AtomicU8, Ordering};
 /// meteors' slots, for sky.wgsl.)
 pub(super) const CLOCK_TURN: f64 = 4096.0;
 
+/// What is measured of a frame: the mesh pass, the light pass (or the voxel view), the display pass, the passes that choose the trees
+/// (tree_culling.rs), what finds the water (its waves and torrents too), and the water's surface.
+pub(super) const MEASURES: usize = 6;
+
 /// Measures how long the graphics card spends in each pass, where it can.
 pub(super) struct Timer {
     pub(super) set: wgpu::QuerySet,
@@ -24,8 +28,8 @@ pub(super) struct Timer {
     /// 0: idle, 1: waiting for the times to come back, 2: they are back.
     pub(super) state: Arc<AtomicU8>,
     pub(super) ns_per_tick: f32,
-    /// Milliseconds: the mesh pass, the light pass (or the voxel view), the display pass, and the passes that choose the trees (tree_culling.rs).
-    pub(super) ms: [f32; 5],
+    /// Milliseconds.
+    pub(super) ms: [f32; MEASURES],
 }
 
 /// A chunk left out at first as hidden: what the shader is told of it, its mesh, and its box from the eye.
@@ -77,7 +81,7 @@ impl ChunkDraws {
     }
 }
 
-/// Where a pass writes the time it begins and the time it ends, among the timer's ten (two a measure: the mesh pass, the light, the display, the trees chosen, the water seen).
+/// Where a pass writes the time it begins and the time it ends, among the timer's (two for each of `MEASURES`).
 fn timestamps<'a>(timer: &'a Option<Timer>, begins: Option<u32>, ends: Option<u32>) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
     timer.as_ref().filter(|_| begins.is_some() || ends.is_some()).map(|t| wgpu::RenderPassTimestampWrites { query_set: &t.set, beginning_of_pass_write_index: begins, end_of_pass_write_index: ends })
 }
@@ -97,7 +101,7 @@ impl Renderer {
     /// How long the graphics card spent in the mesh pass, the light pass
     /// (or the voxel view) and the display pass of the frame last measured
     /// (ms), if it can tell.
-    pub fn pass_ms(&self) -> Option<[f32; 5]> {
+    pub fn pass_ms(&self) -> Option<[f32; MEASURES]> {
         self.timer.as_ref().map(|t| t.ms)
     }
 
@@ -170,8 +174,8 @@ impl Renderer {
         // Ask for this frame's pass times, unless an earlier request is still on its way back.
         let timed = self.timer.as_ref().filter(|t| t.state.load(Ordering::Acquire) == 0);
         if let Some(t) = timed {
-            encoder.resolve_query_set(&t.set, 0..10, &t.resolve, 0);
-            encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.read, 0, 80);
+            encoder.resolve_query_set(&t.set, 0..2 * MEASURES as u32, &t.resolve, 0);
+            encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.read, 0, 16 * MEASURES as u64);
         }
         self.queue.submit([encoder.finish()]);
         self.reduce.submitted();
@@ -503,16 +507,32 @@ impl Renderer {
         // The waves. (Timed with the pass after it: it begins the measure, that ends it.)
         let half = (view.fov_y * 0.5).tan();
         let ways = (view.forward, view.forward.cross(view.up) * half * self.aspect(), view.up * half);
+        // (Only where there is open water as near as they are drawn, or the time they took was for nothing.)
+        let eye = [view.eye.x, view.eye.z];
+        let open = view.water.iter().any(|p| {
+            let off = [0, 1].map(|a| (p.corner[a] as f64 - eye[a]).max(eye[a] - (p.corner[a] + p.wide[a]) as f64).max(0.0));
+            off[0].hypot(off[1]) < ocean::FAR as f64
+        });
         let timer = self.timer.as_ref().map(|t| wgpu::ComputePassTimestampWrites { query_set: &t.set, beginning_of_pass_write_index: Some(8), end_of_pass_write_index: None });
-        if let Some(ocean) = &mut self.ocean {
+        let waves = self.ocean.as_ref().is_some_and(|ocean| open || !ocean.made());
+        if let Some(ocean) = self.ocean.as_mut().filter(|_| waves) {
             ocean.make(&self.queue, encoder, &view.sea, &view.shores, view.eye, view.above_lake, ways, (view.seconds, (view.seconds % CLOCK_TURN) as f32), timer);
+        }
+        // The pieces near the eye are cut finer, for the waves to have a shape: those are left out of the rest, that is drawn as it is.
+        let eye = [view.eye.x - streams.origin.x, view.eye.z - streams.origin.z].map(|v| v as f32);
+        let near: Vec<[u32; 2]> = streams.patches.iter().filter(|(_, at)| {
+            let off = [0, 1].map(|a| ((at[a] - eye[a]).abs() - 0.6 * PATCH).max(0.0));
+            off[0].hypot(off[1]) < UNEVEN
+        }).map(|p| p.0).collect();
+        if let Some(torrent) = &mut self.torrent {
+            torrent.make(&self.queue, encoder, &self.bind, &self.river_pieces[0], &self.river_indices, &near, view.eye, (view.seconds, (view.seconds % CLOCK_TURN) as f32));
         }
         // (With none too: the picture before had some.)
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("water seen"),
             color_attachments: &[&self.targets.water, &self.targets.flow].map(|view| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })),
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &self.targets.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard }), stencil_ops: None }),
-            timestamp_writes: timestamps(&self.timer, None, Some(9)),
+            timestamp_writes: timestamps(&self.timer, (!waves).then_some(8), Some(9)),
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -533,14 +553,11 @@ impl Renderer {
         }
         if !streams.corners.is_empty() {
             pass.set_bind_group(0, &self.bind, &[]);
+            if let Some(torrent) = &self.torrent {
+                pass.set_bind_group(1, &torrent.seen, &[]);
+            }
             pass.set_vertex_buffer(0, self.river_pieces[0].slice(..));
             pass.set_index_buffer(self.river_indices.slice(..), wgpu::IndexFormat::Uint32);
-            // The pieces near the eye are cut finer, for the waves to have a shape: those are left out of the rest, that is drawn as it is.
-            let eye = [view.eye.x - streams.origin.x, view.eye.z - streams.origin.z].map(|v| v as f32);
-            let near: Vec<[u32; 2]> = streams.patches.iter().filter(|(_, at)| {
-                let off = [0, 1].map(|a| ((at[a] - eye[a]).abs() - 0.6 * PATCH).max(0.0));
-                off[0].hypot(off[1]) < UNEVEN
-            }).map(|p| p.0).collect();
             pass.set_pipeline(river);
             let mut from = 0;
             for [start, end] in near.iter().copied().chain([[streams.corners.len() as u32 / 4; 2]]) {
@@ -575,7 +592,7 @@ impl Renderer {
     /// The light pass, or the voxel view in its place, and the exposure for the next frame.
     fn draw_light(&mut self, encoder: &mut wgpu::CommandEncoder, view: &View, watery: bool) {
         {
-            let mut pass = over(encoder, "light", &[&self.targets.scene], &self.timer, (!self.sends_first(view)).then_some(2), (!watery).then_some(3));
+            let mut pass = over(encoder, "light", &[&self.targets.scene], &self.timer, (!self.sends_first(view)).then_some(2), Some(3));
             pass.set_bind_group(0, &self.bind, &[]);
             if view.voxels {
                 pass.set_pipeline(&self.pipelines.voxels);
@@ -586,14 +603,14 @@ impl Renderer {
             pass.draw(0..3, 0..1);
         }
         if watery && let (Some((_, over, _, spray)), Some(behind)) = (&self.pipelines.water, &self.targets.water_bind) {
-            // The water's surface, over a copy of the picture without it. (Timed with the light pass.)
+            // The water's surface, over a copy of the picture without it.
             let (scene, copy) = (&self.targets.scene, &self.targets.behind);
             encoder.copy_texture_to_texture(scene.texture().as_image_copy(), copy.texture().as_image_copy(), copy.texture().size());
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("water"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: scene, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
                 depth_stencil_attachment: None,
-                timestamp_writes: timestamps(&self.timer, None, Some(3)),
+                timestamp_writes: timestamps(&self.timer, Some(10), Some(11)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });

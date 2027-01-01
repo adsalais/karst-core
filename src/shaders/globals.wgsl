@@ -163,3 +163,11 @@ fn unfolded(f: vec2<f32>) -> vec3<f32> {
 fn dither(pixel: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
 }
+
+// How much a river falls (0 to 1) at a corner of its pieces, by what that is told: how white, how much it was made to fall, how it rises for each cm (below 0).
+fn much_falls(looks: vec3<f32>) -> f32 {
+    return max(looks.y, smoothstep(0.7, 1.8, -looks.z));
+}
+
+// The steepest waves too small to be seen that a river tells of (the mean of their slopes, squared, and its root).
+const RUFFLED: f32 = 0.35;

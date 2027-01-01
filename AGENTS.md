@@ -49,10 +49,14 @@ measured, is in the commit messages. Keep it short.
   the sea, with the same picture. Rough and far water shows clouds by their outlines alone (`clouds_mirrored`).
   What water mirrors is looked for in the picture first (`seen_mirrored`), and a ray goes through the octrees only from where that does not know, in wider
   cells: rays for all of it took 2 to 7 ms. No random start for each pixel there, or there are dots.
-  Within 45 m white water has a shape (`vs_uneven`): the pieces come from the same buffer as instances, the graphics card lays a grid of
-  6 by 6 over each and raises it by the `waves` that light it. Before what stands in the bed it climbs, as high as its speed carries it, and dips behind
-  (`met`, which looks into the octrees), so it follows what was built or dug. `waves` gives height and slopes in one: worked out from three heights the pass took 4.5 ms in a torrent, now 1.5. Calm water stays flat (`LIVELY`), or it
-  would come up through the lake it runs into. WGSL: no entry point may call another, and `from` is a reserved word; the driver only says "parsing error".
+  Within some 40 m of the eye the water of torrents really runs: `src/gpu/torrent.rs` and `torrent.wgsl` keep a square of 512 by 512 cells of 16 cm, moved with the
+  eye by whole cells. Each step (1/120 s, 4 a frame at most) lets the water run over the bed that rays find in the octrees (`look_down`, 32 rows a frame), so it
+  goes round stones, piles up before them, leaves an eddy behind, and follows what was dug. It is drawn back to the river that the store tells of, or it would run dry.
+  Foam is made where water is pressed, sheared or falls, and is carried along. `vs_uneven` raises the surface by it. Nothing is made without such a river near.
+  Falls are marched as a slab of strands (`Fallen`, `strands_at` in `river_seen.wgsl`), not painted on the wall.
+  WGSL: no entry point may call another, and `from` is a reserved word; the driver only says "parsing error". Names must differ in all files that are put together.
+  Water mirrors less the more it is ruffled (`RUFFLED` in `globals.wgsl`): by its speed and width, in patches, by gusts on lakes, and more where it is muddy.
+  It then takes a smeared reading of the picture, and the sky instead of a ray. The time of the water's surface is told apart from the light pass.
   Water flows for the eye only: digging does not turn a river. `--dry` leaves the rivers out. Worlds before format 5 have none.
   Behind falls and all steep water the rock lies back, more in wide cells (`behind` in `shape`): it came through the water, and the fall seemed to vanish into it.
   Where a river nears the sea or a lake it becomes it (`sea`): bed, colour and waves go over into those of the lake, and marsh
@@ -342,6 +346,9 @@ Comparing two builds:
 - Hold the weather (`--weather 0.2`) and the hour (`--hour 12`), or the light changes: a generated world begins with the weather of the place. `--month` shows the seasons, `--cam` far north or south.
 - Flicker: the last frames of one run (`--frames N --kept 4`), standing, and
   with `--creep`. Clipping: the same thing from either side of a hand-over.
+- Time the graphics card over 400 frames or more: a laptop's card does not reach its full clock in 90.
+- Give each run a time limit (`timeout`), and look at `journalctl -k` for "Oops" between batches. On this laptop the NVIDIA driver crashed as its card woke from
+  power saving, between two runs of a long series: the next run hung, then the whole machine. Keep the card awake meanwhile (`nvidia-smi dmon -d 2`).
 - Time in the order A B B A, both built the same way, each started once
   before: the first start compiles the shaders, for several seconds.
 - For the processor, `cargo build --profile perf`, then `perf record`. If
@@ -363,6 +370,10 @@ Rays:
 - foliage read inside the ray's loop.
 - wider cells or a shorter reach for what water mirrors: the time went on the long way to the sky;
 - clouds: halving the way in to where a ray enters one, a look at two of the three outlines first, a third look towards the sun.
+
+Ground:
+- not reading a picture where it is too small to count (`few` in `read_ground`): 0.3 to 0.5 ms slower;
+- asking for AVX2, and sharing the hashes of a noise's corners: loading took as long.
 
 Meshes and drawing:
 - simplifying the surface further: most triangles are leaf cards;

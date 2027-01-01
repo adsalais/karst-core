@@ -20,7 +20,7 @@
 //! Worlds of the first format have low mountains and nothing about bare
 //! rock: they are drawn higher than they are (`tall`).
 //!
-//! Nothing read is kept: a tile is read again each time it is asked for.
+//! The store keeps the tiles it read last at hand, unpacked (`Store::area`): nothing more is kept here.
 
 use crate::world::coast;
 use crate::world::crags;
@@ -324,7 +324,7 @@ impl Frozen {
             return 0.0;
         }
         let side = (1u64 << ATLAS) as f64 * 0.01;
-        let [(i, f), (j, g)] = place.map(|v| ((v / side).floor() as i64, (v / side - (v / side).floor()) as f32));
+        let [(i, f), (j, g)] = place.map(|v| (detail::down(v / side) as i64, (v / side - detail::down(v / side)) as f32));
         let mut near = 0.0;
         for (a, b) in (-AFLOAT..=AFLOAT).flat_map(|b| (-AFLOAT..=AFLOAT).map(move |a| (a, b))) {
             if self.round.at(i + a, j + b) > 0 {
@@ -425,7 +425,7 @@ pub(super) struct WetLand<'a> {
 
 impl WetLand<'_> {
     fn split(&self, place: [f64; 2]) -> [(i64, f32); 2] {
-        place.map(|v| ((v / self.h).floor() as i64, (v / self.h - (v / self.h).floor()) as f32))
+        place.map(|v| (detail::down(v / self.h) as i64, (v / self.h - detail::down(v / self.h)) as f32))
     }
 
     /// What the biome there adds to its land (`detail::habit`).
@@ -653,7 +653,7 @@ impl Atlas {
         let mut near = detail::Near::new(seed, self.half);
         of.iter().zip(places).enumerate().map(|(n, (&[east, north], &(_, _, round)))| {
             let place = [east as f64 * 0.01, north as f64 * 0.01];
-            let mut way = self.way_at(&rocks, place);
+            let mut way = self.way_at(place, |cell| self.wears(rocks.at(cell[0], cell[1]), self.land_at(cell)));
             if way.dunes > 0.0 {
                 way.river = valleys.as_ref().map_or(0.0, |rivers| rivers.valley(place));
             }
@@ -759,21 +759,17 @@ impl Atlas {
         self.cells(Layer::Rock, ATLAS, [0, 1].map(|a| ((place[a] + off[a]) * 100.0) as i64 >> ATLAS), [1, 1]).values[0]
     }
 
-    /// How the rock wears at a place (m from the map's south-west corner): `rocks` are the cells round it.
-    fn way_at(&self, rocks: &Cells, place: [f64; 2]) -> detail::Way {
+    /// How the rock wears at a place (m from the map's south-west corner): `of`: how that of a cell does.
+    fn way_at(&self, place: [f64; 2], of: impl Fn([i64; 2]) -> detail::Way) -> detail::Way {
         let off = detail::astray(self.about.seed as u64, place);
         let at = [0, 1].map(|a| (place[a] + off[a]) / ((1i64 << ATLAS) as f64 * 0.01) - 0.5);
-        let (i, f) = (at.map(|v| v.floor() as i64), at.map(|v| (v - v.floor()) as f32));
+        let (i, f) = (at.map(|v| detail::down(v) as i64), at.map(|v| (v - detail::down(v)) as f32));
         let mut way = detail::Way::NONE;
         for (di, dj) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
             let much = (if di == 1 { f[0] } else { 1.0 - f[0] }) * (if dj == 1 { f[1] } else { 1.0 - f[1] });
-            way = way.and(&self.way_of(rocks, [i[0] + di, i[1] + dj]), much);
+            way = way.and(&of([i[0] + di, i[1] + dj]), much);
         }
         way
-    }
-
-    fn way_of(&self, rocks: &Cells, cell: [i64; 2]) -> detail::Way {
-        self.wears(rocks.at(cell[0], cell[1]), self.land_at(cell))
     }
 
     /// How a rock wears in a biome.
@@ -795,10 +791,12 @@ impl Atlas {
         let first = [west, south].map(|at| ((at - detail::ASTRAY) / cell - 0.5).floor() as i64);
         let last = [east, north].map(|at| ((at + detail::ASTRAY) / cell - 0.5).floor() as i64 + 1);
         let rocks = self.cells(Layer::Rock, ATLAS, first, [0, 1].map(|a| (last[a] - first[a] + 1) as usize));
-        let cells = || (first[1]..=last[1]).flat_map(|j| (first[0]..=last[0]).map(move |i| [i, j]));
-        let biome = self.land_at(first);
-        let one = (rocks.values.iter().all(|&rock| rock == rocks.values[0]) && cells().all(|cell| self.land_at(cell) == biome)).then(|| self.wears(rocks.values[0], biome));
-        let mut ways: Vec<detail::Way> = (0..wide * high).map(|n| one.unwrap_or_else(|| self.way_at(&rocks, place(n % wide, n / wide)))).collect();
+        // (Each cell's once: they are few, and the places many.)
+        let sorts: Vec<(i32, u8)> = (first[1]..=last[1]).flat_map(|j| (first[0]..=last[0]).map(move |i| [i, j])).map(|cell| (rocks.at(cell[0], cell[1]), self.land_at(cell))).collect();
+        let each: Vec<detail::Way> = sorts.iter().map(|&(rock, biome)| self.wears(rock, biome)).collect();
+        let one = sorts.iter().all(|sort| *sort == sorts[0]).then_some(each[0]);
+        let of = |cell: [i64; 2]| each[(cell[1] - first[1]) as usize * rocks.wide + (cell[0] - first[0]) as usize];
+        let mut ways: Vec<detail::Way> = (0..wide * high).map(|n| one.unwrap_or_else(|| self.way_at(place(n % wide, n / wide), of))).collect();
         if ways.iter().any(|way| way.dunes > 0.0) && let Some(rivers) = self.valleys([west, south], [east, north]) {
             ways.iter_mut().enumerate().for_each(|(n, way)| way.river = rivers.valley(place(n % wide, n / wide)));
         }

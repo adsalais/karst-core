@@ -13,6 +13,19 @@ const TURN: f32 = 64.0;
 const SHORTEST: f32 = 0.0625;
 const LONGEST: f32 = 7.0;
 
+// Near the eye the water runs over the bed there really is (torrent.wgsl): how it stands and goes, and the pictures of foam (0), small waves (1)
+// and strands (2) that are drawn on it: a height, another number, and how the height changes along both ways (torrent.rs).
+struct Torrent {
+    corner: vec4<i32>,
+    eye: vec4<f32>,
+    time: vec4<f32>,
+};
+@group(1) @binding(0) var<uniform> torrent: Torrent;
+@group(1) @binding(1) var torrent_shown: texture_2d<f32>;
+@group(1) @binding(2) var foams: texture_2d_array<f32>;
+@group(1) @binding(3) var again: sampler;
+const TORRENT_WIDE: f32 = TORRENT_CELL * f32(TORRENT_N);
+
 // How much a river so wide (half of it, cm), so far off, is told by the ground: its beds and banks are many of the cells there.
 fn told_by_ground(half: f32, away: f32) -> f32 {
     return smoothstep(3.0, 7.0, half / (0.003 * away));
@@ -26,7 +39,6 @@ struct Flowing {
     @location(3) looks: vec2<f32>,     // how white, how much it falls
     @location(4) aside: vec2<f32>,
     @location(5) share: vec2<f32>,     // how much of it is water, how far it has become the lake that it runs into
-    @location(6) struck: vec2<f32>,    // near what stands in it: how much it rises for each cm downstream, how much whiter it is
 };
 
 @vertex
@@ -34,15 +46,36 @@ fn vs_river(@location(0) at: vec4<f32>, @location(1) going: vec4<f32>, @location
     return corner(at, going, looks, across);
 }
 
+// How thick a fall is (cm).
+fn thick(half: f32, falls: f32) -> f32 {
+    return clamp(0.07 * half, 16.0, 75.0) * smoothstep(0.15, 0.6, falls);
+}
+
+// How much the water is as torrent.wgsl has it: near the eye, and not where it falls, is calm or becomes a lake.
+fn runs_freely(away: f32, looks: vec2<f32>, sea: f32) -> f32 {
+    return (1.0 - smoothstep(0.6 * WAVES_TO, 0.85 * WAVES_TO, away)) * (1.0 - smoothstep(0.2, 0.6, looks.y)) * (1.0 - smoothstep(0.0, 0.3, sea)) * smoothstep(LIVELY, 0.2, looks.x);
+}
+
+// What torrent.wgsl has at a place (cm from the eye): how much higher the water stands than it was laid, its foam, how it runs.
+fn torrent_at(p: vec2<f32>) -> vec4<f32> {
+    return textureSampleLevel(torrent_shown, again, (torrent.eye.zw + p) / TORRENT_WIDE, 0.0);
+}
+
 fn corner(at: vec4<f32>, going: vec4<f32>, looks: vec3<f32>, across: vec3<f32>) -> Flowing {
     var rel = at.xyz + globals.dived.yzw;
+    // (Falling water has a thickness: this is its outer side, and the pixels look for its strands behind that.)
+    let falls = much_falls(looks);
+    let off = thick(at.w, falls);
+    if (off > 0.0) {
+        rel += off * normalize(vec3<f32>(going.y * looks.z, 1.0, -going.x * looks.z));
+    }
     // (Drawn a little nearer and higher than it is: the ground of far rings is up to a cell off, or two pixels, and has no beds
     // narrower than that. So it covered rivers here and there, and they were rows of dashes.)
     let away = length(rel);
     // (Wide ones have their beds there, and the ground says where they end.)
     let afar = smoothstep(8000.0, 40000.0, away) * (1.0 - told_by_ground(at.w, away));
     let clip = globals.view_proj * vec4<f32>((rel + vec3<f32>(0.0, 0.0016 * away * afar, 0.0)) * (1.0 - 0.004 * afar), 1.0);
-    return Flowing(clip, rel, vec2<f32>(across.x, at.w), vec3<f32>(going.zw, looks.z), looks.xy, going.xy, across.yz, vec2<f32>(0.0));
+    return Flowing(clip, rel, vec2<f32>(across.x, at.w), vec3<f32>(going.zw, looks.z), vec2<f32>(looks.x, falls), going.xy, across.yz);
 }
 
 fn lot2(i: i32, j: i32, kind: u32) -> f32 {
@@ -100,12 +133,6 @@ fn drawn(wide: f32, pixel: f32) -> f32 {
 // How high the waves are that stand over the stones of a rapid (cm).
 const STANDS: f32 = 38.0;
 
-// What `waves` are in the mean, of those as wide as the grid of `vs_uneven` can hold.
-fn waves_mean(half: f32, rough: f32) -> f32 {
-    let wide = clamp(0.6 * half, 120.0, 500.0);
-    return 0.5 * (1.8 * (3.0 + 11.0 * rough) + STANDS * rough + 0.02 * wide + 0.12 * wide * rough);
-}
-
 // How high the surface stands (cm) for its waves: `rough` 0 calm to 1 a rapid.
 // (y and z: how fast that changes with `time` and `aside`: worked out in one, it is a third of the work of three heights.)
 fn waves(time: f32, aside: f32, speed: f32, half: f32, rough: f32, pixel: f32) -> vec3<f32> {
@@ -140,78 +167,8 @@ fn ragged(foam: f32, time: f32, aside: f32, speed: f32) -> f32 {
     return clamp(foam + 0.75 * more * smoothstep(0.0, 0.35, foam) * (1.0 - smoothstep(0.55, 0.9, foam)), 0.0, 1.0);
 }
 
-// Near the eye the waves have a shape, not only a light: the water heaps up before what lies in its bed, dips behind it and stands
-// uneven all through a rapid. Each piece of four corners is cut into a grid (`GRID` of gpu.rs), and that is raised by the same `waves` that the pixels
-// take their light from. Nothing of it is kept or worked out before.
-// How much of a cell of a ring about a place (cm from the camera) the ground, a stone or anything built fills (0 to 1), by its octree.
-fn filled(ring: u32, at: vec3<f32>) -> f32 {
-    let p = at / f32(1u << ring) + globals.eye_in_window[ring].xyz;
-    if (any(p < vec3<f32>(0.0)) || any(p >= vec3<f32>(CHUNK * f32(window_wide())))) {
-        return 0.0;
-    }
-    let chunk = vec3<u32>(p / CHUNK);
-    let root = grid[in_grid(ring, chunk)];
-    if (root == MISSING || root == EMPTY || root == SOLID) {
-        return f32(root == SOLID);
-    }
-    var corner = vec3<f32>(chunk) * CHUNK;
-    var size = CHUNK;
-    var node = 0u;
-    for (var level = 0u; level < CHUNK_BITS; level++) {
-        size *= 0.5;
-        let upper = p >= corner + size;
-        let child = u32(upper.x) | (u32(upper.y) << 1u) | (u32(upper.z) << 2u);
-        corner += select(vec3<f32>(0.0), vec3<f32>(size), upper);
-        let word = nodes[root + 1u + node];
-        if (((word >> child) & 1u) == 0u) {
-            return 0.0;
-        }
-        if (((word >> (8u + child)) & 1u) == 1u) {
-            return 1.0;
-        }
-        node = (word >> 16u) + countOneBits(word & ~(word >> 8u) & 0xFFu & ((1u << child) - 1u));
-    }
-    // (A cell its surface passes through: how far under that the place is.)
-    let cell = cell_at(ring, p);
-    if (cell == NO_CELL) {
-        return 1.0;
-    }
-    let d = plane(cell);
-    return clamp(0.5 - (dot(d.xyz, p - floor(p)) + d.w) / UNIT, 0.0, 1.0);
-}
-
-// How water that runs `speed` cm/s along `along` meets what stands in it at a place: how much higher it is there (cm), how much it rises downstream (for
-// each cm), and how white it gets. It climbs before a stone as high as its speed carries it, and leaves a hollow behind it.
-fn met(at: vec3<f32>, along: vec2<f32>, speed: f32, away: f32) -> vec3<f32> {
-    let carries = min(speed * speed / 1962.0, 45.0);
-    if (carries < 1.5) {
-        return vec3<f32>(0.0);
-    }
-    // (By cells of 16 cm or the next ones, that are about as wide as the steps between the places looked at: less, and the heap has a jagged edge.)
-    let ring = u32(clamp(ceil(log2(max(away, 1.0) / 110.0)), 4.0, 6.0));
-    let low = at + vec3<f32>(0.0, 6.0, 0.0);
-    let way = vec3<f32>(along.x, 0.0, along.y);
-    let side = vec3<f32>(-along.y, 0.0, along.x);
-    // (The mean of all that is looked at, the nearest most, and to both sides: the heap goes over into the water beside.)
-    var before = 0.0;
-    var behind = 0.0;
-    for (var k = 0; k < 4; k++) {
-        let s = (f32(k) + 0.5) / 4.0;
-        let aside = side * select(-22.0, 22.0, (k & 1) == 1) * (1.0 + s);
-        let part = 2.0 * (1.0 - s) / 4.0;
-        before += part * filled(ring, low + way * s * BEFORE + aside);
-        behind += part * filled(ring, low - way * s * BEHIND + aside);
-    }
-    before = min(before, 1.0);
-    behind = min(behind, 1.0);
-    let rises = carries * (0.85 * before * before - 0.45 * behind);
-    let slope = carries * (1.7 * before / BEFORE + 0.9 * behind * (1.0 - behind) / BEHIND);
-    return vec3<f32>(rises, slope, smoothstep(3.0, 18.0, carries) * max(before * before, 0.75 * behind));
-}
-// How far before and behind a stone that is felt (cm).
-const BEFORE: f32 = 150.0;
-const BEHIND: f32 = 240.0;
-
+// Near the eye the waves have a shape, not only a light. Each piece of four corners is cut into a grid (`GRID` of gpu.rs), and that is
+// raised to where torrent.wgsl has the water.
 struct Four {
     @location(0) a0: vec4<f32>, @location(1) a1: vec4<f32>, @location(2) a2: vec3<f32>, @location(3) a3: vec3<f32>,
     @location(4) b0: vec4<f32>, @location(5) b1: vec4<f32>, @location(6) b2: vec3<f32>, @location(7) b3: vec3<f32>,
@@ -224,26 +181,59 @@ fn vs_uneven(@builtin(vertex_index) i: u32, q: Four) -> Flowing {
     let f = vec2<f32>(f32(i % (RIVER_GRID + 1u)), f32(i / (RIVER_GRID + 1u))) / f32(RIVER_GRID);
     var out = corner(mix(mix(q.a0, q.b0, f.x), mix(q.c0, q.d0, f.x), f.y), mix(mix(q.a1, q.b1, f.x), mix(q.c1, q.d1, f.x), f.y),
         mix(mix(q.a2, q.b2, f.x), mix(q.c2, q.d2, f.x), f.y), mix(mix(q.a3, q.b3, f.x), mix(q.c3, q.d3, f.x), f.y));
-    let away = length(out.rel);
-    // (Nothing of it where the pieces that are not cut begin, nor where it falls, is calm or becomes a lake.)
-    let much = (1.0 - smoothstep(0.5 * WAVES_TO, 0.95 * WAVES_TO, away)) * (1.0 - smoothstep(0.2, 0.6, out.looks.y)) * (1.0 - smoothstep(0.0, 0.3, out.share.y)) * smoothstep(LIVELY, 0.2, out.looks.x);
-    // (Nor out of the picture.)
-    let shown = out.clip.w > -200.0 && all(abs(out.clip.xy) < vec2<f32>(1.1 * abs(out.clip.w) + 300.0));
-    if (much > 0.0 && out.going.y > 0.5 && shown) {
-        let speed = max(out.going.y, 20.0);
-        let edge = min(abs(out.across.x) / out.across.y, 1.2);
-        // (Only waves that the grid can hold: as seen by a pixel of 14 cm.)
-        let aside = strand(out.across.x, out.going.x, speed, out.looks.x, 14.0);
-        let foam = ragged(out.looks.x, out.going.x, aside, speed);
-        let rough = min(foam * 1.15, 1.0) * (1.0 - 0.5 * edge * edge);
-        // (The bank is no stone: the water runs along it.)
-        let stones = (1.0 - smoothstep(0.7, 1.0, edge)) * met(out.rel, vec2<f32>(-out.aside.y, out.aside.x), speed, away);
-        out.struck = much * stones.yz;
-        out.rel.y += much * stones.x;
-        out.rel.y += much * (waves(out.going.x, aside, speed, out.across.y, rough, 14.0).x - waves_mean(out.across.y, rough));
+    let much = runs_freely(length(out.rel), out.looks, out.share.y);
+    if (much > 0.0 && out.going.y > 0.5) {
+        out.rel.y += much * torrent_at(out.rel.xz).x;
         out.clip = globals.view_proj * vec4<f32>(out.rel, 1.0);
     }
     return out;
+}
+
+// A picture (a layer of `foams`), `size` cm wide, laid on water that runs `runs` cm/s, and carried by it: twice, each for a while and from where it lies
+// again, the one strongest as the other starts anew (Vlachos, 2010: "Water flow in Portal 2"). Not all over at once, or the river has a pulse.
+// (`size` is a whole part of `TORRENT_WIDE`, as the places come round there.)
+fn carried(layer: i32, p: vec2<f32>, runs: vec2<f32>, size: f32, turn: f32, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+    const LASTS: f32 = 0.8;
+    var sum = vec4<f32>(0.0);
+    var norm = 0.0;
+    for (var k = 0; k < 2; k++) {
+        let at = globals.clock.x / LASTS + turn + 0.5 * f32(k);
+        let round_ = floor(at);
+        let age = at - round_;
+        let weight = 1.0 - abs(2.0 * age - 1.0);
+        let place = (p - runs * (age - 0.5) * LASTS) / size + fract(vec2<f32>(0.37, 0.61) * round_ + 0.29 * f32(k));
+        sum += weight * (textureSampleGrad(foams, again, place, layer, dx / size, dy / size) - 0.5);
+        norm += weight * weight;
+    }
+    // (Two that are mixed are paler than one.)
+    return 0.5 + sum / sqrt(norm);
+}
+
+// How the height of such a picture, `high` cm from its lowest to its highest, changes for each cm.
+fn leans_of(told: vec4<f32>, high: f32, size: f32) -> vec2<f32> {
+    return (told.zw - 0.5) / FOAM_SLOPES * FOAM_TILE / size * high;
+}
+
+struct Fallen {
+    high: f32,          // how far the strands stand out here, 0 (none) to 1
+    lit: f32,           // how thick and white
+    lean: vec2<f32>,    // how that changes down the fall and across it (for each cm)
+};
+
+// The strands of a fall: `run` the time of the water there, less the clock, `aside` and `half` in cm, `level` of the pictures.
+fn strands_at(run: f32, aside: f32, half: f32, speed: f32, wide: f32, level: f32) -> Fallen {
+    let a = textureSampleLevel(foams, again, vec2<f32>(run, aside / wide), 2, level);
+    let b = textureSampleLevel(foams, again, vec2<f32>(2.0 * run + 0.31, aside / (0.43 * wide) + 0.5), 2, level + 1.0);
+    // (Some of it always comes down at the same places, as the lip has its notches.)
+    let notch = textureSampleLevel(foams, again, vec2<f32>(0.23, aside / (2.3 * wide)), 1, 2.0).x;
+    // (And it comes in surges: those are what is left of it from far off, where its threads are too thin to be seen.)
+    let surge = textureSampleLevel(foams, again, vec2<f32>(0.21 * run + 0.13, aside / (3.1 * wide) + 0.27), 1, max(level - 2.0, 0.0)).x;
+    let afar = smoothstep(1.0, 4.0, level);
+    let high = mix(0.60 * a.x + 0.40 * b.x, clamp(0.5 + 1.1 * (0.60 * a.x + 0.40 * b.x - 0.5) + 0.8 * (surge - 0.5), 0.0, 1.0), 0.35 + 0.65 * afar);
+    // It tears into threads toward its edges.
+    let there = 1.0 - smoothstep(0.50, 1.0, abs(aside) / half + mix(0.42, 0.75, afar) * (0.5 - high) + 0.38 * (0.5 - notch));
+    let lean = (0.60 * vec2<f32>(a.z - 0.5, a.w - 0.5) + 0.40 * vec2<f32>(2.0, 1.0 / 0.43) * (b.zw - 0.5)) / FOAM_SLOPES * FOAM_TILE * vec2<f32>(1.0 / speed, 1.0 / wide);
+    return Fallen(there * (0.25 + 0.55 * high + 0.20 * notch), 0.75 * high + 0.25 * a.y, there * 0.55 * lean);
 }
 
 struct Flows {
@@ -251,10 +241,61 @@ struct Flows {
     @location(1) flow: vec4<f32>,
 };
 
+// How white the water is further off, by patterns that go with it.
+fn foam_afar(time: f32, aside: f32, speed: f32, half: f32, foam: f32, rough: f32, pixel: f32) -> f32 {
+    let now = globals.clock.x;
+    // Thick where the water breaks, in flecks and streaks as it is carried off.
+    let large = drawn(130.0, pixel);
+    let fine = drawn(40.0, pixel);
+    var p = 0.5 + 0.55 * large * (pattern(time - now, aside, speed, 260.0, 110.0, 11u) - 0.5);
+    let widest = drawn(420.0, pixel) * smoothstep(250.0, 700.0, half);
+    if (widest > 0.0) {
+        p += 0.50 * widest * (pattern(time - now, aside, speed, 1000.0, 420.0, 16u) - 0.5) + 0.35 * widest * (pattern(time, aside, speed, 800.0, 500.0, 17u) - 0.5);
+    }
+    if (fine > 0.0) {
+        p += 0.55 * fine * (pattern(time - now, aside, speed, 95.0, 34.0, 12u) - 0.5) + 0.55 * fine * rough * (pattern(time, aside, speed, 170.0, 90.0, 14u) - 0.5);
+    }
+    // (With the patterns too small to be drawn, their mean.)
+    let soft = mix(0.75, 0.16, fine);
+    let begins = 1.05 - 0.84 * foam;
+    // (White water is not one white: it lies in heaps, darker between them.)
+    return smoothstep(begins - soft * 0.5, begins + soft, p) * smoothstep(0.05, 0.25, foam) * (1.0 - 0.72 * large * smoothstep(0.78, 0.36, p + 0.10 * foam));
+}
+
+// How the surface leans (x, z) and how white it is near the eye, where the water runs as torrent.wgsl has it. `dx`, `dy`: how far on the place of the next pixels is.
+fn foam_near(p: vec2<f32>, rough: f32, pixel: f32, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+    let here = torrent_at(p);
+    let e = TORRENT_CELL;
+    let slope = vec2<f32>(torrent_at(p + vec2<f32>(e, 0.0)).x - torrent_at(p - vec2<f32>(e, 0.0)).x, torrent_at(p + vec2<f32>(0.0, e)).x - torrent_at(p - vec2<f32>(0.0, e)).x) / (2.0 * e);
+    let place = torrent.eye.zw + p;
+    let turn = 2.0 * textureSampleLevel(foams, again, place / (0.25 * TORRENT_WIDE), 1, 4.0).x;
+    let large = TORRENT_WIDE / 30.0;
+    let small = TORRENT_WIDE / 85.0;
+    let heaps = carried(0, place, here.zw, large, turn, dx, dy);
+    let lumps_ = carried(0, place, here.zw, small, turn + 0.3, dx, dy);
+    // (Waves go slower than the water they are on.)
+    let wave = carried(1, place, 0.55 * here.zw, TORRENT_WIDE / 37.0, turn + 0.7, dx, dy);
+    let wavelet = carried(1, place, 0.8 * here.zw, TORRENT_WIDE / 121.0, turn + 0.1, dx, dy);
+    let foam = clamp(here.y, 0.0, 1.0);
+    let high = 0.62 * heaps.x + 0.38 * lumps_.x;
+    let fine = drawn(45.0, pixel);
+    var white = smoothstep(0.93 - foam, 1.33 - foam, high) * smoothstep(0.03, 0.2, foam);
+    // Where it is thin it is a lace of bubbles.
+    white *= mix(smoothstep(0.38, 0.86, 0.6 * lumps_.y + 0.4 * heaps.y), 1.0, smoothstep(0.70, 1.30, foam + 0.5 * high));
+    white = mix(foam * foam, white, fine);
+    let bulk = smoothstep(0.1, 0.8, white);
+    let lean = slope + bulk * (leans_of(heaps, 11.0, large) + leans_of(lumps_, 4.0, small))
+        + (1.0 - 0.7 * bulk) * (leans_of(wave, 3.0 + 7.0 * rough, TORRENT_WIDE / 37.0) + leans_of(wavelet, 0.8 + 1.4 * rough, TORRENT_WIDE / 121.0));
+    // (Darker in the creases between its heaps.)
+    return vec4<f32>(lean, white * (1.0 - 0.35 * fine * smoothstep(0.55, 0.15, lumps_.x)), foam);
+}
+
 @fragment
 fn fs_river(v: Flowing) -> Flows {
     let far = length(v.rel);
     let rd = v.rel / far;
+    let dx = dpdx(v.rel.xz);
+    let dy = dpdy(v.rel.xz);
     if (v.going.y < 0.5) {
         // Still water. Thinned out where it is hardly wider than a pixel: it neither shrinks nor ends at once.
         // `share` is how far in from the shore it is (m, pools.rs), which is the same line from anywhere. (Near, a little is
@@ -289,79 +330,81 @@ fn fs_river(v: Flowing) -> Flows {
         discard;
     }
     let now = globals.clock.x;
-    let falls = smoothstep(0.55, 1.0, v.looks.y);
-    var foam = v.looks.x;
-    foam = ragged(foam, time, aside, speed);
-    foam = min(foam + 0.3 * v.struck.y, 1.0);
+    let falls = smoothstep(0.35, 0.8, v.looks.y);
+    let foam = ragged(v.looks.x, time, aside, speed);
     // Slower and calmer by the banks.
     let rough = min(foam * 1.15, 1.0) * (1.0 - 0.5 * edge * edge);
     var lean = vec2<f32>(0.0);
     var white = 0.0;
-    if (falls < 1.0) {
+    var deeper = 0.0;
+    var air = 0.8 * foam;
+    let free = runs_freely(far, v.looks, v.share.y);
+    if (falls < 1.0 && free < 1.0) {
         let h = waves(time, aside, speed, v.across.y, rough, pixel);
-        lean = along * (h.y / speed + v.struck.x) + v.aside * h.z;
-        // Foam: thick where the water breaks, in flecks and streaks as it is carried off. More of it behind the stones that stand in the way.
-        let large = drawn(130.0, pixel);
-        let fine = drawn(40.0, pixel);
-        let finest = drawn(11.0, pixel);
-        var p = 0.5 + 0.55 * large * (pattern(time - now, aside, speed, 260.0, 110.0, 11u) - 0.5);
-        let widest = drawn(420.0, pixel) * smoothstep(250.0, 700.0, v.across.y);
-        if (widest > 0.0) {
-            p += 0.50 * widest * (pattern(time - now, aside, speed, 1000.0, 420.0, 16u) - 0.5) + 0.35 * widest * (pattern(time, aside, speed, 800.0, 500.0, 17u) - 0.5);
-        }
-        p += 0.55 * fine * (pattern(time - now, aside, speed, 95.0, 34.0, 12u) - 0.5);
-        p += 0.32 * finest * (pattern(time - now, aside, speed, 30.0, 10.0, 13u) - 0.5);
-        p += 0.55 * fine * rough * (pattern(time, aside, speed, 170.0, 90.0, 14u) - 0.5);
-        // (With the patterns too small to be drawn, their mean.)
-        let soft = mix(0.75, 0.16, fine);
-        let from_ = 1.05 - 0.84 * foam;
-        white = smoothstep(from_ - soft * 0.5, from_ + soft, p) * smoothstep(0.05, 0.25, foam);
-        // (White water is not one white: it lies in heaps, darker between them.)
-        white *= 1.0 - 0.72 * large * smoothstep(0.78, 0.36, p + 0.10 * foam);
-        // (And it is all bubbles and strands, never a sheet.)
-        white *= 1.0 - 0.6 * fine * smoothstep(0.66, 0.3, pattern(time - now, aside, speed, 60.0, 17.0, 18u));
-        // (Bubbles, close by.)
-        let bubbles = drawn(6.0, pixel);
-        if (bubbles > 0.0 && white > 0.0) {
-            let grain = 0.6 * pattern(time - now, aside, speed, 14.0, 7.0, 19u) + 0.4 * pattern(time - now, aside, speed, 8.0, 4.0, 20u);
-            white *= 1.0 - bubbles * mix(0.85, 0.42, white) * smoothstep(0.62, 0.3, grain);
-        }
-        // (Lace: thin foam has holes.)
-        white *= mix(1.0, smoothstep(0.25, 0.6, pattern(time - now, aside, speed, 34.0, 17.0, 15u)), finest * (1.0 - foam) * 0.7);
+        lean = along * h.y / speed + v.aside * h.z;
+        white = foam_afar(time, aside, speed, v.across.y, foam, rough, pixel);
+    }
+    if (free > 0.0) {
+        let near = foam_near(v.rel.xz, rough, pixel, dx, dy);
+        lean = mix(lean, near.xy, free);
+        white = mix(white, near.z, free);
+        air = mix(air, near.w, free);
     }
     if (falls > 0.0) {
-        // A sheet that tears into strands as it falls, the more the further down and toward its edges.
-        // (The wider the fall, the wider its strands: they are parts of its width.)
-        let k = clamp(v.across.y / 130.0, 0.7, 9.0);
-        let wide = drawn(60.0 * k, pixel);
-        let fine = drawn(20.0 * k, pixel);
-        let finest = drawn(7.0 * k, pixel);
+        // A fall is a slab with strands in it: the look goes in through its outer side, until it meets one.
+        let slab = thick(v.across.y, v.looks.y);
+        let down = normalize(vec3<f32>(along.x, v.going.z, along.y));
+        let side = vec3<f32>(v.aside.x, 0.0, v.aside.y);
+        let into = max(-dot(rd, facing), 0.22);
+        // (How far on down the fall, in time, and across it for each cm into the slab.)
+        let slips = vec2<f32>(dot(rd, down) / speed, dot(rd, side)) / into;
+        let wide = 400.0 * clamp(v.across.y / 500.0, 0.6, 3.0);
+        let level = log2(max(across * FOAM_TILE / wide, 1.0));
         let run = time - now;
-        // (Its edges are no straight lines: some of that stays, some comes down with the water.)
-        let frayed = edge + 0.30 * (pattern(time, aside * 0.02 + 40.0 * sign(aside), speed, 300.0 * k, 40.0, 25u) - 0.5) + 0.30 * wide * (pattern(run, aside * 0.02 + 40.0 * sign(aside), speed, 160.0 * k, 40.0, 26u) - 0.5);
-        var p = 0.5 + 0.50 * wide * (pattern(run, aside, speed, 420.0 * k, 55.0 * k, 21u) - 0.5);
-        p += 0.50 * fine * (pattern(run, aside, speed, 260.0 * k, 19.0 * k, 22u) - 0.5);
-        p += 0.34 * finest * (pattern(run, aside, speed, 120.0 * k, 6.5 * k, 23u) - 0.5);
-        // (Some of it always comes down at the same places, as the lip has its notches.)
-        p += 0.55 * wide * (lumps_of(0.0, aside / (70.0 * k), 1, 24u) - 0.5);
-        // (Hardly a hole in the middle: with more, the water was lost in the rock.)
-        let torn = foam * (0.14 + 0.60 * pow(min(frayed, 1.2), 4.0));
-        if (p < torn * mix(0.4, 1.0, fine) + 0.75 * smoothstep(0.78, 0.95, frayed)) {
+        var met = strands_at(run, v.across.x, v.across.y, speed, wide, level);
+        if (slab > 1.5 * across) {
+            var before = 0.0;
+            var gap = 1.0 - met.high;
+            for (var k = 1; k <= 9; k++) {
+                let deep = f32(k) / 9.0;
+                let here = strands_at(run + slips.x * slab * deep, v.across.x + slips.y * slab * deep, v.across.y, speed, wide, level);
+                let left = 1.0 - deep - here.high;
+                met = here;
+                if (left <= 0.0) {
+                    before += (1.0 / 9.0) * gap / max(gap - left, 1.0e-3);
+                    break;
+                }
+                gap = left;
+                before = deep;
+            }
+            deeper = slab * min(before, 1.0);
+        } else {
+            deeper = slab * (1.0 - met.high);
+        }
+        if (met.high < 0.13 * smoothstep(0.2, 0.7, falls)) {
             discard;
         }
-        // (Clear and green at the lip, white below.)
-        let milky = smoothstep(0.62 - 0.5 * foam, 1.0 - 0.45 * foam, p + 0.25 * (1.0 - fine));
-        // (And in the white, thick strands before thin ones.)
-        white = mix(white, 0.95 * milky * mix(1.0, mix(0.42, 1.0, smoothstep(0.34, 0.68, p)), fine), falls);
-        let e = 5.0 + 0.5 * pixel;
-        let ridge = fine * (pattern(run, aside + e * k, speed, 260.0 * k, 19.0 * k, 22u) - pattern(run, aside - e * k, speed, 260.0 * k, 19.0 * k, 22u));
-        lean = mix(lean, v.aside * ridge * 1.6, falls);
+        let n = normalize(facing - 0.8 * slab * (down * met.lean.x + side * met.lean.y));
+        // (Clear and green where it goes over the lip, white where it stands out, darker between the strands.)
+        let body = smoothstep(0.10, 0.62, met.lit) * smoothstep(0.10, 0.34, met.high);
+        white = mix(white, 0.22 + 0.76 * body, falls);
+        lean = mix(lean, vec2<f32>(-n.x, -n.z) / max(n.y, 0.12) - along * v.going.z, falls);
+        deeper *= falls / into;
     }
+    // (Where a fall runs out there is no foam on the bank beside it.)
+    white *= 1.0 - smoothstep(0.62, 0.95, edge) * smoothstep(0.0, 0.1, v.looks.y) * (1.0 - falls);
     // (The slope of the water itself, and that of its waves.)
     // (Neither far off: wide cells of steep ground sent the sun to the eye from anywhere.)
     let whole = (along * v.going.z + lean) * (1.0 - smoothstep(20000.0, 60000.0, far));
     // (So does how rough it runs, into those of the third: water.wgsl.)
     // (How far it is a lake goes into the whole numbers of the last: `flow_told` of materials.wgsl.)
     let sea = smoothstep(0.0, 0.97, v.share.y + 0.10 * (pattern(time - now, aside, speed, 1500.0, 500.0, 31u) - 0.5) * smoothstep(0.0, 0.2, v.share.y));
-    return Flows(vec4<f32>(far, 0.0, 0.0, 0.0), vec4<f32>(whole * (1.0 - sea), 0.98 * white * (1.0 - sea) + 2.0 * floor(7.0 * clamp(foam, 0.0, 1.0) * (1.0 - sea) * (1.0 - falls) + 0.5), min(there, 0.98) + 2.0 * floor(sea * 62.0 + 0.5)));
+    // How steep the waves are that are too small to be drawn: more where it runs fast, and where it is wide, with boils and wind on it.
+    // (The slopes of a river's surface grow with its speed: Legleiter and others, 2017.)
+    // (On wide water in patches: smooth where a boil comes up, ruffled between them and where a gust goes.)
+    let broad = smoothstep(600.0, 6000.0, v.across.y);
+    let patches = smoothstep(0.30, 0.70, 0.6 * pattern(time - now, aside, speed, 2600.0, 900.0, 41u) + 0.4 * pattern(time - now, aside, speed, 700.0, 380.0, 42u));
+    let ruffled = 0.030 + 0.0005 * min(speed, 300.0) * (0.3 + 0.7 * foam) + 0.075 * broad * mix(0.55, patches, drawn(700.0, pixel)) + 0.05 * rough;
+    // (Beside how far it is, how much it falls, or below 0 both how much air is beaten into it and that: `river_told` of water.wgsl.)
+    return Flows(vec4<f32>(far + deeper, select(-floor(62.0 * air * (1.0 - sea) + 0.5) - min(ruffled / RUFFLED, 0.98), falls, falls > 0.0), 0.0, 0.0), vec4<f32>(whole * (1.0 - sea), 0.98 * white * (1.0 - sea) + 2.0 * floor(7.0 * clamp(foam, 0.0, 1.0) * (1.0 - sea) * (1.0 - falls) + 0.5), min(there, 0.98) + 2.0 * floor(sea * 62.0 + 0.5)));
 }

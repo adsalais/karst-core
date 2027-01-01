@@ -93,7 +93,7 @@ fn land_from(at: vec3<f32>, dir: vec3<f32>) -> f32 {
 
 // What a ray from the water meets, as far as the picture tells: x: how far on (cm), y: 1 it is what the pixel `zw` shows, 0 the sky, -1 unknown, from `x` on.
 // (Rays through the octrees for all that water mirrors took up to 7 ms a frame. Most of it stands in the picture already.)
-fn seen_mirrored(at: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
+fn seen_mirrored(at: vec3<f32>, dir: vec3<f32>, looks: i32) -> vec4<f32> {
     let c0 = globals.view_proj * vec4<f32>(at, 1.0);
     let c1 = globals.view_proj * vec4<f32>(dir, 0.0);
     // (Toward the eye the picture has the wrong side of things.)
@@ -108,9 +108,9 @@ fn seen_mirrored(at: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
     let room = (sign(way) * 0.995 - a) / select(way, vec2<f32>(1e-6), abs(way) < vec2<f32>(1e-6));
     let ends = clamp(min(room.x, room.y), 0.0, 1.0);
     var before = 0.0;
-    for (var k = 0; k <= LOOKS; k++) {
+    for (var k = 0; k <= looks; k++) {
         // (Even steps in the picture, as many for each pixel or there are dots, the last to its end. `u` 1 is endlessly far.)
-        var u = min(ends * min((f32(k) + 0.5) / f32(LOOKS), 1.0), 0.9999);
+        var u = min(ends * min((f32(k) + 0.5) / f32(looks), 1.0), 0.9999);
         var s = u * c0.w / ((1.0 - u) * c1.w);
         var px = vec2<i32>(((a + way * u) * vec2<f32>(0.5, -0.5) + 0.5) * res);
         var seen = textureLoad(place, px, 0);
@@ -154,7 +154,8 @@ fn seen_mirrored(at: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
     }
     return vec4<f32>(1.0e9, 0.0, 0.0, 0.0);
 }
-const LOOKS: i32 = 18;
+// (On water that is a clear mirror, and on rough water, whose image is `smeared` anyway.)
+const LOOKS: vec2<f32> = vec2<f32>(18.0, 7.0);
 
 // The colour of the land a mirrored ray met, `far` cm on from the water.
 // It is that of the picture where that place is seen in it, and is worked
@@ -223,33 +224,52 @@ fn from_within(px: vec2<i32>, at_px: vec2<f32>, rd: vec3<f32>, t: f32) -> vec3<f
     return shown(exposure() * (c * through + murk * (1.0 - through)));
 }
 
+// The picture round the pixel that a mirrored ray met, over as much of it as waves of such slopes stretch it: up and down, as they do.
+// (With the one pixel alone, rough water was a mirror as clear as glass.)
+fn smeared(at: vec2<f32>, ruffled: f32, fc: vec2<f32>) -> vec3<f32> {
+    let res = vec2<f32>(textureDimensions(place));
+    let far = length(textureLoad(place, vec2<i32>(at), 0).xyz);
+    let apart = min(1.2 * ruffled / globals.up.w, 0.07 * res.y) / 3.0;
+    var sum = vec3<f32>(0.0);
+    var all_ = 0.0;
+    let by = fract(52.9829189 * fract(dot(fc, vec2<f32>(0.06711056, 0.00583715)))) - 0.5;
+    for (var k = -3; k <= 3; k++) {
+        let q = vec2<i32>(at + vec2<f32>(0.35 * apart * by * f32(k), apart * (f32(k) + by)));
+        if (q.y < 0 || q.x < 0 || q.x >= i32(res.x) || q.y >= i32(res.y)) {
+            continue;
+        }
+        let there = textureLoad(place, q, 0);
+        // (Not what stands before it, and not the water.)
+        if (k != 0 && (textureLoad(water_map, q, 0).x != 0.0 || there.w > 0.0 && length(there.xyz) < 0.6 * far)) {
+            continue;
+        }
+        let weight = f32(4 - abs(k));
+        sum += weight * unshown(textureLoad(behind, q, 0).rgb);
+        all_ += weight;
+    }
+    return sum / max(all_, 1.0) / exposure();
+}
+
 // White water, `at` from the camera: it takes in light all through, so it is bright on the side away from the sun too.
-fn foam_lit(base: vec3<i32>, here: vec3<f32>, at: vec3<f32>, n: vec3<f32>, ring: u32, cell: f32, sunny: f32, river: bool) -> vec3<f32> {
+fn foam_lit(base: vec3<i32>, here: vec3<f32>, at: vec3<f32>, n: vec3<f32>, ring: u32, cell: f32, sunny: f32, river: bool, off: f32) -> vec3<f32> {
     // (What falls stands off its wall and throws spray into the sun: with none in the shadow of the wall, sheer parts were flat grey ribbons between white ones.)
     let falls = select(0.0, 1.0 - smoothstep(0.35, 0.80, n.y), river);
-    var light = 0.35 + 0.65 * max(dot(n, globals.sun.xyz), 0.0);
+    // (Light goes from one drop to another in it: seen against the sun, or in the shade, it is never dark.)
+    let toward = dot(n, globals.sun.xyz);
+    var light = mix(0.35 + 0.65 * max(toward, 0.0), 0.50 + 0.50 * clamp((toward + 0.4) / 1.4, 0.0, 1.0), falls);
     if (globals.sun.y <= 0.0) {
         light = 0.0;
-    } else if (trace(at + 3.0 * cell * n, globals.sun.xyz, ring, REACH, 0.0, false, 0u, 0.0, 0.0).t >= 0.0) {
-        light = 0.30 * falls;
-    }
-    // It comes down in threads, thick and thin.
-    var tone = 1.0;
-    if (falls > 0.0) {
-        let near = length(at) * globals.up.w;
-        let down = here + vec3<f32>(0.0, 1300.0 * globals.clock.x, 0.0);
-        let wide = vnoise3(base, down, vec3<i32>(170, 1900, 170)) - 0.5;
-        let fine = vnoise3(base, down, vec3<i32>(47, 700, 47)) - 0.5;
-        tone = 1.0 + falls * (0.55 * wide * (1.0 - smoothstep(40.0, 120.0, near)) + 0.50 * fine * (1.0 - smoothstep(11.0, 33.0, near)));
+    } else if (trace(at + (3.0 * cell + off) * n, globals.sun.xyz, ring, REACH, 0.0, false, 0u, 0.0, 0.0).t >= 0.0) {
+        light *= 0.88 * falls;
     }
     let up = normalize(n + vec3<f32>(0.0, 1.0, 0.0));
-    return lit_by(vec3<f32>(0.92, 0.89, 0.85) * min(tone, 1.06), light * sunny, sky_on(up, up));
+    return lit_by(vec3<f32>(0.92, 0.90, 0.88), light * sunny, sky_on(up, up));
 }
 
 @fragment
 fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let px = vec2<i32>(fc.xy);
-    let t = textureLoad(water_map, px, 0).x;
+    var t = textureLoad(water_map, px, 0).x;
     if (t <= 0.0 && globals.dived.x == 0.0) {
         discard;
     }
@@ -258,10 +278,16 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     if (globals.dived.x > 0.0) {
         return vec4<f32>(from_within(px, fc.xy, rd, t), 1.0);
     }
-    let at = rd * t;
     let bed = textureLoad(place, px, 0);
+    var ruffled = textureLoad(water_map, px, 0).y;
+    let falls = select(0.0, max(ruffled, 0.0), textureLoad(flow_map, px, 0).w > 0.0);
+    // (The strands of a fall that would lie in its wall lie on it.)
+    if (falls > 0.0 && bed.w != 0.0) {
+        t = min(t, length(bed.xyz) - 2.0);
+    }
+    let at = rd * t;
     // (A river may be drawn a little before ground that is nearer: river_seen.wgsl.)
-    var path = select(max(length(bed.xyz) - t, 0.0), 1.0e6, bed.w == 0.0);
+    var path = max(select(max(length(bed.xyz) - t, 0.0), 1.0e6, bed.w == 0.0), 30.0 * falls);
     let ring = ring_at(t);
     let cell = f32(1u << ring);
     let base = globals.window[ring].xyz * i32(CHUNK * cell);
@@ -279,7 +305,8 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // Fast water breaks on what stands in it: foam round the stones, along rocky shores and over shoals.
         // (Procedural Riverscapes, Peytavie and others, 2019: foam gathers at obstacles.)
         let deep = path * max(-rd.y, 0.05);
-        let near = 1.0 - smoothstep(2500.0, 9000.0, t);
+        // (Nearer torrent.wgsl knows where it does.)
+        let near = smoothstep(0.6 * WAVES_TO, 0.85 * WAVES_TO, t) * (1.0 - smoothstep(4500.0, 9000.0, t));
         if (rough > 0.12 && near > 0.0) {
             let torn = 0.65 * vnoise3(base, here + vec3<f32>(0.0, 60.0 * globals.clock.x, 0.0), vec3<i32>(37, 60, 37)) + 0.35 * vnoise3(base, here + vec3<f32>(0.0, 80.0 * globals.clock.x, 0.0), vec3<i32>(13, 40, 13));
             let reach = 4.0 + 11.0 * rough;
@@ -290,7 +317,6 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let still = flow.z < 0.0;
     // (The sea and the lakes: sea_seen.wgsl has their waves.)
     let sea = flow.w < 0.0;
-    let ruffled = textureLoad(water_map, px, 0).y;
     if (sea) {
         n = normalize(vec3<f32>(-flow.x, 1.0, -flow.y));
         // (Of a slope that turns away from the eye nothing would be seen.)
@@ -315,6 +341,20 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let sunny = cloud_shadow(at.xz, cam_alt() + at.y);
     let overhead = plain_sky(vec3<f32>(0.0, 1.0, 0.0), true);
     let mud = mud_at(base, here);
+    // (Of a river two numbers in one: `Flows` of river_seen.wgsl.)
+    var air = 0.0;
+    if (!sea) {
+        if (flow.w > 0.0 && !still) {
+            air = floor(-min(ruffled, 0.0)) / 62.0;
+            ruffled = RUFFLED * fract(-min(ruffled, 0.0));
+        } else {
+            // On a lake the wind goes in gusts, and between them it lies still.
+            let gusts = vnoise(base * vec3<i32>(1, 0, 1), vec3<f32>(here.x + 60.0 * globals.clock.x, 0.0, here.z), 4100);
+            ruffled = select(0.030 + 0.085 * smoothstep(0.30, 0.75, gusts), 0.02, still);
+        }
+        // (The mud of a great river comes with boils and eddies, that leave no clear image.)
+        ruffled *= 1.0 + 0.55 * smoothstep(0.08, 0.7, mud);
+    }
     // (Pools are brown with peat and what rots in them.)
     var tint = select(mix(water_colour(base, here), MUD_COLOUR, smoothstep(0.05, 0.75, mud)), vec3<f32>(0.030, 0.022, 0.011), still);
     if (!still) {
@@ -333,6 +373,12 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         murk += clear * (overhead * 2.0 + 0.10 * sun * sunny) * smoothstep(0.55, 1.0, high);
     }
     var through = exp(-path * takes_at(base, here, mud, flow));
+    // (Air beaten into running water makes it pale and hides the bed.)
+    if (air > 0.0) {
+        let thick = 1.0 - exp(-path * 0.022 * air * air);
+        murk = mix(murk, vec3<f32>(0.36, 0.52, 0.50) * (sun * max(globals.sun.y, 0.0) * 0.55 * sunny + overhead * 1.4), 0.85 * thick);
+        through *= 1.0 - thick;
+    }
     flow.w = told.x;
     let runs = flow.w * (1.0 - lake);
     if (flow.w > 0.0) {
@@ -343,12 +389,9 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // What it mirrors. (A ripple may not send the ray down into the water.)
     var dir = reflect(rd, n);
     dir = normalize(vec3<f32>(dir.x, max(dir.y, 0.004), dir.z));
-    var low = pow(1.0 - max(dot(n, -rd), 0.0), 5.0);
-    if (sea) {
-        // (Waves too small to be seen turn some of the surface to the eye: seen low it mirrors less, and higher up in the sky. Bruneton and others, 2010.)
-        low = pow(1.0 - max(dot(n, -rd), 0.0), 5.0 * exp(-2.69 * ruffled)) / (1.0 + 22.7 * pow(ruffled, 1.5));
-        dir = normalize(dir + vec3<f32>(0.0, 2.4 * ruffled * (1.0 - max(dot(n, -rd), 0.0)), 0.0));
-    }
+    // (Waves too small to be seen turn some of the surface to the eye: seen low it mirrors less, and higher up in the sky. Bruneton and others, 2010.)
+    let low = pow(1.0 - max(dot(n, -rd), 0.0), 5.0 * exp(-2.69 * ruffled)) / (1.0 + 22.7 * pow(ruffled, 1.5));
+    dir = normalize(dir + vec3<f32>(0.0, select(0.8, 2.4, sea) * ruffled * (1.0 - max(dot(n, -rd), 0.0)), 0.0));
     // (What falls is torn, and no mirror.)
     var mirrors = (0.02 + 0.98 * low) * select(1.0, smoothstep(0.55, 0.9, n.y), flow.w > 0.0 && lake < 0.5);
     if (flow.w > 0.0) {
@@ -358,14 +401,17 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     var ray: Hit;
     ray.t = -1.0;
     var told_by = vec4<f32>(0.0);
+    // (How little the image is one that the eye would make out.)
+    let dull = select(smoothstep(0.03, 0.09, ruffled), 0.0, sea);
+    let plain = PLAIN + vec2<f32>(0.14 * dull);
     // (White and rough water mirrors nothing that one could make out.)
-    if (mirrors * (1.0 - 0.8 * max(flow.z, 0.0)) > FAINT + 0.08 * rough) {
+    if (mirrors * (1.0 - 0.8 * max(flow.z, 0.0)) > FAINT + 0.08 * max(rough, dull)) {
         let land = land_from(at, dir);
         if (land >= 0.0) {
-            told_by = seen_mirrored(at, dir);
+            told_by = seen_mirrored(at, dir, i32(mix(LOOKS.x, LOOKS.y, dull)));
         }
         // (Not where the mirror is so faint that the sky does as well.)
-        if (told_by.y < 0.0 && mirrors > PLAIN.x) {
+        if (told_by.y < 0.0 && mirrors > plain.x) {
             // (Through wider cells than the ground has here: a ripple bends it more than they are off.)
             told_by.x = max(told_by.x, land);
             let from_ = at + dir * told_by.x + vec3<f32>(0.0, 4.0 * cell, 0.0);
@@ -376,20 +422,20 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     var image = vec3<f32>(0.0);
     var glint = 0.0;
     if (told_by.y > 0.0) {
-        image = unshown(textureLoad(behind, vec2<i32>(told_by.zw), 0).rgb) / exposure();
+        image = smeared(told_by.zw, ruffled, fc.xy);
     } else if (ray.t >= 0.0) {
         image = mirrored_land(at + dir * ray.t, ray, dir, ray.t);
-        if (mirrors < PLAIN.y) {
-            image = mix(plain_sky(dir, false), image, smoothstep(PLAIN.x, PLAIN.y, mirrors));
+        if (mirrors < plain.y) {
+            image = mix(plain_sky(dir, false), image, smoothstep(plain.x, plain.y, mirrors));
         }
     } else {
         image = plain_sky(dir, false);
         // (Each pixel its own steps, as in the sky, left combs on water that lies still.)
         // (And a rough or a far water shows no more than that there are clouds.)
-        let near = 1.0 - smoothstep(60000.0, 160000.0, t);
+        let near = (1.0 - smoothstep(60000.0, 160000.0, t)) * (1.0 - smoothstep(0.05, 0.08, ruffled));
         var cl = vec4<f32>(0.0, 0.0, 0.0, 1.0);
         if (near < 1.0 || sea) {
-            cl = clouds_mirrored(at.xz, cam_alt() + at.y, dir, select(0.08, 0.16, sea));
+            cl = clouds_mirrored(at.xz, cam_alt() + at.y, dir, select(0.08 + 0.5 * ruffled, 0.16, sea));
         }
         if (near > 0.0 && !sea) {
             cl = mix(cl, clouds(at.xz, cam_alt() + at.y, dir, 1.0e9, 16, 0.5), near);
@@ -409,10 +455,7 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     var c = mix(under, image, mirrors * shore);
     if (glint > 0.0) {
         // (Far off the ripples are not drawn one by one: the sun's path on them is as wide as they would make it.)
-        var rough = mix(0.14, 0.24, smoothstep(500.0, 12000.0, t));
-        if (sea) {
-            rough = clamp(sqrt(1.41 * ruffled), 0.12, 0.62);
-        }
+        let rough = clamp(sqrt(1.41 * ruffled), select(mix(0.14, 0.24, smoothstep(500.0, 12000.0, t)), 0.12, sea), 0.62);
         c += sun * glint * min(sun_glint(n, -rd, globals.sun.xyz, rough), 5.0) * shore;
     }
     if (flow.z > 0.0) {
@@ -420,7 +463,7 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             let up = normalize(n + vec3<f32>(0.0, 1.0, 0.0));
             c = mix(c, lit_by(vec3<f32>(0.90, 0.91, 0.90), (0.35 + 0.65 * max(dot(n, globals.sun.xyz), 0.0)) * smoothstep(-0.02, 0.05, globals.sun.y) * sunny, sky_on(up, up)), flow.z * shore);
         } else {
-            c = mix(c, foam_lit(base, here, at, n, ring, cell, sunny, flow.w > 0.0), flow.z * max(shore, 0.6 * flow.w));
+            c = mix(c, foam_lit(base, here, at, n, ring, cell, sunny, flow.w > 0.0, 90.0 * falls), flow.z * max(shore, 0.6 * flow.w));
         }
     }
     // A lake freezes over where the winter's snow lies, from its shores in. (The sea and what runs stay open.)

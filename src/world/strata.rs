@@ -4,6 +4,7 @@
 //! The relief (detail.rs) and the colours (`shaders/grounds.wgsl`) go by the same beds: a hard one stands out
 //! as a step, and is the pale band one sees. A column repeats every `HIGH`; how it lies hides that.
 
+use crate::world::detail::down;
 use crate::world::terrain::noise;
 use std::sync::OnceLock;
 
@@ -110,7 +111,8 @@ pub fn lies([x, z]: [i32; 2]) -> [f32; 2] {
     // (And at each fault all beds are a step higher or lower: no line goes on from one end of a wall to the other.)
     [level + FAULTS.iter().map(|&(period, throw, seed)| {
         let at = 3.4 * noise(x, z, period, seed);
-        throw * (at.floor() + ((at - at.floor() - 0.5) / FAULT + 0.5).clamp(0.0, 1.0))
+        let down = |v| down(v as f64) as f32;
+        throw * (down(at) + ((at - down(at) - 0.5) / FAULT + 0.5).clamp(0.0, 1.0))
     }).sum::<f32>(), folds]
 }
 
@@ -175,7 +177,8 @@ pub fn hollowed(column: Column, lie: f32, cell: f32) -> f32 {
     }));
     let which = (cell / 16.0).max(1.0).log2().round().min(3.0) as usize;
     let at = lie / SLICE as f32 - 0.5;
-    let (i, f) = (at.floor(), at - at.floor());
+    let down = |v| down(v as f64) as f32;
+    let (i, f) = (down(at), at - down(at));
     let [a, b] = [i as i32, i as i32 + 1].map(|i| soft[column as usize][which][i.rem_euclid(SLICES as i32) as usize]);
     a + f * (b - a)
 }
@@ -189,7 +192,7 @@ pub fn step(column: Column, lie: f64, wide: f32) -> f32 {
     let which = (wide / (6 * SLICE) as f32 * 100.0).max(1.0).log2().min((BLURS - 1) as f32);
     let (k, more) = (which as usize, which.fract());
     let at = lie * 100.0 / SLICE as f64;
-    let (i, f) = (at.floor() as i64, at.fract().abs() as f32);
+    let (i, f) = (down(at) as i64, (at - at as i64 as f64).abs() as f32);
     let f = if at < 0.0 && f > 0.0 { 1.0 - f } else { f };
     let read = |blur: &Vec<f32>| {
         let [a, b] = [i, i + 1].map(|i| blur[i.rem_euclid(SLICES as i64) as usize]);
