@@ -107,7 +107,7 @@ impl Streamer {
         // (Those to be shown first at once, though the rest of the column may be waiting its turn.)
         let soon: Vec<i32> = again.extract_if(.., |cy| first_shown(&self.first, (key.0, key.1, *cy, key.2))).collect();
         if !soon.is_empty() {
-            shared.queue.lock().unwrap().jobs.push(Job { key, wanted: soon, first: true, part: true });
+            shared.queue.lock().unwrap().jobs.push(Job { key, wanted: soon, first: true, last: false, part: true });
             shared.wake.notify_one();
         }
         // (The camera moved while it was being made: the rest is asked for.)
@@ -115,8 +115,14 @@ impl Streamer {
         lacks.extend(again);
         if !lacks.is_empty() && self.asked.insert(key) {
             let first = lacks.iter().any(|&cy| first_shown(&self.first, (key.0, key.1, cy, key.2)));
-            shared.queue.lock().unwrap().jobs.push(Job { key, wanted: lacks, first, part: false });
+            shared.queue.lock().unwrap().jobs.push(Job { key, wanted: lacks, first, last: false, part: false });
             shared.wake.notify_one();
+        }
+        // (Steep land, that this ring does not reach all of: the coarser column over it does not wait behind it, as it is to be seen.)
+        let over = (key.0 + 1, key.1 >> 1, key.2 >> 1);
+        if !self.behind.is_empty() && !stored.lacks((i32::MIN, i32::MAX)).is_empty() && self.behind.remove(&over) {
+            shared.queue.lock().unwrap().jobs.iter_mut().filter(|job| job.key == over).for_each(|job| job.last = false);
+            self.changed.insert(over);
         }
         self.columns.insert(key, stored);
         self.changed.insert(key);
@@ -182,7 +188,7 @@ impl Streamer {
         }
         wanted.retain(|key, _| asked.insert(*key));
         if !wanted.is_empty() {
-            shared.queue.lock().unwrap().jobs.extend(wanted.into_iter().map(|(key, wanted)| Job { key, first: wanted.iter().any(|&cy| first_shown(first, (key.0, key.1, cy, key.2))), wanted, part: false }));
+            shared.queue.lock().unwrap().jobs.extend(wanted.into_iter().map(|(key, wanted)| Job { key, first: wanted.iter().any(|&cy| first_shown(first, (key.0, key.1, cy, key.2))), wanted, last: false, part: false }));
             shared.wake.notify_all();
         }
     }

@@ -150,6 +150,11 @@ impl Mesher {
         made
     }
 
+    /// Whether there is nothing on the card, and nothing waits.
+    pub fn idle(&self) -> bool {
+        self.flying.is_empty() && self.waiting.is_empty()
+    }
+
     /// Sends the card a batch of the chunks that wait, if it has none.
     pub fn send(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         if self.state.load(Ordering::Acquire) != 0 || self.waiting.is_empty() {

@@ -42,7 +42,7 @@ fn vs_laid(@location(0) at: vec4<f32>, @location(1) going: vec4<f32>, @location(
     let p = (rel.xz + torrent.eye.xy) / (TORRENT_CELL * f32(TORRENT_N));
     // (A torrent's own speed is told for the eye: here no faster than the cells can follow.)
     let speed = going.w * 620.0 / max(going.w, 620.0);
-    let runs = vec2<f32>(-going.y, going.x) * speed;
+    let runs = downstream(going.xy) * speed;
     return Laid(vec4<f32>(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.5, 1.0), vec4<f32>(cam_alt() + rel.y, runs, 1.0), vec4<f32>(looks.x, much_falls(looks), across.z, 0.0), vec2<f32>(across.x, at.w));
 }
 

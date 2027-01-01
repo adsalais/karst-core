@@ -177,6 +177,14 @@ pub fn habit(biome: &str) -> Way {
     }
 }
 
+/// How much of the ground lies under dunes at a place, 0 to 1, where the land rises by `lies` for each metre.
+pub fn duned(seed: u64, place: [f64; 2], lies: f32, way: Way) -> f32 {
+    if way.dunes <= 0.0 {
+        return 0.0;
+    }
+    ramp((1.5 * way.dunes - 0.88 + smooth(seed ^ 0xD50, place, 3_600.0)) / 0.4) * ramp(way.dunes * 4.0) * (1.0 - ramp((lies - 0.36) / 0.34)) * (1.0 - way.river)
+}
+
 /// How wide the noises are that old beds of rivers run along (m), and half as wide as the beds are.
 const BEDS: [(f64, f32); 2] = [(420.0, 11.0), (260.0, 6.0)];
 
@@ -734,7 +742,7 @@ impl Near {
             }
         }
         if way.dunes > 0.0 {
-            let much = ramp((1.5 * way.dunes - 0.88 + smooth(seed ^ 0xD50, place, 3_600.0)) / 0.4) * ramp(way.dunes * 4.0) * (1.0 - ramp((lies - 0.36) / 0.34)) * (1.0 - way.river);
+            let much = duned(seed, place, lies, way);
             if much > 0.0 {
                 let turn = luck(seed ^ 0x31D, 0, 0)[0];
                 let blown = |turn: f32| {

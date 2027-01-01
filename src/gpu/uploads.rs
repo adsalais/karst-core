@@ -270,6 +270,19 @@ impl Renderer {
         self.mesher.send(&self.device, &self.queue);
     }
 
+    /// Has the graphics card make meshes, one batch after another, until none wait or for so long. While the world loads: with a batch for each
+    /// frame that is drawn (`draw`), there were 190 of them to go through, and the land was there long before its surfaces.
+    pub fn mesh_for(&mut self, long: std::time::Duration) {
+        let until = std::time::Instant::now() + long;
+        loop {
+            self.mesh_step();
+            if self.mesher.idle() || std::time::Instant::now() >= until {
+                return;
+            }
+            self.wait();
+        }
+    }
+
     /// The bytes of the meshes on the graphics card, and of the slabs they are in.
     pub fn slabs_hold(&self) -> (u64, u64) {
         let (free, all) = self.slabs.iter().fold((0, 0), |sum, (buffer, space)| (sum.0 + space.free.iter().map(|run| run.1 as u64).sum::<u64>(), sum.1 + buffer.size()));

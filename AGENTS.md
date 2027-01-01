@@ -53,7 +53,10 @@ measured, is in the commit messages. Keep it short.
   eye by whole cells. Each step (1/120 s, 4 a frame at most) lets the water run over the bed that rays find in the octrees (`look_down`, 32 rows a frame), so it
   goes round stones, piles up before them, leaves an eddy behind, and follows what was dug. It is drawn back to the river that the store tells of, or it would run dry.
   Foam is made where water is pressed, sheared or falls, and is carried along. `vs_uneven` raises the surface by it. Nothing is made without such a river near.
-  Falls are marched as a slab of strands (`Fallen`, `strands_at` in `river_seen.wgsl`), not painted on the wall.
+  A direction along a river becomes one in the world by `downstream` (`globals.wgsl`) alone: with its sign wrong, all water ran uphill and falls were lit from inside.
+  Falls are marched as a soft volume in 7 steps (`Fallen`, `strands_at` in `river_seen.wgsl`), not painted on the wall: ledges, and plumes with a round head and a tail from a
+  picture (`plumes` in `torrent.rs`). Where a fall has a gap it fades out and is never discarded, or the blending of frames breaks it into dots and lines. What is behind it is no river bed.
+  The simulation takes 0.2 to 0.6 ms, told within "the water seen".
   WGSL: no entry point may call another, and `from` is a reserved word; the driver only says "parsing error". Names must differ in all files that are put together.
   Water mirrors less the more it is ruffled (`RUFFLED` in `globals.wgsl`): by its speed and width, in patches, by gusts on lakes, and more where it is muddy.
   It then takes a smeared reading of the picture, and the sky instead of a ray. The time of the water's surface is told apart from the light pass.
@@ -85,6 +88,7 @@ measured, is in the commit messages. Keep it short.
   None stand in the valley of a river with water (`Way::river`, from `Rivers::valley`): it cut steep white walls through them.
 - The octree keeps distances of up to one cell, so on steep ground some corners are cut off at 1. `Cell::slope` puts them where the others say they are. With them as they are, all steep
   ground had uneven normals: a grain on the lee sides of dunes under a low sun, which looked like a fault of the texture or of the shadows.
+- No stones, gravel nor marram on dunes (`duned` in `detail.rs`), and no fallen leaves in a generated world, which has no trees yet.
 - In deserts, sandstone walls stand in round columns (`flutes`), and most rock is red or orange.
 - White water that falls takes in light from its spray even in the shadow of its wall (`foam_lit`), or sheer parts were flat grey ribbons.
   What only a biome has is its `habit`, one number for each shape, blended across borders like the rock: pools, creeks, old river
@@ -380,6 +384,12 @@ Meshes and drawing:
 - leaf cards cut closely round their spray, or kept once for all levels;
 - baking trees with the land's mesher; four samples a pixel;
 - culling by the last frame's depth alone: trees went missing in flight.
+
+Loading, in generated worlds:
+- one unit of code for the whole build (`codegen-units = 1`): as long;
+- what helped, 7.3 s for 9.3 s over six places: several batches of meshes a frame (`mesh_for`), the maps of the ground in bands on several threads, and the middles of
+  coarse rings last (`behind` in `stream.rs`), as finer rings hide them. Until such a middle is there it must count as there in `marks`, or a coarser chunk is drawn over
+  the fine ones, and rays take a finer ring there (`trace`). Look at the tenth frame (`--frames 10`), not only at the time, when changing this.
 
 Loading:
 - the land's heights on the graphics card;

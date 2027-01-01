@@ -235,7 +235,7 @@ impl Streamer {
     /// Gives the columns that have changed in windows that have not
     /// moved, in order: the ring, and which column of its window.
     pub(super) fn grids(&mut self, r: &mut Renderer) -> Vec<(usize, usize)> {
-        let Streamer { width, windows, columns, changed, stale, grids, there, .. } = self;
+        let Streamer { width, windows, columns, changed, stale, grids, there, behind, .. } = self;
         let width = *width;
         let cells = (width * width * width) as usize;
         for l in (0..RINGS).filter(|&l| stale[l]) {
@@ -244,6 +244,7 @@ impl Streamer {
             there[l].clear();
             there[l].resize((width * width) as usize, There::default());
         }
+        let waiting: Vec<Key> = behind.iter().copied().filter(|key| stale[key.0] && !columns.contains_key(key)).collect();
         // Writes the places of a column, as none if it is not loaded: which column of its ring's window it is, if it is in it.
         let mut write = |(l, cx, cz): Key, column: Option<&LoadedColumn>| {
             let (at, low) = (in_window(windows, width, l, cx, cz)?, windows[l].y);
@@ -269,12 +270,24 @@ impl Streamer {
                     }
                 }
             }
+            // (One that waits behind finer rings counts as there: a coarser cube over it, once come, was drawn whole in place of all the finer ones.)
+            let to_come = |column: &LoadedColumn| column.chunks.values().any(|chunk| chunk.mesh.as_ref().is_some_and(ChunkMesh::waiting));
+            if behind.contains(&(l, cx, cz)) {
+                if column.is_none_or(to_come) {
+                    here.all = Heights::MAX;
+                } else {
+                    behind.remove(&(l, cx, cz));
+                }
+            }
             there[l][at] = here;
             Some(at)
         };
         if stale.contains(&true) {
             for (key, column) in columns.iter().filter(|(key, _)| stale[key.0]) {
                 write(key, Some(column));
+            }
+            for key in waiting {
+                write(key, None);
             }
         }
         let mut written: Vec<(usize, usize)> = changed.drain().filter(|key| !stale[key.0]).filter_map(|key| Some((key.0, write(key, columns.get(&key))?))).collect();

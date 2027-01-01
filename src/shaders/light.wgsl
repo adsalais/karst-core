@@ -383,7 +383,9 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // How far off the water is that this is seen through, if it is.
     var surface_at = 0.0;
     if (GENERATED) {
-        surface_at = textureLoad(water_map, vec2<i32>(fc.xy), 0).x;
+        let water = textureLoad(water_map, vec2<i32>(fc.xy), 0);
+        // (Not through a fall: what is behind it, wall or sky, is no bed, and where the water has gaps it was dark along each of them.)
+        surface_at = select(water.x, 0.0, globals.dived.x == 0.0 && water.y >= 0.5);
     }
     if (at.w == 0.0) {
         if ((surface_at > 0.0) != (globals.dived.x > 0.0)) {
@@ -665,8 +667,9 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // scattering in the open; on the grass, the rock and the sand,
         // where they are not too steep.
         let fall = leaf_fall(globals.clock.y);
+        // (A generated world has no trees yet: leaves lay on its dunes.)
         // (Not where the snow hides them all: on snow they were 1.1 ms of the light pass for nothing.)
-        if (fall > 0.0 && snowy < 1.0 && n.y > 0.45 && (material == GRASS || material == ROCK || material == SAND)) {
+        if (!GENERATED && fall > 0.0 && snowy < 1.0 && n.y > 0.45 && (material == GRASS || material == ROCK || material == SAND)) {
             // They do not lie evenly: the wind heaps them in drifts and
             // clumps, they slide off what slopes, and blow off stone.
             // (Evenly, a boulder under a crown was dotted all over with

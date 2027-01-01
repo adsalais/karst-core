@@ -524,15 +524,17 @@ impl Renderer {
             let off = [0, 1].map(|a| ((at[a] - eye[a]).abs() - 0.6 * PATCH).max(0.0));
             off[0].hypot(off[1]) < UNEVEN
         }).map(|p| p.0).collect();
+        // (Timed with that pass too, unless the waves have begun it: for long it was not, and nothing told what it takes.)
+        let runs = self.torrent.is_some() && !near.is_empty();
         if let Some(torrent) = &mut self.torrent {
-            torrent.make(&self.queue, encoder, &self.bind, &self.river_pieces[0], &self.river_indices, &near, view.eye, (view.seconds, (view.seconds % CLOCK_TURN) as f32));
+            torrent.make(&self.queue, encoder, &self.bind, &self.river_pieces[0], &self.river_indices, &near, view.eye, (view.seconds, (view.seconds % CLOCK_TURN) as f32), timestamps(&self.timer, (!waves).then_some(8), None));
         }
         // (With none too: the picture before had some.)
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("water seen"),
             color_attachments: &[&self.targets.water, &self.targets.flow].map(|view| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })),
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &self.targets.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard }), stencil_ops: None }),
-            timestamp_writes: timestamps(&self.timer, (!waves).then_some(8), Some(9)),
+            timestamp_writes: timestamps(&self.timer, (!waves && !runs).then_some(8), Some(9)),
             occlusion_query_set: None,
             multiview_mask: None,
         });
