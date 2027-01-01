@@ -120,7 +120,7 @@ impl Torrent {
 
     /// Lets the water run on to this frame. `near`: which of the rivers' `pieces` it is on (from one to another), none: there is no such water near.
     #[allow(clippy::too_many_arguments)]
-    pub fn make(&mut self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, world: &wgpu::BindGroup, pieces: &wgpu::Buffer, indices: &wgpu::Buffer, near: &[[u32; 2]], eye: DVec3, (seconds, clock): (f64, f32)) {
+    pub fn make(&mut self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, world: &wgpu::BindGroup, pieces: &wgpu::Buffer, indices: &wgpu::Buffer, near: &[[u32; 2]], eye: DVec3, (seconds, clock): (f64, f32), timer: Option<wgpu::RenderPassTimestampWrites>) {
         if near.is_empty() {
             self.corner = None;
             return;
@@ -142,7 +142,8 @@ impl Torrent {
         };
         queue.write_buffer(&self.told, 0, bytemuck::bytes_of(&told));
         {
-            let mut pass = super::frame::over(encoder, "torrent laid", &[&self.laid[0], &self.laid[1]], &None, None, None);
+            let attachments = self.laid.each_ref().map(|view| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } }));
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("torrent laid"), color_attachments: &attachments, depth_stencil_attachment: None, timestamp_writes: timer, occlusion_query_set: None, multiview_mask: None });
             pass.set_pipeline(&self.lay);
             pass.set_bind_group(0, world, &[]);
             pass.set_bind_group(1, &self.laying, &[]);
@@ -258,11 +259,37 @@ fn ripples() -> Vec<[f32; 4]> {
     told_with(high, vec![0.0; SIDE * SIDE])
 }
 
-/// Falling water: x is down with it, y across. Threads that part and join, and lumps that come down together.
+/// Lumps of falling water, so many along and across the picture: a round head, and behind it a tail that widens and thins out. 0 (none) to 1.
+fn plumes(x: f32, y: f32, [along, across]: [i32; 2], kind: u32) -> f32 {
+    let (x, y) = (x * along as f32, y * across as f32);
+    let (i, j) = (x.floor() as i32, y.floor() as i32);
+    let mut most = 0.0f32;
+    for q in 0..12 {
+        // (A head may be up to two cells further down than its tail.)
+        let (a, b) = (i + q / 3, j + q % 3 - 1);
+        let own = |n: u32| lot(a.rem_euclid(along), b.rem_euclid(across), kind + n);
+        let behind = a as f32 + own(0) - x;
+        let long = 1.1 + 1.1 * own(2);
+        if behind < 0.0 || behind > long {
+            continue;
+        }
+        let down = behind / long;
+        let half = (0.30 + 0.35 * own(3)) * (down * 9.0).min(1.0).sqrt() * (0.75 + 0.6 * down);
+        let off = (b as f32 + own(1) - y) / half.max(1e-3);
+        most = most.max((1.0 - off * off).max(0.0).sqrt() * (1.0 - down).powf(0.8) * (0.55 + 0.45 * own(4)));
+    }
+    most
+}
+
+/// Falling water: x is down with it, y across. Lumps of it that come down one after the other, threads between them, and all of it torn and rough.
 fn strands() -> Vec<[f32; 4]> {
     let high = drawn(|x, y| {
         let bent = (y as f32 + SIDE as f32 * (1.0 + 0.035 * (smooth(x, y, [5, 7], 70) - 0.5))) as usize % SIDE;
-        0.9 * smooth(x, bent, [3, 14], 71) + 0.75 * smooth(x, bent, [6, 37], 72) + 0.45 * smooth(x, bent, [11, 83], 73) + 0.5 * smooth(x, y, [9, 11], 74) + 0.22 * smooth(x, y, [41, 90], 75)
+        let torn = [0, 1].map(|a| smooth(x, y, [19, 15], 74 + a) + 0.5 * smooth(x, y, [43, 37], 79 + a) - 0.75);
+        let at = [x as f32 / SIDE as f32 + 0.030 * torn[0], bent as f32 / SIDE as f32 + 0.045 * torn[1]];
+        let lumps = 0.95 * plumes(at[0], at[1], [4, 6], 90) + 0.60 * plumes(at[0], at[1], [8, 14], 100) + 0.30 * plumes(at[0], at[1], [17, 31], 110);
+        let rough = (0..3).map(|k| (2.0 * smooth(x, y, [12 << k, 14 << k], 120 + k) - 1.0).abs() * 0.5f32.powi(k as i32)).sum::<f32>();
+        lumps + 0.35 * smooth(x, bent, [3, 14], 71) + 0.30 * smooth(x, bent, [6, 37], 72) + 0.20 * smooth(x, bent, [11, 83], 73) + 0.22 * rough
     });
     let fine = drawn(|x, y| smooth(x, y, [14, 60], 76) + 0.7 * smooth(x, y, [30, 130], 77) + 0.4 * smooth(x, y, [90, 130], 78));
     told_with(high, fine)

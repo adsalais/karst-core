@@ -1074,7 +1074,10 @@ fn water_colour(base: vec3<i32>, local: vec3<f32>) -> vec3<f32> {
 
 // How muddy the water is at a place, 0 (clear) to 1: `Atlas::mud`.
 fn mud_at(base: vec3<i32>, local: vec3<f32>) -> f32 {
-    let place = biome_place(base, local);
+    return mud_in(biome_place(base, local));
+}
+
+fn mud_in(place: BiomePlace) -> f32 {
     let last = vec2<i32>(textureDimensions(biome_map).xy) - 1;
     let f = place.into;
     let across = array<vec2<f32>, 3>(0.5 * (1.0 - f) * (1.0 - f), 0.75 - (f - 0.5) * (f - 0.5), 0.5 * f * f);
@@ -1087,8 +1090,7 @@ fn mud_at(base: vec3<i32>, local: vec3<f32>) -> f32 {
 }
 
 // How much of the water at a place is the milk of glaciers, rock that they have ground: told by the colour of the lakes before them, as no other water has as much red for its blue.
-fn milk_at(base: vec3<i32>, local: vec3<f32>) -> f32 {
-    let place = biome_place(base, local);
+fn milk_in(place: BiomePlace) -> f32 {
     let f = place.into;
     let across = array<vec2<f32>, 3>(0.5 * (1.0 - f) * (1.0 - f), 0.75 - (f - 0.5) * (f - 0.5), 0.5 * f * f);
     var milk = 0.0;
@@ -1124,9 +1126,17 @@ fn takes_at(base: vec3<i32>, local: vec3<f32>, mud: f32, flow: vec4<f32>) -> vec
     if (flow.w > 0.0 && flow.z < 0.0) {
         return PEATY;
     }
-    let own = water_colour(base, local);
     let lakes = select(1.0, flow_told(flow.w).y, flow.w > 0.0);
-    return mix(water_takes(mud) + 0.012 * milk_at(base, local) * lakes, vec3<f32>(0.0025, 0.0190, 0.0110), lakes * smoothstep(1.05, 1.5, own.r / max(own.b, 1e-4)));
+    if (lakes == 0.0) {
+        return water_takes(mud);
+    }
+    let place = biome_place(base, local);
+    return takes_of(biome_colour(1, place) * 0.45, milk_in(place), mud, lakes);
+}
+
+// `own`: its `water_colour`, `milk`: `milk_in` there, `lakes`: how far it is a lake.
+fn takes_of(own: vec3<f32>, milk: f32, mud: f32, lakes: f32) -> vec3<f32> {
+    return mix(water_takes(mud) + 0.012 * milk * lakes, vec3<f32>(0.0025, 0.0190, 0.0110), lakes * smoothstep(1.05, 1.5, own.r / max(own.b, 1e-4)));
 }
 
 // The crowns' lumps (`far_wood`): a smooth noise over the ground, 0 to

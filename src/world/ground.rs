@@ -184,7 +184,7 @@ fn make(levels: u32, asked: mpsc::Receiver<(u64, IVec2)>, made: mpsc::Sender<Map
         for level in (0..levels).rev() {
             let middle = eye.div_euclid(IVec2::splat(CELL << level));
             for (from, size) in come_in(held[level as usize], middle) {
-                let cells = into_rock(level, from, size);
+                let cells = in_bands(level, from, size);
                 for patch in in_the_map(level, from, size, &cells) {
                     if made.send(MapMade::Cells(patch)).is_err() {
                         return;
@@ -217,6 +217,20 @@ fn come_in(was: Option<IVec2>, middle: IVec2) -> Vec<(IVec2, IVec2)> {
         out.push((IVec2::new(first.x, if by.y > 0 { first.y + N - by.y } else { first.y }), IVec2::new(N, by.y.abs())));
     }
     out
+}
+
+/// The same as `into_rock`, a large piece in bands on threads of their own. (Only whole maps are: at the start, and after a leap. There one
+/// thread beside all those that make the land was the last to end, and the loading screen waited for it.)
+fn in_bands(level: u32, from: IVec2, size: IVec2) -> Vec<Cell> {
+    const BAND: i32 = 64;
+    if size.y <= BAND || size.x <= BAND {
+        return into_rock(level, from, size);
+    }
+    let bands: Vec<(IVec2, IVec2)> = (0..size.y).step_by(BAND as usize).map(|z| (from + IVec2::new(0, z), IVec2::new(size.x, BAND.min(size.y - z)))).collect();
+    std::thread::scope(|threads| {
+        let made: Vec<_> = bands.into_iter().map(|(from, size)| threads.spawn(move || into_rock(level, from, size))).collect();
+        made.into_iter().flat_map(|band| band.join().expect("a band of the ground's map")).collect()
+    })
 }
 
 /// How far each of `size` cells of map `level` from cell `from` is from
@@ -295,6 +309,13 @@ fn in_the_map(level: u32, from: IVec2, size: IVec2, cells: &[Cell]) -> Vec<Patch
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A map made in bands is the one that is made whole.
+    #[test]
+    fn bands_join_without_a_seam() {
+        let (from, size) = (IVec2::new(-31, 77), IVec2::new(70, 150));
+        assert_eq!(in_bands(1, from, size), into_rock(1, from, size));
+    }
 
     /// Wherever the camera goes, by a cell or by more than a map, every
     /// cell of the map is the one of the world that belongs at its place.

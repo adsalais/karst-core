@@ -250,16 +250,21 @@ fn smeared(at: vec2<f32>, ruffled: f32, fc: vec2<f32>) -> vec3<f32> {
     return sum / max(all_, 1.0) / exposure();
 }
 
+// From how much white on there is nothing else.
+const WHITE: f32 = 0.93;
+
 // White water, `at` from the camera: it takes in light all through, so it is bright on the side away from the sun too.
-fn foam_lit(base: vec3<i32>, here: vec3<f32>, at: vec3<f32>, n: vec3<f32>, ring: u32, cell: f32, sunny: f32, river: bool, off: f32) -> vec3<f32> {
+fn foam_lit(base: vec3<i32>, here: vec3<f32>, at: vec3<f32>, n: vec3<f32>, ring: u32, cell: f32, sunny: f32, river: bool, much: f32) -> vec3<f32> {
     // (What falls stands off its wall and throws spray into the sun: with none in the shadow of the wall, sheer parts were flat grey ribbons between white ones.)
-    let falls = select(0.0, 1.0 - smoothstep(0.35, 0.80, n.y), river);
+    // (`much`: how much it falls there. By its slope alone, each lump of it that leaned back was black.)
+    let falls = max(select(0.0, 1.0 - smoothstep(0.35, 0.80, n.y), river), much);
+    // (Shadows in it are soft: through cells four times as wide the ray takes half the time.)
     // (Light goes from one drop to another in it: seen against the sun, or in the shade, it is never dark.)
     let toward = dot(n, globals.sun.xyz);
     var light = mix(0.35 + 0.65 * max(toward, 0.0), 0.50 + 0.50 * clamp((toward + 0.4) / 1.4, 0.0, 1.0), falls);
     if (globals.sun.y <= 0.0) {
         light = 0.0;
-    } else if (trace(at + (3.0 * cell + off) * n, globals.sun.xyz, ring, REACH, 0.0, false, 0u, 0.0, 0.0).t >= 0.0) {
+    } else if (trace(at + (3.0 * cell + 90.0 * much) * n + vec3<f32>(0.0, 6.0 * cell, 0.0), globals.sun.xyz, min(ring + 2u, RINGS - 1u), REACH, 0.0, false, 0u, 0.0, 0.0).t >= 0.0) {
         light *= 0.88 * falls;
     }
     let up = normalize(n + vec3<f32>(0.0, 1.0, 0.0));
@@ -339,8 +344,17 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // What lies under it.
     let sun = sun_color();
     let sunny = cloud_shadow(at.xz, cam_alt() + at.y);
+    // (Nothing does that could be seen where it is all white, nor is anything mirrored there.)
+    if (!sea && !still && flow.z > WHITE && lake == 0.0 && told.x > WHITE && path > 6.0) {
+        let white = foam_lit(base, here, at, n, ring, cell, sunny, true, falls);
+        return vec4<f32>(struck(shown(exposure() * under_clouds(fogged(white, rd, t), rd, t, fc.xy)), rd, t), 1.0);
+    }
     let overhead = plain_sky(vec3<f32>(0.0, 1.0, 0.0), true);
-    let mud = mud_at(base, here);
+    // (All that the maps of the biomes tell, asked for once: it took a quarter of this pass.)
+    let lies = biome_place(base, here);
+    let own = biome_colour(1, lies) * 0.45;
+    let mud = mud_in(lies);
+    let milk = select(milk_in(lies), 0.0, still);
     // (Of a river two numbers in one: `Flows` of river_seen.wgsl.)
     var air = 0.0;
     if (!sea) {
@@ -356,9 +370,9 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         ruffled *= 1.0 + 0.55 * smoothstep(0.08, 0.7, mud);
     }
     // (Pools are brown with peat and what rots in them.)
-    var tint = select(mix(water_colour(base, here), MUD_COLOUR, smoothstep(0.05, 0.75, mud)), vec3<f32>(0.030, 0.022, 0.011), still);
+    var tint = select(mix(own, MUD_COLOUR, smoothstep(0.05, 0.75, mud)), vec3<f32>(0.030, 0.022, 0.011), still);
     if (!still) {
-        tint = mix(tint, vec3<f32>(0.10, 0.50, 0.42), milk_at(base, here));
+        tint = mix(tint, vec3<f32>(0.10, 0.50, 0.42), milk);
     }
     var murk = tint * (sun * max(globals.sun.y, 0.0) * 0.5 * sunny + overhead * 0.8);
     if (sea) {
@@ -372,7 +386,7 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         murk += clear * sun * sunny * smoothstep(-0.02, 0.10, globals.sun.y) * (2.6 * smoothstep(0.45, 1.0, high) * behind_ + 0.25 * smoothstep(0.5, 1.0, high) * max(dot(n, -rd), 0.0));
         murk += clear * (overhead * 2.0 + 0.10 * sun * sunny) * smoothstep(0.55, 1.0, high);
     }
-    var through = exp(-path * takes_at(base, here, mud, flow));
+    var through = exp(-path * select(takes_of(own, milk, mud, select(1.0, lake, flow.w > 0.0)), PEATY, still));
     // (Air beaten into running water makes it pale and hides the bed.)
     if (air > 0.0) {
         let thick = 1.0 - exp(-path * 0.022 * air * air);
@@ -405,7 +419,7 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let dull = select(smoothstep(0.03, 0.09, ruffled), 0.0, sea);
     let plain = PLAIN + vec2<f32>(0.14 * dull);
     // (White and rough water mirrors nothing that one could make out.)
-    if (mirrors * (1.0 - 0.8 * max(flow.z, 0.0)) > FAINT + 0.08 * max(rough, dull)) {
+    if (mirrors * (1.0 - 0.8 * max(flow.z, 0.0)) > FAINT + max(0.20 * rough, 0.08 * dull)) {
         let land = land_from(at, dir);
         if (land >= 0.0) {
             told_by = seen_mirrored(at, dir, i32(mix(LOOKS.x, LOOKS.y, dull)));
@@ -441,7 +455,8 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             cl = mix(cl, clouds(at.xz, cam_alt() + at.y, dir, 1.0e9, 16, 0.5), near);
         }
         image = image * cl.a + cl.rgb;
-        glint = sunny * cl.a;
+        // (Torn water sparkled all over: points of white that came and went.)
+        glint = sunny * cl.a * (1.0 - falls);
     }
     // (At its very edge it thins out to nothing: a soft line where it meets the ground.)
     var shore = smoothstep(0.0, 6.0, path);
@@ -463,7 +478,7 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             let up = normalize(n + vec3<f32>(0.0, 1.0, 0.0));
             c = mix(c, lit_by(vec3<f32>(0.90, 0.91, 0.90), (0.35 + 0.65 * max(dot(n, globals.sun.xyz), 0.0)) * smoothstep(-0.02, 0.05, globals.sun.y) * sunny, sky_on(up, up)), flow.z * shore);
         } else {
-            c = mix(c, foam_lit(base, here, at, n, ring, cell, sunny, flow.w > 0.0, 90.0 * falls), flow.z * max(shore, 0.6 * flow.w));
+            c = mix(c, foam_lit(base, here, at, n, ring, cell, sunny, flow.w > 0.0, falls), min(flow.z / WHITE, 1.0) * max(shore, 0.6 * flow.w));
         }
     }
     // A lake freezes over where the winter's snow lies, from its shores in. (The sea and what runs stay open.)

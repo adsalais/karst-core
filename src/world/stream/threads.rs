@@ -96,6 +96,8 @@ pub(super) struct Job {
     pub(super) wanted: Vec<i32>,
     /// It is made before all others: some of it is to be shown first (`Streamer::first`).
     pub(super) first: bool,
+    /// It is made after all others: finer rings hide it (`Streamer::behind`).
+    pub(super) last: bool,
     /// The rest of what is wanted of the column is another job.
     pub(super) part: bool,
 }
@@ -153,7 +155,7 @@ pub(super) fn work(shared: Arc<Shared>, done: Sender<Loaded>) {
                 let size = rings::chunk_size(l) as f64;
                 ((cx as f64 + 0.5) * size - queue.eye.x).abs().max(((cz as f64 + 0.5) * size - queue.eye.z).abs())
             };
-            let before = |a: &Job, b: &Job| b.first.cmp(&a.first).then_with(|| b.key.0.cmp(&a.key.0)).then_with(|| far(a).total_cmp(&far(b)));
+            let before = |a: &Job, b: &Job| b.first.cmp(&a.first).then_with(|| a.last.cmp(&b.last)).then_with(|| b.key.0.cmp(&a.key.0)).then_with(|| far(a).total_cmp(&far(b)));
             let first = (0..queue.jobs.len()).min_by(|&a, &b| before(&queue.jobs[a], &queue.jobs[b])).unwrap();
             queue.jobs.swap_remove(first)
         };

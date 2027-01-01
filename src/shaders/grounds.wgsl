@@ -687,14 +687,16 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
         if (coast > 0.0 && bed == 0) {
             // (From nothing on: what the noises add began at once where the coast does, along a line.)
             let sandy = smoothstep(0.0, 0.22, coast + 0.10 * blot + 0.08 * spot + 0.10 * field) * smoothstep(0.0, 0.10, coast);
-            marram = sandy * smoothstep(0.62, 0.42, coast + 0.10 * spot) * smoothstep(-0.10, 0.28, 0.12 + 0.55 * blot + 0.6 * spot - 0.35 * hollow + 0.5 * (0.42 - coast));
+            // (In a desert, whose own sand is red, these are its dunes: nothing holds them, and they are of that sand. `Atlas::ground`)
+            let desert = smoothstep(2.0, 3.2, c.earth.x / max(c.earth.z, 0.01)) * smoothstep(0.15, 0.5, c.b.z);
+            marram = (1.0 - desert) * sandy * smoothstep(0.62, 0.42, coast + 0.10 * spot) * smoothstep(-0.10, 0.28, 0.12 + 0.55 * blot + 0.6 * spot - 0.35 * hollow + 0.5 * (0.42 - coast));
             a *= 1.0 - sandy;
             b *= 1.0 - sandy;
             mud *= 1.0 - sandy;
             pebbles *= 1.0 - sandy;
             b.z += sandy * (1.0 - 0.72 * marram);
             a.y += 0.95 * marram;
-            earth = mix(earth, mix(vec3<f32>(0.50, 0.43, 0.32), stone, 0.22) * (1.0 + 0.10 * field), sandy);
+            earth = mix(earth, mix(mix(vec3<f32>(0.50, 0.43, 0.32), stone, 0.22) * (1.0 + 0.10 * field), c.earth * stain, desert), sandy);
         }
         // Where the waves of the sea run up nothing grows: sand where the coast has any, and rolled stones. What the last ones reached is dark and wet.
         if (there.w > 0.02 && bed == 0) {

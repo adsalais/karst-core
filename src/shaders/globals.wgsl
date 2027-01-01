@@ -165,6 +165,11 @@ fn dither(pixel: vec2<f32>) -> f32 {
 }
 
 // How much a river falls (0 to 1) at a corner of its pieces, by what that is told: how white, how much it was made to fall, how it rises for each cm (below 0).
+// Which way a river runs (x, z), from the way to its left bank. (x goes west and z south. Once it was the other way round, and torrents ran uphill.)
+fn downstream(aside: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(aside.y, -aside.x);
+}
+
 fn much_falls(looks: vec3<f32>) -> f32 {
     return max(looks.y, smoothstep(0.7, 1.8, -looks.z));
 }

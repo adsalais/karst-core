@@ -674,7 +674,8 @@ impl Atlas {
                 foot,
                 rock: rocks.at(rock[0], rock[1]),
                 patch: detail::patch(seed, place),
-                stony: rocks::stony(&self.about.biomes[self.land_at([0, 1].map(|a| (place[a] * 100.0) as i64 >> ATLAS)) as usize].name),
+                // (Dunes have buried what lay there.)
+                stony: rocks::stony(&self.about.biomes[self.land_at([0, 1].map(|a| (place[a] * 100.0) as i64 >> ATLAS)) as usize].name) * (1.0 - detail::ramp(detail::duned(seed, place, slope, way) / 0.25)),
                 covered,
                 rapid: rivers.as_ref().and_then(|r| r.off(place)).is_some_and(|(off, _)| off < BANK) as i32 as f32,
             };
@@ -843,7 +844,7 @@ impl Atlas {
     }
 
     /// What the ground is over `wide` by `high` places, as `surface` takes them, each from 0 to 1: how much of it is bare rock, with the outcrops the
-    /// tiles are too wide for (`detail::outcrop`), how many stones have fallen there from a face above (0.5: none; below that how much of a sandy coast it is, `Coast::shows`), how hollow it is (0.5: neither
+    /// tiles are too wide for (`detail::outcrop`), how many stones have fallen there from a face above (0.5: none; below that how much of a sandy coast it is, `Coast::shows`, or of dunes), how hollow it is (0.5: neither
     /// a hollow nor a crest) and how near to water, in height.
     pub fn ground(&self, (x, z): (i32, i32), step: i32, wide: usize, high: usize) -> Vec<[f32; 4]> {
         let bare = self.told_bare((x, z), step, wide, high);
@@ -914,6 +915,11 @@ impl Atlas {
                 }
                 if let Some(coast) = &coast {
                     *fallen -= 0.5 * coast.shows(self.about.seed as u64, self.on_map(x as i64 + k as i64 * step as i64, z as i64 + m as i64 * step as i64));
+                }
+                if way.dunes > 0.0 {
+                    // (Told like a sandy coast: bare sand, without the gravel of the desert round it.)
+                    let place = self.on_map(x as i64 + k as i64 * step as i64, z as i64 + m as i64 * step as i64);
+                    *fallen -= fallen.min(0.5) * detail::ramp(detail::duned(self.about.seed as u64, place, slope, way) / 0.35);
                 }
                 // How much higher the land is two cells round than here, against how wide that is.
                 let round = [(2.0, 0.0), (-2.0, 0.0), (0.0, 2.0), (0.0, -2.0)].map(|(east, north)| {

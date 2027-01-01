@@ -35,7 +35,7 @@ pub use room::*;
 pub use shown::*;
 use threads::*;
 
-use crate::gpu::Draw;
+use crate::gpu::{Draw, mesh};
 use crate::world::rings::{self, RINGS};
 use glam::{DVec3, IVec3};
 use std::collections::{HashMap, HashSet};
@@ -126,6 +126,10 @@ pub struct Streamer {
     first_waits: bool,
     /// How many times it was, and the box it was last, until all the rest is shown too; and how wide the cells of its surfaces are at the most (cm).
     firsts: (u64, Option<(IVec3, IVec3, i32)>),
+    /// Columns of the start that finer rings cover, seen from above: made last, and not waited for where that hides all of them (`outstanding`).
+    /// (A sixth of all the columns, and nobody sees them before one walks away.)
+    /// Each is one of these until it is there, surfaces and all: kept after that, going through them took a sixth of the frames of a run.
+    behind: HashSet<Key>,
     /// Chunks to be taken off the graphics card at the next `pump`.
     gone: Vec<Chunk>,
     /// How many chunks were sent to the graphics card, and how many were found still on it.
@@ -148,7 +152,7 @@ impl Streamer {
             std::thread::Builder::new().name("land".into()).spawn(move || work(shared, send)).expect("a thread to make the land");
         }
         // (No window yet: the first `set_camera` asks for everything.)
-        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [DVec3::INFINITY; RINGS], eye: DVec3::ZERO, columns: Columns::default(), asked: HashSet::new(), space: Space { free: vec![(0, nodes() as u32)] }, changed: HashSet::new(), stale: [true; RINGS], meshing: Vec::new(), grids: Default::default(), there: Default::default(), marks: Default::default(), open: Default::default(), drawn: Default::default(), lost: 0, late: HashSet::new(), refused: None, parked: HashMap::new(), parked_bytes: 0, parked_room, remade: HashMap::new(), ranges: HashMap::new(), held: 0, first: None, first_waits: false, firsts: (0, None), gone: Vec::new(), sent: 0, found: 0 }
+        Streamer { shared, done, width, rings, windows: [IVec3::MAX; RINGS], last: [DVec3::INFINITY; RINGS], eye: DVec3::ZERO, columns: Columns::default(), asked: HashSet::new(), space: Space { free: vec![(0, nodes() as u32)] }, changed: HashSet::new(), stale: [true; RINGS], meshing: Vec::new(), grids: Default::default(), there: Default::default(), marks: Default::default(), open: Default::default(), drawn: Default::default(), lost: 0, late: HashSet::new(), refused: None, parked: HashMap::new(), parked_bytes: 0, parked_room, remade: HashMap::new(), ranges: HashMap::new(), held: 0, first: None, first_waits: false, firsts: (0, None), behind: HashSet::new(), gone: Vec::new(), sent: 0, found: 0 }
     }
 
     /// Brings what is loaded to where the camera is: drops the columns no
@@ -159,7 +163,7 @@ impl Streamer {
 
     /// The same, keeping what is within `keep` chunks past the rings: two, or the one that is wanted.
     fn follow(&mut self, eye: DVec3, keep: f32) {
-        let Streamer { shared, width, windows, last, columns, asked, changed, stale, rings: loaded, parked, parked_bytes, found, remade, gone, .. } = self;
+        let Streamer { shared, width, windows, last, columns, asked, changed, stale, rings: loaded, parked, parked_bytes, found, remade, gone, behind, .. } = self;
         // (A chunk no longer shown is kept on the graphics card, but not one a change by hand has reached.)
         let mut park = |place: Place, chunk: Chunk, parked: &mut HashMap<Place, Chunk>, parked_bytes: &mut u64| {
             if let Some(come) = remade.remove(&place) {
@@ -184,6 +188,7 @@ impl Streamer {
             if !moved {
                 continue;
             }
+            let begins = last[l] == DVec3::INFINITY;
             last[l] = eye;
             let stays = |&(ring, cx, cz): &Key| ring != l || rings::within(l, cx, cz, eye, keep);
             // (What a ring no longer shows stays on the graphics card: `parked`.)
@@ -205,6 +210,18 @@ impl Streamer {
                 }
                 stays
             });
+            // (One that waited behind finer rings and no longer lies behind them waits no more.)
+            let covered = |x: i32, z: i32| l > 0 && (0..4).all(|n| rings::wanted(l - 1, 2 * x + (n & 1), 2 * z + (n >> 1), eye));
+            behind.retain(|&(ring, x, z)| {
+                let waits = ring != l || covered(x, z);
+                if !waits {
+                    changed.insert((ring, x, z));
+                }
+                waits
+            });
+            for job in queue.jobs.iter_mut().filter(|job| job.last && !behind.contains(&job.key)) {
+                job.last = false;
+            }
             // Of each column, the chunks the ring can show from here: it
             // loses those that are no longer kept and is asked for those
             // now wanted that it has not.
@@ -227,7 +244,7 @@ impl Streamer {
                 }
                 let lacks = stored.lacks(wanted);
                 if !lacks.is_empty() && asked.insert(*key) {
-                    queue.jobs.push(Job { key: *key, wanted: lacks, first: false, part: false });
+                    queue.jobs.push(Job { key: *key, wanted: lacks, first: false, last: false, part: false });
                 }
             }
             shared.cache.let_go(l, eye);
@@ -252,13 +269,18 @@ impl Streamer {
                                 columns.insert((l, x, z), stored);
                                 changed.insert((l, x, z));
                                 if !lacks.is_empty() && asked.insert((l, x, z)) {
-                                    queue.jobs.push(Job { key: (l, x, z), wanted: lacks, first: false, part: false });
+                                    queue.jobs.push(Job { key: (l, x, z), wanted: lacks, first: false, last: false, part: false });
                                 }
                                 continue;
                             }
                         }
                         asked.insert((l, x, z));
-                        queue.jobs.push(Job { key: (l, x, z), wanted: (wanted.0..=wanted.1).collect(), first: false, part: false });
+                        // (At the start. Not where the surface of a ring is made from the land of a coarser one.)
+                        let last = begins && mesh::coarser_most() == 0 && covered(x, z);
+                        if last {
+                            behind.insert((l, x, z));
+                        }
+                        queue.jobs.push(Job { key: (l, x, z), wanted: (wanted.0..=wanted.1).collect(), first: false, last, part: false });
                     }
                 }
             }
@@ -323,7 +345,27 @@ impl Streamer {
     /// where it had gone back 109 times.)
     pub fn outstanding(&self) -> usize {
         let meshing: HashSet<Key> = self.meshing.iter().map(|&(l, cx, _, cz)| (l, cx, cz)).collect();
-        self.asked.len() + meshing.iter().filter(|key| !self.asked.contains(key)).count()
+        let hidden = self.hidden(&meshing);
+        self.asked.iter().chain(meshing.iter().filter(|key| !self.asked.contains(key))).filter(|key| !hidden.contains(key)).count()
+    }
+
+    /// The columns that wait (`behind`) under finer chunks that are all there already, or are such columns themselves.
+    fn hidden(&self, meshing: &HashSet<Key>) -> HashSet<Key> {
+        let mut behind: Vec<Key> = self.behind.iter().copied().collect();
+        // (The finest rings first: each goes by those before it.)
+        behind.sort_unstable();
+        let mut hidden = HashSet::new();
+        for (l, cx, cz) in behind {
+            let all = (0..4).all(|n| {
+                let finer = (l - 1, 2 * cx + (n & 1), 2 * cz + (n >> 1));
+                // (All that the column has, high and low: what the finer ring does not reach is this one's to show.)
+                hidden.contains(&finer) || !meshing.contains(&finer) && self.columns.get(&finer).is_some_and(|finer| finer.lacks((i32::MIN, i32::MAX)).is_empty())
+            });
+            if all {
+                hidden.insert((l, cx, cz));
+            }
+        }
+        hidden
     }
 }
 

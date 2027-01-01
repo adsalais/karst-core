@@ -67,7 +67,8 @@ fn corner(at: vec4<f32>, going: vec4<f32>, looks: vec3<f32>, across: vec3<f32>) 
     let falls = much_falls(looks);
     let off = thick(at.w, falls);
     if (off > 0.0) {
-        rel += off * normalize(vec3<f32>(going.y * looks.z, 1.0, -going.x * looks.z));
+        let way = downstream(going.xy) * looks.z;
+        rel += off * normalize(vec3<f32>(-way.x, 1.0, -way.y));
     }
     // (Drawn a little nearer and higher than it is: the ground of far rings is up to a cell off, or two pixels, and has no beds
     // narrower than that. So it covered rivers here and there, and they were rows of dashes.)
@@ -76,10 +77,6 @@ fn corner(at: vec4<f32>, going: vec4<f32>, looks: vec3<f32>, across: vec3<f32>) 
     let afar = smoothstep(8000.0, 40000.0, away) * (1.0 - told_by_ground(at.w, away));
     let clip = globals.view_proj * vec4<f32>((rel + vec3<f32>(0.0, 0.0016 * away * afar, 0.0)) * (1.0 - 0.004 * afar), 1.0);
     return Flowing(clip, rel, vec2<f32>(across.x, at.w), vec3<f32>(going.zw, looks.z), vec2<f32>(looks.x, falls), going.xy, across.yz);
-}
-
-fn lot2(i: i32, j: i32, kind: u32) -> f32 {
-    return f32(pcg(bitcast<u32>(i) + pcg(bitcast<u32>(j) + kind * 7919u)) >> 8u) / 16777216.0;
 }
 
 // A smooth noise, 0 to 1, whose cells come again after `turn` along x. y and z: how fast it changes along x and y.
@@ -91,7 +88,10 @@ fn lumps_and_leans(x: f32, y: f32, turn: i32, kind: u32) -> vec3<f32> {
     let a = ((i32(i.x) % turn) + turn) % turn;
     let b = (a + 1) % turn;
     let j = i32(i.y);
-    let four = vec4<f32>(lot2(a, j, kind), lot2(b, j, kind), lot2(a, j + 1, kind), lot2(b, j + 1, kind));
+    // (A number from 0 to 1 for each of the four corners.)
+    let low_ = pcg(bitcast<u32>(j) + kind * 7919u);
+    let high_ = pcg(bitcast<u32>(j + 1) + kind * 7919u);
+    let four = vec4<f32>(vec4<u32>(pcg(bitcast<u32>(a) + low_), pcg(bitcast<u32>(b) + low_), pcg(bitcast<u32>(a) + high_), pcg(bitcast<u32>(b) + high_)) >> vec4<u32>(8u)) / 16777216.0;
     let low = mix(four.x, four.y, f.x);
     let high = mix(four.z, four.w, f.x);
     return vec3<f32>(mix(low, high, f.y), d.x * mix(four.y - four.x, four.w - four.z, f.y), d.y * (high - low));
@@ -220,20 +220,26 @@ struct Fallen {
     lean: vec2<f32>,    // how that changes down the fall and across it (for each cm)
 };
 
-// The strands of a fall: `run` the time of the water there, less the clock, `aside` and `half` in cm, `level` of the pictures.
-fn strands_at(run: f32, aside: f32, half: f32, speed: f32, wide: f32, level: f32) -> Fallen {
+// What is so broad that the whole depth of a fall has the same of it. Some of it always comes down at the same places, as the lip has its notches;
+// and it comes in surges: those are what is left of it from far off, where its threads are too thin to be seen.
+fn slow_of(run: f32, aside: f32, wide: f32, level: f32) -> vec2<f32> {
+    return vec2<f32>(textureSampleLevel(foams, again, vec2<f32>(0.23, aside / (2.3 * wide)), 1, 2.0).x,
+        textureSampleLevel(foams, again, vec2<f32>(0.21 * run + 0.13, aside / (3.1 * wide) + 0.27), 1, max(level - 2.0, 0.0)).x);
+}
+
+// The strands of a fall: `run` the time of the water there, less the clock, `aside` and `half` in cm, `level` of the pictures. `ledge`: how much the rock
+// behind throws it out there, 0 to 1.
+fn strands_at(run: f32, aside: f32, half: f32, speed: f32, wide: f32, level: f32, ledge: f32, slow: vec2<f32>) -> Fallen {
     let a = textureSampleLevel(foams, again, vec2<f32>(run, aside / wide), 2, level);
     let b = textureSampleLevel(foams, again, vec2<f32>(2.0 * run + 0.31, aside / (0.43 * wide) + 0.5), 2, level + 1.0);
-    // (Some of it always comes down at the same places, as the lip has its notches.)
-    let notch = textureSampleLevel(foams, again, vec2<f32>(0.23, aside / (2.3 * wide)), 1, 2.0).x;
-    // (And it comes in surges: those are what is left of it from far off, where its threads are too thin to be seen.)
-    let surge = textureSampleLevel(foams, again, vec2<f32>(0.21 * run + 0.13, aside / (3.1 * wide) + 0.27), 1, max(level - 2.0, 0.0)).x;
+    let notch = slow.x;
+    let surge = slow.y;
     let afar = smoothstep(1.0, 4.0, level);
     let high = mix(0.60 * a.x + 0.40 * b.x, clamp(0.5 + 1.1 * (0.60 * a.x + 0.40 * b.x - 0.5) + 0.8 * (surge - 0.5), 0.0, 1.0), 0.35 + 0.65 * afar);
     // It tears into threads toward its edges.
     let there = 1.0 - smoothstep(0.50, 1.0, abs(aside) / half + mix(0.42, 0.75, afar) * (0.5 - high) + 0.38 * (0.5 - notch));
     let lean = (0.60 * vec2<f32>(a.z - 0.5, a.w - 0.5) + 0.40 * vec2<f32>(2.0, 1.0 / 0.43) * (b.zw - 0.5)) / FOAM_SLOPES * FOAM_TILE * vec2<f32>(1.0 / speed, 1.0 / wide);
-    return Fallen(there * (0.25 + 0.55 * high + 0.20 * notch), 0.75 * high + 0.25 * a.y, there * 0.55 * lean);
+    return Fallen(there * (0.12 + 0.50 * high + 0.20 * notch + 0.18 * ledge), 0.72 * high + 0.20 * a.y + 0.25 * ledge - 0.02, there * 0.50 * lean);
 }
 
 struct Flows {
@@ -310,10 +316,13 @@ fn fs_river(v: Flowing) -> Flows {
     }
     let time = v.going.x;
     let speed = max(v.going.y, 20.0);
-    let aside = strand(v.across.x, time, speed, v.looks.x, far * globals.up.w);
+    var aside = v.across.x;
+    if (v.looks.x > 0.1) {
+        aside = strand(aside, time, speed, v.looks.x, far * globals.up.w);
+    }
     let edge = min(abs(v.across.x) / v.across.y, 1.2);
     // Which way is downstream (x, z), and how the surface leans without its waves.
-    let along = vec2<f32>(-v.aside.y, v.aside.x);
+    let along = downstream(v.aside);
     let facing = normalize(vec3<f32>(-along.x * v.going.z, 1.0, -along.y * v.going.z));
     let across = far * globals.up.w;
     // (A pixel sees more of water that lies flat, though only one way.)
@@ -331,7 +340,11 @@ fn fs_river(v: Flowing) -> Flows {
     }
     let now = globals.clock.x;
     let falls = smoothstep(0.35, 0.8, v.looks.y);
-    let foam = ragged(v.looks.x, time, aside, speed);
+    // (Neither where there is none of it nor where it is all white: that changes nothing there.)
+    var foam = clamp(v.looks.x, 0.0, 1.0);
+    if (foam > 0.0 && foam < 0.9) {
+        foam = ragged(v.looks.x, time, aside, speed);
+    }
     // Slower and calmer by the banks.
     let rough = min(foam * 1.15, 1.0) * (1.0 - 0.5 * edge * edge);
     var lean = vec2<f32>(0.0);
@@ -339,7 +352,8 @@ fn fs_river(v: Flowing) -> Flows {
     var deeper = 0.0;
     var air = 0.8 * foam;
     let free = runs_freely(far, v.looks, v.share.y);
-    if (falls < 1.0 && free < 1.0) {
+    // (What would be a twentieth of it or less is not seen.)
+    if ((1.0 - falls) * (1.0 - free) > 0.05) {
         let h = waves(time, aside, speed, v.across.y, rough, pixel);
         lean = along * h.y / speed + v.aside * h.z;
         white = foam_afar(time, aside, speed, v.across.y, foam, rough, pixel);
@@ -355,39 +369,55 @@ fn fs_river(v: Flowing) -> Flows {
         let slab = thick(v.across.y, v.looks.y);
         let down = normalize(vec3<f32>(along.x, v.going.z, along.y));
         let side = vec3<f32>(v.aside.x, 0.0, v.aside.y);
-        let into = max(-dot(rd, facing), 0.22);
+        let into = max(-dot(rd, facing), 0.5);
         // (How far on down the fall, in time, and across it for each cm into the slab.)
         let slips = vec2<f32>(dot(rd, down) / speed, dot(rd, side)) / into;
         let wide = 400.0 * clamp(v.across.y / 500.0, 0.6, 3.0);
         let level = log2(max(across * FOAM_TILE / wide, 1.0));
         let run = time - now;
-        var met = strands_at(run, v.across.x, v.across.y, speed, wide, level);
+        // What the rock behind does to it stands still while the water runs: ledges that throw it out, and what turns it aside. No strand comes down straight.
+        let ledge = pattern_and_leans(time, v.across.x, speed, 170.0, 120.0, 51u);
+        let turned = v.across.x + 44.0 * (pattern(time, v.across.x, speed, 480.0, 150.0, 52u) - 0.5);
+        let thrown = smoothstep(0.50, 0.90, ledge.x);
+        let slow = slow_of(run, turned, wide, level);
+        var met = Fallen(0.0, 0.0, vec2<f32>(0.0));
+        var whole = 0.0;
         if (slab > 1.5 * across) {
+            // (Water full of air is no solid: each step takes some of the sight that is left. With the first strand that was met and nothing else, steps were seen as rows of scales.)
+            const STEPS: i32 = 7;
+            var left = 1.0;
             var before = 0.0;
-            var gap = 1.0 - met.high;
-            for (var k = 1; k <= 9; k++) {
-                let deep = f32(k) / 9.0;
-                let here = strands_at(run + slips.x * slab * deep, v.across.x + slips.y * slab * deep, v.across.y, speed, wide, level);
-                let left = 1.0 - deep - here.high;
-                met = here;
-                if (left <= 0.0) {
-                    before += (1.0 / 9.0) * gap / max(gap - left, 1.0e-3);
-                    break;
-                }
-                gap = left;
-                before = deep;
+            // (Each pixel its own, and another each frame: taa.wgsl makes one picture of them.)
+            let begins = fract(52.9829189 * fract(dot(v.clip.xy + 5.588238 * floor(60.0 * fract(now)), vec2<f32>(0.06711056, 0.00583715))));
+            for (var k = 0; k < STEPS && left > 0.04; k++) {
+                let deep = (f32(k) + begins) / f32(STEPS);
+                let here = strands_at(run + slips.x * slab * deep, turned + slips.y * slab * deep, v.across.y, speed, wide, level, thrown, slow);
+                let takes = left * smoothstep(-0.20, 0.16, here.high + deep - 1.0) * smoothstep(0.04, 0.30, here.high);
+                met = Fallen(met.high + takes * here.high, met.lit + takes * here.lit, met.lean + takes * here.lean);
+                before += takes * deep;
+                left -= takes;
             }
-            deeper = slab * min(before, 1.0);
+            whole = 1.0 - left;
+            met = Fallen(met.high / max(whole, 1.0e-3), met.lit / max(whole, 1.0e-3), met.lean / max(whole, 1.0e-3));
+            deeper = slab * before / max(whole, 1.0e-3);
         } else {
+            met = strands_at(run, turned, v.across.y, speed, wide, level, thrown, slow);
+            whole = smoothstep(0.02, 0.26, met.high);
             deeper = slab * (1.0 - met.high);
         }
-        if (met.high < 0.13 * smoothstep(0.2, 0.7, falls)) {
+        // (Its thin edges are a veil: cut off at once they had teeth.)
+        there *= mix(1.0, whole * smoothstep(0.0, 0.6, whole), smoothstep(0.2, 0.7, falls));
+        // (Only past its sides is there none at all. Where its gaps were left out, each had a dark line round it: what runs and what stands still are kept apart from one picture to the next.)
+        if (there < 0.02 && edge > 1.1) {
             discard;
         }
-        let n = normalize(facing - 0.8 * slab * (down * met.lean.x + side * met.lean.y));
-        // (Clear and green where it goes over the lip, white where it stands out, darker between the strands.)
-        let body = smoothstep(0.10, 0.62, met.lit) * smoothstep(0.10, 0.34, met.high);
-        white = mix(white, 0.22 + 0.76 * body, falls);
+        there = max(there, 0.004);
+        let bent = 0.25 * vec2<f32>(ledge.y / speed, ledge.z);
+        let n = normalize(facing - slab * (down * (0.9 * met.lean.x + bent.x) + side * (0.9 * met.lean.y + bent.y)));
+        // (Clear and green where it goes over the lip, white where it stands out, darker between the strands and in their creases.)
+        let body = smoothstep(0.10, 0.80, met.lit) * smoothstep(0.10, 0.34, met.high);
+        // (A veil is spray, and pale.)
+        white = mix(white, mix(0.80, 0.20 + 0.78 * body, smoothstep(0.35, 0.95, whole)), falls);
         lean = mix(lean, vec2<f32>(-n.x, -n.z) / max(n.y, 0.12) - along * v.going.z, falls);
         deeper *= falls / into;
     }
@@ -395,16 +425,22 @@ fn fs_river(v: Flowing) -> Flows {
     white *= 1.0 - smoothstep(0.62, 0.95, edge) * smoothstep(0.0, 0.1, v.looks.y) * (1.0 - falls);
     // (The slope of the water itself, and that of its waves.)
     // (Neither far off: wide cells of steep ground sent the sun to the eye from anywhere.)
-    let whole = (along * v.going.z + lean) * (1.0 - smoothstep(20000.0, 60000.0, far));
+    let leans = (along * v.going.z + lean) * (1.0 - smoothstep(20000.0, 60000.0, far));
     // (So does how rough it runs, into those of the third: water.wgsl.)
     // (How far it is a lake goes into the whole numbers of the last: `flow_told` of materials.wgsl.)
-    let sea = smoothstep(0.0, 0.97, v.share.y + 0.10 * (pattern(time - now, aside, speed, 1500.0, 500.0, 31u) - 0.5) * smoothstep(0.0, 0.2, v.share.y));
+    var sea = 0.0;
+    if (v.share.y > 0.0) {
+        sea = smoothstep(0.0, 0.97, v.share.y + 0.10 * (pattern(time - now, aside, speed, 1500.0, 500.0, 31u) - 0.5) * smoothstep(0.0, 0.2, v.share.y));
+    }
     // How steep the waves are that are too small to be drawn: more where it runs fast, and where it is wide, with boils and wind on it.
     // (The slopes of a river's surface grow with its speed: Legleiter and others, 2017.)
     // (On wide water in patches: smooth where a boil comes up, ruffled between them and where a gust goes.)
     let broad = smoothstep(600.0, 6000.0, v.across.y);
-    let patches = smoothstep(0.30, 0.70, 0.6 * pattern(time - now, aside, speed, 2600.0, 900.0, 41u) + 0.4 * pattern(time - now, aside, speed, 700.0, 380.0, 42u));
+    var patches = 0.0;
+    if (broad > 0.0) {
+        patches = smoothstep(0.30, 0.70, 0.6 * pattern(time - now, aside, speed, 2600.0, 900.0, 41u) + 0.4 * pattern(time - now, aside, speed, 700.0, 380.0, 42u));
+    }
     let ruffled = 0.030 + 0.0005 * min(speed, 300.0) * (0.3 + 0.7 * foam) + 0.075 * broad * mix(0.55, patches, drawn(700.0, pixel)) + 0.05 * rough;
     // (Beside how far it is, how much it falls, or below 0 both how much air is beaten into it and that: `river_told` of water.wgsl.)
-    return Flows(vec4<f32>(far + deeper, select(-floor(62.0 * air * (1.0 - sea) + 0.5) - min(ruffled / RUFFLED, 0.98), falls, falls > 0.0), 0.0, 0.0), vec4<f32>(whole * (1.0 - sea), 0.98 * white * (1.0 - sea) + 2.0 * floor(7.0 * clamp(foam, 0.0, 1.0) * (1.0 - sea) * (1.0 - falls) + 0.5), min(there, 0.98) + 2.0 * floor(sea * 62.0 + 0.5)));
+    return Flows(vec4<f32>(far + deeper, select(-floor(62.0 * air * (1.0 - sea) + 0.5) - min(ruffled / RUFFLED, 0.98), falls, falls > 0.0), 0.0, 0.0), vec4<f32>(leans * (1.0 - sea), 0.98 * white * (1.0 - sea) + 2.0 * floor(7.0 * clamp(foam, 0.0, 1.0) * (1.0 - sea) * (1.0 - falls) + 0.5), min(there, 0.98) + 2.0 * floor(sea * 62.0 + 0.5)));
 }

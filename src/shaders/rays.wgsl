@@ -235,18 +235,37 @@ fn trace(start: vec3<f32>, dir: vec3<f32>, first: u32, reach: f32, cone: f32, cu
         while (hit.ring + 1u < RINGS && t > reach * f32(1u << hit.ring)) {
             hit.ring += 1u;
         }
-        let cell = f32(1u << hit.ring);
+        var cell = f32(1u << hit.ring);
         // Far off, the cone about the ray is wider than the sun is, and so many cells across here: see `FAR_SOFT`.
         let far = cone > 0.0 && !cubes && t > soft_from;
-        let cone_cells = 2.0 * cone * (1.0 + FAR_SOFT * smoothstep(soft_from, 2.0 * soft_from, t)) * t / cell;
-        let p = (start + dir * t) / cell + globals.eye_in_window[hit.ring].xyz;
+        var p = (start + dir * t) / cell + globals.eye_in_window[hit.ring].xyz;
         hit.t = t;
-        hit.at = p;
         var root = MISSING;
-        let chunk = vec3<u32>(p / CHUNK);
+        var chunk = vec3<u32>(p / CHUNK);
         if (all(p >= vec3<f32>(0.0)) && all(p < vec3<f32>(span))) {
             root = grid[in_grid(hit.ring, chunk)];
         }
+        if (root == MISSING) {
+            // Just after the land is entered a ring may not have its middle yet, which finer rings hide (`behind` in stream.rs): the next finer one that has the place.
+            // (Without it the ray went on to the coarser rings, which did not have it either, and there were no shadows at first.)
+            for (var k = hit.ring; k > 0u; k--) {
+                let finer = (start + dir * t) / f32(1u << (k - 1u)) + globals.eye_in_window[k - 1u].xyz;
+                if (!(all(finer >= vec3<f32>(0.0)) && all(finer < vec3<f32>(span)))) {
+                    break;
+                }
+                let held = grid[in_grid(k - 1u, vec3<u32>(finer / CHUNK))];
+                if (held != MISSING) {
+                    hit.ring = k - 1u;
+                    cell = f32(1u << hit.ring);
+                    p = finer;
+                    chunk = vec3<u32>(p / CHUNK);
+                    root = held;
+                    break;
+                }
+            }
+        }
+        hit.at = p;
+        let cone_cells = 2.0 * cone * (1.0 + FAR_SOFT * smoothstep(soft_from, 2.0 * soft_from, t)) * t / cell;
         if (root == MISSING) {
             // Out of the ring's window, or not loaded yet: the next ring has it, coarser.
             hit.ring += 1u;

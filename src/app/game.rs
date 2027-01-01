@@ -785,6 +785,9 @@ impl Game {
             }
             // (While it loads, nearly all of each frame goes to taking in chunks: the world is not drawn until it is all there.)
             self.streamer.pump(r, Duration::from_millis(if self.loading || self.map.as_ref().is_some_and(|map| map.going) { 40 } else { 4 }));
+            if self.loading {
+                r.mesh_for(Duration::from_millis(30));
+            }
             self.falls.update(dt, &mut self.cut_trees, &mut self.streamer, r);
             if self.forest.is_some() {
                 let busy = self.loading || !self.falls.idle() || !self.waiting.is_empty();

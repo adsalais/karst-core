@@ -70,9 +70,9 @@ impl Streamer {
                     self.asked.insert((l, cx, cz));
                     let (soon, rest): (Vec<i32>, Vec<i32>) = reached.into_iter().partition(|&cy| first_shown(&self.first, (l, cx, cy, cz)));
                     if !soon.is_empty() {
-                        queue.jobs.push(Job { key: (l, cx, cz), wanted: soon, first: true, part: true });
+                        queue.jobs.push(Job { key: (l, cx, cz), wanted: soon, first: true, last: false, part: true });
                     }
-                    queue.jobs.push(Job { key: (l, cx, cz), wanted: rest, first: false, part: false });
+                    queue.jobs.push(Job { key: (l, cx, cz), wanted: rest, first: false, last: false, part: false });
                 }
             }
         }
@@ -123,7 +123,7 @@ impl Streamer {
         queue.jobs.extend(found.into_iter().map(|((key, first, part), mut wanted)| {
             wanted.sort_unstable();
             wanted.dedup();
-            Job { key, wanted, first, part }
+            Job { key, wanted, first, last: false, part }
         }));
         queue.paused = false;
         drop(queue);
