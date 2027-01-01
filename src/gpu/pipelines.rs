@@ -366,10 +366,10 @@ impl Pipelines {
                 const TILE: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x4];
                 let net = seen("sea seen", still, &sea_given, ("vs_net", "fs_sea"), each_of(16, wgpu::VertexStepMode::Instance, &TILE), wgpu::PrimitiveTopology::TriangleList);
                 let far = seen("water seen", still, &sea_given, ("vs_flat", "fs_sea"), each_of(20, wgpu::VertexStepMode::Instance, &PIECE), wgpu::PrimitiveTopology::TriangleStrip);
-                let river = seen("river seen", include_str!("../shaders/river_seen.wgsl"), &river_given, ("vs_river", "fs_river"), each_of(56, wgpu::VertexStepMode::Vertex, &CORNER), wgpu::PrimitiveTopology::TriangleList);
+                let river = seen("river seen", concat!(include_str!("../shaders/flow_patterns.wgsl"), include_str!("../shaders/river_seen.wgsl")), &river_given, ("vs_river", "fs_river"), each_of(56, wgpu::VertexStepMode::Vertex, &CORNER), wgpu::PrimitiveTopology::TriangleList);
                 // (A piece of four corners at a time, that the shader lays a grid over.)
                 let four: [wgpu::VertexAttribute; 16] = std::array::from_fn(|k| wgpu::VertexAttribute { format: CORNER[k % 4].format, offset: CORNER[k % 4].offset + 56 * (k as u64 / 4), shader_location: k as u32 });
-                let uneven = seen("river seen near", include_str!("../shaders/river_seen.wgsl"), &river_given, ("vs_uneven", "fs_river"), each_of(224, wgpu::VertexStepMode::Instance, &four), wgpu::PrimitiveTopology::TriangleList);
+                let uneven = seen("river seen near", concat!(include_str!("../shaders/flow_patterns.wgsl"), include_str!("../shaders/river_seen.wgsl")), &river_given, ("vs_uneven", "fs_river"), each_of(224, wgpu::VertexStepMode::Instance, &four), wgpu::PrimitiveTopology::TriangleList);
                 let module = shader("water", concat!(include_str!("../shaders/materials.wgsl"), include_str!("../shaders/grounds.wgsl"), include_str!("../shaders/sky.wgsl"), include_str!("../shaders/light.wgsl"), include_str!("../shaders/water.wgsl")));
                 let spray = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("spray"),
