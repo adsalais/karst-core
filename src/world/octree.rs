@@ -40,7 +40,7 @@
 //! rays: the plane nearest to the cell's corners (`Tree::for_rays`).
 
 use crate::world::rings::{CHUNK, CHUNK_BITS};
-use glam::Vec3;
+use glam::{Vec3, Vec4};
 
 /// Lattice points along a chunk's edge: the corners of its cells.
 pub const POINTS: usize = CHUNK as usize + 1;
@@ -67,12 +67,18 @@ impl Cell {
     /// sun grazes them. So those are put where the others say they are. Left out instead, one edge told alone of a sharp crest, and teeth stood along it.)
     pub fn slope(&self) -> (Vec3, f32) {
         let place = |c: usize| Vec3::new((c & 1) as f32 - 0.5, (c >> 1 & 1) as f32 - 0.5, (c >> 2) as f32 - 0.5);
-        let (mut slope, mut middle) = (Vec3::ZERO, 0.0);
-        let mut cut = 0u32;
-        for (c, d) in self.corners.iter().enumerate() {
-            (slope, middle) = (slope + d * place(c) * 0.5, middle + d / 8.0);
+        // (All four at once, as every cell of the land comes here twice: what each corner adds to the slope, and to the middle.)
+        const W: f32 = 0.25;
+        const ADDS: [Vec4; 8] = [
+            Vec4::new(-W, -W, -W, 0.125), Vec4::new(W, -W, -W, 0.125), Vec4::new(-W, W, -W, 0.125), Vec4::new(W, W, -W, 0.125),
+            Vec4::new(-W, -W, W, 0.125), Vec4::new(W, -W, W, 0.125), Vec4::new(-W, W, W, 0.125), Vec4::new(W, W, W, 0.125),
+        ];
+        let (mut sum, mut cut) = (Vec4::ZERO, 0u32);
+        for (c, &d) in self.corners.iter().enumerate() {
+            sum += d * ADDS[c];
             cut |= ((d.abs() > 0.997) as u32) << c;
         }
+        let (slope, middle) = (sum.truncate(), sum.w);
         let plain = (slope, middle);
         let mut found = plain;
         if cut != 0 {
@@ -403,7 +409,11 @@ impl Tree {
             if n.z < 0.0 {
                 o = (1.0 - glam::Vec2::new(o.y.abs(), o.x.abs())) * glam::Vec2::new(if o.x < 0.0 { -1.0 } else { 1.0 }, if o.y < 0.0 { -1.0 } else { 1.0 });
             }
-            let byte = |v: f32| ((v * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u32;
+            // (Rounded by hand: `round` is a call.)
+            let byte = |v: f32| {
+                let v = (v * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0;
+                v as u32 + (v - v as u32 as f32 >= 0.5) as u32
+            };
             byte(middle / PLANE_REACH) | byte(o.x) << 8 | byte(o.y) << 16 | (crate::world::terrain::unframed(cell.material) as u32) << 24
         }));
         out

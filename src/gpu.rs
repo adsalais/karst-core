@@ -17,6 +17,7 @@ pub mod mesher;
 pub mod movers;
 pub mod occlusion;
 pub mod ocean;
+pub mod torrent;
 pub mod tree_culling;
 mod buffers;
 mod frame;
@@ -56,8 +57,8 @@ const FACING: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// How far the water's surface is that a pixel sees (cm), 0: none; and how rough the waves too small to be seen make it (sea_seen.wgsl).
 const WATER: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
-/// Into how many cells each way a piece of a river near the eye is cut (`vs_uneven`): of 43 cm.
-const GRID: u32 = 6;
+/// Into how many cells each way a piece of a river near the eye is cut (`vs_uneven`): of 21 cm.
+const GRID: u32 = 12;
 const GRID_INDICES: u32 = 6 * GRID * GRID;
 /// Of a river's surface: how it leans (x, z), how white it is, and how much of it there is, 0: it is none (river_seen.wgsl, `flow_told`).
 const FLOW: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -178,6 +179,8 @@ pub struct Renderer {
     timer: Option<Timer>,
     /// The waves of a generated world's sea and lakes.
     ocean: Option<ocean::Ocean>,
+    /// The water of its torrents near the eye.
+    torrent: Option<torrent::Torrent>,
     frame: u32,
     nodes: wgpu::Buffer,
     /// More room for the octrees, had of the graphics card and not used yet (`has_more_room`).
@@ -327,16 +330,17 @@ impl Renderer {
         let taa_told = buffer(&device, "taa", size_of::<Taa>() as u64, wgpu::BufferUsages::UNIFORM);
         let targets = Targets::new(&device, &pipelines, &maps, &hud, &taa_told, width, height, SHADOWS[SHADOWS_AT_FIRST].1);
         let timer = device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| Timer {
-            set: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("pass timers"), ty: wgpu::QueryType::Timestamp, count: 10 }),
-            resolve: buffer(&device, "timer resolve", 80, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
-            read: buffer(&device, "timer read", 80, wgpu::BufferUsages::MAP_READ),
+            set: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("pass timers"), ty: wgpu::QueryType::Timestamp, count: 2 * MEASURES as u32 }),
+            resolve: buffer(&device, "timer resolve", 16 * MEASURES as u64, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
+            read: buffer(&device, "timer read", 16 * MEASURES as u64, wgpu::BufferUsages::MAP_READ),
             state: Arc::new(AtomicU8::new(0)),
             ns_per_tick: queue.get_timestamp_period(),
-            ms: [0.0; 5],
+            ms: [0.0; MEASURES],
         });
         let reduce = crate::gpu::occlusion::DepthReduce::new(&device, &pipelines.occlusion, &targets.place, width, height);
         let ocean = pipelines.water.as_ref().map(|_| ocean::Ocean::new(&device, &queue, &told));
-        Renderer { ocean, mesher, device, queue, target, pipelines, maps, lumber_instances, far_bind: None, globals, layout, bind, hud, instead: None, taa_told, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, water_pieces, river_pieces, river_indices, river_grid, rivers_of: None, chunk_draws, late_draws, late_boxes, lacks, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, movers, moved_over: Vec::new(), frames_before: None, width, height }
+        let torrent = pipelines.water.as_ref().map(|_| torrent::Torrent::new(&device, &queue, &pipelines::shared(&told), &layout, &pipelines::CORNER));
+        Renderer { ocean, torrent, mesher, device, queue, target, pipelines, maps, lumber_instances, far_bind: None, globals, layout, bind, hud, instead: None, taa_told, metered: 0, kept: 0, before: None, rays_before: None, rays_layer: 0, blended: 0, targets, rays_apart: SHADOWS[SHADOWS_AT_FIRST].1, reduce, occluders: None, timer, frame: 0, nodes, more_room: None, grid, instances, water_pieces, river_pieces, river_indices, river_grid, rivers_of: None, chunk_draws, late_draws, late_boxes, lacks, choose, slabs: Vec::new(), meshed: Default::default(), unwanted: Default::default(), meshes_to_send: ToSend::default(), slab_to_send: 0, nodes_to_send: ToSend::default(), grid_to_send: ToSend::default(), loose: Vec::new(), loose_instances, movers, moved_over: Vec::new(), frames_before: None, width, height }
     }
 
     /// The window has changed size.

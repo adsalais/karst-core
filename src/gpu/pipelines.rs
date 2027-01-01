@@ -145,6 +145,10 @@ pub fn numbers(lacks: wgpu::Features) -> String {
         ("SAND: u32", format!("{}u", crate::world::terrain::SAND)),
         ("SNOW: u32", format!("{}u", crate::world::terrain::SNOW)),
         ("FALL_SIDE: u32", format!("{FALL_SIDE}u")),
+        ("TORRENT_N: i32", format!("{}", crate::gpu::torrent::N)),
+        ("TORRENT_CELL: f32", format!("{:?}", crate::gpu::torrent::CELL)),
+        ("FOAM_TILE: f32", format!("{:?}", crate::gpu::torrent::TILE as f32)),
+        ("FOAM_SLOPES: f32", format!("{:?}", crate::gpu::torrent::SLOPES)),
         ("RIVER_GRID: u32", format!("{GRID}u")),
         ("LIVELY: f32", format!("{:?}", crate::world::water::LIVELY)),
         ("WAVES_TO: f32", format!("{:?}", crate::world::water::UNEVEN)),
@@ -295,11 +299,19 @@ pub fn blit_given(device: &wgpu::Device, blit: &RenderPipeline, hud: &wgpu::Buff
     })
 }
 
+/// What comes before every shader that draws the world. `told`: `numbers`.
+pub fn shared(told: &str) -> String {
+    told.to_string() + concat!(include_str!("../shaders/globals.wgsl"), include_str!("../shaders/seasons.wgsl"), include_str!("../shaders/air.wgsl"), include_str!("../shaders/leaves.wgsl"), include_str!("../shaders/rays.wgsl"))
+}
+
+/// A corner of the rivers' pieces (`rivers::Corner`), as the shaders read it.
+pub const CORNER: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x3, 3 => Float32x3];
+
 impl Pipelines {
     /// `layout`: of what every pass that draws the world is given (`octrees`). `told`: `numbers`. `format`: the window's or the picture's.
     /// `cache`: the shaders compiled before (compiled.rs). `pulled`: the layout the trees are read by where the card lacks the first of an indirect draw's instances.
     pub fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>, layout: &BindGroupLayout, told: &str, format: TextureFormat, pulled: Option<&BindGroupLayout>) -> Pipelines {
-        let shared = told.to_string() + concat!(include_str!("../shaders/globals.wgsl"), include_str!("../shaders/seasons.wgsl"), include_str!("../shaders/air.wgsl"), include_str!("../shaders/leaves.wgsl"), include_str!("../shaders/rays.wgsl"));
+        let shared = shared(told);
         let shader = |label: &str, source: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl((shared.clone() + source).into()) });
         let group = |label, entries: &[wgpu::BindGroupLayoutEntry]| device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries });
         let given = |label, groups: &[Option<&BindGroupLayout>]| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: groups, immediate_size: 0 });
@@ -332,9 +344,9 @@ impl Pipelines {
             ], |(label, source, given, formats)| over(device, cache, label, &shader(label, source), ("vs", "fs"), given, &formats.iter().map(|&f| f.into()).collect::<Vec<_>>())));
             let first_rays = threads.spawn(|| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("first"), layout: Some(&first_given), module: &shader("first", include_str!("../shaders/first.wgsl")), entry_point: Some("rays"), compilation_options: Default::default(), cache }));
             const PIECE: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
-            const CORNER: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x3, 3 => Float32x3];
             const FALL: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
             let water = crate::world::atlas::there().map(|_| threads.spawn(|| {
+                let river_given = given("rivers", &[Some(layout), Some(&crate::gpu::torrent::layout(device))]);
                 let sea_given = given("sea", &[Some(layout), Some(&crate::gpu::ocean::layout(device))]);
                 let seen = |label, source, given: &PipelineLayout, (vs, fs), piece, topology| {
                     let (module, piece) = (shader(label, source), [piece]);
@@ -354,10 +366,10 @@ impl Pipelines {
                 const TILE: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x4];
                 let net = seen("sea seen", still, &sea_given, ("vs_net", "fs_sea"), each_of(16, wgpu::VertexStepMode::Instance, &TILE), wgpu::PrimitiveTopology::TriangleList);
                 let far = seen("water seen", still, &sea_given, ("vs_flat", "fs_sea"), each_of(20, wgpu::VertexStepMode::Instance, &PIECE), wgpu::PrimitiveTopology::TriangleStrip);
-                let river = seen("river seen", include_str!("../shaders/river_seen.wgsl"), &world, ("vs_river", "fs_river"), each_of(56, wgpu::VertexStepMode::Vertex, &CORNER), wgpu::PrimitiveTopology::TriangleList);
+                let river = seen("river seen", include_str!("../shaders/river_seen.wgsl"), &river_given, ("vs_river", "fs_river"), each_of(56, wgpu::VertexStepMode::Vertex, &CORNER), wgpu::PrimitiveTopology::TriangleList);
                 // (A piece of four corners at a time, that the shader lays a grid over.)
                 let four: [wgpu::VertexAttribute; 16] = std::array::from_fn(|k| wgpu::VertexAttribute { format: CORNER[k % 4].format, offset: CORNER[k % 4].offset + 56 * (k as u64 / 4), shader_location: k as u32 });
-                let uneven = seen("river seen near", include_str!("../shaders/river_seen.wgsl"), &world, ("vs_uneven", "fs_river"), each_of(224, wgpu::VertexStepMode::Instance, &four), wgpu::PrimitiveTopology::TriangleList);
+                let uneven = seen("river seen near", include_str!("../shaders/river_seen.wgsl"), &river_given, ("vs_uneven", "fs_river"), each_of(224, wgpu::VertexStepMode::Instance, &four), wgpu::PrimitiveTopology::TriangleList);
                 let module = shader("water", concat!(include_str!("../shaders/materials.wgsl"), include_str!("../shaders/grounds.wgsl"), include_str!("../shaders/sky.wgsl"), include_str!("../shaders/light.wgsl"), include_str!("../shaders/water.wgsl")));
                 let spray = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("spray"),

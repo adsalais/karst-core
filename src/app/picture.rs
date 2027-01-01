@@ -316,8 +316,8 @@ impl<'a> Shot<'a> {
             println!("the trees' buffers on the graphics card: {:.0} MB kept, {:.0} MB for a frame's", kept as f64 / 1e6, frame as f64 / 1e6);
             println!("by level, trees and thousands of triangles: {}", forest.by_level().iter().map(|(trees, triangles)| format!("{trees}/{}", triangles / 1000)).collect::<Vec<_>>().join(" "));
         }
-        if let Some([mesh, light, display, trees, water]) = self.r.pass_ms() {
-            println!("the graphics card's time: mesh pass {mesh:.2} ms, light pass {light:.2} ms, display pass {display:.2} ms, the trees chosen {trees:.2} ms, the water seen {water:.2} ms");
+        if let Some([mesh, light, display, trees, water, surface]) = self.r.pass_ms() {
+            println!("the graphics card's time: mesh pass {mesh:.2} ms, light pass {light:.2} ms, display pass {display:.2} ms, the trees chosen {trees:.2} ms, the water seen {water:.2} ms, its surface {surface:.2} ms");
         }
     }
 

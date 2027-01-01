@@ -281,6 +281,13 @@ pub(super) fn luck(seed: u64, i: i64, j: i64) -> [f32; 3] {
     [0, 21, 42].map(|by| ((v >> by) & 0x1F_FFFF) as f32 / 0x20_0000 as f32)
 }
 
+/// `v` rounded down. (For the processors that the game asks for, `floor` is a call, and it took 4% of the time to make the land.)
+#[inline(always)]
+pub(super) fn down(v: f64) -> f64 {
+    let whole = v as i64 as f64;
+    if whole > v { whole - 1.0 } else { whole }
+}
+
 fn length([a, b]: [f32; 2]) -> f32 {
     (a * a + b * b).sqrt()
 }
@@ -347,7 +354,7 @@ impl Near {
     fn blocks(&mut self, k: usize, [east, north]: [f64; 2], wide: f64, gap: f32) -> (f32, f32) {
         // (Longer one way than the other. No crack goes on for long: those of the Python prototype crossed the whole land, and drew a grid on it.)
         let (x, y) = ((0.8 * east + 0.6 * north) / (1.5 * wide), (0.8 * north - 0.6 * east) / wide);
-        let (i, j) = (x.floor(), y.floor());
+        let (i, j) = (down(x), down(y));
         let (x, y) = ((x - i) as f32, (y - j) as f32);
         let points = self.round(BANDS + k, [i as i64, j as i64]);
         // How far each block's middle is, and the two nearest.
@@ -379,7 +386,7 @@ impl Near {
                     let both = close[a] * close[b];
                     if both > open {
                         let lot = 7.31 * (points.high[a / 4][a % 4] + points.high[b / 4][b % 4]);
-                        open = open.max(both * ramp((lot - lot.floor() - 0.4) / 0.4));
+                        open = open.max(both * ramp((lot - down(lot as f64) as f32 - 0.4) / 0.4));
                     }
                 }
             }
@@ -432,7 +439,7 @@ impl Near {
                 break;
             }
             let (x, y) = (east / wide, north / wide);
-            let (i, j) = (x.floor(), y.floor());
+            let (i, j) = (down(x), down(y));
             let (x, y) = ((x - i) as f32, (y - j) as f32);
             let slope = length(rise);
             // (Across the slope, the unit of the waves.)
@@ -699,7 +706,7 @@ impl Near {
         }
         if way.termites > 0.0 && lies < 0.4 {
             let (x, y) = (place[0] / HILLS, place[1] / HILLS);
-            let (i, j) = (x.floor() as i64, y.floor() as i64);
+            let (i, j) = (down(x) as i64, down(y) as i64);
             for n in 0..9 {
                 let (i, j) = (i + n % 3 - 1, j + n / 3 - 1);
                 let [a, b, lot] = luck(seed ^ 0xE6, i, j);
@@ -745,11 +752,15 @@ impl Near {
             let much = way.heaps * (1.0 - wall) * (1.0 - 0.6 * ramp((lies - 0.35) / 0.4));
             if much > 0.0 {
                 // Ridges where the crust was pushed together, heaps where it rose, and rubble on all of it.
+                if shown(28.0) == 0.0 {
+                    return up;
+                }
                 let bent = [0, 1].map(|a| place[a] + 15.0 * smooth(seed ^ 0xEB ^ (a as u64) << 40, place, 31.0) as f64);
                 let ridge = 1.0 - ramp(smooth(seed ^ 0xEC, bent, 46.0).abs() / 0.13);
                 let heap = ramp((smooth(seed ^ 0xED, bent, 17.0) - 0.02) / 0.3);
-                let (coarse, fine) = (smooth(seed ^ 0xEE, place, 2.3).abs(), smooth(seed ^ 0xEF, place, 0.9).abs());
-                up += much * (shown(28.0) * (2.0 * ridge - 0.5) + shown(14.0) * (1.6 * heap - 0.4) - shown(3.0) * 1.0 * (coarse - 0.15) - shown(1.1) * 0.35 * (fine - 0.15));
+                // (Not worked out where a ring shows none of it.)
+                let rubble = |key: u64, much: f32, wide: f64| if much > 0.0 { much * (smooth(seed ^ key, place, wide).abs() - 0.15) } else { 0.0 };
+                up += much * (shown(28.0) * (2.0 * ridge - 0.5) + shown(14.0) * (1.6 * heap - 0.4) - rubble(0xEE, shown(3.0) * 1.0, 2.3) - rubble(0xEF, shown(1.1) * 0.35, 0.9));
             }
         }
         up
@@ -810,7 +821,7 @@ impl Near {
         for set in 0..4 {
             let own = key ^ 0xF21 ^ (set as u64) << 48;
             let (x, y) = (place[0] / spread, place[1] / spread);
-            let (i, j) = (x.floor() as i64, y.floor() as i64);
+            let (i, j) = (down(x) as i64, down(y) as i64);
             for n in 0..9 {
                 let (i, j) = (i + n % 3 - 1, j + n / 3 - 1);
                 let [a, b, lot] = luck(own, i, j);
@@ -841,7 +852,7 @@ impl Near {
     /// The prism a place is in, of those `wide` m wide that fill the land (all alike where `even` is 1, and of any shape where it is 0): how high it is (within 0.5 of 0), and how far its edge is (in widths).
     fn prism(&mut self, k: usize, [east, north]: [f64; 2], wide: f64, even: f32) -> (f32, f32) {
         let (x, y) = ((0.8 * east + 0.6 * north) / wide, (0.8 * north - 0.6 * east) / wide);
-        let (i, j) = (x.floor(), y.floor());
+        let (i, j) = (down(x), down(y));
         let (x, y) = ((x - i) as f32, (y - j) as f32);
         let points = self.round(BANDS + k, [i as i64, j as i64]);
         let mut nearest = [(f32::MAX, 0.0); 2];
@@ -862,7 +873,7 @@ impl Near {
     /// How deep the round hollows of limestone are at a place (m).
     fn hollow(&mut self, [east, north]: [f64; 2]) -> f32 {
         let (x, y) = (east / HOLLOWS, north / HOLLOWS);
-        let (i, j) = (x.floor(), y.floor());
+        let (i, j) = (down(x), down(y));
         let (x, y) = ((x - i) as f32, (y - j) as f32);
         let points = self.round(POINTS - 2, [i as i64, j as i64]);
         (0..9).map(|n| {
@@ -938,7 +949,7 @@ fn dune(seed: u64, at: [f64; 2], wide: f64, shown: f32) -> (f32, f32) {
     let e = 0.1 * wide;
     let (own, on, over) = (count(at), count([at[0] + e, at[1]]), count([at[0], at[1] + e]));
     let steep = (length([(on - own) as f32, (over - own) as f32]) / e as f32).max(0.3 / wide as f32);
-    let f = (own - own.floor()) as f32;
+    let f = (own - down(own)) as f32;
     // (No higher than its lee side has room for.)
     let high = wish.min(SLIDES * (1.0 - RISES) / (1.45 * steep));
     let (stands, slides) = if f < RISES {
@@ -979,7 +990,7 @@ pub fn blades(seed: u64, place: [f64; 2], wide: f64, step: f32, soft: f32) -> f3
     if shown > 0.0 {
         // (Bent, and twice as long as wide, one way here and another there.)
         let at = [0, 1].map(|a| place[a] / wide + 0.9 * smooth(seed ^ 0x41 ^ (a as u64) << 8, place, 2.3 * wide) as f64);
-        let (i, j) = (at[0].floor(), at[1].floor());
+        let (i, j) = (down(at[0]), down(at[1]));
         let turn = 1.6 * smooth(seed ^ 0x43, place, 9.0 * wide);
         low = f32::MAX;
         for n in 0..9 {
@@ -1006,7 +1017,7 @@ pub fn floats(seed: u64, place: [f64; 2], many: f32, step: f32) -> Option<f32> {
             break;
         }
         let own = seed ^ 0xBE26 ^ (k as u64) << 44;
-        let (i, j) = ((place[0] / wide).floor() as i64, (place[1] / wide).floor() as i64);
+        let (i, j) = (down(place[0] / wide) as i64, down(place[1] / wide) as i64);
         for n in 0..9 {
             let (a, b) = (i + n % 3 - 1, j + n / 3 - 1);
             let [e, m, lot] = luck(own, a, b);
@@ -1066,9 +1077,14 @@ pub fn outcrop(seed: u64, place: [f64; 2], slope: f32, high: f32, way: Way) -> f
     // A hard bed comes out all along a hill at about one height, here and there; what has no beds (granite) comes out in heaps.
     let beds = way.ledge.min(way.crack);
     let lie = high as f64 + 0.09 * place[0] + 0.05 * place[1];
+    // (Every place of the land comes here, and most have none. The first noise alone tells that of many: none goes past 0.5.)
+    let wide = 0.7 * smooth(seed ^ 0xBA3, place, 130.0);
+    if wide + 0.251 + 0.125 * beds.abs() - 0.34 + 0.2 * hard < 0.0 {
+        return 0.0;
+    }
     let bed = smooth(seed ^ 0xBA2, [lie, 0.0], 24.0);
     // (No narrower than some cells of the maps that colour it, of 20 m: narrower ones stood there green.)
-    let heap = 0.7 * smooth(seed ^ 0xBA3, place, 130.0) + 0.5 * smooth(seed ^ 0xBA4, place, 58.0);
+    let heap = wide + 0.5 * smooth(seed ^ 0xBA4, place, 58.0);
     ramp((heap + 0.25 * beds * bed - 0.34 + 0.2 * hard) / 0.13) * ramp(hard * 3.0)
 }
 
@@ -1089,7 +1105,7 @@ pub const ASTRAY: f64 = 260.0;
 /// A smooth noise with bumps `wide` m wide, mostly within 0.5 of 0.
 pub(super) fn smooth(seed: u64, [east, north]: [f64; 2], wide: f64) -> f32 {
     let (x, y) = (east / wide, north / wide);
-    let (i, j) = (x.floor(), y.floor());
+    let (i, j) = (down(x), down(y));
     let (u, v) = (ramp((x - i) as f32), ramp((y - j) as f32));
     let at = |a: i64, b: i64| luck(seed, i as i64 + a, j as i64 + b)[0] - 0.5;
     (1.0 - v) * ((1.0 - u) * at(0, 0) + u * at(1, 0)) + v * ((1.0 - u) * at(0, 1) + u * at(1, 1))
