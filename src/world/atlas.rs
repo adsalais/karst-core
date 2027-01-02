@@ -79,6 +79,8 @@ pub struct Surface {
     pub beds: Option<Beds>,
 }
 
+/// How far from its crater the rock of a young volcano may go (m).
+const YOUNG: f64 = 15_000.0;
 /// Beds that a wall shows, for the soft ones to be hollowed out (`strata::hollowed`).
 #[derive(Clone, Copy)]
 pub struct Beds {
@@ -1277,12 +1279,15 @@ impl Atlas {
             for (k, part_of) in looks.chunks_mut(part).enumerate() {
                 let rocks = &rocks;
                 scope.spawn(move || {
-                    for (m, look) in part_of.iter_mut().enumerate() {
+                    for (m, look_of) in part_of.iter_mut().enumerate() {
                         let n = rocks.len() - 1 - (k * part + m);
                         let (i, j) = (n % wide, n / wide);
                         let climate = self.climate([i as i64, j as i64]);
                         let place = [i, j].map(|k| (k as f64 + 0.5) * cell);
-                        *look = rocks::packed(rocks::look_at(seed, rocks[n], climate, place), climate);
+                        // (A young volcano is of one dark lava, whatever colour the old ones of its country have rusted to.)
+                        let lava = matches!(rocks[n], 1 | 2 | 24) && self.about.volcanoes.iter().any(|v| (v.at[0] - place[0]).hypot(v.at[1] - place[1]) < YOUNG);
+                        let look = if lava { rocks::FRESH } else { rocks::look_at(seed, rocks[n], climate, place) };
+                        *look_of = rocks::packed(look, climate);
                     }
                 });
             }

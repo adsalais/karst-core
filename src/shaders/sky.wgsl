@@ -861,8 +861,10 @@ fn through_banks(c: vec3<f32>, rd: vec3<f32>, dist: f32, jitter: f32) -> vec3<f3
         let there = smoothstep(0.64 - 0.34 * bank.x, 0.76 - 0.34 * bank.x, n);
         let under = 1.0 - smoothstep(0.35, 1.5, high + 1.6 * (0.5 - n));
         // (Thick fog is thinner than what lies low over a marsh, or nothing was left of a cloud forest.)
-        let d = bank.x * mix(0.22, 1.0, there) * under * dt * mix(2.0e-4, 9.0e-5, smoothstep(0.03, 0.12, bank.z));
-        at += d * t * exp(-od);
+        // (By the square: a little of it is a veil that one sees far through, and all of it hides what is a hundred metres off.)
+        let d = bank.x * bank.x * mix(0.35, 1.0, there) * under * dt * mix(2.0e-4, 1.7e-4, smoothstep(0.03, 0.12, bank.z));
+        // (By what this step hides, not by how much lies in it: from high above, all of a thick bank counted at every step, and it was drawn as if thousands of km away.)
+        at += (1.0 - exp(-d)) * t * exp(-od);
         od += d;
         if (od > 5.0) {
             break;
@@ -871,7 +873,7 @@ fn through_banks(c: vec3<f32>, rd: vec3<f32>, dist: f32, jitter: f32) -> vec3<f3
     if (od <= 0.002) {
         return c;
     }
-    return mix(fogged(mix(haze_light(rd), vec3<f32>(dot(haze_light(rd), vec3<f32>(0.3, 0.5, 0.2))), 0.45) * 1.55, rd, at / max(1.0 - exp(-od), 1e-3)), c, max(exp(-od), 0.02));
+    return mix(fogged(mix(haze_light(rd), vec3<f32>(dot(haze_light(rd), vec3<f32>(0.3, 0.5, 0.2))), 0.45) * 1.3, rd, at / max(1.0 - exp(-od), 1e-3)), c, max(exp(-od), 0.02));
 }
 
 // What rises from the volcanoes that are near: smoke from one that burns, steam from the others. `c` is seen `dist` cm away toward `rd`.

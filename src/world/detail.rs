@@ -111,10 +111,12 @@ way! {
     // What only the biome tells (`habit`):
     /// Pools of still water, in groups (pools.rs).
     ponds,
-    /// Winding water of wet land (pools.rs).
+    /// Land that is filled up level with peat and mud.
     creeks,
-    /// Old beds that a river left on its plain.
+    /// Old bends that a river left on its plain (pools.rs).
     scars,
+    /// Mounds that stand out of the water of a swamp.
+    isles,
     /// Tussocks, cushions of moss, and the pits and mounds of fallen trees.
     humps,
     /// The cells that wedges of ice part frozen ground into, a ditch along each edge.
@@ -127,7 +129,7 @@ way! {
     splits,
     /// Ridges of salt.
     crust,
-    /// Ridges and heaps of broken lava.
+    /// Flows of lava that lie one over the other, and their rubble.
     heaps,
     /// Dunes as high as houses and hills: 1 all over, less in fields here and there.
     dunes,
@@ -156,10 +158,10 @@ pub fn habit(biome: &str) -> Way {
         "alpine" => Way { humps: 0.6, ponds: 0.2, ..none },
         "moor and peat bog" => Way { ponds: 1.3, humps: 1.0, ..none },
         "tropical high moor" => Way { ponds: 0.4, humps: 1.0, ..none },
-        "swamp" => Way { ponds: 1.8, creeks: 1.0, humps: 0.9, ..none },
-        "wetland" => Way { ponds: 1.6, creeks: 1.0, humps: 0.5, ..none },
+        "swamp" => Way { ponds: 0.3, creeks: 1.0, humps: 0.5, isles: 1.0, ..none },
+        "wetland" => Way { ponds: 0.3, creeks: 1.0, humps: 0.4, isles: 0.7, ..none },
         "flooded grassland" => Way { ponds: 1.5, creeks: 1.0, humps: 0.3, termites: 0.6, ..none },
-        "mangrove" => Way { ponds: 1.1, creeks: 1.0, humps: 0.4, ..none },
+        "mangrove" => Way { ponds: 1.1, creeks: 1.0, humps: 0.3, isles: 0.5, ..none },
         "fertile valley" => Way { scars: 1.0, ..none },
         "taiga" => Way { ponds: 0.45, humps: 0.7, ..none },
         "temperate forest" | "giant tree forest" | "tropical dry forest" => Way { humps: 0.4, ..none },
@@ -183,18 +185,6 @@ pub fn duned(seed: u64, place: [f64; 2], lies: f32, way: Way) -> f32 {
         return 0.0;
     }
     ramp((1.5 * way.dunes - 0.88 + smooth(seed ^ 0xD50, place, 3_600.0)) / 0.4) * ramp(way.dunes * 4.0) * (1.0 - ramp((lies - 0.36) / 0.34)) * (1.0 - way.river)
-}
-
-/// How wide the noises are that old beds of rivers run along (m), and half as wide as the beds are.
-const BEDS: [(f64, f32); 2] = [(420.0, 11.0), (260.0, 6.0)];
-
-/// How far a place is from the nearest old bed of a kind (m).
-fn old_bed(seed: u64, place: [f64; 2], k: usize) -> f32 {
-    let bent = [0, 1].map(|a| place[a] + 60.0 * smooth(seed ^ 0xDA ^ (a as u64) << 40, place, 95.0) as f64);
-    // (Two noises whose cells lie aslant to each other: along those of one alone, a bed ran straight and turned square corners.)
-    let turned = |cos: f64, sin: f64| [cos * bent[0] - sin * bent[1], sin * bent[0] + cos * bent[1]];
-    let of = |key: u64, at| smooth(seed ^ [0xDB, 0xDC][k] ^ key << 32, at, BEDS[k].0);
-    (0.6 * of(0, turned(0.921, 0.390)) + 0.6 * of(1, turned(0.415, -0.910))).abs() * BEDS[k].0 as f32
 }
 
 /// Is land that rises by `lies` for each metre level enough for water to stand on it? 0 to 1.
@@ -696,14 +686,12 @@ impl Near {
         let mut up = 0.0;
         let soil = 1.0 - bare;
         let level = 1.0 - ramp((lies - 0.05) / 0.1);
-        if way.scars > 0.0 && level > 0.0 {
-            // A river that moved over its plain left its old beds, half filled, a low bank along each.
-            for (k, (wide, half)) in BEDS.into_iter().enumerate() {
-                let (key, off) = ([0xDB, 0xDC][k], old_bed(seed, place, k));
-                let there = way.scars * level * ramp(0.15 + 2.6 * smooth(seed ^ key ^ 0x100, place, 1.7 * wide)) * shown(half as f64);
-                if there > 0.0 && off < 5.0 * half {
-                    up += there * (0.35 * ramp(1.0 - (off - 1.6 * half).abs() / (1.4 * half)) - 0.85 * ramp((1.35 * half - off) / (0.7 * half)));
-                }
+        if way.isles > 0.0 && level > 0.0 {
+            // What stands out of a swamp: low mounds of roots and peat of any shape, some joined, with the water round them.
+            let much = way.isles * soil * level * shown(7.0);
+            if much > 0.0 {
+                let high = smooth(seed ^ 0xDB, place, 17.0) + 0.55 * smooth(seed ^ 0xDC, place, 7.0) + 0.22 * smooth(seed ^ 0xDD, place, 2.8);
+                up += much * (0.62 * ramp((high - 0.10) / 0.34) - 0.16);
             }
         }
         if way.humps > 0.0 {
@@ -769,16 +757,23 @@ impl Near {
         if way.heaps > 0.0 {
             let much = way.heaps * (1.0 - wall) * (1.0 - 0.6 * ramp((lies - 0.35) / 0.4));
             if much > 0.0 {
-                // Ridges where the crust was pushed together, heaps where it rose, and rubble on all of it.
+                // Flows that came to rest one over the other, each ending in a low front of any outline, over broad swells. On some of it the crust broke
+                // into rubble, elsewhere it is nearly smooth. (Ridges along the zero of a noise lay on all of it like worms.)
                 if shown(28.0) == 0.0 {
                     return up;
                 }
-                let bent = [0, 1].map(|a| place[a] + 15.0 * smooth(seed ^ 0xEB ^ (a as u64) << 40, place, 31.0) as f64);
-                let ridge = 1.0 - ramp(smooth(seed ^ 0xEC, bent, 46.0).abs() / 0.13);
-                let heap = ramp((smooth(seed ^ 0xED, bent, 17.0) - 0.02) / 0.3);
+                let bent = [0, 1].map(|a| place[a] + 9.0 * smooth(seed ^ 0xEB ^ (a as u64) << 40, place, 21.0) as f64 + 2.5 * smooth(seed ^ 0x1EB ^ (a as u64) << 40, place, 6.0) as f64);
+                let swell = 1.5 * smooth(seed ^ 0xEC, place, 73.0) + 0.9 * smooth(seed ^ 0xED, place, 29.0);
+                let front = |key: u64, wide: f64, high: f32| {
+                    let t = smooth(seed ^ key, bent, wide) + 0.30 * smooth(seed ^ key ^ 0x200, bent, 0.31 * wide);
+                    high * (ramp(t * wide as f32 / (1.6 * high) + 0.5) - 0.5)
+                };
+                let broken = ramp(0.45 + 2.6 * smooth(seed ^ 0xF1, place, 115.0) + 0.8 * smooth(seed ^ 0xF2, place, 31.0));
                 // (Not worked out where a ring shows none of it.)
-                let rubble = |key: u64, much: f32, wide: f64| if much > 0.0 { much * (smooth(seed ^ key, place, wide).abs() - 0.15) } else { 0.0 };
-                up += much * (shown(28.0) * (2.0 * ridge - 0.5) + shown(14.0) * (1.6 * heap - 0.4) - rubble(0xEE, shown(3.0) * 1.0, 2.3) - rubble(0xEF, shown(1.1) * 0.35, 0.9));
+                let rubble = |key: u64, much: f32, wide: f64| if much > 0.0 { much * smooth(seed ^ key, place, wide) } else { 0.0 };
+                let rough = 0.25 + 0.75 * broken;
+                up += much * (shown(28.0) * (swell + front(0xEE, 88.0, 1.7)) + shown(14.0) * front(0xEF, 37.0, 0.9)
+                    + rubble(0x2EE, shown(6.5) * rough * 1.25, 5.3) + rubble(0x2EF, shown(2.7) * rough * 0.72, 2.1) + rubble(0x2F0, shown(1.1) * rough * 0.38, 0.85));
             }
         }
         up

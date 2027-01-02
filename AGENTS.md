@@ -75,6 +75,8 @@ measured, is in the commit messages. Keep it short.
 - `src/world/pools.rs`: the small still waters, pools and old bends of rivers. Each is a thing of its own with a fixed outline and a level
   surface under the lowest place of its rim. As a noise in the ground, they grew and shrank as one came nearer.
   Marshes also stand under a film of water between their tufts (`film` in `grounds.wgsl`): only a look, without depth, where the cover has mud and dark earth. Pools alone left them lawns.
+  In a swamp (`drowned`) the film joins into open water with rafts of green on it, round mounds that `isles` in `detail.rs` raises: no large pools there, as their rims showed in it.
+  Old bends of rivers (`BENDS` in `pools.rs`) lie only beside a river that runs, and few: all over a plain they looked stamped, and so did the strips of old beds, which are gone.
 - Making land stays on the processor. A second graphics card did it faster, but players may have none, and on the card that draws it took a fifth of the frames.
   `LAND=folder/tiles cargo test --release land_speed -- --ignored --nocapture` measures it on one thread and prints a fingerprint of the land: it must not change.
   `cargo build --profile player` gives the fastest game (6% less time to make land, over 2 minutes to build). `.cargo/config.toml` sets the oldest processor that will do.
@@ -174,6 +176,10 @@ measured, is in the commit messages. Keep it short.
   round the camera, that the shaders read (`sky_at`). So a storm stands where it is, seen from afar too. Tests hold how often it rains in each climate, and that nothing changes at a line.
   A fourth layer of that map holds fog in banks (`bank_at`; how much of it each biome has by day and by night is `banks` in `climate.rs`). `through_banks` in `sky.wgsl` walks
   through it: thin over marshes, thick along the slopes of cloud forests and on the coast of a fog desert. It gathers at dusk and goes in the morning. `--mist 0` takes it away.
+  Most land has a veil at the most, gone soon after sunrise; true fog is the habit of a few biomes, and comes elsewhere on about one day in twenty or less (`rare`). It hides by the square of
+  how much there is. The user found it everywhere before: look at ordinary land at 6:30 and 9:30 after any change.
+- Fresh lava is dark whatever rock lies under it (`fresh` in `grounds.wgsl`), and young volcanoes have one look (`rocks::FRESH`). Its flows end in low fronts with rubble on them (`heaps`):
+  ridges along the zero of a noise were worms.
   The air itself goes by the climate (`milky`): pale over warm wet land, deep blue and sandy low down in deserts, clear in hard frost.
   Also there: northern lights north of about 55 degrees, rainbows where rain is seen opposite the sun, rings round the sun in ice cloud and frost, fireflies on warm evenings (in `fall.wgsl`).
   Volcanoes that the world's sheet tells of smoke (`through_smoke`), and the one with `fire` 1 has lava in its crater (`lava_light` in `light.wgsl`). Only the three nearest are told.

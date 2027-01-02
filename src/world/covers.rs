@@ -103,7 +103,7 @@ pub fn of(biome: &str) -> Cover {
         "sand beach" => cover(              [0.0,  0.02, 0.0,  0.0,  0.0,  0.04, 1.0,  0.0,  0.0], LUSH, STRAW, LEAF, PALE, 0.35),
         "salt flat" => cover(               [0.0,  0.0,  0.0,  0.0,  0.05, 0.02, 0.0,  0.0,  1.0], OLIVE, STRAW, FADED, [0.740, 0.715, 0.670], 0.0),
         "badlands" => cover(                [0.0,  0.10, 0.03, 0.0,  0.55, 0.22, 0.0,  0.0,  0.45], OLIVE, STRAW, FADED, [0.330, 0.200, 0.130], 0.8),
-        "lava field" => cover(              [0.0,  0.0,  0.07, 0.0,  1.00, 0.35, 0.0,  0.0,  0.0], OLIVE, FADED, [0.170, 0.180, 0.085], [0.034, 0.030, 0.030], 0.0),
+        "lava field" => cover(              [0.0,  0.0,  0.02, 0.0,  0.80, 0.75, 0.0,  0.0,  0.0], OLIVE, FADED, [0.105, 0.108, 0.080], [0.034, 0.031, 0.031], 0.0),
         // (The shores of open water have the look of the land beside: these are for its bed.)
         _ => cover(                         [0.4,  0.1,  0.1,  0.0,  0.25, 0.15, 0.2,  0.0,  0.0], LUSH, STRAW, MOSS, DUST, 0.4),
     }

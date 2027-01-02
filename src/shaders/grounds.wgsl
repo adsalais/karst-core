@@ -462,6 +462,9 @@ fn cover_mean(place: BiomePlace) -> vec3<f32> {
 
 // How much of the ground last looked at stands under a film of water, in the land of marshes.
 var<private> film: f32;
+// And how much of that green lies on.
+var<private> rafts: f32;
+var<private> small_rafts: f32;
 
 struct GroundLook {
     colour: vec3<f32>,
@@ -508,6 +511,8 @@ fn spread_noise(base: vec3<i32>, local: vec3<f32>, period: i32, seed: u32, pixel
 // `under`: 0 dry land, 1 the bed of a lake or the sea, 2 of a river, 3 a bar that a river left, 4 the bed of a pool. `whole`: it is rock and nothing else (a stone, or what a hole laid bare).
 fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far: f32, told: vec4<f32>, rock_in: f32, under: i32, whole: bool, lies: f32) -> GroundLook {
     film = 0.0;
+    rafts = 0.0;
+    small_rafts = 0.0;
     // (A pool in wet land has the soil of the land for its bed, black and soaked.)
     let pool = under == 4;
     let icy = smoothstep(0.35, 0.75, 2.0 * told.w - 1.0) * f32(!whole && under == 0);
@@ -606,6 +611,12 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
         } else {
             colour *= 0.7;
         }
+        if (bed == 0) {
+            // (On fresh lava its blocks and walls are as dark as the ground that they came from: red ones had nothing to do with it.)
+            // (Whatever lies under it: what comes out of the flows is theirs.)
+            let fresh = smoothstep(0.050, 0.038, covers_at(place).earth.x);
+            colour = mix(colour, vec3<f32>(0.050, 0.047, 0.047) * (0.55 + min(3.0 * dot(made.colour, vec3<f32>(0.333)), 0.75)) * (1.0 + 0.3 * blot + 0.2 * spot), 0.96 * fresh);
+        }
         colour *= hollows(made.shown.high, 0.6);
         lay(&pile, rock, Shown(made.shown.lean, made.shown.high + 0.03, 0.0), colour);
         // Moss on what is level, in the wet.
@@ -646,7 +657,14 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
                 let high = read_ground(G_TUSSOCK, base.xz, local.xz, foot.x.xz, foot.y.xz, 330, false).z;
                 // (From afar as much of it as there is on the whole.)
                 let sharp = mix(0.30, 0.035, 1.0 - smoothstep(40.0, 900.0, pixel));
-                film = left * soaked * smoothstep(-sharp, sharp, 0.50 * spot + 0.45 * blot + 0.55 * small + 0.35 * hollow - 0.30 * high - 0.055);
+                // In a swamp it joins into open water, as broad as a room or a field, round the mounds that stand out of it (`isles` in detail.rs).
+                let drowned = smoothstep(0.155, 0.225, c.mud);
+                let open = select(0.0, spread_noise(base, local, 11300, 88u, pixel) + 0.5 * spread_noise(base, local, 4300, 89u, pixel), drowned > 0.0);
+                let stands = 0.50 * spot + 0.45 * blot + 0.55 * small + (0.35 + 0.35 * drowned) * hollow - 0.30 * high - 0.055 + drowned * (0.13 + 0.95 * open);
+                film = left * soaked * smoothstep(-sharp, sharp, stands);
+                // Duckweed and moss float where it is still, in rafts.
+                rafts = film * drowned * smoothstep(0.02, 0.10, 0.6 * blot + 0.5 * spot + 0.5 * small - 0.5 * open - 0.13);
+                small_rafts = small;
             }
         }
         var a = c.a;
@@ -804,7 +822,9 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
     var lean = pile.lean / pile.all * (1.0 - 0.95 * film);
     var colour = max(pile.colour / pile.all, vec3<f32>(0.004));
     // (Its bed is black and shows little.)
-    colour = mix(colour, colour * vec3<f32>(0.20, 0.18, 0.15), film);
+    colour = mix(colour, mix(colour * vec3<f32>(0.20, 0.18, 0.15), vec3<f32>(0.012, 0.011, 0.007), 0.6), film);
+    colour = mix(colour, vec3<f32>(0.062, 0.078, 0.022) * (1.0 + 0.9 * mottle + 0.5 * spot + 0.4 * small_rafts), 0.85 * rafts);
+    film *= 1.0 - 0.92 * rafts;
     // The winter's snow: first a dusting in hollows and drifts, then all of
     // it, and last what is steep. None where waves and rivers reach.
     if (lies > 0.3 && under == 0) {

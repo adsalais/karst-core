@@ -122,7 +122,7 @@ fn hazed(L: vec3<f32>, rd: vec3<f32>, dist_cm: f32) -> vec3<f32> {
     let dist = min(dist_cm, 6.0e6);
     // The dust that the wind lifts from a desert stands higher than fog.
     let dusty = globals.wx[10].y * globals.wx[10].y * 5.0e-6 * through_layer(a0, rd.y, dist, DUST_TOP);
-    let od = dusty + fog * fog * 5.0e-4 * through_layer(a0, rd.y, dist, FOG_TOP) + mist * 2.2e-4 * through_layer(a0, rd.y, dist, MIST_TOP);
+    let od = dusty + fog * fog * 5.0e-4 * through_layer(a0, rd.y, dist, FOG_TOP) + mist * select(1.0, mist, GENERATED) * 2.2e-4 * through_layer(a0, rd.y, dist, MIST_TOP);
     let c = haze_light(rd);
     return mix(c * mix(vec3<f32>(1.0), vec3<f32>(1.02, 0.74, 0.46), dusty / max(od, 1e-6)), L, exp(-od));
 }
