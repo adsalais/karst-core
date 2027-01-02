@@ -295,6 +295,99 @@ pub fn ramp(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// How high tongues of lava stand at a place (m), that came to rest one over the other: each `wide` m at the most, with a round and steep edge, and about `high` m thick.
+/// The longer ones have a channel down their middle, between the banks that the flow built itself.
+fn tongues(seed: u64, place: [f64; 2], wide: f64, high: f32) -> f32 {
+    // (Out of their round shape, or all of them were eggs.)
+    let bent = [0, 1].map(|a| place[a] + 0.16 * wide * smooth(seed ^ 0x51 ^ (a as u64) << 40, place, 0.37 * wide) as f64 + 0.05 * wide * smooth(seed ^ 0x53 ^ (a as u64) << 40, place, 0.13 * wide) as f64);
+    let (x, y) = (bent[0] / wide, bent[1] / wide);
+    let (i, j) = (down(x) as i64, down(y) as i64);
+    // (Those of a country went about the same way.)
+    let way = 0.9 * smooth(seed ^ 0x55, place, 9.0 * wide);
+    let mut most = 0.0f32;
+    for n in 0..9 {
+        let (i, j) = (i + n % 3 - 1, j + n / 3 - 1);
+        let [a, b, lot] = luck(seed ^ 0x57, i, j);
+        let (dx, dy) = ((x - i as f64) as f32 - a, (y - j as f64) as f32 - b);
+        if dx * dx + dy * dy >= 1.0 {
+            continue;
+        }
+        let [turn, slim, thick] = luck(seed ^ 0x59, i, j);
+        let turn = way + 0.22 * (turn - 0.5);
+        let (sin, cos) = turns(turn - (turn + 0.5).floor());
+        let (long, over) = (0.98, 0.34 + 0.34 * slim);
+        let (u, v) = ((dx * cos + dy * sin) / long, (dy * cos - dx * sin) / over);
+        let out = u * u + v * v;
+        if out >= 1.0 {
+            continue;
+        }
+        let edge = ramp((1.0 - out) / 0.36);
+        let mut top = (0.45 + 0.75 * thick) * edge * (0.82 + 0.18 * (1.0 - out));
+        if lot > 0.55 {
+            // (It ran empty toward its end.)
+            top *= 1.0 - 0.55 * ramp(1.0 - v.abs() / 0.34) * ramp((0.75 - u.abs()) / 0.3) + 0.16 * ramp(1.0 - (v.abs() - 0.46).abs() / 0.20) * ramp((0.85 - u.abs()) / 0.3);
+        }
+        most = most.max(top);
+    }
+    high * (most - 0.45)
+}
+
+/// Where lava that still ran pushed up its crust: blisters and ridges some metres high, split along their tops, and here and there a hole where a tunnel fell in.
+fn swollen(seed: u64, place: [f64; 2], shown: &impl Fn(f64) -> f32) -> f32 {
+    /// How far apart they may be (m).
+    const APART: f64 = 52.0;
+    // (As far as the widest are shown: cut off sooner, they were gone all at once.)
+    if shown(1.25 * 13.0) == 0.0 {
+        return 0.0;
+    }
+    let (x, y) = (place[0] / APART, place[1] / APART);
+    let (i, j) = (down(x) as i64, down(y) as i64);
+    let mut up = 0.0f32;
+    for n in 0..9 {
+        let (i, j) = (i + n % 3 - 1, j + n / 3 - 1);
+        let [a, b, lot] = luck(seed ^ 0x61, i, j);
+        // (In fields, and few elsewhere.)
+        if lot < 0.52 - 0.5 * smooth(seed ^ 0x63, [i as f64, j as f64], 6.3) {
+            continue;
+        }
+        let [turn, size, long] = luck(seed ^ 0x65, i, j);
+        let wide = 4.5 + 8.5 * size * size;
+        let long = wide * (1.0 + 1.9 * long * long);
+        let (dx, dy) = (((x - i as f64) as f32 - a) * APART as f32, ((y - j as f64) as f32 - b) * APART as f32);
+        if dx * dx + dy * dy > long * long {
+            continue;
+        }
+        let (sin, cos) = turns(0.5 * turn);
+        let (u, v) = (dx * cos + dy * sin, dy * cos - dx * sin);
+        let out = ((u / long).powi(2) + (v / wide).powi(2)).sqrt() + 0.10 * smooth(seed ^ 0x67, place, 0.5 * wide as f64);
+        if out >= 1.0 {
+            continue;
+        }
+        let much = shown(1.25 * wide as f64);
+        if lot > 0.965 {
+            up -= much * 0.34 * wide * ramp((1.0 - out) / 0.42);
+            continue;
+        }
+        let high = 0.26 * wide * (0.75 + 0.5 * size);
+        // (The split wanders, and closes toward its ends.)
+        let split = shown(0.45 * wide as f64) * ramp(1.0 - (v + 0.16 * wide * smooth(seed ^ 0x69, place, 0.45 * wide as f64)).abs() / (0.13 * wide)) * ramp((0.72 - out) / 0.4);
+        up += much * high * (1.0 - out * out).powi(2) - split * 0.22 * high;
+    }
+    up
+}
+
+/// What the ground of a marsh becomes near a lake, where it lies `over` m over its water: lower, so that the water stands between its mounds, which go on as islets before
+/// the shore. `isles`: how much of a swamp it is.
+pub fn drowned(seed: u64, place: [f64; 2], over: f32, lies: f32, isles: f32, step: f64) -> f32 {
+    let much = isles.min(1.0) * ramp((3.4 - over) / 2.4) * ramp((over + 1.5) / 1.1) * (1.0 - ramp((lies - 0.03) / 0.07));
+    if much <= 0.0 {
+        return over;
+    }
+    let shown = |wide: f64| (1.0 - (4.0 * step / wide).powi(2)).max(0.0) as f32;
+    let high = shown(61.0) * smooth(seed ^ 0xDE, place, 61.0) + shown(23.0) * 0.6 * smooth(seed ^ 0xDF, place, 23.0) + shown(8.0) * 0.28 * smooth(seed ^ 0x1DE, place, 8.0);
+    over + much * (1.25 * high + 0.06 - 0.78 * over.max(0.0))
+}
+
 /// The nine points round a place in each band, kept from one place to the next: those
 /// beside each other mostly have the same, and finding them took longer than all the rest.
 pub struct Near {
@@ -757,23 +850,19 @@ impl Near {
         if way.heaps > 0.0 {
             let much = way.heaps * (1.0 - wall) * (1.0 - 0.6 * ramp((lies - 0.35) / 0.4));
             if much > 0.0 {
-                // Flows that came to rest one over the other, each ending in a low front of any outline, over broad swells. On some of it the crust broke
-                // into rubble, elsewhere it is nearly smooth. (Ridges along the zero of a noise lay on all of it like worms.)
                 if shown(28.0) == 0.0 {
                     return up;
                 }
-                let bent = [0, 1].map(|a| place[a] + 9.0 * smooth(seed ^ 0xEB ^ (a as u64) << 40, place, 21.0) as f64 + 2.5 * smooth(seed ^ 0x1EB ^ (a as u64) << 40, place, 6.0) as f64);
                 let swell = 1.5 * smooth(seed ^ 0xEC, place, 73.0) + 0.9 * smooth(seed ^ 0xED, place, 29.0);
-                let front = |key: u64, wide: f64, high: f32| {
-                    let t = smooth(seed ^ key, bent, wide) + 0.30 * smooth(seed ^ key ^ 0x200, bent, 0.31 * wide);
-                    high * (ramp(t * wide as f32 / (1.6 * high) + 0.5) - 0.5)
-                };
+                // On some of it the crust broke into clinker, elsewhere it is smooth and ropy.
                 let broken = ramp(0.45 + 2.6 * smooth(seed ^ 0xF1, place, 115.0) + 0.8 * smooth(seed ^ 0xF2, place, 31.0));
                 // (Not worked out where a ring shows none of it.)
                 let rubble = |key: u64, much: f32, wide: f64| if much > 0.0 { much * smooth(seed ^ key, place, wide) } else { 0.0 };
-                let rough = 0.25 + 0.75 * broken;
-                up += much * (shown(28.0) * (swell + front(0xEE, 88.0, 1.7)) + shown(14.0) * front(0xEF, 37.0, 0.9)
-                    + rubble(0x2EE, shown(6.5) * rough * 1.25, 5.3) + rubble(0x2EF, shown(2.7) * rough * 0.72, 2.1) + rubble(0x2F0, shown(1.1) * rough * 0.38, 0.85));
+                let rough = 0.12 + 0.88 * broken;
+                let tongue = |key: u64, wide: f64, high: f32, there: f32| if there > 0.0 { there * tongues(seed ^ key, place, wide, high) } else { 0.0 };
+                up += much * (shown(28.0) * swell + tongue(0xEE, 130.0, 3.4, shown(30.0)) + tongue(0x1EE, 43.0, 1.7, shown(13.0)) + tongue(0xEF, 13.0, 0.75, shown(4.6))
+                    + tongue(0x1EF, 3.6, 0.26, shown(1.4) * (1.0 - broken)) + swollen(seed, place, &shown)
+                    + rubble(0x2EE, shown(6.5) * rough * 1.15, 5.3) + rubble(0x2EF, shown(2.7) * rough * 0.62, 2.1) + rubble(0x2F0, shown(1.1) * rough * 0.32, 0.85));
             }
         }
         up

@@ -594,6 +594,15 @@ impl Atlas {
                 } else {
                     ground
                 };
+                // (A marsh comes down to its lake by mounds and pools.)
+                let ground = if small && water != DRY && ways[m * wide + k].isles > 0.0 {
+                    let per = STEP / (cell as f32 * 0.01);
+                    let rise = [(0..3).map(|n| down[n] * leans[three[n]][k]).sum::<f32>() * per, (0..3).map(|n| lean(g)[n] * across[three[n]][k]).sum::<f32>() * per];
+                    let place = [(self.half[0] - x as i64 - k as i64 * step as i64) as f64 * 0.01, (self.half[1] - z as i64 - m as i64 * step as i64) as f64 * 0.01];
+                    water as f32 + detail::drowned(self.about.seed as u64, place, (ground - water as f32) * STEP, (rise[0] * rise[0] + rise[1] * rise[1]).sqrt(), ways[m * wide + k].isles, step as f64 * 0.01) / STEP
+                } else {
+                    ground
+                };
                 let (mut ground, mut river, mut of) = (ground, None, 0);
                 if let Some(frozen) = frozen.as_ref().filter(|_| water != DRY && ground < water as f32) {
                     let place = [(self.half[0] - x as i64 - k as i64 * step as i64) as f64 * 0.01, (self.half[1] - z as i64 - m as i64 * step as i64) as f64 * 0.01];

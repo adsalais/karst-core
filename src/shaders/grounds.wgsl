@@ -36,6 +36,7 @@ const G_RIPPLES: i32 = 15;
 const G_SNOW: i32 = 16;
 const G_ICE: i32 = 17;
 const G_FLUTES: i32 = 18;
+const G_ROPES: i32 = 19;
 
 // How far a place goes on the ground from one pixel to the next, across the picture and up it (cm).
 struct Foot {
@@ -119,7 +120,7 @@ struct Relief {
 }
 
 // How deep each picture is for its width: `deep` in grounds.rs.
-const DEEP: array<f32, 19> = array<f32, 19>(0.035, 0.095, 0.09, 0.05, 0.045, 0.07, 0.11, 0.075, 0.028, 0.03, 0.022, 0.055, 0.075, 0.07, 0.03, 0.012, 0.018, 0.012, 0.075);
+const DEEP: array<f32, 20> = array<f32, 20>(0.035, 0.095, 0.09, 0.05, 0.045, 0.07, 0.11, 0.075, 0.028, 0.03, 0.022, 0.055, 0.075, 0.07, 0.03, 0.012, 0.018, 0.012, 0.075, 0.055);
 const TO_SUN: i32 = 10;
 
 // How far under its highest the relief is (cm), `by` cm from a place. `lod`: how coarse the picture is read.
@@ -465,6 +466,8 @@ var<private> film: f32;
 // And how much of that green lies on.
 var<private> rafts: f32;
 var<private> small_rafts: f32;
+// How much of it is the skin of fresh lava, which is half glass.
+var<private> glassy: f32;
 
 struct GroundLook {
     colour: vec3<f32>,
@@ -505,12 +508,18 @@ fn spread_noise(base: vec3<i32>, local: vec3<f32>, period: i32, seed: u32, pixel
     return seen * land_noise(base.xz, local.xz, period, seed);
 }
 
+// How much the crust of a place on fresh lava broke into clinker; elsewhere it is smooth or ropy.
+fn clinker(field: f32, blot: f32, spot: f32) -> f32 {
+    return smoothstep(-0.10, 0.10, 0.9 * field + 0.7 * blot + 0.35 * spot - 0.02);
+}
+
 // `there`: what the maps tell (`ground_told`): bare rock, fallen stones (0.5: none, and below that a sandy coast: 0 its beach, from 0.25 on its dunes), how hollow (0.5: neither), and the shore up to a half, ice from there on.
 // (On ice: rubble for stones, and for hollows how much of a glacier's tongue it is, without its snow.)
 // `lies`: how much snow lies there (cm).
 // `under`: 0 dry land, 1 the bed of a lake or the sea, 2 of a river, 3 a bar that a river left, 4 the bed of a pool. `whole`: it is rock and nothing else (a stone, or what a hole laid bare).
 fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far: f32, told: vec4<f32>, rock_in: f32, under: i32, whole: bool, lies: f32) -> GroundLook {
     film = 0.0;
+    glassy = 0.0;
     rafts = 0.0;
     small_rafts = 0.0;
     // (A pool in wet land has the soil of the land for its bed, black and soaked.)
@@ -580,7 +589,11 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
                 let c = covers_at(place);
                 // (Grass bends out of the way of no line of sight: what grows has less of it.)
                 let grown = max(max(c.a.x, c.a.y), max(c.a.z, c.a.w));
-                if (c.b.y > max(grown, max(c.b.x, c.b.z))) {
+                if (c.earth.x < 0.042 && c.b.x > 0.5 * c.b.y && grown < 0.3) {
+                    r.layer = select(G_ROPES, G_LAVA, clinker(field, blot, spot) > 0.5);
+                    r.tile = 310;
+                    r.deep *= abs(2.0 * clinker(field, blot, spot) - 1.0);
+                } else if (c.b.y > max(grown, max(c.b.x, c.b.z))) {
                     r.layer = G_GRAVEL;
                     r.tile = 210;
                 } else if (c.b.x + c.mud > max(grown, c.b.z)) {
@@ -632,9 +645,11 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
     }
     let left = (1.0 - rock) * (1.0 - icy);
     var stone = mix(rock_tone, rock_other, 0.25) * stain;
+    var reeds = 0.0;
+    var mosses = 0.0;
     var material = select(select(GRASS, ROCK, rock > 0.5), SNOW, icy > 0.5);
     if (left > 0.004) {
-        let c = in_season(covers_at(place), f32(base.z) + local.z, f32(base.y - i32(WATER)) + local.y);
+        var c = in_season(covers_at(place), f32(base.z) + local.z, f32(base.y - i32(WATER)) + local.y);
         // (On fresh lava all that lies loose is lava, whatever the rock under it is: there were pale stones on it.)
         stone = mix(stone, vec3<f32>(0.050, 0.045, 0.044) * stain, smoothstep(0.050, 0.038, c.earth.x) * f32(bed == 0));
         var earth = mix(c.earth, c.earth * rock_tone / max(dot(rock_tone, vec3<f32>(0.3333)), 0.02), c.of_rock) * stain;
@@ -651,7 +666,7 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
         }
         // Marshes are soaked: water stands between their tufts, in sheets and puddles of any shape. (Salt and the clay of deserts are pale.)
         if (bed == 0 && !pool && c.mud > 0.04) {
-            let soaked = smoothstep(0.05, 0.20, c.mud) * smoothstep(0.19, 0.15, c.earth.x) * smoothstep(0.970, 0.994, n.y) * (1.0 - smoothstep(0.1, 0.5, there.x));
+            let soaked = smoothstep(0.05, 0.20, c.mud) * smoothstep(0.19, 0.15, c.earth.x) * smoothstep(0.982, 0.997, n.y) * (1.0 - smoothstep(0.1, 0.5, there.x));
             if (soaked > 0.0) {
                 let small = spread_noise(base, local, 410, 87u, pixel);
                 let high = read_ground(G_TUSSOCK, base.xz, local.xz, foot.x.xz, foot.y.xz, 330, false).z;
@@ -659,14 +674,33 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
                 let sharp = mix(0.30, 0.035, 1.0 - smoothstep(40.0, 900.0, pixel));
                 // In a swamp it joins into open water, as broad as a room or a field, round the mounds that stand out of it (`isles` in detail.rs).
                 let drowned = smoothstep(0.155, 0.225, c.mud);
+                // (In some parts, a few hundred metres wide, and hardly any between them: evenly over all of it, from above a marsh was a leopard's skin.)
                 let open = select(0.0, spread_noise(base, local, 11300, 88u, pixel) + 0.5 * spread_noise(base, local, 4300, 89u, pixel), drowned > 0.0);
-                let stands = 0.50 * spot + 0.45 * blot + 0.55 * small + (0.35 + 0.35 * drowned) * hollow - 0.30 * high - 0.055 + drowned * (0.13 + 0.95 * open);
-                film = left * soaked * smoothstep(-sharp, sharp, stands);
+                let parts = 0.9 * field + 0.35 * broad;
+                let stands = 0.40 * spot + 0.40 * blot + 0.45 * small + (0.35 + 0.35 * drowned) * hollow - 0.30 * high - 0.135 + 0.55 * parts + drowned * 0.75 * open;
+                film = left * soaked * smoothstep(-sharp, sharp, stands) * mix(1.0, 0.6, smoothstep(250.0, 1500.0, pixel));
+                // What grows there goes by how wet it is: reeds round the water, then sedge, and on the driest moss and low bushes.
+                // (Reeds in beds here and there: all round each patch of water they were its outline.)
+                reeds = soaked * smoothstep(-0.34, -0.06, stands) * (1.0 - smoothstep(0.02, 0.16, stands)) * smoothstep(-0.10, 0.22, 0.8 * field - 0.5 * blot + 0.35 * small);
+                mosses = soaked * smoothstep(-0.16, -0.42, stands + 0.25 * mottle);
                 // Duckweed and moss float where it is still, in rafts.
                 rafts = film * drowned * smoothstep(0.02, 0.10, 0.6 * blot + 0.5 * spot + 0.5 * small - 0.5 * open - 0.13);
                 small_rafts = small;
             }
         }
+        if (reeds + mosses > 0.0) {
+            // (Of reeds the dead stems of last year stand among the green ones. Peat moss is green, gold and wine-red.)
+            let red = clamp(0.5 + 1.6 * blot + 0.9 * field, 0.0, 1.0);
+            c.a = mix(c.a, vec4<f32>(0.10, 1.9, 0.10, 0.05), 0.85 * reeds);
+            c.green = mix(c.green, vec3<f32>(0.120, 0.165, 0.045), 0.8 * reeds);
+            c.dry = mix(c.dry, vec3<f32>(0.330, 0.265, 0.125), 0.8 * reeds);
+            c.a = mix(c.a, c.a * vec4<f32>(0.7, 0.55, 1.0, 1.0) + vec4<f32>(0.0, 0.0, 0.75, 0.0), mosses);
+            c.low = mix(c.low, mix(vec3<f32>(0.115, 0.135, 0.035), vec3<f32>(0.160, 0.080, 0.042), 0.7 * red), 0.7 * mosses);
+            c.b *= 1.0 - 0.6 * max(reeds, mosses);
+            c.mud *= 1.0 - 0.7 * max(reeds, mosses);
+        }
+        let fresh = smoothstep(0.050, 0.038, c.earth.x) * f32(bed == 0);
+        let broke = select(0.0, clinker(field, blot, spot), fresh > 0.0);
         var a = c.a;
         var b = c.b;
         var mud = c.mud;
@@ -778,6 +812,25 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
             let g = lying_ground(G_LITTER, base, local, foot, 140, 1100);
             lay(&pile, a.w, Shown(g.lean, g.high * 0.5, 0.0), mix(vec3<f32>(0.135, 0.075, 0.036), vec3<f32>(0.25, 0.155, 0.075), clamp(0.4 + 1.6 * g.tone, 0.0, 1.0)) * hollows(g.high, 0.65));
         }
+        if (fresh > 0.01 && b.x + b.y > least) {
+            // Lava: a skin with ropes and plates, grey and a little blue where it is smooth, and elsewhere clinker, brown with rust. Pale lichen on the oldest of it.
+            let all = (b.x + b.y) * fresh;
+            b.x *= 1.0 - fresh;
+            b.y *= 1.0 - fresh;
+            let rust = smoothstep(0.05, 0.55, 0.8 * broad + 0.7 * blot + 0.5 * mottle);
+            let lichen = smoothstep(0.10, 0.50, 0.6 * spot - 0.6 * blot + 0.7 * mottle + 0.4 * hollow);
+            if (broke < 0.99) {
+                let g = lying_ground(G_ROPES, base, local, foot, 310, 2300);
+                let skin = mix(mix(vec3<f32>(0.060, 0.060, 0.065), vec3<f32>(0.090, 0.066, 0.053), 0.7 * rust), vec3<f32>(0.120, 0.124, 0.104), 0.55 * lichen);
+                lay(&pile, all * (1.0 - broke), Shown(g.lean, g.high * 0.8, 0.0), skin * stain * (1.0 + 0.9 * g.tone) * hollows(g.high, 0.72));
+                glassy = all * (1.0 - broke) * (1.0 - lichen) * (1.0 - 0.6 * rust);
+            }
+            if (broke > 0.01) {
+                let g = lying_ground(G_LAVA, base, local, foot, 260, 2700);
+                let crust = mix(vec3<f32>(0.046, 0.042, 0.041), vec3<f32>(0.100, 0.052, 0.034), 0.75 * rust);
+                lay(&pile, all * broke, Shown(g.lean * 1.2, g.high, 0.0), mix(crust, vec3<f32>(0.115, 0.118, 0.095), 0.35 * lichen) * stain * (1.0 + 1.0 * g.tone) * hollows(g.high, 0.75));
+            }
+        }
         if (b.x > least) {
             let g = lying_ground(G_SOIL, base, local, foot, 230, 1700);
             lay(&pile, b.x, Shown(g.lean, g.high * 0.8 - 0.03, 0.0), earth * (1.0 + 0.9 * g.tone) * hollows(g.high, 0.45));
@@ -822,7 +875,8 @@ fn ground_look(base: vec3<i32>, local: vec3<f32>, n: vec3<f32>, foot: Foot, far:
     var lean = pile.lean / pile.all * (1.0 - 0.95 * film);
     var colour = max(pile.colour / pile.all, vec3<f32>(0.004));
     // (Its bed is black and shows little.)
-    colour = mix(colour, mix(colour * vec3<f32>(0.20, 0.18, 0.15), vec3<f32>(0.012, 0.011, 0.007), 0.6), film);
+    // (But black as it was, seen from above a marsh was burnt ground: there is light in brown water, and plants stand in it.)
+    colour = mix(colour, mix(colour * vec3<f32>(0.36, 0.34, 0.26), vec3<f32>(0.030, 0.027, 0.014), 0.55), film);
     colour = mix(colour, vec3<f32>(0.062, 0.078, 0.022) * (1.0 + 0.9 * mottle + 0.5 * spot + 0.4 * small_rafts), 0.85 * rafts);
     film *= 1.0 - 0.92 * rafts;
     // The winter's snow: first a dusting in hollows and drifts, then all of
