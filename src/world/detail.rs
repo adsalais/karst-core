@@ -297,33 +297,35 @@ pub fn ramp(t: f32) -> f32 {
 
 /// How high tongues of lava stand at a place (m), that came to rest one over the other: each `wide` m at the most, with a round and steep edge, and about `high` m thick.
 /// The longer ones have a channel down their middle, between the banks that the flow built itself.
-fn tongues(seed: u64, place: [f64; 2], wide: f64, high: f32) -> f32 {
+fn tongues(kept: &mut Round<Tongue>, seed: u64, place: [f64; 2], wide: f64, high: f32) -> f32 {
     // (Out of their round shape, or all of them were eggs.)
     let bent = [0, 1].map(|a| place[a] + 0.16 * wide * smooth(seed ^ 0x51 ^ (a as u64) << 40, place, 0.37 * wide) as f64 + 0.05 * wide * smooth(seed ^ 0x53 ^ (a as u64) << 40, place, 0.13 * wide) as f64);
     let (x, y) = (bent[0] / wide, bent[1] / wide);
     let (i, j) = (down(x) as i64, down(y) as i64);
-    // (Those of a country went about the same way.)
-    let way = 0.9 * smooth(seed ^ 0x55, place, 9.0 * wide);
-    let mut most = 0.0f32;
-    for n in 0..9 {
-        let (i, j) = (i + n % 3 - 1, j + n / 3 - 1);
+    let all = kept.of([i, j], |i, j| {
         let [a, b, lot] = luck(seed ^ 0x57, i, j);
+        let [turn, slim, thick] = luck(seed ^ 0x59, i, j);
+        // (Those of a country went about the same way.)
+        let turn = 0.9 * smooth(seed ^ 0x55, [(i as f64 + a as f64) * wide, (j as f64 + b as f64) * wide], 9.0 * wide) + 0.22 * (turn - 0.5);
+        let (sin, cos) = turns(turn - (turn + 0.5).floor());
+        Some(Tongue { a, b, sin, cos, over: 0.34 + 0.34 * slim, thick, hollow: lot > 0.55 })
+    });
+    let mut most = 0.0f32;
+    for (n, tongue) in all.iter().enumerate() {
+        let Some(Tongue { a, b, sin, cos, over, thick, hollow }) = *tongue else { continue };
+        let (i, j) = (i + n as i64 % 3 - 1, j + n as i64 / 3 - 1);
         let (dx, dy) = ((x - i as f64) as f32 - a, (y - j as f64) as f32 - b);
         if dx * dx + dy * dy >= 1.0 {
             continue;
         }
-        let [turn, slim, thick] = luck(seed ^ 0x59, i, j);
-        let turn = way + 0.22 * (turn - 0.5);
-        let (sin, cos) = turns(turn - (turn + 0.5).floor());
-        let (long, over) = (0.98, 0.34 + 0.34 * slim);
-        let (u, v) = ((dx * cos + dy * sin) / long, (dy * cos - dx * sin) / over);
+        let (u, v) = ((dx * cos + dy * sin) / 0.98, (dy * cos - dx * sin) / over);
         let out = u * u + v * v;
         if out >= 1.0 {
             continue;
         }
         let edge = ramp((1.0 - out) / 0.36);
         let mut top = (0.45 + 0.75 * thick) * edge * (0.82 + 0.18 * (1.0 - out));
-        if lot > 0.55 {
+        if hollow {
             // (It ran empty toward its end.)
             top *= 1.0 - 0.55 * ramp(1.0 - v.abs() / 0.34) * ramp((0.75 - u.abs()) / 0.3) + 0.16 * ramp(1.0 - (v.abs() - 0.46).abs() / 0.20) * ramp((0.85 - u.abs()) / 0.3);
         }
@@ -332,8 +334,51 @@ fn tongues(seed: u64, place: [f64; 2], wide: f64, high: f32) -> f32 {
     high * (most - 0.45)
 }
 
+/// What lies in the nine cells round a place, kept from one place to the next: those beside each other mostly have the same.
+#[derive(Clone, Copy)]
+struct Round<T> {
+    cell: Option<[i64; 2]>,
+    all: [Option<T>; 9],
+}
+
+impl<T: Copy> Round<T> {
+    const NONE: Self = Round { cell: None, all: [None; 9] };
+
+    fn of(&mut self, cell: [i64; 2], make: impl Fn(i64, i64) -> Option<T>) -> &[Option<T>; 9] {
+        if self.cell != Some(cell) {
+            (self.cell, self.all) = (Some(cell), std::array::from_fn(|n| make(cell[0] + n as i64 % 3 - 1, cell[1] + n as i64 / 3 - 1)));
+        }
+        &self.all
+    }
+}
+
+/// A tongue of lava: where its middle is in its cell, which way it went, how wide and how thick it is, and whether it ran empty.
+#[derive(Clone, Copy)]
+struct Tongue {
+    a: f32,
+    b: f32,
+    sin: f32,
+    cos: f32,
+    over: f32,
+    thick: f32,
+    hollow: bool,
+}
+
+/// A blister of lava, or a hole: where its middle is in its cell, which way it lies, and how large it is (m).
+#[derive(Clone, Copy)]
+struct Blister {
+    a: f32,
+    b: f32,
+    sin: f32,
+    cos: f32,
+    wide: f32,
+    long: f32,
+    size: f32,
+    hole: bool,
+}
+
 /// Where lava that still ran pushed up its crust: blisters and ridges some metres high, split along their tops, and here and there a hole where a tunnel fell in.
-fn swollen(seed: u64, place: [f64; 2], shown: &impl Fn(f64) -> f32) -> f32 {
+fn swollen(kept: &mut Round<Blister>, seed: u64, place: [f64; 2], shown: &impl Fn(f64) -> f32) -> f32 {
     /// How far apart they may be (m).
     const APART: f64 = 52.0;
     // (As far as the widest are shown: cut off sooner, they were gone all at once.)
@@ -343,28 +388,31 @@ fn swollen(seed: u64, place: [f64; 2], shown: &impl Fn(f64) -> f32) -> f32 {
     let (x, y) = (place[0] / APART, place[1] / APART);
     let (i, j) = (down(x) as i64, down(y) as i64);
     let mut up = 0.0f32;
-    for n in 0..9 {
-        let (i, j) = (i + n % 3 - 1, j + n / 3 - 1);
+    let all = kept.of([i, j], |i, j| {
         let [a, b, lot] = luck(seed ^ 0x61, i, j);
         // (In fields, and few elsewhere.)
         if lot < 0.52 - 0.5 * smooth(seed ^ 0x63, [i as f64, j as f64], 6.3) {
-            continue;
+            return None;
         }
         let [turn, size, long] = luck(seed ^ 0x65, i, j);
         let wide = 4.5 + 8.5 * size * size;
-        let long = wide * (1.0 + 1.9 * long * long);
+        let (sin, cos) = turns(0.5 * turn);
+        Some(Blister { a, b, sin, cos, wide, long: wide * (1.0 + 1.9 * long * long), size, hole: lot > 0.965 })
+    });
+    for (n, blister) in all.iter().enumerate() {
+        let Some(Blister { a, b, sin, cos, wide, long, size, hole }) = *blister else { continue };
+        let (i, j) = (i + n as i64 % 3 - 1, j + n as i64 / 3 - 1);
         let (dx, dy) = (((x - i as f64) as f32 - a) * APART as f32, ((y - j as f64) as f32 - b) * APART as f32);
         if dx * dx + dy * dy > long * long {
             continue;
         }
-        let (sin, cos) = turns(0.5 * turn);
         let (u, v) = (dx * cos + dy * sin, dy * cos - dx * sin);
         let out = ((u / long).powi(2) + (v / wide).powi(2)).sqrt() + 0.10 * smooth(seed ^ 0x67, place, 0.5 * wide as f64);
         if out >= 1.0 {
             continue;
         }
         let much = shown(1.25 * wide as f64);
-        if lot > 0.965 {
+        if hole {
             up -= much * 0.34 * wide * ramp((1.0 - out) / 0.42);
             continue;
         }
@@ -396,6 +444,9 @@ pub struct Near {
     half: [i64; 2],
     cells: [Option<[i64; 2]>; POINTS],
     points: [Points; POINTS],
+    /// Lava: its tongues of four sizes, and its blisters.
+    lava: [Round<Tongue>; 4],
+    blisters: Round<Blister>,
 }
 
 /// East and north of the cell's corner (in cells), how high its mound is and how deep its waves. The last three are none: too far away to count.
@@ -502,7 +553,7 @@ impl Near {
     }
 
     pub fn new(seed: u64, half: [i64; 2]) -> Near {
-        Near { seed, half, cells: [None; POINTS], points: [Points::NONE; POINTS] }
+        Near { seed, half, cells: [None; POINTS], points: [Points::NONE; POINTS], lava: [Round::NONE; 4], blisters: Round::NONE }
     }
 
     /// What the small relief adds (m) at a place (m from the map's south-west corner), where the
@@ -859,9 +910,10 @@ impl Near {
                 // (Not worked out where a ring shows none of it.)
                 let rubble = |key: u64, much: f32, wide: f64| if much > 0.0 { much * smooth(seed ^ key, place, wide) } else { 0.0 };
                 let rough = 0.12 + 0.88 * broken;
-                let tongue = |key: u64, wide: f64, high: f32, there: f32| if there > 0.0 { there * tongues(seed ^ key, place, wide, high) } else { 0.0 };
-                up += much * (shown(28.0) * swell + tongue(0xEE, 130.0, 3.4, shown(30.0)) + tongue(0x1EE, 43.0, 1.7, shown(13.0)) + tongue(0xEF, 13.0, 0.75, shown(4.6))
-                    + tongue(0x1EF, 3.6, 0.26, shown(1.4) * (1.0 - broken)) + swollen(seed, place, &shown)
+                let Near { lava, blisters, .. } = self;
+                let mut tongue = |k: usize, key: u64, wide: f64, high: f32, there: f32| if there > 0.0 { there * tongues(&mut lava[k], seed ^ key, place, wide, high) } else { 0.0 };
+                up += much * (shown(28.0) * swell + tongue(0, 0xEE, 130.0, 3.4, shown(30.0)) + tongue(1, 0x1EE, 43.0, 1.7, shown(13.0)) + tongue(2, 0xEF, 13.0, 0.75, shown(4.6))
+                    + tongue(3, 0x1EF, 3.6, 0.26, shown(1.4) * (1.0 - broken)) + swollen(blisters, seed, place, &shown)
                     + rubble(0x2EE, shown(6.5) * rough * 1.15, 5.3) + rubble(0x2EF, shown(2.7) * rough * 0.62, 2.1) + rubble(0x2F0, shown(1.1) * rough * 0.32, 0.85));
             }
         }

@@ -537,7 +537,8 @@ impl Rivers {
                         let told = [
                             other.aside + there(lean.per[0]),
                             other.time - turns + there(lean.per[1]),
-                            other.level - sunk(other.dry, other.half),
+                            // (No fall comes down into a dry bed.)
+                            other.level - sunk(other.dry, other.half) - 8.0 * other.falls * ramp(0.35, 0.75, other.dry),
                             other.half,
                             other.speed,
                             other.foam,

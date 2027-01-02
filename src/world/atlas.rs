@@ -437,6 +437,36 @@ fn off_shore(across: [f32; 3], down: [f32; 3], ground: f32, water: impl Fn(usize
     1.0 - near * (1.0 - ((ground - level / wet).abs() * STEP / 4.0).min(1.0))
 }
 
+/// The ground where still water ends, which is higher than it: where the store tells of no more water it just stopped, along the straight edges of the cells, if the land behind lay
+/// lower or the nine cells round a place had a deep bed or a hole among them. `ground`: of the place, in steps. `water`: in the nine cells, that count by `across` and `down`.
+/// `wild`: how wild the land is there (0 to 1), as its shore then bends more.
+fn held(across: [f32; 3], down: [f32; 3], ground: f32, wild: impl Fn() -> f32, water: impl Fn(usize) -> i32) -> f32 {
+    let (mut wet, mut level) = (0.0, f32::MIN);
+    for n in 0..9 {
+        let high = water(n);
+        if high != DRY {
+            (wet, level) = (wet + across[n % 3] * down[n / 3], level.max(high as f32));
+        }
+    }
+    // (No water, or nothing but water, or land that is high enough.)
+    if wet <= 0.0 || wet > 0.9999 || (ground - level) * STEP > 0.5 {
+        return ground;
+    }
+    // How much of the four cells that water is drawn from have some: it goes to nothing just where the water ends.
+    // (From the weights back to the place in its cell.)
+    let [f, g] = [across, down].map(|w| 0.5 + w[2] - w[0]);
+    let part = |f: f32| if f < 0.5 { [0.5 - f, 0.5 + f, 0.0] } else { [0.0, 1.5 - f, f - 0.5] };
+    let (a, b) = (part(f), part(g));
+    let near: f32 = (0..9).filter(|&n| water(n) != DRY).map(|n| a[n % 3] * b[n / 3]).sum();
+    let deep = 4.0 * near + 10.0 * near.powi(3) + 4.0 * near.powi(4) / (1.0001 - near).max(1e-4);
+    let least = level + (1.0 + wild() - deep) / STEP;
+    // (Behind it goes down to the land again: the water ends where the nearest cell with some is one cell off, and the nine tell of those within one and a half.)
+    let off = |n: usize, f: f32| (n as f32 - 0.5 - f).abs();
+    let far = (0..9).filter(|&n| water(n) != DRY).map(|n| off(n % 3, f).max(off(n / 3, g))).fold(f32::MAX, f32::min);
+    let much = detail::ramp((1.5 - far) / 0.5) * detail::ramp((level - ground) * STEP / 0.5 + 1.0);
+    ground + much * (least - ground).max(0.0)
+}
+
 /// See `Atlas::wet_land`.
 pub(super) struct WetLand<'a> {
     atlas: &'a Atlas,
@@ -509,6 +539,8 @@ impl Atlas {
         let small = SMALL.load(Relaxed) && (step as i64) < cell;
         let (ground, ice, water) = (if small { self.crested(level, [west, south], size) } else { read(Layer::Height) }, read(Layer::Ice), read(Layer::Water));
         let (tiles, wet_tiles) = (&ground, &water);
+        // (Is there water that ends among these cells?)
+        let ends = water.values.iter().any(|&v| v == DRY) && water.values.iter().any(|&v| v != DRY);
         // Each row of cells at the columns' places first, then those rows at the rows' places.
         let across: Vec<Vec<f32>> = (south..=north).map(|j| {
             columns.iter().map(|&(i, f)| weights(f).iter().zip(i - 1..).map(|(w, i)| w * (ground.at(i, j) + ice.at(i, j)) as f32).sum()).collect()
@@ -600,6 +632,13 @@ impl Atlas {
                     let rise = [(0..3).map(|n| down[n] * leans[three[n]][k]).sum::<f32>() * per, (0..3).map(|n| lean(g)[n] * across[three[n]][k]).sum::<f32>() * per];
                     let place = [(self.half[0] - x as i64 - k as i64 * step as i64) as f64 * 0.01, (self.half[1] - z as i64 - m as i64 * step as i64) as f64 * 0.01];
                     water as f32 + detail::drowned(self.about.seed as u64, place, (ground - water as f32) * STEP, (rise[0] * rise[0] + rise[1] * rise[1]).sqrt(), ways[m * wide + k].isles, step as f64 * 0.01) / STEP
+                } else {
+                    ground
+                };
+                let ground = if ends {
+                    let (i, j) = (columns[k].0 - 1, rows[m].0 - 1);
+                    let wild = || self.shore_wild(self.on_map(x as i64 + k as i64 * step as i64, z as i64 + m as i64 * step as i64), step as f32 * 0.01);
+                    held(weights(columns[k].1), weights(g), ground, wild, |n| wet_tiles.at(i + n as i64 % 3, j + n as i64 / 3))
                 } else {
                     ground
                 };
@@ -726,6 +765,12 @@ impl Atlas {
                 let high = lie + if shore == 0.0 { 0.0 } else { shore * (detail::STANDS * stands + near.at(place, rise, bare, lie, way, 0.01)) };
                 let high = high + coast.as_ref().map_or(0.0, |c| c.shape(seed, place, 0.01));
                 let high = told.map_or(high, |t| if t.top > high - 12.0 { high.max(t.top + near.on_crag(place, t.top, way, 0.01)) } else { high });
+                let high = if near_water.is_some() {
+                    let [(i, f), (j, g)] = at.map(|v| (v.div_euclid(cell), v.rem_euclid(cell) as f32 / cell as f32));
+                    held(weights(f), weights(g), high / STEP, || self.shore_wild(place, 0.01), |n| water.at(i - 1 + n as i64 % 3, j - 1 + n as i64 / 3)) * STEP
+                } else {
+                    high
+                };
                 let high = pools.as_ref().map_or(high, |pools| {
                     let (high, water) = pools.shape(place, high, 0.01);
                     in_pool |= water.is_some();
@@ -750,6 +795,13 @@ impl Atlas {
     /// `off`: `off_shore` there.
     fn shore_bent(&self, place: [f64; 2], slope: f32, off: f32, step: f64) -> f32 {
         if off >= 1.0 { 0.0 } else { -(1.0 - off) * slope.min(0.3) * coast::bends(self.about.seed as u64, place, step) / STEP }
+    }
+
+    /// How wild the land by still water is, from 0 to 1 (`held`).
+    fn shore_wild(&self, place: [f64; 2], step: f32) -> f32 {
+        let shown = |wide: f32| (1.0 - (4.0 * step / wide).powi(2)).max(0.0);
+        let seed = self.about.seed as u64;
+        (1.4 * shown(61.0) * detail::smooth(seed ^ 0x5E1, place, 61.0) + 0.7 * shown(19.0) * detail::smooth(seed ^ 0x5E2, place, 19.0)).clamp(-1.0, 1.0).powi(2)
     }
 
     /// The beds that a wall there shows. (Not everywhere: here a roof stands out, and there the whole wall is even.)
@@ -1384,6 +1436,38 @@ mod tests {
         store.describe(&about).unwrap();
         let half = about.size.map(|cells| (cells as i64) << (ATLAS - 1));
         (Atlas { store, about, half, lands: OnceLock::new(), lived: OnceLock::new(), rivers: rivers::Read::default(), pools: pools::Read::default(), coast: coast::Read::default(), crags: crags::Read::default() }, folder)
+    }
+
+    /// Wherever water is drawn, the ground is over it before it ends: also where the cells beside are deep holes, or the last that have water are deep.
+    #[test]
+    fn still_water_ends_on_land() {
+        let level = (40.0 / STEP) as i32;
+        // (Water in a corner of the cells, with a cell of it alone on the other side.)
+        let wet = |i: i64, j: i64| if i < 4 && j < 5 || (i, j) == (7, 6) { level } else { DRY };
+        for (bed, land) in [(-150.0, 0.0), (36.0, 39.9), (39.0, 40.1), (-20.0, 90.0)] {
+            let high = |i: i64, j: i64| if wet(i, j) != DRY { bed } else { land } / STEP;
+            let at = |x: f32, y: f32| {
+                let [(i, f), (j, g)] = [x, y].map(|v| (v.floor() as i64, v - v.floor()));
+                let (across, down) = (weights(f), weights(g));
+                let ground = (0..9).map(|n| across[n % 3] * down[n / 3] * high(i - 1 + n as i64 % 3, j - 1 + n as i64 / 3)).sum();
+                let ground = held(across, down, ground, || 0.3, |n| wet(i - 1 + n as i64 % 3, j - 1 + n as i64 / 3));
+                let (i, j) = (i - (f < 0.5) as i64, j - (g < 0.5) as i64);
+                let water = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| wet(i + di, j + dj)).into_iter().max().unwrap();
+                (ground * STEP, water != DRY && water as f32 > ground)
+            };
+            let fine = 0.02;
+            for (x, y) in (0..550).flat_map(|x| (0..550).map(move |y| (x as f32 * fine, y as f32 * fine))) {
+                let (here, water) = at(x, y);
+                for (next, other) in [at(x + fine, y), at(x, y + fine)] {
+                    if water != other {
+                        // (The step from one place to the next is 0.8 m, on a slope of 70 degrees at the worst.)
+                        assert!(here.min(next) > 37.0 && here.max(next) >= 39.99, "at {x} {y} the water ends over ground at {here} and {next} (bed {bed}, land {land})");
+                    }
+                    // (Of cells 41 m wide. Deep in the water it may be a wall.)
+                    assert!(here.max(next) < 25.0 || (here - next).abs() < 24.0 * (bed - land).abs().max(40.0) / 40.0 * fine * 4.0, "a step at {x} {y}: {here} {next}");
+                }
+            }
+        }
     }
 
     #[test]
