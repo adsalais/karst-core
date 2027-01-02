@@ -24,7 +24,8 @@ measured, is in the commit messages. Keep it short.
   ripples, and the look from under water (`Globals.dived`). How clear it is comes from the
   world's `mud`. Ripples smaller than a pixel are left out, or they flicker. Holes near a shore fill, and
   further off those joined to them under the water's level (`flooded`): nothing flows, and a
-  lake never sinks.
+  lake never sinks. The store tells of water only some way past the shore: where it stops, `held` in `atlas.rs` keeps the ground over it, or the water ends in the air
+  along the straight edges of the cells. `spots`, which stones are laid by, does the same.
 - `src/gpu/ocean.rs`, `src/sky/sea.rs` and `src/world/shore.rs`: the waves of the sea and the lakes. The weather makes the wind (`Sea`), and wind, swell and season
   the spectrum: waves of the wind after Horvath 2015, and a swell that is higher in winter. `ocean.wgsl` turns it into three squares of waves (1109, 151 and 17 m wide,
   an inverse Fourier transform each) on the graphics card; a test reads them back and compares their height to the spectrum. A tempest has waves of 11 m.
@@ -183,7 +184,8 @@ measured, is in the commit messages. Keep it short.
   It has its season (`fog_season`): late autumn in the north, the rains in the south, summer on dry coasts. And its weather (`fog_weather`): most in a clear calm night after rain, none in a storm.
 - Fresh lava is dark whatever rock lies under it (`fresh` in `grounds.wgsl`), and young volcanoes have one look (`rocks::FRESH`). Its relief is `heaps` in `detail.rs`: tongues of four sizes, one
   over the other, the long ones with a channel between banks (`tongues`), blisters that split and a few holes (`swollen`). Its skin is ropy and a little glassy (`Ropes`), or clinker, brown with rust.
-  Fronts drawn along the zero of a noise lay on it like worms.
+  Fronts drawn along the zero of a noise lay on it like worms. Each place looks at nine tongues of each size, so they are kept from one place to the next (`Round`): without that lava loaded
+  a fifth slower. So a tongue may only depend on its own middle, not on the place that asks.
   The air itself goes by the climate (`milky`): pale over warm wet land, deep blue and sandy low down in deserts, clear in hard frost.
   Also there: northern lights north of about 55 degrees, rainbows where rain is seen opposite the sun, rings round the sun in ice cloud and frost, fireflies on warm evenings (in `fall.wgsl`).
   Volcanoes that the world's sheet tells of smoke (`through_smoke`), and the one with `fire` 1 has lava in its crater (`lava_light` in `light.wgsl`). Only the three nearest are told.

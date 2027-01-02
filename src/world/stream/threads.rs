@@ -203,7 +203,7 @@ mod speed {
         atlas::open(std::path::Path::new(&std::env::var("LAND").expect("LAND: the tiles of a world"))).unwrap();
         for round in 0..3 {
             let (mut told, mut all) = (String::new(), 0.0);
-            for (name, x, z) in [("mountain", -110547.0, -107400.0), ("torrent", -36224.0, 152715.0), ("dry", -32147.0, -66586.0), ("plain", 186439.0, -49195.0)] {
+            for (name, x, z) in [("mountain", -110547.0, -107400.0), ("torrent", -36224.0, 152715.0), ("dry", -32147.0, -66586.0), ("plain", 186439.0, -49195.0), ("lava", -101615.0, 561880.0)] {
                 let cache = Cache::new(4 << 30, false);
                 let (mut sum, mut count) = (0xcbf29ce484222325u64, 0);
                 let began = std::time::Instant::now();
