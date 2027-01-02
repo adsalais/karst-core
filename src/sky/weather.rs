@@ -129,6 +129,16 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+/// How much of its fog a place has at that time of the year, about 0.25 to 1.15. In the north most in late autumn, with long nights over ground that is still warm and
+/// wet, and least in early summer. In the south it comes with the rainy season. On a dry coast with cold water, in summer, when the land draws the air of the sea in.
+fn fog_season(air: &Air, lat: f32, month: f32) -> f32 {
+    let wave = |peak: f32| ((month - peak) / 12.0 * std::f32::consts::TAU).cos();
+    let north = 0.70 + 0.45 * wave(10.5);
+    let south = 0.35 + 0.75 * (air.rain_in(month) / (air.rains + air.turns.abs()).max(0.01)).clamp(0.0, 1.0);
+    let coast = 0.80 + 0.25 * wave(7.3);
+    mix(mix(south, north, climate::strength(lat)), coast, smoothstep(0.45, 0.15, air.humid()))
+}
+
 /// Smooth noise of one number, 0 to 1.
 pub(super) fn noise1(x: f64, seed: u32) -> f32 {
     let i = x.floor();
@@ -465,6 +475,7 @@ impl Weather {
         // the year, and after rain. Some days have none, some have fog. A coast
         // where cold water meets hot land has it nearly every morning, and a cloud forest at any hour.
         let fogs = self.here.air.fogs;
+        let due = if self.climate.is_mapped() { fog_season(&self.here.air, self.here.lat, self.sky_month) * self.fog_weather(self.place, &self.here, 20.0) } else { 1.0 };
         let late = mix(if self.climate.is_mapped() { 6.3 } else { 7.5 }, 9.5, smoothstep(0.5, 1.0, fogs));
         let dawn = hour.map_or(0.0, |h| smoothstep(1.0, 5.5, h) * (1.0 - smoothstep(late, late + if self.climate.is_mapped() { 1.6 } else { 2.5 }, h)));
         let calm = 1.0 - smoothstep(0.3, 0.6, self.now);
@@ -477,7 +488,24 @@ impl Weather {
         let from = if self.climate.is_mapped() { mix(0.96, 0.45, habit) } else { mix(0.95, 0.2, fogs) };
         let fog = dawn * calm * cool * smoothstep(from, from + 0.23, today) * 0.9;
         let hangs = 0.35 * smoothstep(0.75, 1.0, fogs) * smoothstep(0.2, 0.5, self.now) * dry;
-        (mist.max(if self.climate.is_mapped() { 0.12 } else { 0.25 } * self.wet * cool * calm), fog.max(hangs))
+        // (Half of it in the wrong season or weather, and hardly any when both are.)
+        ((mist * due.min(1.0)).max(if self.climate.is_mapped() { 0.12 } else { 0.25 } * self.wet * cool * calm), (fog * smoothstep(0.35, 0.85, due)).max(hangs * due.min(1.0)))
+    }
+
+    /// How much what the sky does and did is such as makes fog there, about 0.3 to 1.2: most in a clear and calm night after a rainy day. `thick`: how thick it lies (m).
+    fn fog_weather(&self, place: [f64; 2], over: &Over, thick: f32) -> f32 {
+        // (What rained there half a day and a day before, by the same fronts.)
+        let km = place.map(|v| v * 0.001);
+        let rains = over.air.rain_in(self.sky_month);
+        let wet = |ago: f64| smoothstep(-0.10, 0.10, chance(km, self.clock - ago, 95.0, 0.95, 1) + 0.16 * over.air.lift - (1.0 - rains));
+        let damp = wet(0.35).max(0.7 * wet(0.8));
+        // Low fog comes as the ground cools under an open sky. What lies high against mountains is cloud itself.
+        let high = smoothstep(45.0, 110.0, thick);
+        let open = mix(1.0 - 0.55 * smoothstep(0.35, 0.65, over.w), 0.75 + 0.35 * smoothstep(0.25, 0.6, over.w), high);
+        // (A fog of the sea needs no rain.)
+        let needs = over.air.humid() * (1.0 - 0.6 * high);
+        let calm = 1.0 - 0.9 * smoothstep(0.78, 0.94, over.w);
+        open * calm * mix(1.0, 0.6 + 0.65 * damp, needs)
     }
 
     /// The fog that lies in banks over a place: how much (0 to 1), and the ground it lies on and how thick it is (km).
@@ -494,12 +522,13 @@ impl Weather {
         let dark = self.hour.map_or(0.0, |h| (mix(0.25, 0.7, habit) * smoothstep(19.0, 23.0, h)).max(mix(0.25, 0.7, habit) + (1.0 - mix(0.25, 0.7, habit)) * smoothstep(1.0, 5.0, h)) * if h < 12.0 { 1.0 - smoothstep(late, late + lasts, h) } else { smoothstep(19.0, 23.0, h) });
         // Most days have a part of it, one in ten hardly any, and one in twenty all there can be: then it is thick where there is but a veil as a rule.
         let lot = chance(place.map(|v| v * 0.001), self.clock, 34.0, 0.45, 51);
+        let due = fog_season(&over.air, over.lat, self.sky_month) * self.fog_weather(place, over, thick);
         let today = mix(0.30, 0.85, smoothstep(0.05, 0.75, lot));
-        let rare = smoothstep(0.95, 0.99, lot) * smoothstep(0.02, 0.15, night);
-        // (A grey sky keeps the sun off it, and the wind of a storm blows it away.)
+        let rare = smoothstep(0.95, 0.99, lot) * smoothstep(0.02, 0.15, night) * smoothstep(0.4, 0.9, due);
+        // (A grey sky keeps the sun off it.)
         let grey = smoothstep(0.35, 0.65, over.w);
-        let much = mix(day * (1.0 + 0.5 * grey), night, dark) * mix(today, 1.0, 0.6 * habit).max(rare);
-        let much = much.max(0.85 * rare * dark) * (1.0 - 0.8 * smoothstep(0.86, 0.96, over.w)) * (1.0 - 0.6 * over.dust);
+        let much = mix(day * (1.0 + 0.5 * grey), night, dark) * (mix(today, 1.0, 0.6 * habit) * due).max(rare);
+        let much = much.max(0.85 * rare * dark) * (1.0 - 0.6 * over.dust);
         let much = if self.held[0] == Some(0.0) { 0.0 } else { much };
         [much.clamp(0.0, 1.0), floor * 0.001, thick * 0.001 * mix(0.75, 1.25, today), 0.0]
     }
@@ -949,6 +978,33 @@ mod tests {
             sum += over.w;
         }
         (rain as f32 / 6000.0, sum / 6000.0)
+    }
+
+    /// Mean fog of the banks before sunrise over many days.
+    fn banks_of(biome: &str, north: f64, month: f32, which: impl Fn(&Over) -> bool) -> f32 {
+        let mut w = Weather::over(Arc::new(world_of(biome)), [1.0e5, north * 6.29e5], month, Some(5.0), None, None);
+        let (mut sum, mut count) = (0.0, 0);
+        for k in 0..4000 {
+            w.clock = 40.0 + k as f64 * 0.37;
+            let place = [(k % 7) as f64 * 5.0e4, north * 6.29e5];
+            let over = w.sky_over(place);
+            if which(&over) {
+                sum += w.bank_at(place, &over)[0];
+                count += 1;
+            }
+        }
+        sum / count.max(1) as f32
+    }
+
+    #[test]
+    fn fog_has_its_season_and_its_weather() {
+        let all = |_: &Over| true;
+        let (autumn, summer) = (banks_of("wetland", 0.85, 10.5, all), banks_of("wetland", 0.85, 5.5, all));
+        assert!(autumn > 1.7 * summer && summer > 0.02, "a marsh of the north: {autumn} and {summer}");
+        let (warm, cold) = (banks_of("fog desert", 0.3, 7.3, all), banks_of("fog desert", 0.3, 1.3, all));
+        assert!(warm > 1.2 * cold, "a fog desert: {warm} and {cold}");
+        let (clear, storm) = (banks_of("wetland", 0.85, 10.5, |o| o.w < 0.3), banks_of("wetland", 0.85, 10.5, |o| o.w > 0.75));
+        assert!(clear > 1.5 * storm, "clear {clear}, rain {storm}");
     }
 
     #[test]

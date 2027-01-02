@@ -797,6 +797,9 @@ fn fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         let low = pow(1.0 - clamp(-rd.y, 0.0, 1.0), 5.0);
         let up = normalize(vec3<f32>(rd.x, max(-rd.y, 0.02), rd.z) + 0.03 * vec3<f32>(relief.x, 0.0, relief.z));
         shine = film * (0.03 + 0.97 * low) * (plain_sky(up, false) + sun_color() * sunlight * 2.5 * pow(max(dot(up, globals.sun.xyz), 0.0), 500.0));
+    } else if (GENERATED && glassy > 0.01 && wet == 0.0) {
+        // The skin of lava glistens a little: no mirror, and nothing far off, where its ropes are not seen one by one.
+        shine = sun_color() * sunlight * 0.35 * glassy * min(sun_glint(normalize(n + relief), -rd, globals.sun.xyz, 0.42), 1.0) * (1.0 - smoothstep(4000.0, 20000.0, far));
     } else if (wet > 0.0 && !is_foliage(material)) {
         let much = select(1.0, 0.35, material == GRASS);
         let rough = mix(DRY_ROUGH, WET_ROUGH, 0.75 * wet * much);

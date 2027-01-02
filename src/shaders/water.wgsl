@@ -493,6 +493,27 @@ fn fs_over(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             c = mix(c, foam_lit(base, here, at, n, ring, cell, sunny, flow.w > 0.0, falls), min(flow.z / WHITE, 1.0) * max(shore, 0.6 * flow.w));
         }
     }
+    // Beside a marsh the lake has plants in its shallows: reeds by the shore, then leaves that float, in rafts of any shape, and open water further out.
+    if ((flow.w == 0.0 || sea) && !still && path < 900.0 && t < 250000.0) {
+        let lives = covers_at(lies);
+        let marshy = smoothstep(0.08, 0.20, lives.mud) * smoothstep(0.19, 0.15, lives.earth.x) * smoothstep(-0.2, 0.3, f32(base.y - i32(WATER)) + here.y);
+        let deep = path * max(-rd.y, 0.02);
+        if (marshy > 0.02 && deep < 260.0) {
+            let pixel = t * globals.up.w;
+            let wide = spread_noise(base, here, 5300, 93u, pixel) + 0.6 * spread_noise(base, here, 1700, 94u, pixel);
+            let small = spread_noise(base, here, 420, 95u, pixel);
+            let sharp = mix(0.25, 0.03, 1.0 - smoothstep(40.0, 700.0, pixel));
+            let grows = smoothstep(-sharp, sharp, 1.1 * wide + 0.35 * small + 0.30 - 0.62 * smoothstep(20.0, 230.0, deep)) * (1.0 - smoothstep(180.0, 255.0, deep));
+            if (grows > 0.0) {
+                // (Each leaf a disc, as wide as a hand, while it can be made out: the picture of stones is round enough.)
+                let foot = foot_of(rd, t, vec3<f32>(0.0, 1.0, 0.0));
+                let leaves = lying_ground(G_PEBBLES, base, here, foot, 410, 2900);
+                let covered = mix(0.62, smoothstep(-0.14, -0.06, leaves.high), 1.0 - smoothstep(2.0, 14.0, pixel));
+                let green = mix(vec3<f32>(0.062, 0.112, 0.026), vec3<f32>(0.150, 0.150, 0.052), clamp(0.35 + 1.3 * leaves.tone + 0.8 * small, 0.0, 1.0));
+                c = mix(c, lit_by(green * (1.0 + 0.5 * leaves.tone), max(globals.sun.y, 0.0) * sunny, sky_on(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 1.0, 0.0))), marshy * grows * covered * 0.94);
+            }
+        }
+    }
     // A lake freezes over where the winter's snow lies, from its shores in. (The sea and what runs stay open.)
     if (flow.w == 0.0 || sea || still) {
         let up = cam_alt() + at.y;

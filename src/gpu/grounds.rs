@@ -49,10 +49,12 @@ pub enum Ground {
     Ice,
     /// The face of ice that has broken off: columns side by side, along its second side, with sharp clefts between them.
     Flutes,
+    /// The skin of lava that flowed on under it: pushed into ropes that bend down the flow, between smooth swells and plates that broke.
+    Ropes,
 }
 
 use Ground::*;
-pub const GROUNDS: [Ground; 19] = [Massive, Broken, Bedded, Leaves, Karren, Lava, Scree, Pebbles, Gravel, Soil, Mud, Turf, Tussock, Heath, Litter, Ripples, Snow, Ice, Flutes];
+pub const GROUNDS: [Ground; 20] = [Massive, Broken, Bedded, Leaves, Karren, Lava, Scree, Pebbles, Gravel, Soil, Mud, Turf, Tussock, Heath, Litter, Ripples, Snow, Ice, Flutes, Ropes];
 
 impl Ground {
     /// How high it is, from its lowest to its highest, for how wide the picture is.
@@ -77,6 +79,7 @@ impl Ground {
             Snow => 0.018,
             Ice => 0.012,
             Flutes => 0.075,
+            Ropes => 0.055,
         }
     }
 }
@@ -367,6 +370,22 @@ fn worked_out(ground: Ground, u: f32, v: f32) -> (f32, f32) {
             // (Few and shallow: many looked like cheese.)
             let pits = ramp(0.25, 0.9, noise(u, v, 17, 261) + 0.3 * noise(u, v, 40, 263)) * ramp(0.0, 0.4, noise(u, v, 4, 264)) * 0.25;
             (high * (0.3 + 0.7 * deepest) - 0.5 * (1.0 - deepest) - pits + 0.26 * rough(u, v, 14, 6, 0.62, 262), 0.5 + 0.35 * rough(u, v, 6, 6, 0.75, 270))
+        }
+        Ropes => {
+            let (a, b) = bent(0.03, 4, 420);
+            // Ropes, in sheaves that each bend their own way.
+            let (cos, _) = stripes(a, b, 21.0, 4, 1.9, 421);
+            let (thin, _) = stripes(a, b, 47.0, 7, 1.6, 422);
+            let there = ramp(-0.22, 0.16, rough(u, v, 3, 3, 0.5, 423));
+            let fine = ramp(-0.1, 0.3, noise(u, v, 5, 424));
+            let rope = |c: f32| (0.5 + 0.5 * c).sqrt();
+            // Plates of crust, and the gaps where they parted.
+            let (c, d) = bent(0.02, 5, 425);
+            let (own, edge, h) = blocks(c, d, [4, 3], 426);
+            let crack = if h & 1 == 0 { 1.0 - ramp(0.0, 0.035, edge) } else { 0.0 };
+            let holes = ramp(0.35, 0.8, noise(u, v, 110, 427)) * 0.05;
+            let high = 0.50 * rough(u, v, 3, 5, 0.5, 428) + there * (0.34 * rope(cos) + 0.13 * fine * rope(thin)) + 0.30 * own - 0.55 * crack - holes + 0.02 * rough(u, v, 80, 3, 0.7, 429);
+            (high, 0.5 + 0.30 * (lots(h)[1] - 0.5) + 0.35 * rough(u, v, 5, 5, 0.7, 430) + 0.12 * there * cos)
         }
         Lava => {
             // Clinker: lumps on lumps, full of holes.

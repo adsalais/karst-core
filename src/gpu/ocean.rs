@@ -298,8 +298,11 @@ fn tiles(eye: DVec3, above: f32, forward: Vec3, right: Vec3, up: Vec3) -> Vec<[f
         let ball = 0.71 * wide as f32 + 2500.0;
         let away = [0, 1].map(|a| corner[a].max(-corner[a] - wide).max(0.0));
         // (`far` in `vs_net`.)
-        let off = (away[0].hypot(away[1]) as f32).hypot(above);
-        if off > FAR || sides.iter().any(|side| side.dot(middle) < -ball) {
+        let flat = away[0].hypot(away[1]) as f32;
+        let off = flat.hypot(above);
+        // (Left out by how far they lie on the map, as `shore_at` has it: by how far they are from an eye high up, neither this net nor the flat
+        // water drew what lay between the two, and a lake had a piece missing.)
+        if flat > FAR || sides.iter().any(|side| side.dot(middle) < -ball) {
             continue;
         }
         if width > 0 && off < USED_TO * 0.5 * wide as f32 {
@@ -315,6 +318,22 @@ fn tiles(eye: DVec3, above: f32, forward: Vec3, right: Vec3, up: Vec3) -> Vec<[f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// From any height the net goes as far over the map as the flat water leaves to it.
+    #[test]
+    fn the_net_leaves_no_gap_seen_from_high_up() {
+        let eye = DVec3::new(1.234e7, 0.0, -5.678e6);
+        for above in [200.0f32, 5.0e5, 9.0e5, 2.0e6] {
+            let all = tiles(eye, above, -Vec3::Y, Vec3::X * 30.0, Vec3::Z * 30.0);
+            for k in 0..360 {
+                let (sin, cos) = (k as f32).to_radians().sin_cos();
+                for far in [0.1f32, 0.5, 0.9, 0.999] {
+                    let p = [cos * far * FAR, sin * far * FAR];
+                    assert!(all.iter().any(|t| (0..2).all(|a| p[a] >= t[a] - 1.0 && p[a] <= t[a] + t[2] + 1.0)), "{above} {k} {far}");
+                }
+            }
+        }
+    }
 
     /// The waves made on the graphics card are as high as the spectrum says, in each square, and move the surface aside as much as up.
     #[test]
