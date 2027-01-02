@@ -163,6 +163,9 @@ fn sorts(rock: i32, climate: Climate) -> &'static [(u8, f32)] {
     }
 }
 
+/// The look of lava that is young: black basalt.
+pub const FRESH: u8 = 6;
+
 /// How wide the countries of one variety are (m).
 const COUNTRY: f64 = 42_000.0;
 

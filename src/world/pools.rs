@@ -20,8 +20,10 @@ pub const OUT: f64 = 84.0;
 const KEPT: usize = 12_000;
 /// The grids that their middles are lots of: how wide a cell is (m), the least and the most of half their width, and how likely one is.
 const GRIDS: [(f64, f32, f32, f32); 2] = [(116.0, 11.0, 34.0, 0.62), (47.0, 3.5, 11.0, 0.50)];
-/// The same for old bends of rivers, and the winding water of marshes: rings that are open on one side.
-const BENDS: (f64, f32, f32, f32) = (178.0, 3.0, 9.0, 0.85);
+/// The same for old bends of rivers: rings that are open on one side. Only as near to a river that runs as this (m), and few. (All over a plain they
+/// were horseshoes that somebody had stamped there.)
+const BENDS: (f64, f32, f32, f32) = (178.0, 3.0, 9.0, 0.30);
+const BESIDE: f32 = 95.0;
 /// How far the land round one may rise from one side to the other (m).
 const LEANS: f32 = 1.1;
 /// How far from its shore it shapes the ground (m).
@@ -266,10 +268,13 @@ fn found(atlas: &Atlas, square: [i64; 2]) -> Vec<Pool> {
             }
             // (Many here and none there.)
             let habit = land.habit(at);
-            let much = if n == 0 { (0.6 * habit.scars).max(habit.creeks) } else { habit.ponds };
+            let much = if n == 0 { habit.scars } else { habit.ponds };
             // (And nearly everywhere in the wettest land.)
             let some = ramp(0.5 + 0.55 * (much - 1.0).max(0.0) + 2.2 * smooth(seed ^ 0xD0, at, 620.0) + 0.9 * smooth(seed ^ 0xD1, at, 170.0));
             if lot > (many * much.min(1.5)).min(0.95) * some {
+                continue;
+            }
+            if n == 0 && !land.by_river(at, BESIDE) {
                 continue;
             }
             // As large as the land is level: its water would stand high on one side, or cut deep into the other.

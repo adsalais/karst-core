@@ -191,12 +191,18 @@ fn strands_at(run: f32, aside: f32, half: f32, speed: f32, wide: f32, level: f32
     let notch = slow.x;
     let surge = slow.y;
     let afar = smoothstep(1.0, 4.0, level);
-    let high = mix(0.60 * a.x + 0.40 * b.x, clamp(0.5 + 1.1 * (0.60 * a.x + 0.40 * b.x - 0.5) + 0.8 * (surge - 0.5), 0.0, 1.0), 0.35 + 0.65 * afar);
+    // (Near the eye the broad pictures are a blur: threads and drops of a hand's width lie on them.)
+    var grain = vec3<f32>(0.5);
+    let near = 1.0 - smoothstep(0.0, 1.6, level);
+    if (near > 0.0) {
+        grain = mix(grain, textureSampleLevel(foams, again, vec2<f32>(5.0 * run + 0.17, aside / (0.19 * wide) + 0.23 * a.x), 2, max(level + 2.3 - 1.5 * near, 0.0)).xzw, near);
+    }
+    let high = 0.42 * (grain.x - 0.5) + mix(0.60 * a.x + 0.40 * b.x, clamp(0.5 + 1.1 * (0.60 * a.x + 0.40 * b.x - 0.5) + 0.8 * (surge - 0.5), 0.0, 1.0), 0.35 + 0.65 * afar);
     // It tears into threads toward its edges.
     // (And into no more than that: single ones beside it hung in the air.)
     let side = abs(aside) / half + slow.z;
     let there = (1.0 - smoothstep(0.55, 1.0, side + mix(0.42, 0.75, afar) * (0.5 - high) + 0.30 * (0.5 - notch))) * (1.0 - smoothstep(0.82, 1.02, side));
-    let lean = (0.60 * vec2<f32>(a.z - 0.5, a.w - 0.5) + 0.40 * vec2<f32>(2.0, 1.0 / 0.43) * (b.zw - 0.5)) / FOAM_SLOPES * FOAM_TILE * vec2<f32>(1.0 / speed, 1.0 / wide);
+    let lean = (0.60 * vec2<f32>(a.z - 0.5, a.w - 0.5) + 0.40 * vec2<f32>(2.0, 1.0 / 0.43) * (b.zw - 0.5) + 0.16 * vec2<f32>(5.0, 1.0 / 0.19) * (grain.yz - 0.5)) / FOAM_SLOPES * FOAM_TILE * vec2<f32>(1.0 / speed, 1.0 / wide);
     return Fallen(there * (0.12 + 0.50 * high + 0.20 * notch + 0.18 * ledge), 0.72 * high + 0.20 * a.y + 0.25 * ledge - 0.02, there * 0.50 * lean);
 }
 
@@ -368,15 +374,18 @@ fn fs_river(v: Flowing) -> Flows {
         var whole = 0.0;
         if (slab > 1.5 * across) {
             // (Water full of air is no solid: each step takes some of the sight that is left. With the first strand that was met and nothing else, steps were seen as rows of scales.)
-            const STEPS: i32 = 7;
+            const STEPS: i32 = 9;
             var left = 1.0;
+            // (What slides down a slope and does not fall hides the rock under it: seen along, it was a milk of dots.)
+            let lies = 1.0 - smoothstep(0.55, 0.95, v.looks.y);
             var before = 0.0;
             // (Each pixel its own, and another each frame: taa.wgsl makes one picture of them.)
-            let begins = fract(52.9829189 * fract(dot(v.clip.xy + 5.588238 * floor(60.0 * fract(now)), vec2<f32>(0.06711056, 0.00583715))));
+            // (Close by, and where it is seen along, each place is many pixels wide: there the dots stayed.)
+            let begins = mix(0.5, fract(52.9829189 * fract(dot(v.clip.xy + 5.588238 * floor(60.0 * fract(now)), vec2<f32>(0.06711056, 0.00583715)))), (1.0 - 0.9 * lies) * smoothstep(0.3, 2.5, across));
             for (var k = 0; k < STEPS && left > 0.04; k++) {
                 let deep = (f32(k) + begins) / f32(STEPS);
                 let here = strands_at(run + slips.x * slab * deep, turned + slips.y * slab * deep, v.across.y, speed, wide, level, thrown, slow);
-                let takes = left * smoothstep(-0.20, 0.16, here.high + deep - 1.0) * smoothstep(0.04, 0.30, here.high);
+                let takes = left * smoothstep(-0.24, 0.20, here.high + deep - 1.0 + 0.25 * lies) * smoothstep(0.04, 0.16, here.high);
                 met = Fallen(met.high + takes * here.high, met.lit + takes * here.lit, met.lean + takes * here.lean);
                 before += takes * deep;
                 left -= takes;
@@ -391,8 +400,10 @@ fn fs_river(v: Flowing) -> Flows {
         }
         // (Its thin edges are a veil: cut off at once they had teeth.)
         // (Over the lip it is still whole, a clear sheet that bends down: torn from there on, a strip of bare rock parted it from the river.)
-        covers = mix(1.0, 1.0 - smoothstep(0.75, 1.0, edge + ragged_), falls);
-        there *= mix(1.0, whole * smoothstep(0.0, 0.6, whole), smoothstep(0.45, 1.0, falls)) * covers;
+        // (As sharp as one sees there: near the eye lace, torn by its own strands, and no blur.)
+        let soft = mix(0.045, 0.125, smoothstep(0.5, 6.0, across));
+        covers = mix(1.0, 1.0 - smoothstep(0.875 - soft, 0.875 + soft, edge + ragged_ + 0.30 * (0.45 - met.lit) * (1.0 - smoothstep(2.0, 10.0, across))), falls);
+        there *= mix(1.0, whole * smoothstep(0.0, 0.6, whole), smoothstep(0.75, 1.0, falls)) * covers;
         // (Only past its sides is there none at all. Where its gaps were left out, each had a dark line round it: what runs and what stands still are kept apart from one picture to the next.)
         if (there < 0.02 && edge > 1.1) {
             discard;
@@ -403,12 +414,29 @@ fn fs_river(v: Flowing) -> Flows {
         // (Clear and green where it goes over the lip, white where it stands out, darker between the strands and in their creases.)
         let body = smoothstep(0.16, 0.78, met.lit) * smoothstep(0.10, 0.42, met.high);
         // (A veil is spray, and pale.)
-        white = mix(white, mix(0.72, 0.12 + 0.86 * body, smoothstep(0.35, 0.95, whole)), falls);
+        var bright = mix(0.72, 0.12 + 0.86 * body, smoothstep(0.35, 0.95, whole));
+        // (Close by it is ropes and drops with shade between them: what is but white has no shape.)
+        let close = drawn(50.0, pixel);
+        if (close > 0.0) {
+            let ropes = pattern(run, turned, speed, 260.0, 46.0, 58u) - 0.5;
+            let drops = pattern(run, turned + 30.0 * ropes, speed, 70.0, 17.0, 59u) - 0.5;
+            bright *= 1.0 - close * (0.62 * smoothstep(0.12, -0.34, ropes + 0.35 * drops) + 0.25 * smoothstep(0.10, -0.35, drops) * drawn(17.0, pixel));
+        }
+        white = mix(white, bright, falls);
         lean = mix(lean, vec2<f32>(-n.x, -n.z) / max(n.y, 0.12) - along * v.going.z, falls);
         deeper *= falls / into;
     }
     // (Where a fall runs out there is no foam on the bank beside it.)
-    white *= 1.0 - smoothstep(0.62, 0.95, edge) * smoothstep(0.0, 0.1, v.looks.y) * (1.0 - falls);
+    // (It ends torn, in flecks and tongues that the water carries. Faded out it was a white blur on the rock; and where all is foam, its heaps have shade between them.)
+    let slides = smoothstep(0.0, 0.1, v.looks.y) * (1.0 - falls);
+    if (slides > 0.0) {
+        let fine = drawn(60.0, pixel);
+        let tongues = pattern(time - now, v.across.x, speed, 420.0, 90.0, 56u) - 0.5;
+        let flecks = (pattern(time - now, v.across.x, speed, 95.0, 34.0, 57u) - 0.5) * fine;
+        let ends = mix(0.17, 0.05, fine);
+        white *= 1.0 - slides * smoothstep(0.79 - ends, 0.79 + ends, edge + 0.45 * tongues + 0.40 * flecks);
+        white *= 1.0 - slides * fine * 0.55 * smoothstep(0.15, -0.35, tongues + 0.9 * flecks);
+    }
     // (The slope of the water itself, and that of its waves.)
     // (Neither far off: wide cells of steep ground sent the sun to the eye from anywhere.)
     let leans = (along * v.going.z + lean) * (1.0 - smoothstep(20000.0, 60000.0, far));

@@ -157,25 +157,27 @@ fn over(biome: &str) -> Option<[f32; 7]> {
     })
 }
 
-/// The fog that lies in banks over a biome: how much by day, how much from dusk to morning, how thick it lies (m).
+/// The fog that lies in banks over a biome: how much by day, how much before the sun is up, how thick it lies (m).
+/// (0.2 is a veil that one sees kilometres through, 0.5 mist, and from 0.8 on one is in the thick of it. Most land has a veil at the most, and
+/// only some countries have true fog as a habit: with more, it was everywhere.)
 /// (`over` tells of the air for kilometres round. These stay with the land they belong to.)
 fn banks(biome: &str) -> [f32; 3] {
     match biome {
-        "wetland" => [0.14, 0.90, 24.0],
-        "swamp" => [0.30, 0.90, 20.0],
-        "moor and peat bog" => [0.38, 0.95, 34.0],
-        "mangrove" => [0.10, 0.75, 14.0],
-        "flooded grassland" => [0.06, 0.85, 13.0],
-        "cloud forest" => [0.72, 0.85, 190.0],
-        "tropical high moor" => [0.50, 0.80, 110.0],
-        "fog desert" => [0.10, 1.00, 170.0],
-        "giant tree forest" => [0.48, 0.95, 120.0],
-        "temperate rainforest" => [0.34, 0.75, 75.0],
-        "rainforest" => [0.12, 0.70, 45.0],
-        "fertile valley" | "meltwater lake" => [0.0, 0.50, 14.0],
-        "taiga" => [0.02, 0.38, 22.0],
-        "temperate forest" => [0.0, 0.34, 20.0],
-        "tundra" => [0.03, 0.34, 22.0],
+        "wetland" => [0.05, 0.52, 16.0],
+        "swamp" => [0.12, 0.60, 14.0],
+        "moor and peat bog" => [0.20, 0.66, 26.0],
+        "mangrove" => [0.03, 0.38, 12.0],
+        "flooded grassland" => [0.00, 0.45, 11.0],
+        "cloud forest" => [0.60, 0.80, 190.0],
+        "tropical high moor" => [0.34, 0.60, 110.0],
+        "fog desert" => [0.05, 0.95, 170.0],
+        "giant tree forest" => [0.30, 0.78, 120.0],
+        "temperate rainforest" => [0.10, 0.36, 60.0],
+        "rainforest" => [0.04, 0.32, 40.0],
+        "fertile valley" | "meltwater lake" => [0.0, 0.20, 12.0],
+        "taiga" => [0.0, 0.17, 18.0],
+        "temperate forest" => [0.0, 0.15, 16.0],
+        "tundra" => [0.0, 0.14, 18.0],
         _ => [0.0; 3],
     }
 }
@@ -373,7 +375,7 @@ impl Map {
         }).collect();
         let banks = evened(&own, wide, 1).into_iter().zip(&own)
             // (Small marshes have as much of it as large ones.)
-            .map(|([day, night, thick, all, _], own)| [(1.7 * day).min(0.8), (1.7 * night).min(0.95), (thick / all.max(1e-3)).max(10.0), own[4]]).collect();
+            .map(|([day, night, thick, all, _], own)| [(1.3 * day).min(0.75), (1.3 * night).min(0.95), (thick / all.max(1e-3)).max(10.0), own[4]]).collect();
         // The valleys: the lowest ground round each cell.
         let low: Vec<[f32; 1]> = (0..wide * high).map(|c| {
             let (x, y) = (c % wide, c / wide);
@@ -466,7 +468,7 @@ mod tests {
         let climate = Climate::made(size, &vec![30.0; biomes.len()], &biomes, &["steppe", "wetland"]);
         let [_, dry, ..] = climate.banks([6.0 * CELL, 16.0 * CELL]);
         let [day, night, thick, floor] = climate.banks([26.0 * CELL, 16.0 * CELL]);
-        assert!(dry == 0.0 && night > 0.8 && day < night && floor == 30.0 && thick > 15.0, "{dry} {day} {night} {thick} {floor}");
+        assert!(dry == 0.0 && night > 0.6 && day < night && floor == 30.0 && thick > 15.0, "{dry} {day} {night} {thick} {floor}");
     }
 
     #[test]

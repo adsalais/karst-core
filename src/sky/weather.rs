@@ -465,17 +465,19 @@ impl Weather {
         // the year, and after rain. Some days have none, some have fog. A coast
         // where cold water meets hot land has it nearly every morning, and a cloud forest at any hour.
         let fogs = self.here.air.fogs;
-        let late = mix(7.5, 9.5, smoothstep(0.5, 1.0, fogs));
-        let dawn = hour.map_or(0.0, |h| smoothstep(1.0, 5.5, h) * (1.0 - smoothstep(late, late + 2.5, h)));
+        let late = mix(if self.climate.is_mapped() { 6.3 } else { 7.5 }, 9.5, smoothstep(0.5, 1.0, fogs));
+        let dawn = hour.map_or(0.0, |h| smoothstep(1.0, 5.5, h) * (1.0 - smoothstep(late, late + if self.climate.is_mapped() { 1.6 } else { 2.5 }, h)));
         let calm = 1.0 - smoothstep(0.3, 0.6, self.now);
         let cool = smoothstep(16.0, 6.0, self.temp).max(0.8 * smoothstep(0.5, 0.9, fogs));
         let today = noise1((self.clock + 0.25).floor(), 5);
+        // (Where fog is no habit there is a veil on some mornings, and the whole of it once in a long while.)
+        let habit = smoothstep(0.55, 0.95, fogs);
         let dry = if self.climate.is_mapped() { smoothstep(0.0, 0.3, fogs) } else { 1.0 };
-        let mist = dry * dawn * calm * (0.25 + 0.75 * cool) * smoothstep(0.2, 0.7, today + 0.4 * self.wet);
-        let from = mix(0.95, 0.2, fogs);
+        let mist = dry * dawn * calm * (0.25 + 0.75 * cool) * smoothstep(0.35, 0.95, today + 0.25 * self.wet) * if self.climate.is_mapped() { mix(0.45, 1.0, habit) } else { 1.0 };
+        let from = if self.climate.is_mapped() { mix(0.96, 0.45, habit) } else { mix(0.95, 0.2, fogs) };
         let fog = dawn * calm * cool * smoothstep(from, from + 0.23, today) * 0.9;
         let hangs = 0.35 * smoothstep(0.75, 1.0, fogs) * smoothstep(0.2, 0.5, self.now) * dry;
-        (mist.max(0.25 * self.wet * cool * calm), fog.max(hangs))
+        (mist.max(if self.climate.is_mapped() { 0.12 } else { 0.25 } * self.wet * cool * calm), fog.max(hangs))
     }
 
     /// The fog that lies in banks over a place: how much (0 to 1), and the ground it lies on and how thick it is (km).
@@ -485,17 +487,21 @@ impl Weather {
         if night <= 0.005 {
             return [0.0, floor * 0.001, 0.01, 0.0];
         }
-        // (That of a coast holds till noon.)
-        let late = mix(8.0, 10.5, smoothstep(0.55, 1.0, night) * smoothstep(40.0, 120.0, thick));
-        let dark = self.hour.map_or(0.0, |h| (0.75 * smoothstep(17.5, 21.5, h)).max(1.0 - smoothstep(late, late + 2.8, h)));
-        // Some days have more than others, and hardly any are without.
-        let today = smoothstep(0.05, 0.75, chance(place.map(|v| v * 0.001), self.clock, 34.0, 0.45, 51));
+        // How strong its habit is: a veil goes soon after the sun is up, true fog holds for the morning.
+        let habit = smoothstep(0.35, 0.9, night);
+        let late = mix(6.2, 8.6, habit) + 1.6 * smoothstep(0.7, 1.0, night) * smoothstep(40.0, 120.0, thick);
+        let lasts = mix(1.3, 2.4, habit);
+        let dark = self.hour.map_or(0.0, |h| (mix(0.25, 0.7, habit) * smoothstep(19.0, 23.0, h)).max(mix(0.25, 0.7, habit) + (1.0 - mix(0.25, 0.7, habit)) * smoothstep(1.0, 5.0, h)) * if h < 12.0 { 1.0 - smoothstep(late, late + lasts, h) } else { smoothstep(19.0, 23.0, h) });
+        // Most days have a part of it, one in ten hardly any, and one in twenty all there can be: then it is thick where there is but a veil as a rule.
+        let lot = chance(place.map(|v| v * 0.001), self.clock, 34.0, 0.45, 51);
+        let today = mix(0.30, 0.85, smoothstep(0.05, 0.75, lot));
+        let rare = smoothstep(0.95, 0.99, lot) * smoothstep(0.02, 0.15, night);
         // (A grey sky keeps the sun off it, and the wind of a storm blows it away.)
         let grey = smoothstep(0.35, 0.65, over.w);
-        let much = mix(day * (1.0 + 0.9 * grey), night, dark) * mix(0.72, 1.0, today) * (1.0 - 0.8 * smoothstep(0.86, 0.96, over.w)) * (1.0 - 0.6 * over.dust);
+        let much = mix(day * (1.0 + 0.5 * grey), night, dark) * mix(today, 1.0, 0.6 * habit).max(rare);
+        let much = much.max(0.85 * rare * dark) * (1.0 - 0.8 * smoothstep(0.86, 0.96, over.w)) * (1.0 - 0.6 * over.dust);
         let much = if self.held[0] == Some(0.0) { 0.0 } else { much };
-        // (A little of it is already to be seen.)
-        [much.clamp(0.0, 1.0).powf(0.65), floor * 0.001, thick * 0.001 * mix(0.75, 1.25, today), 0.0]
+        [much.clamp(0.0, 1.0), floor * 0.001, thick * 0.001 * mix(0.75, 1.25, today), 0.0]
     }
 
     /// How milky the air is in the distance: 1 over wet and warm land, -1 in a desert.

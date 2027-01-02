@@ -65,6 +65,11 @@ fn under_clouds(c_in: vec3<f32>, rd: vec3<f32>, seen_to: f32, px: vec2<f32>) -> 
         c = mix(wet_air, c, veil) + rainbow(rd, smoothstep(0.0, 0.5, 1.0 - veil) * smoothstep(0.03, 0.45, globals.wx[3].w) * (1.0 - smoothstep(0.25, 0.7, globals.wx[0].y)) * below);
     }
     c = through_banks(c, rd, seen_to, jitter);
+    // (Whatever goes wrong in a cloud or a bank may not fill a part of the sky with white. Of all comparisons with what is no number, none holds.)
+    let sum = dot(abs(c), vec3<f32>(1.0));
+    if (!(sum < 400.0)) {
+        c = select(vec3<f32>(0.0), c_in, dot(abs(c_in), vec3<f32>(1.0)) < 1.0e6);
+    }
     if (globals.wx[5].z > 0.01) {
         c += sun_rays(rd, seen_to, jitter);
     }
